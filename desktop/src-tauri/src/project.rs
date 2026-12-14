@@ -832,7 +832,13 @@ pub fn load_project_from_path(
         .store(parsed.browser_noise_enabled, Ordering::SeqCst);
     *state.browser_noise_hosts.write().unwrap() =
         normalize_noise_hosts(parsed.browser_noise_hosts.clone());
-    *state.browser_start_url.write().unwrap() = parsed.browser_start_url.clone();
+    let restored_start = parsed.browser_start_url.trim();
+    *state.browser_start_url.write().unwrap() =
+        if restored_start.is_empty() || restored_start.eq_ignore_ascii_case("about:blank") {
+            crate::browser_home::BUILTIN_START_PAGE_TOKEN.to_string()
+        } else {
+            restored_start.to_string()
+        };
     sync_effective_tls_passthrough(state);
 
     state.next_id.store(max_id, Ordering::SeqCst);

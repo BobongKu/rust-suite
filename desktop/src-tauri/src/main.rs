@@ -2642,6 +2642,7 @@ fn proxy_rules_save(state: State<'_, Arc<AppState>>, rules: Vec<ProxyRuleDto>) {
 const BROWSER_NOISE_ENABLED_KEY: &str = "browser.suppressNoise";
 const BROWSER_NOISE_HOSTS_KEY: &str = "browser.noiseHosts";
 const BROWSER_START_URL_KEY: &str = "browser.startUrl";
+const BROWSER_START_URL_MIGRATED_KEY: &str = "browser.startUrlMigratedStartPage";
 
 /// Pure browser-plumbing telemetry, update, Safe Browsing, Autofill, Optimization Guide,
 /// OCSP/CRL, and captive-portal host patterns. Intentionally excludes real web-app hosts
@@ -2864,6 +2865,31 @@ fn seed_chromium_clean_preferences(profile: &Path) {
     }
 }
 
+fn seed_chromium_homepage_preference(profile: &Path, home_url: &str) {
+    let default_dir = profile.join("Default");
+    if fs::create_dir_all(&default_dir).is_err() {
+        return;
+    }
+    let prefs_path = default_dir.join("Preferences");
+    let mut root = fs::read_to_string(&prefs_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let patch = serde_json::json!({
+        "homepage": home_url,
+        "homepage_is_newtabpage": false,
+        "browser": {
+            "show_home_button": true
+        }
+    });
+    json_deep_merge(&mut root, patch);
+    if let Ok(serialized) = serde_json::to_string_pretty(&root) {
+        let _ = fs::write(&prefs_path, serialized);
+    }
+}
+
 fn sync_effective_tls_passthrough(state: &AppState) {
     let mut effective: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -2935,6 +2961,7 @@ fn browser_noise_config_save(
     );
     settings.set(BROWSER_NOISE_HOSTS_KEY, &cleaned_hosts.join("\n"));
     settings.set(BROWSER_START_URL_KEY, &cleaned_url);
+    settings.set(BROWSER_START_URL_MIGRATED_KEY, "true");
 
     sync_effective_tls_passthrough(&state);
     current_browser_noise_dto(&state)
@@ -2951,6 +2978,7 @@ fn browser_noise_config_reset(state: State<'_, Arc<AppState>>) -> BrowserNoiseCo
     settings.set(BROWSER_NOISE_ENABLED_KEY, "true");
     settings.set(BROWSER_NOISE_HOSTS_KEY, &defaults.join("\n"));
     settings.set(BROWSER_START_URL_KEY, browser_home::BUILTIN_START_PAGE_TOKEN);
+    settings.set(BROWSER_START_URL_MIGRATED_KEY, "true");
 
     sync_effective_tls_passthrough(&state);
     current_browser_noise_dto(&state)
@@ -3275,6 +3303,7 @@ fn launch_proxy_browser(
         raw_start
     };
     if let Some(ref home_url) = home_file_url {
+        seed_chromium_homepage_preference(&profile, home_url);
         args.retain(|a| !a.starts_with("--homepage="));
         args.push(format!("--homepage={}", home_url));
     }
@@ -11423,7 +11452,12 @@ fn load_initial_browser_noise(ctx: &SuiteContext) -> (bool, Vec<String>, String)
         normalize_noise_hosts(raw_hosts.lines().map(|l| l.to_string()).collect())
     };
     let raw_url = settings.get(BROWSER_START_URL_KEY, "");
-    let start_url = if raw_url.trim().is_empty() {
+    let migrated = settings.get(BROWSER_START_URL_MIGRATED_KEY, "") == "true";
+    let start_url = if raw_url.trim().is_empty()
+        || (!migrated && raw_url.trim().eq_ignore_ascii_case("about:blank"))
+    {
+        settings.set(BROWSER_START_URL_KEY, browser_home::BUILTIN_START_PAGE_TOKEN);
+        settings.set(BROWSER_START_URL_MIGRATED_KEY, "true");
         browser_home::BUILTIN_START_PAGE_TOKEN.to_string()
     } else {
         raw_url.trim().to_string()

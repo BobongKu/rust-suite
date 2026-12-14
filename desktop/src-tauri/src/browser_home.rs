@@ -304,7 +304,7 @@ pub fn render_browser_home_html(ctx: &BrowserHomeContext) -> String {
       color: var(--fg);
       border-color: var(--border-strong);
     }}
-    .icon-btn:focus-visible, .proxy-chip:focus-visible, .go-btn:focus-visible, .target-chip:focus-visible, .card-btn:focus-visible, .url-input:focus-visible {{
+    .icon-btn:focus-visible, .proxy-chip:focus-visible, .go-btn:focus-visible, .target-chip:focus-visible, .card-btn:focus-visible {{
       outline: 2px solid var(--accent);
       outline-offset: 2px;
     }}
@@ -374,6 +374,7 @@ pub fn render_browser_home_html(ctx: &BrowserHomeContext) -> String {
     }}
     .url-form:focus-within {{
       border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow);
     }}
     .url-prefix {{
       font-family: var(--mono-font);
