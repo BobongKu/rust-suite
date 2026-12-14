@@ -78,13 +78,13 @@ jobs:
             Native Rust + Tauri v2 intercepting security proxy workbench (macOS Apple Silicon & Windows x64).
 
             ### Highlights
-            - **Zero-JVM Native Proxy Core**: HTTP/1.1, HTTP/2, WebSocket MITM with per-host dynamic TLS CA & Browser Noise Filter
+            - **Zero-JVM Native Proxy Core**: HTTP/1.1, HTTP/2, WebSocket MITM with per-host dynamic TLS CA, Browser Noise Filter, local zero-traffic WebGL Bayer start page, Stealth/Guest modes, and `ungoogled-chromium` support
             - **Non-HTTP TCP/TLS/SOCKS5 Proxy**: MQTT v3.1.1/v5.0 and gRPC/Protobuf wire-format dissector + live re-encoder
             - **Per-Listener TCP Auto-Decrypt / Re-Encrypt Codec**: Multi-stage ordered pipelines (AES-GCM/CBC/ECB/CTR/CFB, XOR, RC4, Zlib/Gzip/Deflate/Brotli, Base64/Hex), packet Byte Map visualizer, length-header & CRC32/HMAC recalculation, stateful streams, dynamic handshake key extraction, and Rhai script hooks
             - **Native MCP Server (29 Tools)**: Loopback Streamable HTTP MCP (off by default) with optional Bearer token auth, read-only guard, per-tool toggles, and operational Activity History
             - **`.rsuite` Disk Projects**: Save and restore HTTP/WS/TCP sessions, Scope, Organizer, and Workspace tabs
 
-            ### Unsigned Build Notice (v0.1.0)
+            ### Unsigned Build Notice
             - **macOS**: If Gatekeeper warns on first launch, right-click `Rust Suite.app` -> Open (or run `xattr -cr "/Applications/Rust Suite.app"`).
             - **Windows**: If SmartScreen prompts, click **More info -> Run anyway**.
 

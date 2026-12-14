@@ -4,6 +4,19 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.1] - 2026-12-14
+
+### Added
+- **Zero-Traffic Built-In Browser Start Page (`rustsuite:start`)**: Self-contained local HTML start page rendered inside the proxied Chromium browser with a 60fps WebGL 4x4 ordered Bayer dither topographic shader (2D Bayer fallback + `prefers-reduced-motion` support), Swiss grid frame, strict `default-src 'none'` CSP (0 startup HTTP requests), one-click proxy address copy (`[COPY PROXY]` / `Alt+C`), offline `rust-suite-ca.pem` download, and `TARGET://` quick URL launcher (`/` hotkey).
+- **Hardened Pentest Browser Controls**:
+  - **`ungoogled-chromium` Auto-Detection & Selector**: Automatically prioritizes `Ungoogled Chromium` / `Chromium` over stock Google Chrome on macOS, Windows, and Linux, with a dedicated Settings > Tools > Browser engine switcher and custom binary path override (`browser.binaryPath`).
+  - **Stealth Launch Flags (`browser.stealthMode`, on by default)**: Removes classic automation fingerprint tells (`--deny-permission-prompts`, `--disable-extensions`, blanket `--ignore-certificate-errors`) while pinning only the Rust Suite CA SPKI.
+  - **Guest Mode (`browser.guestMode`, `--guest`)**: Launches Chromium in official Guest Mode with zero Google sign-in/sync UI and automatic cookie/storage wipe on close.
+  - **Sign-In, FedCM, and Crash-Restore Suppression**: Disables `AccountConsistency`, `FedCm`, `UnoDesktop`, `SignInProfileCreation`, and `PasswordLeakDetection`, adds `--hide-crash-restore-bubble`, resets `Default/Preferences` crash state, and filters Chrome account-sync background endpoints without affecting target OAuth logins.
+
+### Fixed
+- **Windows Font Discovery & Inheritance**: Added pure-Rust OpenType/TrueType `name` and `post.isFixedPitch` font scanning across Windows system and per-user font directories, added Windows UI/monospace fallback stacks (`Segoe UI Variable Text`, `Segoe UI`, `Malgun Gothic`, `Cascadia Mono`, `Consolas`), and unified root `rem` UI font scaling across modals, Target Mind Map, TCP views, and MCP panels.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added
