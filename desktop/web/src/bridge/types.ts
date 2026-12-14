@@ -1,0 +1,1073 @@
+export type ToolId =
+  | "target"
+  | "intruder"
+  | "proxy"
+  | "tcp"
+  | "repeater"
+  | "collaborator"
+  | "sequencer"
+  | "decoder"
+  | "comparer"
+  | "logger"
+  | "organizer"
+  | "mcp";
+
+export type HighlightColor =
+  | "red"
+  | "orange"
+  | "yellow"
+  | "green"
+  | "cyan"
+  | "blue"
+  | "pink"
+  | "magenta"
+  | "gray";
+
+export interface HttpEntry {
+  id: number;
+  tool: string;
+  host: string;
+  port: number;
+  secure: boolean;
+  method: string;
+  url: string;
+  path: string;
+  query: string;
+  hasParams: boolean;
+  paramCount: number;
+  edited: boolean;
+  statusCode: number;
+  length: number;
+  mimeType: string;
+  extension: string;
+  title: string;
+  notes: string;
+  tls: string;
+  ip: string;
+  time: string;
+  listenerPort: number;
+  responseTimeMs: number;
+  startResponseMs?: number;
+  protocol: string;
+  inScope: boolean;
+  detectedCharset?: string;
+  highlight?: HighlightColor | null;
+  originalRequestRaw?: string | null;
+  cookies?: string;
+  requestRaw: string;
+  responseRaw: string;
+}
+
+export interface InterceptItem {
+  id: number;
+  heldAt: string;
+  kind: "HTTP" | "WS";
+  direction: "Request" | "Response" | "To server" | "To client";
+  method: string;
+  host: string;
+  port: number;
+  secure: boolean;
+  url: string;
+  statusCode: number;
+  length: number;
+  raw: string;
+}
+
+export interface WsFrameItem {
+  id: number;
+  connectionId: number;
+  host: string;
+  url: string;
+  direction: "To server" | "To client";
+  opcode: string;
+  length: number;
+  edited: boolean;
+  time: string;
+  payload: string;
+  preview: string;
+  notes: string;
+}
+
+export interface MatchReplaceRuleDto {
+  id: string;
+  enabled: boolean;
+  scope: "http" | "ws";
+  item: string;
+  name: string;
+  match: string;
+  replace: string;
+  ruleType: "Literal" | "Regex";
+  comment: string;
+}
+
+export interface ProxyRuleDto {
+  id: string;
+  enabled: boolean;
+  booleanOp: string;
+  matchItem: string;
+  relationship: string;
+  condition: string;
+}
+
+export type ProxyCertMode = "self_signed" | "per_host" | "specific_host" | "custom_p12";
+
+export interface ProxyListenerUpdateDto {
+  port?: number;
+  bindMode?: "loopback" | "all" | "specific";
+  bindAddress?: string;
+  redirectHost?: string;
+  redirectPort?: number;
+  forceTls?: boolean;
+  invisible?: boolean;
+  certMode?: ProxyCertMode;
+  certHostname?: string;
+  certFile?: string;
+  certPassword?: string;
+  tlsProtocols?: string[];
+  http2?: boolean;
+  running?: boolean;
+}
+
+export interface ProxyListenerDto {
+  id?: number;
+  index: number;
+  running: boolean;
+  bind: "loopback" | "all" | "specific";
+  bindMode?: "loopback" | "all" | "specific";
+  bindAddress: string;
+  port: number;
+  interfaceLabel: string;
+  http2: boolean;
+  redirectHost?: string;
+  redirectPort?: number;
+  forceTls?: boolean;
+  invisible?: boolean;
+  certMode?: ProxyCertMode;
+  certHostname?: string;
+  certFile?: string;
+  tlsProtocols?: string[];
+  redirectLabel?: string;
+  certLabel?: string;
+  tlsLabel?: string;
+}
+
+export interface TlsPassthroughRuleDto {
+  id: string;
+  enabled: boolean;
+  host: string;
+  port: string;
+  comment: string;
+}
+
+export interface TlsPassthroughConfigDto {
+  rules: TlsPassthroughRuleDto[];
+  autoAdd: boolean;
+}
+
+export interface LoggerConfigDto {
+  memoryLimitMb: number;
+  maxRequestKb: number;
+  maxResponseKb: number;
+  tools: string[];
+  ignoreSessionHandling: boolean;
+  inScopeOnly: boolean;
+  discardNoResponse: boolean;
+  parameterizedOnly: boolean;
+  mimeTypes: string[];
+  statusClasses: string[];
+  searchTerm: string;
+  searchRegex: boolean;
+  searchCase: boolean;
+  searchNegative: boolean;
+}
+
+export interface ProxyOptionsDto {
+  interceptRequests: boolean;
+  interceptResponses: boolean;
+  fixRequestNewlines: boolean;
+  updateContentLengthRequests: boolean;
+  updateContentLengthResponses: boolean;
+  unpackGzip: boolean;
+  unpackRequests: boolean;
+  unhideHiddenFields: boolean;
+  highlightUnhidden: boolean;
+  enableDisabledFields: boolean;
+  removeLengthLimits: boolean;
+  removeJsValidation: boolean;
+  removeAllJavaScript: boolean;
+  removeObjectTags: boolean;
+  httpsLinksToHttp: boolean;
+  removeSecureFlag: boolean;
+  stripSecurityHeaders: boolean;
+  http10: boolean;
+  http10Responses: boolean;
+  closeRequests: boolean;
+  closeResponses: boolean;
+  stripProxyHeaders: boolean;
+  removeUnsupportedEncodings: boolean;
+  stripWsExtensions: boolean;
+  disableWebInterface: boolean;
+  suppressErrors: boolean;
+  dontLog: boolean;
+  logOutOfScope: boolean;
+  matchReplaceInScopeOnly: boolean;
+  wsMatchReplaceInScopeOnly: boolean;
+}
+
+export interface UpstreamProxyRuleDto {
+  enabled: boolean;
+  proxyType: "HTTP" | "SOCKS";
+  hostPattern: string;
+  proxyHost: string;
+  proxyPort: number;
+  username: string;
+  password: string;
+}
+
+export interface NetworkOptionsDto {
+  connectTimeoutSec: number;
+  readTimeoutSec: number;
+  keepAlive: boolean;
+  upstreamProxies: UpstreamProxyRuleDto[];
+}
+
+export interface SystemFontsDto {
+  ui: string[];
+  mono: string[];
+  all: string[];
+}
+
+export interface DecodedMessageDto {
+  text: string;
+  charset: string;
+}
+
+export interface ScopeRuleDto {
+  id: string;
+  enabled: boolean;
+  kind: "include" | "exclude";
+  prefix: string;
+  includeSubdomains: boolean;
+}
+
+export interface RepeaterSendOptionsDto {
+  updateContentLength: boolean;
+  unpackCompressed: boolean;
+  followRedirects: "never" | "on_site" | "in_scope" | "always";
+  processCookies: boolean;
+  enforceProtocol: boolean;
+  normalizeCrlf: boolean;
+  reuseH1: boolean;
+  reuseH2: boolean;
+  stripConnectionH2: boolean;
+  alpnOverride: boolean;
+  sniOverride?: string | null;
+  timeoutMs?: number | null;
+}
+
+export interface RepeaterSendRequest {
+  host: string;
+  port: number;
+  secure: boolean;
+  http2: boolean;
+  rawRequest: string;
+  followRedirects?: boolean;
+  redirectMode?: "never" | "on_site" | "in_scope" | "always";
+  cookiesInRedirects?: boolean;
+  modeAcrossHosts?: boolean;
+  updateContentLength?: boolean;
+  unpackGzip?: boolean;
+  normalizeLineEndings?: boolean;
+  keepAlive?: boolean;
+  h2StripConnection?: boolean;
+  requestCharset?: string;
+  options?: RepeaterSendOptionsDto;
+}
+
+export interface RepeaterSendResponse {
+  statusCode: number;
+  length: number;
+  responseBytes?: number;
+  elapsedMs: number;
+  protocol: string;
+  detectedCharset?: string;
+  rawResponse: string;
+  rawResponseBase64?: string;
+  error?: string;
+}
+
+export interface RunScriptRequest {
+  host: string;
+  port: number;
+  secure: boolean;
+  requestRaw: string;
+  responseRaw?: string;
+  script: string;
+}
+
+export interface RunScriptResponse {
+  status: string;
+  log: string[];
+  error?: string;
+  millis: number;
+  newRequest?: string;
+}
+
+export interface PayloadPresetDto {
+  name: string;
+  items: string[];
+}
+
+export type PayloadProcessingRuleType =
+  | "add_prefix"
+  | "add_suffix"
+  | "match_replace"
+  | "substring"
+  | "reverse_substring"
+  | "modify_case"
+  | "encode"
+  | "decode"
+  | "hash"
+  | "add_raw"
+  | "skip_regex"
+  | "replace_placeholder";
+
+export interface PayloadProcessingRuleDto {
+  enabled: boolean;
+  ruleType: PayloadProcessingRuleType;
+  param1?: string;
+  param2?: string;
+  isRegex?: boolean;
+  caseSensitive?: boolean;
+}
+
+export interface GrepMatchRuleDto {
+  enabled: boolean;
+  pattern: string;
+  isRegex?: boolean;
+  caseSensitive?: boolean;
+  excludeHeaders?: boolean;
+}
+
+export interface GrepExtractRuleDto {
+  enabled: boolean;
+  name: string;
+  startDelim?: string;
+  endDelim?: string;
+  regex?: string;
+  maxLen?: number;
+}
+
+export interface AutoPauseConfigDto {
+  enabled: boolean;
+  pattern: string;
+  isRegex?: boolean;
+  caseSensitive?: boolean;
+  pauseWhenMissing?: boolean;
+}
+
+export interface IntruderAttackRequest {
+  tabId: string;
+  attackType: "Sniper" | "Battering ram" | "Pitchfork" | "Cluster bomb";
+  target: string;
+  updateHostHeader: boolean;
+  http2: boolean;
+  markedRequest: string;
+  payloads: string[];
+  threads: number;
+  delayMs: number;
+  grepRegex?: string;
+  payloadSets?: string[][];
+  processingRules?: PayloadProcessingRuleDto[];
+  urlEncodeChars?: string;
+  delayRandomJitterMs?: number;
+  delayIncrementMs?: number;
+  autoThrottleCodes?: number[];
+  retries?: number;
+  retryPauseMs?: number;
+  makeBaseline?: boolean;
+  updateContentLength?: boolean;
+  setConnectionClose?: boolean;
+  grepMatch?: GrepMatchRuleDto[];
+  grepExtract?: GrepExtractRuleDto[];
+  grepPayloads?: boolean;
+  autoPause?: AutoPauseConfigDto;
+  followRedirects?: "never" | "on_site" | "in_scope" | "always";
+}
+
+export interface IntruderAttackStarted {
+  attackId: number;
+  totalRequests: number;
+}
+
+export interface IntruderResultDto {
+  attackId: number;
+  tabId: string;
+  index: number;
+  position: number;
+  payload: string;
+  isBaseline?: boolean;
+  statusCode: number;
+  length: number;
+  elapsedMs: number;
+  grepMatched: boolean;
+  grepHits?: string[];
+  extracted?: Record<string, string>;
+  payloadReflected?: boolean;
+  autoPaused?: boolean;
+  error?: string;
+  requestRaw: string;
+  responseRaw: string;
+}
+
+export interface IntruderFinishedDto {
+  attackId: number;
+  tabId: string;
+  completed: number;
+  total: number;
+  stopped: boolean;
+  autoPaused?: boolean;
+}
+
+export type DecoderStepKind =
+  | "decode"
+  | "encode"
+  | "hash"
+  | "format"
+  | "crypto"
+  | "extract"
+  | "transform"
+  | "forensics"
+  | "compress"
+  | "web";
+
+export interface DecoderStep {
+  id: string;
+  enabled: boolean;
+  kind: DecoderStepKind;
+  format: string;
+  op?: string;
+  direction?: "encode" | "decode" | string;
+  params?: Record<string, unknown>;
+  alphabet?: string;
+  plusAsSpace?: boolean;
+  fromCharset?: string;
+  toCharset?: string;
+  key?: string;
+  iv?: string;
+  mode?: string;
+  algorithm?: string;
+  jwtHeader?: string;
+  jwtPayload?: string;
+  jwtAlg?: string;
+  jwtSecret?: string;
+  radix?: number;
+  wrapTags?: boolean;
+  delimiter?: string;
+  padding?: boolean;
+  keyEncoding?: string;
+  outputEncoding?: string;
+  encoding?: string;
+  crib?: string;
+  shift?: number;
+  rails?: number;
+  offset?: number;
+  bits?: string | number;
+  salt?: string;
+  iterations?: number;
+  keyLen?: number;
+  minLen?: number;
+  pattern?: string;
+  caseSensitive?: boolean;
+  unique?: boolean;
+  path?: string;
+  find?: string;
+  replace?: string;
+  isRegex?: boolean;
+  splitDelim?: string;
+  joinDelim?: string;
+  start?: number;
+  length?: number;
+  unit?: string;
+  fromRadix?: number;
+  toRadix?: number;
+}
+
+export interface DecoderAnalysisDto {
+  byteCount: number;
+  charCount: number;
+  bitsPerByte: number;
+  entropyAssessment:
+    | "Too short to judge"
+    | "Low (structured text)"
+    | "Medium"
+    | "High (likely compressed or encrypted)"
+    | string;
+  printableAsciiPercent: number;
+  validUtf8: boolean;
+  recognizedEncoding: string[];
+  suggestedSteps: DecoderStep[];
+}
+
+export interface DiffBlockDto {
+  kind: "equal" | "modified" | "deleted" | "inserted";
+  left: string;
+  right: string;
+}
+
+export interface SequencerCaptureRequest {
+  host: string;
+  port: number;
+  secure: boolean;
+  rawRequest: string;
+  count: number;
+  source: "cookie" | "form" | "custom";
+  pattern: string;
+}
+
+export interface SequencerCaptureResponse {
+  tokens: string[];
+  attempted: number;
+  errors: number;
+}
+
+export interface CharBucketDto {
+  label: string;
+  count: number;
+  percent: number;
+}
+
+export interface SequencerAnalysisDto {
+  count: number;
+  uniqueCount: number;
+  duplicateCount: number;
+  minLen: number;
+  maxLen: number;
+  avgLen: number;
+  shannonPerChar: number;
+  effectiveBits: number;
+  monobitOnesRatio: number;
+  longestBitRun: number;
+  verdict: string;
+  summary: string;
+  buckets: CharBucketDto[];
+}
+
+export interface OastStatusDto {
+  running: boolean;
+  server: string;
+  status: string;
+  correlationId: string;
+  payloadHost?: string | null;
+}
+
+export interface OastInteractionDto {
+  id: number;
+  protocol: string;
+  fullId: string;
+  nonce: string;
+  remoteAddress: string;
+  queryType: string;
+  timestamp: string;
+  rawRequest: string;
+  rawResponse: string;
+}
+
+export interface OrganizerItemDto {
+  id: number;
+  collection: string;
+  tool: string;
+  status: "New" | "In progress" | "Done" | "Postponed" | "Ignored";
+  host: string;
+  method: string;
+  url: string;
+  statusCode: number;
+  length: number;
+  notes: string;
+  requestRaw: string;
+  responseRaw: string;
+  time: string;
+}
+
+export interface AlertItem {
+  id: number;
+  time: string;
+  source: string;
+  message: string;
+}
+
+export interface IssueItem {
+  id: number;
+  time: string;
+  severity: "High" | "Medium" | "Low" | "Information";
+  confidence: "Certain" | "Firm" | "Tentative";
+  name: string;
+  host: string;
+  path: string;
+  detail: string;
+}
+
+export interface ProxyStatusDto {
+  listening: boolean;
+  address: string;
+  port: number;
+  interceptEnabled: boolean;
+  caFingerprint: string;
+  browserAvailable: boolean;
+}
+
+export interface BrowserNoiseConfigDto {
+  enabled: boolean;
+  startUrl: string;
+  hosts: string[];
+  defaultHosts: string[];
+  suppressedCount: number;
+}
+
+export interface MemoryStatsDto {
+  usedMb: number;
+  totalGb: number;
+  fraction: number;
+}
+
+export interface ProjectSessionDto {
+  mode: "temporary" | "disk";
+  name: string;
+  filePath: string | null;
+  autoSave: boolean;
+  dirty: boolean;
+  lastSavedAt: string | null;
+  entryCount: number;
+  wsCount: number;
+  organizerCount: number;
+  fileSizeBytes: number;
+}
+
+export interface RecentProjectDto {
+  name: string;
+  filePath: string;
+  lastAccessedMs: number;
+  lastAccessedLabel: string;
+  fileSizeBytes: number;
+  entryCount: number;
+  exists: boolean;
+}
+
+export interface ProjectStartupInfoDto {
+  defaultDir: string;
+  defaultProjectName: string;
+  currentSession: ProjectSessionDto;
+  recentProjects: RecentProjectDto[];
+}
+
+export interface ProjectOpenResultDto {
+  session: ProjectSessionDto;
+  workspaceState: Record<string, unknown> | null;
+  recentProjects: RecentProjectDto[];
+}
+
+export type McpRiskLevel = "read" | "write" | "active";
+
+export interface McpConfigDto {
+  host: string;
+  port: number;
+  autoStart: boolean;
+  requireAuth: boolean;
+  authToken: string;
+  readOnly: boolean;
+  maxBodyBytes: number;
+  disabledTools: string[];
+}
+
+export interface McpToolInfoDto {
+  name: string;
+  risk: McpRiskLevel;
+  description: string;
+  enabled: boolean;
+  blockedByReadOnly: boolean;
+  callCount: number;
+  inputSchema: Record<string, unknown>;
+}
+
+export interface McpLogEntryDto {
+  id: number;
+  time: string;
+  transport: "http" | "sse" | "local";
+  method: string;
+  toolName: string | null;
+  status: "ok" | "blocked" | "error";
+  durationMs: number;
+  summary: string;
+  requestJson: string;
+  responseJson: string;
+}
+
+export interface McpStatusDto {
+  running: boolean;
+  boundAddress: string;
+  endpointUrl: string;
+  sseUrl: string;
+  protocolVersion: string;
+  serverName: string;
+  serverVersion: string;
+  totalCalls: number;
+  activeSseSessions: number;
+  lastError: string | null;
+  config: McpConfigDto;
+  tools: McpToolInfoDto[];
+}
+
+export interface McpSendToRepeaterEvent {
+  title?: string | null;
+  host: string;
+  port: number;
+  secure: boolean;
+  http2: boolean;
+  requestRaw: string;
+}
+
+export interface McpSendToIntruderEvent {
+  title?: string | null;
+  target: string;
+  attackType: string;
+  markedRequest: string;
+  payloads: string[];
+}
+
+export interface MqttTopicFilterDto {
+  topic: string;
+  qos: number;
+}
+
+export interface MqttPacketDto {
+  packetType: string;
+  packetTypeCode: number;
+  dup: boolean;
+  qos: number;
+  retain: boolean;
+  remainingLength: number;
+  totalLength: number;
+  protocolName?: string | null;
+  protocolLevel?: number | null;
+  cleanSession?: boolean | null;
+  keepAlive?: number | null;
+  clientId?: string | null;
+  username?: string | null;
+  password?: string | null;
+  topic?: string | null;
+  packetId?: number | null;
+  returnCode?: number | null;
+  returnCodeLabel?: string | null;
+  topics: MqttTopicFilterDto[];
+  payloadUtf8?: string | null;
+  payloadHex?: string | null;
+  payloadLen: number;
+  payloadIsJson: boolean;
+}
+
+export interface ProtobufFieldDto {
+  fieldNumber: number;
+  wireType: "varint" | "fixed64" | "length_delimited" | "fixed32";
+  wireTypeCode: number;
+  intValue?: string | null;
+  signedValue?: string | null;
+  floatValue?: number | null;
+  stringValue?: string | null;
+  hexValue?: string | null;
+  byteLen?: number | null;
+  nested?: ProtobufFieldDto[] | null;
+}
+
+export interface GrpcFrameDto {
+  compressed: boolean;
+  frameLength: number;
+  totalLength: number;
+  fields: ProtobufFieldDto[];
+  rawPayloadHex: string;
+}
+
+export interface ProtocolInspectionDto {
+  detectedProtocol: "mqtt" | "grpc" | "protobuf" | "text" | "binary";
+  summary: string;
+  byteLen: number;
+  hexPreview: string;
+  textUtf8: string;
+  textEuckr: string;
+  mqtt?: MqttPacketDto | null;
+  grpc?: GrpcFrameDto | null;
+  protobuf?: ProtobufFieldDto[] | null;
+}
+
+export interface ProtobufFieldEditDto {
+  fieldNumber: number;
+  wireType: "varint" | "fixed64" | "length_delimited" | "fixed32";
+  value: string;
+  valueEncoding?: "utf8" | "hex" | "base64";
+  nested?: ProtobufFieldEditDto[];
+}
+
+export type TcpCodecStageKind =
+  | "aes-gcm"
+  | "aes-cbc"
+  | "aes-ecb"
+  | "aes-ctr"
+  | "aes-cfb"
+  | "xor"
+  | "rc4"
+  | "gzip"
+  | "zlib"
+  | "deflate"
+  | "brotli"
+  | "base64"
+  | "base64url"
+  | "hex"
+  | "reverse";
+
+export interface TcpKeyValueDto {
+  value: string;
+  encoding: "utf8" | "hex" | "base64";
+}
+
+export interface TcpCodecStageDto {
+  id: string;
+  enabled: boolean;
+  kind: TcpCodecStageKind;
+  key: string;
+  keyEncoding: "utf8" | "hex" | "base64" | "sha256" | "pbkdf2";
+  kdfSalt: string;
+  kdfIterations: number;
+  kdfKeyLen: number;
+  keyVar: string;
+  ivMode: "fixed" | "prepend" | "append" | "offset";
+  iv: string;
+  ivEncoding: "utf8" | "hex" | "base64";
+  ivOffset: number;
+  ivLen: number;
+  ivVar: string;
+  padding: "pkcs7" | "zero" | "none";
+  gcmTagMode: "append" | "prepend";
+  gcmAad: string;
+  gcmAadEncoding: "utf8" | "hex" | "base64";
+  streamScope: "packet" | "connection";
+}
+
+export interface TcpFramingRuleDto {
+  targetScope: "whole" | "offset" | "delimiter" | "mqtt_payload" | "json_field" | "protobuf_field";
+  skipPrefixBytes: number;
+  skipSuffixBytes: number;
+  delimiterStart: string;
+  delimiterEnd: string;
+  jsonFieldPath: string;
+  protobufFieldNumber: number;
+  lengthFieldKind: "none" | "u16_be" | "u16_le" | "u32_be" | "u32_le";
+  lengthFieldOffset: number;
+  lengthIncludesHeader: boolean;
+  checksumKind: "none" | "crc32_be" | "crc32_le" | "md5" | "sha1" | "sha256" | "hmac_sha256";
+  checksumScope: "body" | "header_and_body";
+  checksumKey: string;
+  checksumKeyEncoding: "utf8" | "hex" | "base64";
+}
+
+export interface TcpMatchRuleDto {
+  targetFilter: string;
+  minBytes: number;
+  magicPrefixHex: string;
+  startAfterPacket: number;
+  skipIfPlaintext: boolean;
+}
+
+export interface TcpDynamicKeyRuleDto {
+  id: string;
+  enabled: boolean;
+  varName: string;
+  direction: "any" | "C->S" | "S->C";
+  packetSeq: number;
+  extractMode: "offset" | "json_field" | "regex";
+  offset: number;
+  length: number;
+  jsonPath: string;
+  regexPattern: string;
+  valueEncoding: "raw" | "utf8" | "hex" | "base64";
+}
+
+export interface TcpCodecDirectionPipelineDto {
+  enabled: boolean;
+  stages: TcpCodecStageDto[];
+  framing: TcpFramingRuleDto;
+  matchRule: TcpMatchRuleDto;
+}
+
+export interface TcpCodecConfigDto {
+  enabled: boolean;
+  mode: "pipeline" | "script";
+  splitDirections: boolean;
+  both: TcpCodecDirectionPipelineDto;
+  c2s: TcpCodecDirectionPipelineDto;
+  s2c: TcpCodecDirectionPipelineDto;
+  dynamicKeyRules: TcpDynamicKeyRuleDto[];
+  rhaiScript: string;
+}
+
+export interface TcpCodecProfileDto {
+  id: string;
+  name: string;
+  description: string;
+  codec: TcpCodecConfigDto;
+}
+
+export interface TcpConnectionKeysDto {
+  connectionId: number;
+  extractedHex: Record<string, string>;
+  overrides: Record<string, TcpKeyValueDto>;
+}
+
+export interface TcpConnectionKeysSaveResultDto {
+  keys: TcpConnectionKeysDto;
+  packets: TcpPacketDto[];
+}
+
+export interface TcpByteSpanDto {
+  start: number;
+  end: number;
+  kind: "header" | "length" | "iv" | "ciphertext" | "tag" | "trailer" | "checksum" | "delimiter";
+  label: string;
+}
+
+export interface TcpStageTraceDto {
+  index: number;
+  kind: string;
+  inputLen: number;
+  outputLen: number;
+  ok: boolean;
+  error?: string | null;
+}
+
+export interface TcpListenerConfigDto {
+  name: string;
+  mode: "forward" | "socks5";
+  bindHost: string;
+  listenPort: number;
+  targetHost: string;
+  targetPort: number;
+  clientTls: boolean;
+  upstreamTls: boolean;
+  protocol: "auto" | "raw" | "mqtt" | "grpc" | "protobuf";
+  framing: "auto" | "chunk" | "mqtt" | "grpc" | "line" | "len2_be" | "len4_be" | "len2_le" | "len4_le";
+  codec?: TcpCodecConfigDto;
+}
+
+export interface TcpListenerDto extends TcpListenerConfigDto {
+  id: number;
+  running: boolean;
+  activeConnections: number;
+  totalPackets: number;
+  lastError?: string | null;
+  codec: TcpCodecConfigDto;
+  codecSummary: string;
+}
+
+export interface TcpCodecSaveResultDto {
+  listenerId?: number | null;
+  listener?: TcpListenerDto | null;
+  config: TcpCodecConfigDto;
+  packets: TcpPacketDto[];
+}
+
+export interface TcpCodecDecryptResultDto {
+  ok: boolean;
+  skipped: boolean;
+  skipReason?: string | null;
+  algorithm: string;
+  plaintextBase64: string;
+  parsed: ProtocolInspectionDto;
+  byteSpans: TcpByteSpanDto[];
+  stageTraces: TcpStageTraceDto[];
+  roundTripOk?: boolean | null;
+  roundTripNote?: string | null;
+  error?: string | null;
+}
+
+export interface TcpPacketDto {
+  id: number;
+  listenerId: number;
+  connectionId: number;
+  packetSeq: number;
+  listenerName: string;
+  time: string;
+  direction: "C->S" | "S->C";
+  target: string;
+  tls: boolean;
+  protocol: "mqtt" | "grpc" | "protobuf" | "text" | "binary";
+  summary: string;
+  length: number;
+  edited: boolean;
+  rawBase64: string;
+  hexPreview: string;
+  textPreview: string;
+  notes: string;
+  highlight?: HighlightColor | null;
+  parsed: ProtocolInspectionDto;
+  decryptedBase64?: string | null;
+  decryptedParsed?: ProtocolInspectionDto | null;
+  decryptError?: string | null;
+  decryptedAlgorithm?: string | null;
+}
+
+export interface TcpInterceptItemDto {
+  id: number;
+  listenerId: number;
+  connectionId: number;
+  packetSeq: number;
+  listenerName: string;
+  heldAt: string;
+  direction: "C->S" | "S->C";
+  target: string;
+  tls: boolean;
+  protocol: "mqtt" | "grpc" | "protobuf" | "text" | "binary";
+  summary: string;
+  length: number;
+  rawBase64: string;
+  parsed: ProtocolInspectionDto;
+  decryptedBase64?: string | null;
+  decryptedParsed?: ProtocolInspectionDto | null;
+  decryptError?: string | null;
+  decryptedAlgorithm?: string | null;
+}
+
+export interface TcpStatusDto {
+  runningListeners: number;
+  totalListeners: number;
+  interceptEnabled: boolean;
+  interceptC2s: boolean;
+  interceptS2c: boolean;
+  heldCount: number;
+  packetCount: number;
+}
+
+export interface TcpRepeaterRequestDto {
+  host: string;
+  port: number;
+  tls: boolean;
+  protocolHint: "auto" | "raw" | "mqtt" | "grpc" | "protobuf";
+  payloadBase64: string;
+  autoEncrypt?: boolean;
+  codecListenerId?: number | null;
+  codecOverride?: TcpCodecConfigDto | null;
+  readTimeoutMs?: number;
+  maxReadBytes?: number;
+}
+
+export interface TcpRepeaterResponseDto {
+  connected: boolean;
+  elapsedMs: number;
+  sentBytes: number;
+  receivedBytes: number;
+  responseBase64: string;
+  parsed: ProtocolInspectionDto;
+  decryptedBase64?: string | null;
+  decryptedParsed?: ProtocolInspectionDto | null;
+  decryptError?: string | null;
+  sentPacketId?: number | null;
+  recvPacketId?: number | null;
+  error?: string | null;
+}

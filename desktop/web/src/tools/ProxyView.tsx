@@ -1,0 +1,2764 @@
+import * as React from "react";
+import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
+import * as PopoverPrimitive from "@radix-ui/react-popover";
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  Filter,
+  Globe,
+  HelpCircle,
+  Link2,
+  MoreVertical,
+  Palette,
+  RotateCcw,
+  Search,
+  Send,
+  Shield,
+  StickyNote,
+  Target,
+  Terminal,
+  ToggleLeft,
+  ToggleRight,
+  Trash2,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
+import {
+  extractLinksFromResponse,
+  splitHttp,
+  toCurlCommand,
+} from "@/lib/http";
+import { backend, isTauri } from "@/bridge/client";
+import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+} from "@/components/ui/context-menu";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
+import { SubTabStrip } from "@/components/workbench/SubTabStrip";
+import { MessagePair } from "@/components/workbench/MessagePair";
+import {
+  MessageViewer,
+  type MessageContextActions,
+} from "@/components/workbench/MessageViewer";
+import { RightRailDock } from "@/components/workbench/RightRailDock";
+import {
+  InspectorPanel,
+  NotesPanel,
+} from "@/components/workbench/InspectorPanel";
+import { RuleListSection } from "@/components/workbench/RuleListSection";
+import {
+  DEFAULT_PROXY_FILTER,
+  HIGHLIGHT_OPTIONS,
+  HttpFilterDialog,
+  applyHttpFilter,
+  summarizeHttpFilter,
+  type HttpFilterState,
+} from "@/components/workbench/HttpFilterDialog";
+import type {
+  HighlightColor,
+  HttpEntry,
+  InterceptItem,
+  MatchReplaceRuleDto,
+  ProxyOptionsDto,
+  ProxyStatusDto,
+  WsFrameItem,
+} from "@/bridge/types";
+
+type RowContextActions = MessageContextActions & {
+  onSendToSequencer?: () => void;
+};
+
+interface ProxyViewProps {
+  entries: HttpEntry[];
+  interceptQueue: InterceptItem[];
+  wsFrames: WsFrameItem[];
+  matchReplaceRules: MatchReplaceRuleDto[];
+  proxyStatus: ProxyStatusDto;
+  onToggleIntercept: (enabled: boolean) => void;
+  onResolveIntercept: (
+    id: number,
+    action: "forward" | "drop",
+    editedRaw?: string,
+  ) => void;
+  onResolveAllIntercept: (action: "forward" | "drop") => void;
+  onLaunchBrowser: () => void;
+  onOpenSettings: (page: string) => void;
+  onSaveMatchReplace: (rules: MatchReplaceRuleDto[]) => void;
+  onUpdateNote: (id: number, notes: string) => void;
+  makeContextActions: (entry: HttpEntry) => MessageContextActions;
+  onClearHistory?: () => void;
+  onAlert?: (source: string, message: string) => void;
+}
+
+type HistoryColumnKey =
+  | "id"
+  | "host"
+  | "method"
+  | "params"
+  | "url"
+  | "edited"
+  | "statusCode"
+  | "length"
+  | "mimeType"
+  | "extension"
+  | "title"
+  | "notes"
+  | "tls"
+  | "ip"
+  | "cookies"
+  | "time"
+  | "listenerPort"
+  | "responseTimeMs";
+
+const HISTORY_COLUMNS: readonly {
+  key: HistoryColumnKey;
+  label: string;
+  labelKey?: TranslationKey;
+  defaultVisible: boolean;
+}[] = [
+  { key: "id", label: "#", defaultVisible: true },
+  { key: "host", label: "Host", labelKey: "target.host", defaultVisible: true },
+  { key: "method", label: "Method", labelKey: "target.method", defaultVisible: true },
+  { key: "params", label: "Params", labelKey: "target.params", defaultVisible: true },
+  { key: "url", label: "URL", labelKey: "target.url", defaultVisible: true },
+  { key: "edited", label: "Edited", labelKey: "editor.edited", defaultVisible: true },
+  { key: "statusCode", label: "Status code", labelKey: "target.statusCode", defaultVisible: true },
+  { key: "length", label: "Length", labelKey: "target.length", defaultVisible: true },
+  { key: "mimeType", label: "MIME type", labelKey: "target.mimeType", defaultVisible: true },
+  { key: "extension", label: "Extension", labelKey: "proxy.extension", defaultVisible: true },
+  { key: "title", label: "Title", labelKey: "target.title", defaultVisible: true },
+  { key: "notes", label: "Notes", labelKey: "target.notes", defaultVisible: true },
+  { key: "tls", label: "TLS", labelKey: "proxy.tls", defaultVisible: false },
+  { key: "ip", label: "IP", labelKey: "proxy.ip", defaultVisible: false },
+  { key: "cookies", label: "Cookies", labelKey: "editor.cookies", defaultVisible: false },
+  { key: "time", label: "Time", labelKey: "eventLog.time", defaultVisible: false },
+  { key: "listenerPort", label: "Listener port", labelKey: "filter.port", defaultVisible: false },
+  { key: "responseTimeMs", label: "Response time", labelKey: "proxy.responseTime", defaultVisible: true },
+];
+
+function createDefaultVisibleColumns(): Record<HistoryColumnKey, boolean> {
+  const map = {} as Record<HistoryColumnKey, boolean>;
+  for (const col of HISTORY_COLUMNS) {
+    map[col.key] = col.defaultVisible;
+  }
+  return map;
+}
+
+const HTTP_MR_ITEMS = [
+  "Request header",
+  "Request body",
+  "Response header",
+  "Response body",
+  "Request first line",
+  "Request param name",
+  "Request param value",
+] as const;
+
+const WS_MR_ITEMS = [
+  "Client to server",
+  "Server to client",
+  "Both directions",
+] as const;
+
+interface RuleDialogDraft {
+  mode: "add" | "edit";
+  id: string;
+  enabled: boolean;
+  scope: "http" | "ws";
+  item: string;
+  name: string;
+  match: string;
+  replace: string;
+  ruleType: "Literal" | "Regex";
+  comment: string;
+}
+
+interface NoteDialogDraft {
+  entryId: number;
+  url: string;
+  notes: string;
+}
+
+const DEFAULT_PROXY_OPTIONS: ProxyOptionsDto = {
+  interceptRequests: true,
+  interceptResponses: false,
+  fixRequestNewlines: true,
+  updateContentLengthRequests: true,
+  updateContentLengthResponses: true,
+  unpackGzip: true,
+  unpackRequests: false,
+  unhideHiddenFields: false,
+  highlightUnhidden: false,
+  enableDisabledFields: false,
+  removeLengthLimits: false,
+  removeJsValidation: false,
+  removeAllJavaScript: false,
+  removeObjectTags: false,
+  httpsLinksToHttp: false,
+  removeSecureFlag: false,
+  stripSecurityHeaders: false,
+  http10: false,
+  http10Responses: false,
+  closeRequests: false,
+  closeResponses: false,
+  stripProxyHeaders: true,
+  removeUnsupportedEncodings: true,
+  stripWsExtensions: true,
+  disableWebInterface: false,
+  suppressErrors: false,
+  dontLog: false,
+  logOutOfScope: true,
+  matchReplaceInScopeOnly: false,
+  wsMatchReplaceInScopeOnly: false,
+};
+
+const SUB_TRIGGER_CLASS =
+  "relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-xs outline-none focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-3.5";
+
+const SUB_CONTENT_CLASS =
+  "z-50 min-w-[11rem] overflow-hidden rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
+
+function buildFullUrl(entry: HttpEntry): string {
+  if (/^https?:\/\//i.test(entry.url)) return entry.url;
+  const base = entry.host.replace(/\/$/, "");
+  const path = entry.url.startsWith("/") ? entry.url : `/${entry.url}`;
+  return `${base}${path}`;
+}
+
+function extractCookiesSummary(entry: HttpEntry): string {
+  if (entry.cookies) return entry.cookies;
+  const { head } = splitHttp(entry.requestRaw);
+  const cookies: string[] = [];
+  for (const line of head.split("\n")) {
+    const m = line.match(/^cookie\s*:\s*(.+)$/i);
+    if (m) cookies.push(m[1].trim());
+  }
+  return cookies.join("; ");
+}
+
+function saveHttpItemToFile(entry: HttpEntry) {
+  const payload = [
+    `# Rust Suite HTTP Item #${entry.id}`,
+    `# URL: ${buildFullUrl(entry)}`,
+    `# Time: ${entry.time}`,
+    "",
+    "=== REQUEST ===",
+    entry.requestRaw,
+    "",
+    "=== RESPONSE ===",
+    entry.responseRaw,
+  ].join("\n");
+  const blob = new Blob([payload], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `rust-suite-item-${entry.id}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+const HIGHLIGHT_VAR: Record<HighlightColor, string> = {
+  red: "var(--hl-red)",
+  orange: "var(--hl-orange)",
+  yellow: "var(--hl-yellow)",
+  green: "var(--hl-green)",
+  cyan: "var(--hl-cyan)",
+  blue: "var(--hl-blue)",
+  pink: "var(--hl-pink)",
+  magenta: "var(--hl-magenta)",
+  gray: "var(--hl-gray)",
+};
+
+function methodPillClass(method: string): string {
+  switch (method.toUpperCase()) {
+    case "GET":
+      return "rs-method-pill rs-method-get";
+    case "POST":
+      return "rs-method-pill rs-method-post";
+    case "PUT":
+      return "rs-method-pill rs-method-put";
+    case "PATCH":
+      return "rs-method-pill rs-method-patch";
+    case "DELETE":
+      return "rs-method-pill rs-method-delete";
+    default:
+      return "rs-method-pill rs-method-other";
+  }
+}
+
+function statusPillClass(code: number): string {
+  if (code >= 500) return "rs-status-pill rs-status-5xx";
+  if (code >= 400) return "rs-status-pill rs-status-4xx";
+  if (code >= 300) return "rs-status-pill rs-status-3xx";
+  if (code >= 200) return "rs-status-pill rs-status-2xx";
+  return "";
+}
+
+export function ProxyView({
+  entries,
+  interceptQueue,
+  wsFrames,
+  matchReplaceRules,
+  proxyStatus,
+  onToggleIntercept,
+  onResolveIntercept,
+  onResolveAllIntercept,
+  onLaunchBrowser,
+  onOpenSettings,
+  onSaveMatchReplace,
+  onUpdateNote,
+  makeContextActions,
+  onClearHistory,
+  onAlert,
+}: ProxyViewProps) {
+  const { t } = useI18n();
+  const [subTab, setSubTab] = React.useState<
+    "intercept" | "history" | "ws" | "match"
+  >("history");
+  const [selectedId, setSelectedId] = React.useState<number | null>(
+    entries[0]?.id ?? null,
+  );
+  const [sortCol, setSortCol] = React.useState<
+    | "id"
+    | "host"
+    | "method"
+    | "url"
+    | "statusCode"
+    | "length"
+    | "title"
+    | "time"
+    | "responseTimeMs"
+  >("id");
+  const [sortDesc, setSortDesc] = React.useState(true);
+  const [expandNonce, setExpandNonce] = React.useState(0);
+  const [collapseNonce, setCollapseNonce] = React.useState(0);
+  const [selectedText, setSelectedText] = React.useState("");
+
+  // HTTP history filter state (shared HttpFilterDialog)
+  const [filterOn, setFilterOn] = React.useState(true);
+  const [filterDialogOpen, setFilterDialogOpen] = React.useState(false);
+  const [httpFilter, setHttpFilter] =
+    React.useState<HttpFilterState>(DEFAULT_PROXY_FILTER);
+  const [quickSearch, setQuickSearch] = React.useState("");
+  const [visibleCols, setVisibleCols] = React.useState<
+    Record<HistoryColumnKey, boolean>
+  >(createDefaultVisibleColumns);
+
+  // Optimistic local row highlights and deletions
+  const [highlightOverrides, setHighlightOverrides] = React.useState<
+    Record<number, HighlightColor | null>
+  >({});
+  const [deletedIds, setDeletedIds] = React.useState<Set<number>>(
+    () => new Set(),
+  );
+  const [noteDialog, setNoteDialog] = React.useState<NoteDialogDraft | null>(
+    null,
+  );
+
+  // Backend proxy options (Intercept responses + Match & replace in-scope switches)
+  const [proxyOptions, setProxyOptions] =
+    React.useState<ProxyOptionsDto>(DEFAULT_PROXY_OPTIONS);
+
+  // Intercept tab local editing + per-intercept notes state
+  const [selectedInterceptId, setSelectedInterceptId] = React.useState<
+    number | null
+  >(null);
+  const [interceptDraft, setInterceptDraft] = React.useState("");
+  const [interceptNotes, setInterceptNotes] = React.useState<
+    Record<number, string>
+  >({});
+  const [interceptSelectedText, setInterceptSelectedText] = React.useState("");
+  const [interceptSelectedBytes, setInterceptSelectedBytes] =
+    React.useState<Uint8Array | null>(null);
+  const [interceptSelectedBytesOffset, setInterceptSelectedBytesOffset] =
+    React.useState(0);
+
+  // WebSockets history tab state
+  const [wsSearch, setWsSearch] = React.useState("");
+  const [selectedWsId, setSelectedWsId] = React.useState<number | null>(
+    wsFrames[0]?.id ?? null,
+  );
+  const [wsNotes, setWsNotes] = React.useState<Record<number, string>>({});
+
+  // Match and replace tab state
+  const [selectedHttpMrId, setSelectedHttpMrId] = React.useState<string | null>(
+    matchReplaceRules.find((r) => r.scope === "http")?.id ?? null,
+  );
+  const [selectedWsMrId, setSelectedWsMrId] = React.useState<string | null>(
+    matchReplaceRules.find((r) => r.scope === "ws")?.id ?? null,
+  );
+  const [ruleDialog, setRuleDialog] = React.useState<RuleDialogDraft | null>(
+    null,
+  );
+
+  // Transient clipboard feedback
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
+
+  const proxyCurlCmd = `curl -x http://${proxyStatus.address} http://example.com`;
+
+  const copyText = React.useCallback(
+    (text: string, alertMsg: string, feedbackKey?: string) => {
+      void navigator.clipboard?.writeText(text);
+      onAlert?.("proxy", alertMsg);
+      if (feedbackKey) {
+        setCopiedKey(feedbackKey);
+        window.setTimeout(() => {
+          setCopiedKey((cur) => (cur === feedbackKey ? null : cur));
+        }, 1800);
+      }
+    },
+    [onAlert],
+  );
+
+  React.useEffect(() => {
+    let active = true;
+    void backend
+      .getProxyOptions()
+      .then((opts) => {
+        if (active) setProxyOptions(opts);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [subTab]);
+
+  const updateProxyOption = React.useCallback(
+    (patch: Partial<ProxyOptionsDto>, alertMsg?: string) => {
+      setProxyOptions((prev) => {
+        const next = { ...prev, ...patch };
+        void backend
+          .setProxyOptions(next)
+          .then((saved) => {
+            setProxyOptions(saved);
+            if (alertMsg) onAlert?.("proxy", alertMsg);
+          })
+          .catch(() => {});
+        return next;
+      });
+    },
+    [onAlert],
+  );
+
+  const activeEntries = React.useMemo(() => {
+    return entries
+      .filter((e) => !deletedIds.has(e.id))
+      .map((e) => {
+        const hasOverride = Object.prototype.hasOwnProperty.call(
+          highlightOverrides,
+          e.id,
+        );
+        return hasOverride ? { ...e, highlight: highlightOverrides[e.id] } : e;
+      });
+  }, [entries, deletedIds, highlightOverrides]);
+
+  React.useEffect(() => {
+    if (selectedId == null && activeEntries.length > 0) {
+      setSelectedId(activeEntries[0].id);
+    }
+  }, [activeEntries, selectedId]);
+
+  React.useEffect(() => {
+    if (selectedWsId == null && wsFrames.length > 0) {
+      setSelectedWsId(wsFrames[0].id);
+    }
+  }, [wsFrames, selectedWsId]);
+
+  const activeIntercept = React.useMemo(() => {
+    if (interceptQueue.length === 0) return null;
+    return (
+      interceptQueue.find((i) => i.id === selectedInterceptId) ??
+      interceptQueue[0]
+    );
+  }, [interceptQueue, selectedInterceptId]);
+
+  React.useEffect(() => {
+    if (activeIntercept) {
+      setInterceptDraft(activeIntercept.raw);
+    }
+  }, [activeIntercept?.id]);
+
+  const handleSetHighlight = React.useCallback(
+    (id: number, color: HighlightColor | null) => {
+      setHighlightOverrides((prev) => ({ ...prev, [id]: color }));
+      void backend.updateEntryHighlight(id, color).catch(() => {});
+      onAlert?.(
+        "proxy",
+        color
+          ? `Highlighted item #${id} (${color})`
+          : `Cleared highlight on item #${id}`,
+      );
+    },
+    [onAlert],
+  );
+
+  const handleDeleteItem = React.useCallback(
+    (id: number) => {
+      setDeletedIds((prev) => {
+        const next = new Set(prev);
+        next.add(id);
+        return next;
+      });
+      if (selectedId === id) {
+        setSelectedId(null);
+      }
+      void backend.deleteProxyItem(id).catch(() => {});
+      onAlert?.("proxy", `Deleted item #${id} from HTTP history`);
+    },
+    [onAlert, selectedId],
+  );
+
+  const handleIgnoreNoiseHost = React.useCallback(
+    (entry: HttpEntry) => {
+      const cleanHost = entry.host
+        .replace(/^https?:\/\//i, "")
+        .split("/")[0]
+        ?.split(":")[0]
+        ?.trim();
+      if (!cleanHost) return;
+      void backend.addBrowserNoiseHost(cleanHost).catch(() => {});
+      setDeletedIds((prev) => {
+        const next = new Set(prev);
+        for (const item of entries) {
+          const h = item.host
+            .replace(/^https?:\/\//i, "")
+            .split("/")[0]
+            ?.split(":")[0]
+            ?.trim();
+          if (h && h.toLowerCase() === cleanHost.toLowerCase()) {
+            next.add(item.id);
+          }
+        }
+        return next;
+      });
+      onAlert?.("proxy", t("proxy.ignoredNoiseHostFeedback", { host: cleanHost }));
+    },
+    [entries, onAlert, t],
+  );
+
+  const handleClearAllHistory = React.useCallback(() => {
+    setDeletedIds(new Set());
+    setHighlightOverrides({});
+    setSelectedId(null);
+    if (onClearHistory) {
+      onClearHistory();
+    } else {
+      void backend.clearHistory();
+    }
+    onAlert?.("proxy", "Cleared Proxy HTTP history");
+  }, [onAlert, onClearHistory]);
+
+  const handleOpenResponseInBrowser = React.useCallback(
+    (entry: HttpEntry) => {
+      const fullUrl = buildFullUrl(entry);
+      const { body } = splitHttp(entry.responseRaw);
+      if (!isTauri() && body.trim()) {
+        const blob = new Blob([body], { type: "text/html;charset=utf-8" });
+        const blobUrl = URL.createObjectURL(blob);
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+        onAlert?.("proxy", `Opened response #${entry.id} in browser tab`);
+        return;
+      }
+      const targetUrl =
+        body.trim() && body.length <= 24_000
+          ? `data:text/html;charset=utf-8,${encodeURIComponent(body)}`
+          : fullUrl;
+      void backend.launchBrowser(targetUrl).then((err) => {
+        if (err) onAlert?.("browser", err);
+        else onAlert?.("proxy", `Opened response #${entry.id} in browser`);
+      });
+    },
+    [onAlert],
+  );
+
+  const handleRequestInBrowser = React.useCallback(
+    (entry: HttpEntry) => {
+      const fullUrl = buildFullUrl(entry);
+      void backend.launchBrowser(fullUrl).then((err) => {
+        if (err) onAlert?.("browser", err);
+        else onAlert?.("proxy", `Requested ${fullUrl} in browser`);
+      });
+    },
+    [onAlert],
+  );
+
+  const handleCopyLinksInResponse = React.useCallback(
+    (entry: HttpEntry) => {
+      const links = extractLinksFromResponse(entry.responseRaw);
+      if (links.length === 0) {
+        onAlert?.("proxy", `No links found in response #${entry.id}`);
+        return;
+      }
+      copyText(
+        links.join("\n"),
+        `Copied ${links.length} ${links.length === 1 ? "link" : "links"} from response #${entry.id}`,
+      );
+    },
+    [copyText, onAlert],
+  );
+
+  const filterSummary = React.useMemo(() => {
+    if (!filterOn) return t("filter.showingAll");
+    return summarizeHttpFilter(httpFilter, "proxy");
+  }, [filterOn, httpFilter, t]);
+
+  const filteredEntries = React.useMemo(() => {
+    const base = filterOn
+      ? applyHttpFilter(activeEntries, httpFilter)
+      : activeEntries;
+    const q = quickSearch.trim().toLowerCase();
+    const list = q
+      ? base.filter((e) =>
+          `${e.id} ${e.host} ${e.method} ${e.url} ${e.title} ${e.notes} ${e.statusCode} ${e.mimeType}`
+            .toLowerCase()
+            .includes(q),
+        )
+      : base;
+
+    const dir = sortDesc ? -1 : 1;
+    return [...list].sort((a, b) => {
+      const av = a[sortCol];
+      const bv = b[sortCol];
+      if (typeof av === "number" && typeof bv === "number") {
+        return (av - bv) * dir;
+      }
+      return String(av).localeCompare(String(bv)) * dir;
+    });
+  }, [activeEntries, filterOn, httpFilter, quickSearch, sortCol, sortDesc]);
+
+  const selectedEntry = React.useMemo(
+    () =>
+      filteredEntries.find((e) => e.id === selectedId) ??
+      filteredEntries[0] ??
+      null,
+    [filteredEntries, selectedId],
+  );
+
+  const visibleColCount = React.useMemo(
+    () =>
+      Math.max(
+        1,
+        HISTORY_COLUMNS.filter((c) => visibleCols[c.key]).length,
+      ),
+    [visibleCols],
+  );
+
+  const filteredWsFrames = React.useMemo(() => {
+    const q = wsSearch.trim().toLowerCase();
+    if (!q) return wsFrames;
+    return wsFrames.filter((f) =>
+      `${f.id} ${f.connectionId} ${f.direction} ${f.opcode} ${f.host} ${f.url} ${f.preview} ${f.payload}`
+        .toLowerCase()
+        .includes(q),
+    );
+  }, [wsFrames, wsSearch]);
+
+  const selectedWsFrame = React.useMemo(
+    () =>
+      filteredWsFrames.find((f) => f.id === selectedWsId) ??
+      filteredWsFrames[0] ??
+      null,
+    [filteredWsFrames, selectedWsId],
+  );
+
+  const httpMrRules = React.useMemo(
+    () => matchReplaceRules.filter((r) => r.scope === "http"),
+    [matchReplaceRules],
+  );
+  const wsMrRules = React.useMemo(
+    () => matchReplaceRules.filter((r) => r.scope === "ws"),
+    [matchReplaceRules],
+  );
+  const selectedHttpMr = React.useMemo(
+    () => httpMrRules.find((r) => r.id === selectedHttpMrId) ?? null,
+    [httpMrRules, selectedHttpMrId],
+  );
+  const selectedWsMr = React.useMemo(
+    () => wsMrRules.find((r) => r.id === selectedWsMrId) ?? null,
+    [wsMrRules, selectedWsMrId],
+  );
+
+  const regexError = React.useMemo(() => {
+    if (!ruleDialog || ruleDialog.ruleType !== "Regex" || !ruleDialog.match) {
+      return null;
+    }
+    try {
+      new RegExp(ruleDialog.match);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Invalid regular expression";
+    }
+  }, [ruleDialog]);
+
+  const openAddRuleDialog = (scope: "http" | "ws") => {
+    setRuleDialog({
+      mode: "add",
+      id: `${scope === "http" ? "mr" : "mr-ws"}-${Date.now()}`,
+      enabled: true,
+      scope,
+      item: scope === "http" ? HTTP_MR_ITEMS[0] : WS_MR_ITEMS[0],
+      name: "",
+      match: "",
+      replace: "",
+      ruleType: scope === "http" ? "Regex" : "Literal",
+      comment: "",
+    });
+  };
+
+  const openEditRuleDialog = (rule: MatchReplaceRuleDto) => {
+    setRuleDialog({
+      mode: "edit",
+      ...rule,
+    });
+  };
+
+  const handleSaveRuleDialog = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ruleDialog || !ruleDialog.match.trim() || regexError) return;
+    const saved: MatchReplaceRuleDto = {
+      id: ruleDialog.id,
+      enabled: ruleDialog.enabled,
+      scope: ruleDialog.scope,
+      item: ruleDialog.item,
+      name: ruleDialog.name,
+      match: ruleDialog.match,
+      replace: ruleDialog.replace,
+      ruleType: ruleDialog.ruleType,
+      comment: ruleDialog.comment.trim(),
+    };
+    const nextRules =
+      ruleDialog.mode === "add"
+        ? [...matchReplaceRules, saved]
+        : matchReplaceRules.map((r) => (r.id === saved.id ? saved : r));
+    onSaveMatchReplace(nextRules);
+    if (saved.scope === "http") setSelectedHttpMrId(saved.id);
+    else setSelectedWsMrId(saved.id);
+    onAlert?.(
+      "proxy",
+      `${ruleDialog.mode === "add" ? "Added" : "Updated"} ${saved.scope.toUpperCase()} match and replace rule`,
+    );
+    setRuleDialog(null);
+  };
+
+  const handleSaveNoteDialog = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteDialog) return;
+    onUpdateNote(noteDialog.entryId, noteDialog.notes);
+    onAlert?.("proxy", `Updated notes for item #${noteDialog.entryId}`);
+    setNoteDialog(null);
+  };
+
+  const handleSort = (col: typeof sortCol) => {
+    if (sortCol === col) setSortDesc((d) => !d);
+    else {
+      setSortCol(col);
+      setSortDesc(col === "id");
+    }
+  };
+
+  const sortButtonClass = (col: typeof sortCol) =>
+    cn(
+      "h-5 px-1 whitespace-nowrap",
+      sortCol === col
+        ? "text-foreground font-semibold"
+        : "font-medium text-[var(--grid-header-fg)] hover:text-foreground",
+    );
+
+  const renderSortIndicator = (col: typeof sortCol) =>
+    sortCol === col ? (
+      <span className="ml-0.5 text-[var(--info-fg)]" aria-hidden="true">
+        {sortDesc ? "↓" : "↑"}
+      </span>
+    ) : null;
+
+  const resetHistoryFilters = () => {
+    setFilterOn(true);
+    setHttpFilter(DEFAULT_PROXY_FILTER);
+    setQuickSearch("");
+  };
+
+  const interceptNoteKey = activeIntercept?.id ?? 0;
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      <SubTabStrip
+        activeId={subTab}
+        onSelect={(id) => {
+          if (id === "settings") onOpenSettings("tools.proxy");
+          else setSubTab(id as typeof subTab);
+        }}
+        tabs={[
+          {
+            id: "intercept",
+            label: t("proxy.intercept"),
+            dot: proxyStatus.interceptEnabled,
+          },
+          { id: "history", label: t("proxy.httpHistory") },
+          { id: "ws", label: t("proxy.wsHistory") },
+          { id: "match", label: t("proxy.matchReplace") },
+          {
+            id: "settings",
+            label: t("proxy.proxySettings"),
+            isSettingsLauncher: true,
+          },
+        ]}
+      />
+
+      {/* INTERCEPT TAB */}
+      {subTab === "intercept" && (
+        <div className="flex flex-1 min-h-0 overflow-hidden">
+          <div className="flex flex-1 flex-col min-w-0">
+            {/* Intercept toolbar */}
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/60 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  variant={proxyStatus.interceptEnabled ? "default" : "outline"}
+                  size="sm"
+                  onClick={() =>
+                    onToggleIntercept(!proxyStatus.interceptEnabled)
+                  }
+                  className={cn(
+                    "min-w-[126px]",
+                    proxyStatus.interceptEnabled &&
+                      "bg-[var(--brand-accent)] text-[var(--brand-accent-fg)] hover:bg-[var(--brand-accent)]/90",
+                  )}
+                >
+                  {proxyStatus.interceptEnabled ? (
+                    <ToggleRight className="h-4 w-4" />
+                  ) : (
+                    <ToggleLeft className="h-4 w-4" />
+                  )}
+                  {proxyStatus.interceptEnabled
+                    ? t("proxy.interceptOn")
+                    : t("proxy.interceptOff")}
+                </Button>
+
+                <div className="inline-flex">
+                  <Button
+                    variant="default"
+                    size="sm"
+                    disabled={!activeIntercept}
+                    onClick={() =>
+                      activeIntercept &&
+                      onResolveIntercept(
+                        activeIntercept.id,
+                        "forward",
+                        interceptDraft,
+                      )
+                    }
+                    className="rounded-r-none"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" /> {t("proxy.forward")}
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="default"
+                        size="icon"
+                        disabled={interceptQueue.length === 0}
+                        aria-label="Forward options"
+                        className="rounded-l-none border-l border-primary-foreground/20 w-[24px]"
+                      >
+                        <ChevronDown className="h-3 w-3" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuItem
+                        onClick={() => onResolveAllIntercept("forward")}
+                      >
+                        Forward all ({interceptQueue.length})
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+
+                <div className="inline-flex">
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    disabled={!activeIntercept}
+                    onClick={() =>
+                      activeIntercept &&
+                      onResolveIntercept(activeIntercept.id, "drop")
+                    }
+                    className="rounded-r-none"
+                  >
+                    {t("proxy.drop")}
+                  </Button>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="destructive"
+                        size="icon"
+                        disabled={interceptQueue.length === 0}
+                        aria-label="Drop options"
+                        className="rounded-l-none border-l border-destructive-foreground/20 w-[24px]"
+                      >
+                        <ChevronDown className="h-3 w-3" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      <DropdownMenuItem
+                        onClick={() => onResolveAllIntercept("drop")}
+                      >
+                        Drop all ({interceptQueue.length})
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </div>
+
+                <label className="inline-flex items-center gap-1.5 pl-1 text-xs text-foreground cursor-pointer select-none">
+                  <Switch
+                    checked={proxyOptions.interceptResponses}
+                    onCheckedChange={(checked) =>
+                      updateProxyOption(
+                        { interceptResponses: checked },
+                        `Intercept responses ${checked ? "enabled" : "disabled"}`,
+                      )
+                    }
+                    aria-label="Intercept responses"
+                  />
+                  <span>Intercept responses</span>
+                </label>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {activeIntercept && (
+                  <span className="hidden lg:inline font-mono text-xs text-muted-foreground">
+                    {activeIntercept.direction} to {activeIntercept.host}:
+                    {activeIntercept.port}
+                  </span>
+                )}
+                <Button variant="outline" size="sm" onClick={onLaunchBrowser}>
+                  <Globe className="h-3.5 w-3.5" /> {t("proxy.openBrowser")}
+                </Button>
+              </div>
+            </div>
+
+            {/* Held queue + live editable MessagePair OR clean Idle card */}
+            {activeIntercept ? (
+              <ResizablePanelGroup
+                direction="vertical"
+                className="flex-1 min-h-0"
+              >
+                <ResizablePanel defaultSize={28} minSize={14}>
+                  <div className="h-full overflow-auto">
+                    <table className="rs-grid text-left text-xs">
+                      <thead>
+                        <tr>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("eventLog.time")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("common.type")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("proxy.direction")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("target.method")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("target.url")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("common.status")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap text-right">
+                            {t("target.length")}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {interceptQueue.map((item) => {
+                          const sel = item.id === activeIntercept.id;
+                          return (
+                            <tr
+                              key={item.id}
+                              onClick={() => setSelectedInterceptId(item.id)}
+                              data-selected={sel ? "true" : undefined}
+                              className="cursor-pointer"
+                            >
+                              <td className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap">
+                                {item.heldAt}
+                              </td>
+                              <td className="px-2.5 whitespace-nowrap">
+                                {item.kind}
+                              </td>
+                              <td className="px-2.5 whitespace-nowrap">
+                                {item.direction}
+                              </td>
+                              <td className="px-2.5 whitespace-nowrap">
+                                <span className={methodPillClass(item.method)}>
+                                  {item.method}
+                                </span>
+                              </td>
+                              <td className="px-2.5 font-mono truncate max-w-md">
+                                {item.url}
+                              </td>
+                              <td className="px-2.5 tabular-nums whitespace-nowrap">
+                                {item.statusCode > 0 ? (
+                                  <span
+                                    className={statusPillClass(item.statusCode)}
+                                  >
+                                    {item.statusCode}
+                                  </span>
+                                ) : null}
+                              </td>
+                              <td className="px-2.5 text-right tabular-nums">
+                                {item.length}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </ResizablePanel>
+                <ResizableHandle />
+                <ResizablePanel defaultSize={72} minSize={30}>
+                  <MessagePair
+                    defaultMode="tabs"
+                    requestTitle={activeIntercept.direction}
+                    responseTitle={t("editor.response")}
+                    requestRaw={interceptDraft}
+                    responseRaw=""
+                    editableRequest={true}
+                    onChangeRequest={setInterceptDraft}
+                    onSelectionChange={setInterceptSelectedText}
+                    onSelectionBytesChange={(bytes, offset) => {
+                      setInterceptSelectedBytes(bytes);
+                      setInterceptSelectedBytesOffset(offset);
+                    }}
+                  />
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            ) : (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+                  <Globe className="h-5 w-5" />
+                </div>
+                <h2 className="text-sm font-semibold text-foreground">
+                  {proxyStatus.interceptEnabled
+                    ? t("proxy.interceptOn")
+                    : t("proxy.interceptOff")}
+                </h2>
+                <p className="max-w-md text-xs text-muted-foreground">
+                  {t("proxy.queueEmpty")}
+                </p>
+                <div className="inline-flex items-center gap-2 rounded-sm border border-border bg-card px-2.5 py-1 text-xs text-muted-foreground">
+                  <span>{t("proxy.listener")}:</span>
+                  <code className="font-mono text-foreground">
+                    {proxyStatus.address}
+                  </code>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <Button variant="default" size="sm" onClick={onLaunchBrowser}>
+                    <Globe className="h-3.5 w-3.5" /> {t("proxy.openBrowser")}
+                  </Button>
+                  {!proxyStatus.interceptEnabled && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onToggleIntercept(true)}
+                    >
+                      {t("proxy.interceptOn")}
+                    </Button>
+                  )}
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      copyText(
+                        proxyCurlCmd,
+                        `Copied proxy test command: ${proxyCurlCmd}`,
+                        "intercept-curl",
+                      )
+                    }
+                  >
+                    {copiedKey === "intercept-curl" ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                    ) : (
+                      <Terminal className="h-3.5 w-3.5" />
+                    )}
+                    {copiedKey === "intercept-curl"
+                      ? "Copied proxy curl"
+                      : "Copy proxy curl"}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <RightRailDock
+            onExpandAll={() => setExpandNonce((n) => n + 1)}
+            onCollapseAll={() => setCollapseNonce((n) => n + 1)}
+            onOpenSettings={() => onOpenSettings("ui.display")}
+            tabs={[
+              {
+                id: "inspector",
+                label: t("inspector.title"),
+                icon: <Shield />,
+                content: (
+                  <InspectorPanel
+                    requestRaw={activeIntercept ? interceptDraft : ""}
+                    responseRaw=""
+                    editable={Boolean(activeIntercept)}
+                    onRequestChange={
+                      activeIntercept ? setInterceptDraft : undefined
+                    }
+                    selectedText={interceptSelectedText}
+                    selectedBytes={interceptSelectedBytes}
+                    selectedBytesOffset={interceptSelectedBytesOffset}
+                    expandNonce={expandNonce}
+                    collapseNonce={collapseNonce}
+                  />
+                ),
+              },
+              {
+                id: "notes",
+                label: t("inspector.notes"),
+                icon: <StickyNote />,
+                content: (
+                  <NotesPanel
+                    notes={interceptNotes[interceptNoteKey] ?? ""}
+                    onChange={(val) =>
+                      setInterceptNotes((prev) => ({
+                        ...prev,
+                        [interceptNoteKey]: val,
+                      }))
+                    }
+                  />
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
+
+      {/* HTTP HISTORY TAB */}
+      {subTab === "history" && (
+        <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+          {/* Filter bar row */}
+          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-[var(--chrome)]/50 px-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setFilterDialogOpen(true)}
+              className="flex-1 min-w-0 justify-start gap-2 font-normal text-foreground"
+            >
+              <Filter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">
+                {t("proxy.filterSettings")}: {filterSummary}
+              </span>
+              <Badge
+                variant="secondary"
+                className="ml-auto shrink-0 tabular-nums"
+              >
+                {filteredEntries.length} / {activeEntries.length}
+              </Badge>
+            </Button>
+
+            <div className="relative w-56 shrink-0">
+              <Input
+                type="search"
+                value={quickSearch}
+                onChange={(e) => setQuickSearch(e.target.value)}
+                placeholder={t("common.search")}
+                aria-label={t("common.search")}
+                className="pr-7"
+              />
+              <Search className="pointer-events-none absolute right-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
+            </div>
+
+            <label className="inline-flex shrink-0 items-center gap-1.5 text-xs text-foreground cursor-pointer select-none">
+              <Switch
+                checked={filterOn}
+                onCheckedChange={setFilterOn}
+                aria-label={t("common.filterOn")}
+              />
+              <span>{t("common.filterOn")}</span>
+            </label>
+
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("proxy.filterSettings")}
+              title={t("proxy.filterSettings")}
+              onClick={() => setFilterDialogOpen(true)}
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+            </Button>
+
+            <PopoverPrimitive.Root>
+              <PopoverPrimitive.Trigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={t("proxy.columns")}
+                  title={t("proxy.columns")}
+                >
+                  <MoreVertical className="h-3.5 w-3.5" />
+                </Button>
+              </PopoverPrimitive.Trigger>
+              <PopoverPrimitive.Portal>
+                <PopoverPrimitive.Content
+                  align="end"
+                  sideOffset={6}
+                  className="z-50 w-64 rounded-md border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
+                >
+                  <div className="flex items-center justify-between border-b border-border pb-2 mb-2">
+                    <span className="font-semibold text-foreground">
+                      {t("proxy.columns")}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => {
+                          const all = {} as Record<HistoryColumnKey, boolean>;
+                          for (const c of HISTORY_COLUMNS) all[c.key] = true;
+                          setVisibleCols(all);
+                        }}
+                      >
+                        {t("common.all")}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() =>
+                          setVisibleCols(createDefaultVisibleColumns())
+                        }
+                      >
+                        {t("common.reset")}
+                      </Button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 max-h-64 overflow-y-auto">
+                    {HISTORY_COLUMNS.map((col) => (
+                      <label
+                        key={col.key}
+                        className="inline-flex items-center gap-1.5 text-xs text-foreground cursor-pointer select-none"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={visibleCols[col.key]}
+                          onChange={(e) =>
+                            setVisibleCols((prev) => ({
+                              ...prev,
+                              [col.key]: e.target.checked,
+                            }))
+                          }
+                          className="h-3.5 w-3.5 rounded-xs border border-input accent-primary cursor-pointer"
+                        />
+                        <span className="truncate">
+                          {col.labelKey ? t(col.labelKey) : col.label}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="mt-2.5 flex items-center justify-between border-t border-border pt-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={activeEntries.length === 0}
+                      onClick={handleClearAllHistory}
+                    >
+                      <Trash2 className="h-3 w-3" /> {t("proxy.clearHistory")}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => onOpenSettings("tools.proxy")}
+                    >
+                      {t("proxy.proxySettings")}
+                    </Button>
+                  </div>
+                </PopoverPrimitive.Content>
+              </PopoverPrimitive.Portal>
+            </PopoverPrimitive.Root>
+          </div>
+
+          {/* Empty Proxy History panel OR Vertical split table + MessagePair */}
+          {activeEntries.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+                <Globe className="h-5 w-5" />
+              </div>
+              <h2 className="text-sm font-semibold text-foreground">
+                Proxy HTTP history is empty
+              </h2>
+              <p className="max-w-md text-xs text-muted-foreground">
+                Launch Rust Suite's preconfigured Chromium browser or send a
+                test request through the active proxy listener to begin
+                capturing HTTP traffic.
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-card px-2.5 py-1 text-muted-foreground">
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      proxyStatus.listening
+                        ? "bg-[var(--ok-fg)]"
+                        : "bg-muted-foreground",
+                    )}
+                  />
+                  <span>Proxy address:</span>
+                  <code className="font-mono text-foreground">
+                    {proxyStatus.address}
+                  </code>
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <Button variant="default" size="sm" onClick={onLaunchBrowser}>
+                  <Globe className="h-3.5 w-3.5" /> {t("proxy.openBrowser")}
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    copyText(
+                      proxyCurlCmd,
+                      `Copied curl proxy test: ${proxyCurlCmd}`,
+                      "history-curl",
+                    )
+                  }
+                >
+                  {copiedKey === "history-curl" ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                  ) : (
+                    <Terminal className="h-3.5 w-3.5" />
+                  )}
+                  {copiedKey === "history-curl"
+                    ? "Copied curl test"
+                    : "Copy curl proxy test"}
+                </Button>
+              </div>
+              <code className="mt-1 rounded-sm border border-border bg-muted/50 px-3 py-1.5 font-mono text-xs text-muted-foreground">
+                {proxyCurlCmd}
+              </code>
+            </div>
+          ) : (
+            <ResizablePanelGroup
+              direction="vertical"
+              className="flex-1 min-h-0"
+            >
+              <ResizablePanel defaultSize={38} minSize={18}>
+                <div className="h-full overflow-auto">
+                  <table className="rs-grid text-left text-xs">
+                    <thead>
+                      <tr>
+                        {visibleCols.id && (
+                          <th className="px-2 py-1.5 whitespace-nowrap w-14">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("id")}
+                              className={sortButtonClass("id")}
+                            >
+                              #{renderSortIndicator("id")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.host && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("host")}
+                              className={sortButtonClass("host")}
+                            >
+                              {t("target.host")}
+                              {renderSortIndicator("host")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.method && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("method")}
+                              className={sortButtonClass("method")}
+                            >
+                              {t("target.method")}
+                              {renderSortIndicator("method")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.params && (
+                          <th className="px-2 py-1.5 whitespace-nowrap text-center">
+                            {t("target.params")}
+                          </th>
+                        )}
+                        {visibleCols.url && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("url")}
+                              className={sortButtonClass("url")}
+                            >
+                              {t("target.url")}
+                              {renderSortIndicator("url")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.edited && (
+                          <th className="px-2 py-1.5 whitespace-nowrap text-center">
+                            {t("editor.edited")}
+                          </th>
+                        )}
+                        {visibleCols.statusCode && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("statusCode")}
+                              className={sortButtonClass("statusCode")}
+                            >
+                              {t("target.statusCode")}
+                              {renderSortIndicator("statusCode")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.length && (
+                          <th className="px-2 py-1.5 whitespace-nowrap text-right">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("length")}
+                              className={sortButtonClass("length")}
+                            >
+                              {t("target.length")}
+                              {renderSortIndicator("length")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.mimeType && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            {t("target.mimeType")}
+                          </th>
+                        )}
+                        {visibleCols.extension && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            {t("proxy.extension")}
+                          </th>
+                        )}
+                        {visibleCols.title && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("title")}
+                              className={sortButtonClass("title")}
+                            >
+                              {t("target.title")}
+                              {renderSortIndicator("title")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.notes && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            {t("target.notes")}
+                          </th>
+                        )}
+                        {visibleCols.tls && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            {t("proxy.tls")}
+                          </th>
+                        )}
+                        {visibleCols.ip && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            {t("proxy.ip")}
+                          </th>
+                        )}
+                        {visibleCols.cookies && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            {t("editor.cookies")}
+                          </th>
+                        )}
+                        {visibleCols.time && (
+                          <th className="px-2 py-1.5 whitespace-nowrap">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("time")}
+                              className={sortButtonClass("time")}
+                            >
+                              {t("eventLog.time")}
+                              {renderSortIndicator("time")}
+                            </Button>
+                          </th>
+                        )}
+                        {visibleCols.listenerPort && (
+                          <th className="px-2 py-1.5 whitespace-nowrap text-right">
+                            {t("filter.port")}
+                          </th>
+                        )}
+                        {visibleCols.responseTimeMs && (
+                          <th className="px-2 py-1.5 whitespace-nowrap text-right">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => handleSort("responseTimeMs")}
+                              className={sortButtonClass("responseTimeMs")}
+                            >
+                              {t("proxy.responseTime")}
+                              {renderSortIndicator("responseTimeMs")}
+                            </Button>
+                          </th>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredEntries.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={visibleColCount}
+                            className="px-4 py-8 text-center text-muted-foreground"
+                          >
+                            <div className="flex flex-col items-center gap-2">
+                              <span>
+                                No history items match the current filter
+                                criteria.
+                              </span>
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                onClick={resetHistoryFilters}
+                              >
+                                <RotateCcw className="h-3 w-3" /> {t("common.reset")}
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredEntries.map((e) => {
+                          const sel = selectedEntry?.id === e.id;
+                          const ctx = makeContextActions(
+                            e,
+                          ) as RowContextActions;
+                          const fullUrl = buildFullUrl(e);
+                          const isEdited =
+                            e.edited || Boolean(e.originalRequestRaw);
+                          const cookiesPreview = visibleCols.cookies
+                            ? extractCookiesSummary(e)
+                            : "";
+                          return (
+                            <ContextMenu key={e.id}>
+                              <ContextMenuTrigger asChild>
+                                <tr
+                                  onClick={() => setSelectedId(e.id)}
+                                  onContextMenu={() => setSelectedId(e.id)}
+                                  data-selected={sel ? "true" : undefined}
+                                  data-highlighted={
+                                    e.highlight ? "true" : undefined
+                                  }
+                                  style={
+                                    e.highlight && !sel
+                                      ? {
+                                          backgroundColor:
+                                            HIGHLIGHT_VAR[e.highlight],
+                                        }
+                                      : undefined
+                                  }
+                                  className="cursor-pointer"
+                                >
+                                  {visibleCols.id && (
+                                    <td className="px-2.5 tabular-nums text-muted-foreground">
+                                      {e.id}
+                                    </td>
+                                  )}
+                                  {visibleCols.host && (
+                                    <td
+                                      className="px-2.5 font-mono truncate max-w-[200px]"
+                                      title={e.host}
+                                    >
+                                      {e.host}
+                                    </td>
+                                  )}
+                                  {visibleCols.method && (
+                                    <td className="px-2.5 whitespace-nowrap">
+                                      <span
+                                        className={methodPillClass(e.method)}
+                                      >
+                                        {e.method}
+                                      </span>
+                                    </td>
+                                  )}
+                                  {visibleCols.params && (
+                                    <td className="px-2.5 text-center">
+                                      {e.hasParams || e.paramCount > 0 ? (
+                                        <Check
+                                          className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
+                                          aria-label="Has parameters"
+                                        />
+                                      ) : null}
+                                    </td>
+                                  )}
+                                  {visibleCols.url && (
+                                    <td
+                                      className="px-2.5 font-mono truncate max-w-[280px]"
+                                      title={e.url}
+                                    >
+                                      {e.url}
+                                    </td>
+                                  )}
+                                  {visibleCols.edited && (
+                                    <td className="px-2.5 text-center">
+                                      {isEdited ? (
+                                        <Check
+                                          className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
+                                          aria-label="Edited"
+                                        />
+                                      ) : null}
+                                    </td>
+                                  )}
+                                  {visibleCols.statusCode && (
+                                    <td className="px-2.5 tabular-nums whitespace-nowrap">
+                                      {e.statusCode > 0 ? (
+                                        <span
+                                          className={statusPillClass(
+                                            e.statusCode,
+                                          )}
+                                        >
+                                          {e.statusCode}
+                                        </span>
+                                      ) : (
+                                        <span className="text-muted-foreground">
+                                          -
+                                        </span>
+                                      )}
+                                    </td>
+                                  )}
+                                  {visibleCols.length && (
+                                    <td className="px-2.5 text-right tabular-nums">
+                                      {e.length}
+                                    </td>
+                                  )}
+                                  {visibleCols.mimeType && (
+                                    <td className="px-2.5 text-muted-foreground whitespace-nowrap">
+                                      {e.mimeType}
+                                    </td>
+                                  )}
+                                  {visibleCols.extension && (
+                                    <td className="px-2.5 font-mono text-muted-foreground">
+                                      {e.extension}
+                                    </td>
+                                  )}
+                                  {visibleCols.title && (
+                                    <td
+                                      className="px-2.5 truncate max-w-[180px]"
+                                      title={e.title}
+                                    >
+                                      {e.title}
+                                    </td>
+                                  )}
+                                  {visibleCols.notes && (
+                                    <td
+                                      className="px-2.5 truncate max-w-[140px] text-muted-foreground"
+                                      title={e.notes}
+                                    >
+                                      {e.notes}
+                                    </td>
+                                  )}
+                                  {visibleCols.tls && (
+                                    <td className="px-2.5 text-muted-foreground whitespace-nowrap">
+                                      {e.tls}
+                                    </td>
+                                  )}
+                                  {visibleCols.ip && (
+                                    <td className="px-2.5 font-mono tabular-nums text-muted-foreground whitespace-nowrap">
+                                      {e.ip}
+                                    </td>
+                                  )}
+                                  {visibleCols.cookies && (
+                                    <td
+                                      className="px-2.5 font-mono truncate max-w-[180px] text-muted-foreground"
+                                      title={cookiesPreview}
+                                    >
+                                      {cookiesPreview}
+                                    </td>
+                                  )}
+                                  {visibleCols.time && (
+                                    <td className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap">
+                                      {e.time}
+                                    </td>
+                                  )}
+                                  {visibleCols.listenerPort && (
+                                    <td className="px-2.5 text-right tabular-nums text-muted-foreground">
+                                      {e.listenerPort}
+                                    </td>
+                                  )}
+                                  {visibleCols.responseTimeMs && (
+                                    <td className="px-2.5 text-right tabular-nums text-muted-foreground whitespace-nowrap">
+                                      {e.responseTimeMs} ms
+                                    </td>
+                                  )}
+                                </tr>
+                              </ContextMenuTrigger>
+
+                              <ContextMenuContent className="w-64">
+                                <ContextMenuPrimitive.Label
+                                  title={fullUrl}
+                                  className="px-2 py-1 font-mono text-xs text-muted-foreground truncate"
+                                >
+                                  {fullUrl}
+                                </ContextMenuPrimitive.Label>
+                                <ContextMenuSeparator />
+
+                                <ContextMenuItem
+                                  disabled={!ctx.onAddToScope}
+                                  onClick={() => ctx.onAddToScope?.()}
+                                >
+                                  <Target /> {t("mindmap.addToScope")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  onClick={() => handleIgnoreNoiseHost(e)}
+                                >
+                                  <Trash2 /> {t("proxy.ignoreNoiseHost")}
+                                </ContextMenuItem>
+
+                                <ContextMenuSeparator />
+
+                                <ContextMenuItem
+                                  disabled={!ctx.onSendToIntruder}
+                                  onClick={() => ctx.onSendToIntruder?.()}
+                                >
+                                  {t("common.sendToIntruder")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  disabled={!ctx.onSendToRepeater}
+                                  onClick={() => ctx.onSendToRepeater?.()}
+                                >
+                                  <Send /> {t("common.sendToRepeater")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  disabled={!ctx.onSendToSequencer}
+                                  onClick={() => ctx.onSendToSequencer?.()}
+                                >
+                                  {t("common.sendToSequencer")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  disabled={!ctx.onSendToComparer}
+                                  onClick={() =>
+                                    ctx.onSendToComparer?.(e.requestRaw)
+                                  }
+                                >
+                                  {t("common.sendToComparer")} ({t("editor.request")})
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  disabled={
+                                    !ctx.onSendToComparer || !e.responseRaw
+                                  }
+                                  onClick={() =>
+                                    ctx.onSendToComparer?.(e.responseRaw)
+                                  }
+                                >
+                                  {t("common.sendToComparer")} ({t("editor.response")})
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  disabled={!ctx.onSendToDecoder}
+                                  onClick={() =>
+                                    ctx.onSendToDecoder?.(e.requestRaw)
+                                  }
+                                >
+                                  {t("common.sendToDecoder")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  disabled={!ctx.onSendToOrganizer}
+                                  onClick={() => ctx.onSendToOrganizer?.()}
+                                >
+                                  {t("common.sendToOrganizer")}
+                                </ContextMenuItem>
+
+                                <ContextMenuSeparator />
+
+                                <ContextMenuItem
+                                  disabled={!e.responseRaw}
+                                  onClick={() => handleOpenResponseInBrowser(e)}
+                                >
+                                  <ExternalLink /> Open response in browser
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  onClick={() => handleRequestInBrowser(e)}
+                                >
+                                  <Globe /> Request in browser
+                                </ContextMenuItem>
+
+                                <ContextMenuSeparator />
+
+                                <ContextMenuItem
+                                  onClick={() =>
+                                    setNoteDialog({
+                                      entryId: e.id,
+                                      url: fullUrl,
+                                      notes: e.notes,
+                                    })
+                                  }
+                                >
+                                  <StickyNote /> {t("proxy.addNotes")}
+                                </ContextMenuItem>
+
+                                <ContextMenuPrimitive.Sub>
+                                  <ContextMenuPrimitive.SubTrigger
+                                    className={SUB_TRIGGER_CLASS}
+                                  >
+                                    <span className="inline-flex items-center gap-2">
+                                      <Palette className="h-3.5 w-3.5" />
+                                      {t("proxy.highlight")}
+                                    </span>
+                                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                                  </ContextMenuPrimitive.SubTrigger>
+                                  <ContextMenuPrimitive.Portal>
+                                    <ContextMenuPrimitive.SubContent
+                                      className={SUB_CONTENT_CLASS}
+                                    >
+                                      {HIGHLIGHT_OPTIONS.map((opt) => (
+                                        <ContextMenuItem
+                                          key={opt.color}
+                                          onClick={() =>
+                                            handleSetHighlight(e.id, opt.color)
+                                          }
+                                        >
+                                          <span
+                                            className="h-3.5 w-3.5 shrink-0 rounded-xs border border-border"
+                                            style={{
+                                              backgroundColor: `var(--hl-${opt.color})`,
+                                            }}
+                                          />
+                                          <span>{opt.label}</span>
+                                          {e.highlight === opt.color && (
+                                            <Check className="ml-auto h-3.5 w-3.5" />
+                                          )}
+                                        </ContextMenuItem>
+                                      ))}
+                                      <ContextMenuSeparator />
+                                      <ContextMenuItem
+                                        onClick={() =>
+                                          handleSetHighlight(e.id, null)
+                                        }
+                                      >
+                                        {t("common.clear")}
+                                      </ContextMenuItem>
+                                    </ContextMenuPrimitive.SubContent>
+                                  </ContextMenuPrimitive.Portal>
+                                </ContextMenuPrimitive.Sub>
+
+                                <ContextMenuSeparator />
+
+                                <ContextMenuItem
+                                  onClick={() => handleDeleteItem(e.id)}
+                                >
+                                  <Trash2 /> {t("proxy.deleteItem")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  onClick={handleClearAllHistory}
+                                >
+                                  <Trash2 /> {t("proxy.clearHistory")}
+                                </ContextMenuItem>
+
+                                <ContextMenuSeparator />
+
+                                <ContextMenuItem
+                                  onClick={() =>
+                                    copyText(fullUrl, `Copied URL: ${fullUrl}`)
+                                  }
+                                >
+                                  <Copy /> {t("mindmap.copyUrl")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  onClick={() =>
+                                    copyText(
+                                      toCurlCommand(e.host, e.requestRaw),
+                                      `Copied curl command for #${e.id}`,
+                                    )
+                                  }
+                                >
+                                  <Terminal /> Copy as curl command (bash)
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  disabled={!e.responseRaw}
+                                  onClick={() => handleCopyLinksInResponse(e)}
+                                >
+                                  <Link2 /> {t("editor.copyLinks")}
+                                </ContextMenuItem>
+                                <ContextMenuItem
+                                  onClick={() => {
+                                    saveHttpItemToFile(e);
+                                    onAlert?.(
+                                      "proxy",
+                                      `Saved item #${e.id} to file`,
+                                    );
+                                  }}
+                                >
+                                  <Download /> {t("common.save")}
+                                </ContextMenuItem>
+                              </ContextMenuContent>
+                            </ContextMenu>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </ResizablePanel>
+
+              <ResizableHandle />
+
+              <ResizablePanel defaultSize={62} minSize={24}>
+                <div className="flex h-full min-h-0">
+                  <div className="flex-1 min-w-0">
+                    <MessagePair
+                      entryId={selectedEntry?.id}
+                      detectedCharset={selectedEntry?.detectedCharset}
+                      requestRaw={selectedEntry?.requestRaw ?? ""}
+                      originalRequestRaw={
+                        selectedEntry?.originalRequestRaw ?? undefined
+                      }
+                      responseRaw={selectedEntry?.responseRaw ?? ""}
+                      onSelectionChange={setSelectedText}
+                      contextActions={
+                        selectedEntry
+                          ? makeContextActions(selectedEntry)
+                          : undefined
+                      }
+                    />
+                  </div>
+                  <RightRailDock
+                    onExpandAll={() => setExpandNonce((n) => n + 1)}
+                    onCollapseAll={() => setCollapseNonce((n) => n + 1)}
+                    onOpenSettings={() => onOpenSettings("ui.display")}
+                    tabs={[
+                      {
+                        id: "inspector",
+                        label: t("inspector.title"),
+                        icon: <Shield />,
+                        content: (
+                          <InspectorPanel
+                            requestRaw={selectedEntry?.requestRaw ?? ""}
+                            responseRaw={selectedEntry?.responseRaw ?? ""}
+                            selectedText={selectedText}
+                            onSendToDecoder={
+                              selectedEntry
+                                ? makeContextActions(selectedEntry)
+                                    .onSendToDecoder
+                                : undefined
+                            }
+                            expandNonce={expandNonce}
+                            collapseNonce={collapseNonce}
+                          />
+                        ),
+                      },
+                      {
+                        id: "notes",
+                        label: t("inspector.notes"),
+                        icon: <StickyNote />,
+                        content: (
+                          <NotesPanel
+                            notes={selectedEntry?.notes ?? ""}
+                            onChange={(val) =>
+                              selectedEntry &&
+                              onUpdateNote(selectedEntry.id, val)
+                            }
+                          />
+                        ),
+                      },
+                    ]}
+                  />
+                </div>
+              </ResizablePanel>
+            </ResizablePanelGroup>
+          )}
+        </div>
+      )}
+
+      {/* WEBSOCKETS HISTORY TAB */}
+      {subTab === "ws" && (
+        <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
+          {wsFrames.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+                <Globe className="h-5 w-5" />
+              </div>
+              <h2 className="text-sm font-semibold text-foreground">
+                WebSockets history is empty
+              </h2>
+              <p className="max-w-md text-xs text-muted-foreground">
+                Displays all WebSocket frames relayed between Rust Suite's
+                Chromium browser and target applications.
+              </p>
+              <Button variant="default" size="sm" onClick={onLaunchBrowser}>
+                <Globe className="h-3.5 w-3.5" /> {t("proxy.openBrowser")}
+              </Button>
+            </div>
+          ) : (
+            <>
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/60 px-2.5 py-1.5">
+                <div className="relative w-72">
+                  <Input
+                    type="search"
+                    value={wsSearch}
+                    onChange={(e) => setWsSearch(e.target.value)}
+                    placeholder="Search WebSocket URL, opcode, payload..."
+                    aria-label="Search WebSocket frames"
+                    className="pr-7"
+                  />
+                  <Search className="pointer-events-none absolute right-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
+                </div>
+                <Badge variant="secondary" className="tabular-nums">
+                  {filteredWsFrames.length} / {wsFrames.length} frames
+                </Badge>
+              </div>
+
+              <ResizablePanelGroup
+                direction="vertical"
+                className="flex-1 min-h-0"
+              >
+                <ResizablePanel defaultSize={42} minSize={18}>
+                  <div className="h-full overflow-auto">
+                    <table className="rs-grid text-left text-xs">
+                      <thead>
+                        <tr>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap w-12">
+                            #
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap w-16">
+                            Conn
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("proxy.direction")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            Opcode
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("target.url")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap text-right">
+                            {t("target.length")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            {t("eventLog.time")}
+                          </th>
+                          <th className="px-2.5 py-1.5 whitespace-nowrap">
+                            Preview
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredWsFrames.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={8}
+                              className="px-4 py-8 text-center text-muted-foreground"
+                            >
+                              No WebSocket frames match your search.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredWsFrames.map((f) => {
+                            const sel = selectedWsFrame?.id === f.id;
+                            return (
+                              <tr
+                                key={f.id}
+                                onClick={() => setSelectedWsId(f.id)}
+                                data-selected={sel ? "true" : undefined}
+                                className="cursor-pointer"
+                              >
+                                <td className="px-2.5 tabular-nums text-muted-foreground">
+                                  {f.id}
+                                </td>
+                                <td className="px-2.5 font-mono tabular-nums">
+                                  {f.connectionId}
+                                </td>
+                                <td className="px-2.5 whitespace-nowrap">
+                                  <Badge
+                                    variant={
+                                      f.direction === "To server"
+                                        ? "outline"
+                                        : "secondary"
+                                    }
+                                  >
+                                    {f.direction === "To server"
+                                      ? t("proxy.toServer")
+                                      : f.direction === "To client"
+                                        ? t("proxy.toClient")
+                                        : f.direction}
+                                  </Badge>
+                                </td>
+                                <td className="px-2.5 font-mono whitespace-nowrap">
+                                  {f.opcode}
+                                </td>
+                                <td className="px-2.5 font-mono truncate max-w-[260px]">
+                                  {f.url}
+                                </td>
+                                <td className="px-2.5 text-right tabular-nums">
+                                  {f.length}
+                                </td>
+                                <td className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap">
+                                  {f.time}
+                                </td>
+                                <td className="px-2.5 font-mono truncate max-w-[300px] text-muted-foreground">
+                                  {f.preview}
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </ResizablePanel>
+
+                <ResizableHandle />
+
+                <ResizablePanel defaultSize={58} minSize={24}>
+                  <div className="flex h-full min-h-0">
+                    <div className="flex-1 min-w-0">
+                      <MessageViewer
+                        title={
+                          selectedWsFrame
+                            ? `WebSocket frame #${selectedWsFrame.id} (${selectedWsFrame.direction})`
+                            : "WebSocket payload"
+                        }
+                        value={selectedWsFrame?.payload ?? ""}
+                        headerRight={
+                          selectedWsFrame ? (
+                            <div className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                              <Badge variant="outline">
+                                {selectedWsFrame.opcode}
+                              </Badge>
+                              <span>{selectedWsFrame.length} bytes</span>
+                            </div>
+                          ) : undefined
+                        }
+                      />
+                    </div>
+                    <RightRailDock
+                      onOpenSettings={() => onOpenSettings("ui.display")}
+                      tabs={[
+                        {
+                          id: "notes",
+                          label: t("inspector.notes"),
+                          icon: <StickyNote />,
+                          content: (
+                            <NotesPanel
+                              notes={
+                                selectedWsFrame
+                                  ? (wsNotes[selectedWsFrame.id] ??
+                                    selectedWsFrame.notes ??
+                                    "")
+                                  : ""
+                              }
+                              onChange={(val) => {
+                                if (!selectedWsFrame) return;
+                                setWsNotes((prev) => ({
+                                  ...prev,
+                                  [selectedWsFrame.id]: val,
+                                }));
+                              }}
+                            />
+                          ),
+                        },
+                      ]}
+                    />
+                  </div>
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* MATCH AND REPLACE TAB */}
+      {subTab === "match" && (
+        <div className="flex-1 overflow-y-auto">
+          <RuleListSection
+            title="HTTP match and replace rules"
+            description="Automatically replace parts of HTTP requests and responses passing through the Proxy."
+            topControl={
+              <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                <Switch
+                  checked={proxyOptions.matchReplaceInScopeOnly}
+                  onCheckedChange={(checked) =>
+                    updateProxyOption(
+                      { matchReplaceInScopeOnly: checked },
+                      `HTTP match and replace in-scope only ${checked ? "enabled" : "disabled"}`,
+                    )
+                  }
+                />
+                <span>Only apply to in-scope items</span>
+              </label>
+            }
+            actions={[
+              {
+                label: t("common.add"),
+                variant: "outline",
+                onClick: () => openAddRuleDialog("http"),
+              },
+              {
+                label: t("common.edit"),
+                variant: "outline",
+                disabled: !selectedHttpMr,
+                onClick: () =>
+                  selectedHttpMr && openEditRuleDialog(selectedHttpMr),
+              },
+              {
+                label: t("common.remove"),
+                variant: "outline",
+                disabled: !selectedHttpMr,
+                onClick: () => {
+                  if (!selectedHttpMr) return;
+                  onSaveMatchReplace(
+                    matchReplaceRules.filter((r) => r.id !== selectedHttpMr.id),
+                  );
+                  setSelectedHttpMrId(null);
+                  onAlert?.("proxy", "Removed HTTP match and replace rule");
+                },
+              },
+            ]}
+          >
+            <table className="rs-grid text-left text-xs">
+              <thead>
+                <tr>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("common.enabled")}
+                  </th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("common.type")}
+                  </th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">Match</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">Replace</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("filter.regex")}
+                  </th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("logger.comment")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {httpMrRules.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-3 py-6 text-center text-muted-foreground"
+                    >
+                      No HTTP match and replace rules configured.
+                    </td>
+                  </tr>
+                ) : (
+                  httpMrRules.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelectedHttpMrId(r.id)}
+                      onDoubleClick={() => openEditRuleDialog(r)}
+                      data-selected={
+                        selectedHttpMrId === r.id ? "true" : undefined
+                      }
+                      className="cursor-pointer"
+                    >
+                      <td
+                        className="px-2.5 py-1.5"
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        <Switch
+                          checked={r.enabled}
+                          aria-label={`Enable rule ${r.comment || r.match}`}
+                          onCheckedChange={(checked) =>
+                            onSaveMatchReplace(
+                              matchReplaceRules.map((x) =>
+                                x.id === r.id ? { ...x, enabled: checked } : x,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="px-2.5 py-1.5">{r.item}</td>
+                      <td className="px-2.5 py-1.5 font-mono text-xs">
+                        {r.match}
+                      </td>
+                      <td className="px-2.5 py-1.5 font-mono text-xs truncate max-w-xs">
+                        {r.replace}
+                      </td>
+                      <td className="px-2.5 py-1.5">
+                        {r.ruleType === "Regex" ? (
+                          <Check
+                            className="inline h-3.5 w-3.5 text-foreground"
+                            aria-label="Regex match enabled"
+                          />
+                        ) : (
+                          <span className="text-muted-foreground">Literal</span>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-muted-foreground">
+                        {r.comment}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </RuleListSection>
+
+          <RuleListSection
+            title="WebSocket match and replace rules"
+            description="Automatically replace parts of WebSocket messages passing through the Proxy."
+            topControl={
+              <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                <Switch
+                  checked={proxyOptions.wsMatchReplaceInScopeOnly}
+                  onCheckedChange={(checked) =>
+                    updateProxyOption(
+                      { wsMatchReplaceInScopeOnly: checked },
+                      `WebSocket match and replace in-scope only ${checked ? "enabled" : "disabled"}`,
+                    )
+                  }
+                />
+                <span>Only apply to in-scope items</span>
+              </label>
+            }
+            actions={[
+              {
+                label: t("common.add"),
+                variant: "outline",
+                onClick: () => openAddRuleDialog("ws"),
+              },
+              {
+                label: t("common.edit"),
+                variant: "outline",
+                disabled: !selectedWsMr,
+                onClick: () => selectedWsMr && openEditRuleDialog(selectedWsMr),
+              },
+              {
+                label: t("common.remove"),
+                variant: "outline",
+                disabled: !selectedWsMr,
+                onClick: () => {
+                  if (!selectedWsMr) return;
+                  onSaveMatchReplace(
+                    matchReplaceRules.filter((r) => r.id !== selectedWsMr.id),
+                  );
+                  setSelectedWsMrId(null);
+                  onAlert?.("proxy", "Removed WebSocket match and replace rule");
+                },
+              },
+            ]}
+          >
+            <table className="rs-grid text-left text-xs">
+              <thead>
+                <tr>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("common.enabled")}
+                  </th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("proxy.direction")}
+                  </th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">Match</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">Replace</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("filter.regex")}
+                  </th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">
+                    {t("logger.comment")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {wsMrRules.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="px-3 py-6 text-center text-muted-foreground"
+                    >
+                      No WebSocket match and replace rules configured.
+                    </td>
+                  </tr>
+                ) : (
+                  wsMrRules.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelectedWsMrId(r.id)}
+                      onDoubleClick={() => openEditRuleDialog(r)}
+                      data-selected={
+                        selectedWsMrId === r.id ? "true" : undefined
+                      }
+                      className="cursor-pointer"
+                    >
+                      <td
+                        className="px-2.5 py-1.5"
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        <Switch
+                          checked={r.enabled}
+                          aria-label={`Enable WebSocket rule ${r.comment || r.match}`}
+                          onCheckedChange={(checked) =>
+                            onSaveMatchReplace(
+                              matchReplaceRules.map((x) =>
+                                x.id === r.id ? { ...x, enabled: checked } : x,
+                              ),
+                            )
+                          }
+                        />
+                      </td>
+                      <td className="px-2.5 py-1.5">{r.item}</td>
+                      <td className="px-2.5 py-1.5 font-mono text-xs">
+                        {r.match}
+                      </td>
+                      <td className="px-2.5 py-1.5 font-mono text-xs truncate max-w-xs">
+                        {r.replace}
+                      </td>
+                      <td className="px-2.5 py-1.5">
+                        {r.ruleType === "Regex" ? (
+                          <Check
+                            className="inline h-3.5 w-3.5 text-foreground"
+                            aria-label="Regex match enabled"
+                          />
+                        ) : (
+                          <span className="text-muted-foreground">Literal</span>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-muted-foreground">
+                        {r.comment}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </RuleListSection>
+        </div>
+      )}
+
+      {/* SHARED HTTP HISTORY FILTER DIALOG */}
+      <HttpFilterDialog
+        open={filterDialogOpen}
+        onOpenChange={setFilterDialogOpen}
+        variant="proxy"
+        value={httpFilter}
+        onApply={(next) => {
+          setHttpFilter(next);
+          setFilterOn(true);
+        }}
+      />
+
+      {/* QUICK ADD / EDIT NOTES DIALOG */}
+      <Dialog
+        open={noteDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) setNoteDialog(null);
+        }}
+      >
+        <DialogContent className="max-w-md p-0 overflow-hidden">
+          {noteDialog && (
+            <form onSubmit={handleSaveNoteDialog} className="flex flex-col">
+              <div className="border-b border-border bg-sidebar px-5 py-3.5 pr-10">
+                <DialogTitle>Edit notes for item #{noteDialog.entryId}</DialogTitle>
+                <DialogDescription className="mt-1 font-mono truncate">
+                  {noteDialog.url}
+                </DialogDescription>
+              </div>
+              <div className="px-5 py-4">
+                <textarea
+                  value={noteDialog.notes}
+                  onChange={(e) =>
+                    setNoteDialog((prev) =>
+                      prev ? { ...prev, notes: e.target.value } : null,
+                    )
+                  }
+                  rows={5}
+                  placeholder="Enter triage notes or observations..."
+                  aria-label="Item notes"
+                  autoFocus
+                  className="w-full rounded-sm border border-input bg-card p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 border-t border-border bg-background/60 px-5 py-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setNoteDialog(null)}
+                >
+                  {t("common.cancel")}
+                </Button>
+                <Button type="submit" variant="default" size="sm">
+                  {t("common.save")}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* ADD / EDIT MATCH AND REPLACE RULE DIALOG */}
+      <Dialog
+        open={ruleDialog !== null}
+        onOpenChange={(open) => {
+          if (!open) setRuleDialog(null);
+        }}
+      >
+        <DialogContent className="max-w-lg p-0 overflow-hidden">
+          {ruleDialog && (
+            <form onSubmit={handleSaveRuleDialog} className="flex flex-col">
+              <div className="border-b border-border bg-sidebar px-5 py-3.5 pr-10">
+                <DialogTitle>
+                  {ruleDialog.mode === "add"
+                    ? "Add match and replace rule"
+                    : "Edit match and replace rule"}
+                </DialogTitle>
+                <DialogDescription className="mt-1">
+                  Configure pattern replacement for proxied HTTP or WebSocket
+                  traffic.
+                </DialogDescription>
+              </div>
+
+              <div className="grid gap-3.5 px-5 py-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="grid gap-1.5">
+                    <label className="text-xs font-medium text-foreground">
+                      Scope
+                    </label>
+                    <Select
+                      value={ruleDialog.scope}
+                      onValueChange={(val) => {
+                        const nextScope = val as "http" | "ws";
+                        const validItems =
+                          nextScope === "http"
+                            ? (HTTP_MR_ITEMS as readonly string[])
+                            : (WS_MR_ITEMS as readonly string[]);
+                        const nextItem = validItems.includes(ruleDialog.item)
+                          ? ruleDialog.item
+                          : validItems[0];
+                        setRuleDialog((prev) =>
+                          prev
+                            ? { ...prev, scope: nextScope, item: nextItem }
+                            : null,
+                        );
+                      }}
+                    >
+                      <SelectTrigger aria-label="Rule scope">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="http">HTTP</SelectItem>
+                        <SelectItem value="ws">WebSocket</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="grid gap-1.5">
+                    <label className="text-xs font-medium text-foreground">
+                      {ruleDialog.scope === "http" ? "Type" : "Direction"}
+                    </label>
+                    <Select
+                      value={ruleDialog.item}
+                      onValueChange={(val) =>
+                        setRuleDialog((prev) =>
+                          prev ? { ...prev, item: val } : null,
+                        )
+                      }
+                    >
+                      <SelectTrigger
+                        aria-label={
+                          ruleDialog.scope === "http"
+                            ? "Match and replace type"
+                            : "WebSocket direction"
+                        }
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {(ruleDialog.scope === "http"
+                          ? HTTP_MR_ITEMS
+                          : WS_MR_ITEMS
+                        ).map((opt) => (
+                          <SelectItem key={opt} value={opt}>
+                            {opt}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                <div className="grid gap-1.5">
+                  <label
+                    htmlFor="mr-match-input"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Match
+                  </label>
+                  <Input
+                    id="mr-match-input"
+                    value={ruleDialog.match}
+                    onChange={(e) =>
+                      setRuleDialog((prev) =>
+                        prev ? { ...prev, match: e.target.value } : null,
+                      )
+                    }
+                    placeholder={
+                      ruleDialog.scope === "http" ? "^User-Agent:.*$" : "ping"
+                    }
+                    className="font-mono"
+                    autoFocus
+                  />
+                  {regexError && (
+                    <p className="text-xs text-[var(--err-fg)]">{regexError}</p>
+                  )}
+                </div>
+
+                <div className="grid gap-1.5">
+                  <label
+                    htmlFor="mr-replace-input"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Replace
+                  </label>
+                  <Input
+                    id="mr-replace-input"
+                    value={ruleDialog.replace}
+                    onChange={(e) =>
+                      setRuleDialog((prev) =>
+                        prev ? { ...prev, replace: e.target.value } : null,
+                      )
+                    }
+                    placeholder="Replacement text (leave blank to remove match)"
+                    className="font-mono"
+                  />
+                </div>
+
+                <div className="grid gap-1.5">
+                  <label
+                    htmlFor="mr-comment-input"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Comment
+                  </label>
+                  <Input
+                    id="mr-comment-input"
+                    value={ruleDialog.comment}
+                    onChange={(e) =>
+                      setRuleDialog((prev) =>
+                        prev ? { ...prev, comment: e.target.value } : null,
+                      )
+                    }
+                    placeholder="Optional description"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-5 pt-1">
+                  <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={ruleDialog.ruleType === "Regex"}
+                      onChange={(e) =>
+                        setRuleDialog((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                ruleType: e.target.checked
+                                  ? "Regex"
+                                  : "Literal",
+                              }
+                            : null,
+                        )
+                      }
+                      className="h-3.5 w-3.5 rounded-xs border border-input accent-primary cursor-pointer"
+                    />
+                    <span>Regex match</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+                    <Switch
+                      checked={ruleDialog.enabled}
+                      onCheckedChange={(checked) =>
+                        setRuleDialog((prev) =>
+                          prev ? { ...prev, enabled: checked } : null,
+                        )
+                      }
+                    />
+                    <span>Enabled</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 border-t border-border bg-background/60 px-5 py-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRuleDialog(null)}
+                >
+                  {t("common.cancel")}
+                </Button>
+                <Button
+                  type="submit"
+                  variant="default"
+                  size="sm"
+                  disabled={!ruleDialog.match.trim() || Boolean(regexError)}
+                >
+                  {ruleDialog.mode === "add" ? t("target.addRule") : t("common.save")}
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

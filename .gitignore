@@ -1,0 +1,12 @@
+/target
+/core/target/
+**/*.rs.bk
+.DS_Store
+*.tmp
+
+# Desktop workbench (React + Tauri v2)
+desktop/web/node_modules/
+desktop/web/dist/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+.ds-receipts/

@@ -1,0 +1,1952 @@
+//! The interception proxy.
+//!
+//! One accept loop per listener, one thread per connection. That is what the
+//! original did and it stays comprehensible. A permit per connection bounds
+//! them, so a flood of connections cannot exhaust memory; past the bound, new
+//! connections wait in the listen backlog until one ends.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::io::{self, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fancy_regex::Regex as FancyRegex;
+use flate2::read::{GzDecoder, ZlibDecoder};
+use regex::Regex;
+use rustls::ServerConnection;
+use url::Url;
+use uuid::Uuid;
+
+use crate::core::bytes::{self, bytes as latin1_bytes};
+use crate::core::debug;
+use crate::core::http_client::{self, BodyFull, CappedBody, HttpClient, Options};
+use crate::core::http_message::HttpMessage;
+use crate::core::http_service::HttpService;
+use crate::core::log_entry::LogEntry;
+use crate::core::session_hook::SessionHook;
+use crate::core::settings::Settings;
+use crate::core::suite_context::SuiteContext;
+use crate::proxy::certificate_authority::CertificateAuthority;
+use crate::proxy::intercept_queue::{Action, InterceptQueue, Pending};
+use crate::proxy::match_replace_rule::MatchReplaceRule;
+use crate::proxy::proxy_listener::{self, Bind, ProxyListener};
+use crate::proxy::proxy_rule::ProxyRule;
+use crate::proxy::start_page::StartPage;
+use crate::proxy::tls_pass_through::TlsPassThrough;
+use crate::proxy::web_socket_connection::{ClientSide, WebSocketConnection};
+
+pub trait Observer: Send + Sync {
+    fn exchange_logged(&self, entry: &LogEntry);
+    fn status_changed(&self, text: &str);
+}
+
+// Note: Java's Semaphore(MAX_CONNECTIONS) has no std equivalent; a bounded permit counter
+// with a Condvar provides blocking acquire() and release().
+struct Semaphore {
+    permits: Mutex<usize>,
+    cond: Condvar,
+}
+
+impl Semaphore {
+    fn new(permits: usize) -> Self {
+        Self {
+            permits: Mutex::new(permits),
+            cond: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) {
+        let mut p = self.permits.lock().unwrap();
+        while *p == 0 {
+            p = self.cond.wait(p).unwrap();
+        }
+        *p -= 1;
+    }
+
+    fn release(&self) {
+        let mut p = self.permits.lock().unwrap();
+        *p += 1;
+        self.cond.notify_one();
+    }
+}
+
+struct Staged {
+    url: Option<String>,
+    bytes: Vec<u8>,
+}
+
+// Note: bounded LinkedHashMap(removeEldestEntry > MAX_STAGED) using insertion-ordered queue.
+struct StagedMap {
+    map: HashMap<String, Staged>,
+    order: VecDeque<String>,
+}
+
+impl StagedMap {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn put(&mut self, token: String, value: Staged) {
+        if self.map.contains_key(&token) {
+            self.map.insert(token, value);
+            return;
+        }
+        self.order.push_back(token.clone());
+        self.map.insert(token, value);
+        while self.map.len() > ProxyServer::MAX_STAGED {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
+        }
+    }
+
+    fn get(&self, token: &str) -> Option<&Staged> {
+        self.map.get(token)
+    }
+}
+
+/// A head longer than `ProxyServer::MAX_HEAD`.
+#[derive(Debug)]
+pub struct HeadTooLarge;
+
+impl fmt::Display for HeadTooLarge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "the head is longer than {} bytes",
+            ProxyServer::MAX_HEAD
+        )
+    }
+}
+
+impl std::error::Error for HeadTooLarge {}
+
+/// Error returned by `ProxyServer::read_body` when a body exceeds the configured limit.
+#[derive(Debug)]
+pub enum ReadBodyError {
+    Full(BodyFull),
+    Io(io::Error),
+}
+
+impl fmt::Display for ReadBodyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReadBodyError::Full(e) => write!(f, "{:?}", e),
+            ReadBodyError::Io(e) => write!(f, "{}", e),
+        }
+    }
+}
+
+impl std::error::Error for ReadBodyError {}
+
+impl From<io::Error> for ReadBodyError {
+    fn from(e: io::Error) -> Self {
+        ReadBodyError::Io(e)
+    }
+}
+
+impl From<BodyFull> for ReadBodyError {
+    fn from(e: BodyFull) -> Self {
+        ReadBodyError::Full(e)
+    }
+}
+
+pub struct ProxyServer {
+    ctx: SuiteContext,
+    ca: CertificateAuthority,
+    intercept: InterceptQueue,
+    connections: Semaphore,
+    listeners: Mutex<Vec<Arc<Mutex<ProxyListener>>>>,
+    sockets: Mutex<HashMap<i32, Arc<TcpListener>>>,
+    // Note: synchronized(this) monitor for start/stop.
+    lifecycle_lock: Mutex<()>,
+
+    // Settings surfaced in the options tab.
+    pub intercept_requests: AtomicBool,
+    pub intercept_responses: AtomicBool,
+    pub intercepting_enabled: AtomicBool,
+    /// Tidy a request's trailing new lines when it is forwarded after editing.
+    pub fix_request_newlines: AtomicBool,
+    pub update_content_length_requests: AtomicBool,
+    pub update_content_length_responses: AtomicBool,
+    pub unpack_gzip: AtomicBool,
+    pub http10: AtomicBool,
+    pub log_out_of_scope: AtomicBool,
+    pub strip_proxy_headers: AtomicBool,
+    // Settings > Tools > Proxy > Miscellaneous, each as the reference names it.
+    pub http10_responses: AtomicBool,
+    pub close_responses: AtomicBool,
+    pub close_requests: AtomicBool,
+    pub remove_unsupported_encodings: AtomicBool,
+    pub strip_ws_extensions: AtomicBool,
+    pub unpack_requests: AtomicBool,
+    pub disable_web_interface: AtomicBool,
+    pub suppress_errors: AtomicBool,
+    pub dont_log: AtomicBool,
+    // Response modification rules beyond the first six.
+    pub highlight_unhidden: AtomicBool,
+    pub https_links_to_http: AtomicBool,
+    pub remove_secure_flag: AtomicBool,
+
+    pub request_rules: RwLock<Vec<ProxyRule>>,
+    pub response_rules: RwLock<Vec<ProxyRule>>,
+    pub match_replace: RwLock<Vec<MatchReplaceRule>>,
+    pub ws_match_replace: Arc<RwLock<Vec<MatchReplaceRule>>>,
+    /// Apply the HTTP / WebSocket rules only to traffic that is in the target scope.
+    pub match_replace_in_scope_only: AtomicBool,
+    pub ws_match_replace_in_scope_only: AtomicBool,
+
+    // Response modification toggles.
+    pub unhide_hidden_fields: AtomicBool,
+    pub enable_disabled_fields: AtomicBool,
+    pub remove_length_limits: AtomicBool,
+    pub remove_js_validation: AtomicBool,
+    pub remove_all_java_script: AtomicBool,
+    pub remove_object_tags: AtomicBool,
+    pub strip_security_headers: AtomicBool,
+
+    observer: RwLock<Option<Arc<dyn Observer>>>,
+    show_by_token: Mutex<StagedMap>,
+    pending_show_by_url: Mutex<HashMap<String, Vec<u8>>>,
+    listener_hooks: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl ProxyServer {
+    /// The most connections handled at once; each holds one or two threads.
+    pub const MAX_CONNECTIONS: usize = 4096;
+    const MAX_STAGED: usize = 16;
+    /// The most a packed request body may unpack to; a bigger one is passed on as it came.
+    pub const MAX_UNPACKED: usize = 64 * 1024 * 1024;
+    /// The most a request or response head may hold; one longer is refused, not cut.
+    pub const MAX_HEAD: usize = 1024 * 1024;
+
+    const SECURITY_RESPONSE_HEADERS: [&'static str; 8] = [
+        "Content-Security-Policy",
+        "Content-Security-Policy-Report-Only",
+        "X-Frame-Options",
+        "X-XSS-Protection",
+        "Cross-Origin-Opener-Policy",
+        "Cross-Origin-Embedder-Policy",
+        "Cross-Origin-Resource-Policy",
+        "X-WebKit-CSP",
+    ];
+
+    /// The encodings the suite can unpack; anything else is taken out of Accept-Encoding so bodies stay readable.
+    pub fn supported_encodings(accept_encoding: Option<&str>) -> Option<String> {
+        let accept_encoding = accept_encoding?;
+        let mut sb = String::new();
+        for part in accept_encoding.split(',') {
+            let name = part
+                .trim()
+                .split_once(';')
+                .map(|(n, _)| n)
+                .unwrap_or(part.trim())
+                .trim()
+                .to_ascii_lowercase();
+            if name == "gzip" || name == "deflate" || name == "identity" || name == "x-gzip" {
+                if !sb.is_empty() {
+                    sb.push_str(", ");
+                }
+                sb.push_str(part.trim());
+            }
+        }
+        Some(sb)
+    }
+
+    fn rules_apply(&self, in_scope_only: bool, svc: &HttpService, request: &HttpMessage) -> bool {
+        if !in_scope_only {
+            return true;
+        }
+        catch_unwind(AssertUnwindSafe(|| {
+            self.ctx
+                .scope()
+                .is_in_scope(Some(svc), Some(&request.path()))
+        }))
+        .unwrap_or(true)
+    }
+
+    /// Park a captured response for viewing in a proxied browser and return the sentinel URL to open.
+    pub fn stage_show(&self, real_url: Option<String>, response_bytes: Vec<u8>) -> String {
+        let token = Uuid::new_v4().to_string().replace('-', "");
+        self.show_by_token.lock().unwrap().put(
+            token.clone(),
+            Staged {
+                url: real_url,
+                bytes: response_bytes,
+            },
+        );
+        format!("http://opensuite/show/{}", token)
+    }
+
+    /// The suite's settings, for what is launched on the proxy's behalf.
+    pub fn settings(&self) -> Arc<Settings> {
+        self.ctx.settings()
+    }
+
+    pub fn new(ctx: SuiteContext, ca_dir: &Path) -> io::Result<Arc<ProxyServer>> {
+        let ca = CertificateAuthority::new(ca_dir)?;
+        if let Some(aside) = ca.set_aside() {
+            ctx.alert(
+                Some("proxy"),
+                Some(&format!(
+                    "The CA store could not be read, so a new CA certificate was generated. Install the new certificate in any browser or tool that trusted the old one. The unreadable store was kept as {}",
+                    aside.display()
+                )),
+            );
+        }
+        let request_rules = vec![
+            ProxyRule::of(
+                true,
+                "or",
+                "file extension",
+                "does not match",
+                "(^gif$|^jpg$|^png$|^css$|^js$|^ico$|^svg$|^eot$|^woff$|^woff2$|^ttf$)",
+            ),
+            ProxyRule::of(false, "or", "request", "contains parameters", ""),
+            ProxyRule::of(false, "or", "HTTP method", "does not match", "(get|post)"),
+            ProxyRule::of(false, "and", "URL", "is in target scope", ""),
+        ];
+        let response_rules = vec![
+            ProxyRule::of(true, "or", "content type", "matches", "text"),
+            ProxyRule::of(false, "or", "request", "was modified", ""),
+            ProxyRule::of(false, "or", "request", "was intercepted", ""),
+            ProxyRule::of(false, "and", "response code", "does not match", "^304$"),
+            ProxyRule::of(false, "and", "URL", "is in target scope", ""),
+        ];
+        let listeners = vec![Arc::new(Mutex::new(ProxyListener::new_with_port(
+            Self::default_port(),
+        )))];
+        Ok(Arc::new(ProxyServer {
+            ctx,
+            ca,
+            intercept: InterceptQueue::new(),
+            connections: Semaphore::new(Self::MAX_CONNECTIONS),
+            listeners: Mutex::new(listeners),
+            sockets: Mutex::new(HashMap::new()),
+            lifecycle_lock: Mutex::new(()),
+            intercept_requests: AtomicBool::new(true),
+            intercept_responses: AtomicBool::new(false),
+            intercepting_enabled: AtomicBool::new(false),
+            fix_request_newlines: AtomicBool::new(false),
+            update_content_length_requests: AtomicBool::new(true),
+            update_content_length_responses: AtomicBool::new(true),
+            unpack_gzip: AtomicBool::new(true),
+            http10: AtomicBool::new(false),
+            log_out_of_scope: AtomicBool::new(true),
+            strip_proxy_headers: AtomicBool::new(true),
+            http10_responses: AtomicBool::new(false),
+            close_responses: AtomicBool::new(false),
+            close_requests: AtomicBool::new(false),
+            remove_unsupported_encodings: AtomicBool::new(true),
+            strip_ws_extensions: AtomicBool::new(true),
+            unpack_requests: AtomicBool::new(false),
+            disable_web_interface: AtomicBool::new(false),
+            suppress_errors: AtomicBool::new(false),
+            dont_log: AtomicBool::new(false),
+            highlight_unhidden: AtomicBool::new(false),
+            https_links_to_http: AtomicBool::new(false),
+            remove_secure_flag: AtomicBool::new(false),
+            request_rules: RwLock::new(request_rules),
+            response_rules: RwLock::new(response_rules),
+            match_replace: RwLock::new(MatchReplaceRule::defaults()),
+            ws_match_replace: Arc::new(RwLock::new(Vec::new())),
+            match_replace_in_scope_only: AtomicBool::new(false),
+            ws_match_replace_in_scope_only: AtomicBool::new(false),
+            unhide_hidden_fields: AtomicBool::new(false),
+            enable_disabled_fields: AtomicBool::new(false),
+            remove_length_limits: AtomicBool::new(false),
+            remove_js_validation: AtomicBool::new(false),
+            remove_all_java_script: AtomicBool::new(false),
+            remove_object_tags: AtomicBool::new(false),
+            strip_security_headers: AtomicBool::new(false),
+            observer: RwLock::new(None),
+            show_by_token: Mutex::new(StagedMap::new()),
+            pending_show_by_url: Mutex::new(HashMap::new()),
+            listener_hooks: Mutex::new(Vec::new()),
+        }))
+    }
+
+    /// The port of the listener created at startup: `ProxyListener::DEFAULT_PORT`
+    /// unless the `opensuite.port` system property names a valid port.
+    pub fn default_port() -> i32 {
+        // Note: Java's System.getProperty("opensuite.port") maps to the same-named env var.
+        if let Ok(raw) = std::env::var("opensuite.port") {
+            if let Ok(p) = raw.trim().parse::<i32>() {
+                if (1..=65535).contains(&p) {
+                    return p;
+                }
+            }
+        }
+        proxy_listener::DEFAULT_PORT
+    }
+
+    pub fn ca(&self) -> &CertificateAuthority {
+        &self.ca
+    }
+
+    pub fn intercept_queue(&self) -> &InterceptQueue {
+        &self.intercept
+    }
+
+    // Note: listeners are shared mutable ProxyListener handles so callers can inspect port/running
+    // mutations made by start_all/start/stop just as Java references allow.
+    pub fn listeners(&self) -> &Mutex<Vec<Arc<Mutex<ProxyListener>>>> {
+        &self.listeners
+    }
+
+    pub fn set_observer(&self, o: Option<Arc<dyn Observer>>) {
+        *self.observer.write().unwrap() = o;
+    }
+
+    #[allow(dead_code)]
+    fn status(&self, s: &str) {
+        if let Some(o) = self.observer.read().unwrap().clone() {
+            o.status_changed(s);
+        }
+    }
+
+    // ---------------- lifecycle ----------------
+
+    /// Starts every listener that is switched on, as the suite opens. A
+    /// listener whose port something else already holds moves to the next
+    /// free port by itself and says so.
+    pub fn start_all(self: &Arc<Self>) {
+        let snapshot = self.listeners.lock().unwrap().clone();
+        for l in snapshot {
+            let (running, port, bind, bind_host) = {
+                let g = l.lock().unwrap();
+                (g.running, g.port, g.bind, g.bind_host())
+            };
+            if !running {
+                continue;
+            }
+            let already_bound = self.sockets.lock().unwrap().contains_key(&port);
+            if !already_bound && !Self::free(bind, &bind_host, port) {
+                let wanted = port;
+                let next = self.next_free(&l, port, bind, &bind_host);
+                if next > 0 {
+                    l.lock().unwrap().port = next;
+                    self.ctx.alert(
+                        Some("proxy"),
+                        Some(&format!(
+                            "port {} is in use by another service, so the proxy listener moved to port {}",
+                            wanted, next
+                        )),
+                    );
+                }
+            }
+            self.start(&l);
+        }
+    }
+
+    fn next_free(
+        &self,
+        l: &Arc<Mutex<ProxyListener>>,
+        current_port: i32,
+        bind: Bind,
+        bind_host: &str,
+    ) -> i32 {
+        let max_port = 65535.min(current_port + 50);
+        for p in (current_port + 1)..=max_port {
+            let ours = {
+                let list = self.listeners.lock().unwrap();
+                list.iter()
+                    .any(|o| !Arc::ptr_eq(o, l) && o.lock().unwrap().port == p)
+            };
+            let in_sockets = self.sockets.lock().unwrap().contains_key(&p);
+            if !ours && !in_sockets && Self::free(bind, bind_host, p) {
+                return p;
+            }
+        }
+        -1
+    }
+
+    fn free(bind: Bind, bind_host: &str, port: i32) -> bool {
+        let addr = match bind {
+            Bind::All => format!("0.0.0.0:{}", port),
+            _ => format!("{}:{}", bind_host, port),
+        };
+        TcpListener::bind(&addr).is_ok()
+    }
+
+    /// Starts the listener; false when its port or address could not be taken.
+    pub fn start(self: &Arc<Self>, cfg: &Arc<Mutex<ProxyListener>>) -> bool {
+        let _guard = self.lifecycle_lock.lock().unwrap();
+        let (port, bind, bind_host) = {
+            let g = cfg.lock().unwrap();
+            (g.port, g.bind, g.bind_host())
+        };
+        if self.sockets.lock().unwrap().contains_key(&port) {
+            return true;
+        }
+        let addr = match bind {
+            Bind::All => format!("0.0.0.0:{}", port),
+            _ => format!("{}:{}", bind_host, port),
+        };
+        let ok = match TcpListener::bind(&addr) {
+            Ok(ss) => {
+                // Note: keep blocking accept() like Java's ServerSocket; stop() removes the
+                // listener from `sockets` and connects once to wake accept() immediately.
+                let ss = Arc::new(ss);
+                self.sockets
+                    .lock()
+                    .unwrap()
+                    .insert(port, Arc::clone(&ss));
+                cfg.lock().unwrap().running = true;
+                let server = Arc::clone(self);
+                let cfg_clone = Arc::clone(cfg);
+                let _ = thread::Builder::new()
+                    .name(format!("proxy-accept-{}", port))
+                    .spawn(move || server.accept_loop(cfg_clone, port, ss));
+                self.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!("proxy service started on port {}", port)),
+                );
+                true
+            }
+            Err(_) => {
+                cfg.lock().unwrap().running = false;
+                self.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!(
+                        "failed to start proxy service on port {}. Check whether another service is already using this port.",
+                        port
+                    )),
+                );
+                false
+            }
+        };
+        self.listeners_changed();
+        ok
+    }
+
+    pub fn stop(&self, cfg: &Arc<Mutex<ProxyListener>>) {
+        let _guard = self.lifecycle_lock.lock().unwrap();
+        let port = {
+            let mut g = cfg.lock().unwrap();
+            g.running = false;
+            g.port
+        };
+        let removed = self.sockets.lock().unwrap().remove(&port);
+        if let Some(ss) = removed {
+            // Note: std has no ServerSocket.close(); wake blocking accept() with a self-connect.
+            if let Ok(local) = ss.local_addr() {
+                let wake_ip = if local.ip().is_unspecified() {
+                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                } else {
+                    local.ip()
+                };
+                let _ = TcpStream::connect_timeout(
+                    &std::net::SocketAddr::new(wake_ip, local.port()),
+                    Duration::from_millis(50),
+                );
+            }
+            self.ctx.alert(
+                Some("proxy"),
+                Some(&format!("proxy service stopped on port {}", port)),
+            );
+        }
+        self.listeners_changed();
+    }
+
+    pub fn stop_all(&self) {
+        let snapshot = self.listeners.lock().unwrap().clone();
+        for l in snapshot {
+            self.stop(&l);
+        }
+        self.intercept.release_all();
+    }
+
+    pub fn any_running(&self) -> bool {
+        !self.sockets.lock().unwrap().is_empty()
+    }
+
+    /// Run `r` whenever a listener starts or stops.
+    pub fn on_listeners_changed(&self, r: Arc<dyn Fn() + Send + Sync>) {
+        self.listener_hooks.lock().unwrap().push(r);
+    }
+
+    fn listeners_changed(&self) {
+        // Note: Swing is frozen; invoke listener hooks directly instead of SwingUtilities.invokeLater.
+        let hooks = self.listener_hooks.lock().unwrap().clone();
+        for r in hooks {
+            r();
+        }
+    }
+
+    /// What the proxy is listening on right now, e.g. "listening on 127.0.0.1:8080".
+    pub fn listening_summary(&self) -> String {
+        let list: Vec<ProxyListener> = self
+            .listeners
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|l| l.lock().unwrap().copy())
+            .collect();
+        Self::summary(&list)
+    }
+
+    /// Restrict the handshake to the protocols a listener names.
+    // Note: Java mutates SSLSocket.setEnabledProtocols; rustls binds protocol versions into
+    // ServerConfig instead of a mutable socket, so this exposes the exact protocol filter logic.
+    pub fn apply_protocols(
+        enabled: &mut Vec<String>,
+        supported: &[&str],
+        cfg: Option<&ProxyListener>,
+    ) {
+        let Some(cfg) = cfg else { return };
+        if cfg.tls_protocols.trim().is_empty() {
+            return;
+        }
+        let supported_set: HashSet<&str> = supported.iter().copied().collect();
+        let mut wanted = Vec::new();
+        for p in cfg
+            .tls_protocols
+            .split(|c: char| c == ',' || c.is_whitespace())
+        {
+            let name = p.trim();
+            if !name.is_empty()
+                && supported_set.contains(name)
+                && !wanted.iter().any(|w| w == name)
+            {
+                wanted.push(name.to_string());
+            }
+        }
+        if !wanted.is_empty() {
+            *enabled = wanted;
+        }
+    }
+
+    /// Give an edited request exactly one blank line between its headers and its
+    /// body, and no stray new lines after it.
+    pub fn tidy_trailing_newlines(raw: &[u8]) -> Vec<u8> {
+        let s = bytes::str(Some(raw));
+        let Some(sep) = s.find("\r\n\r\n") else {
+            return raw.to_vec();
+        };
+        let head = &s[..sep];
+        let mut body = &s[sep + 4..];
+        while let Some(rest) = body.strip_suffix("\r\n") {
+            body = rest;
+        }
+        while body.ends_with('\n') || body.ends_with('\r') {
+            body = &body[..body.len() - 1];
+        }
+        latin1_bytes(Some(&format!("{}\r\n\r\n{}", head, body)))
+    }
+
+    /// Describe the running listeners in `list`.
+    pub fn summary(list: &[ProxyListener]) -> String {
+        let mut sb = String::new();
+        for l in list {
+            if !l.running {
+                continue;
+            }
+            if !sb.is_empty() {
+                sb.push_str(", ");
+            }
+            sb.push_str(&l.interface_label());
+        }
+        if sb.is_empty() {
+            "no proxy listeners are running - add one on the options tab".to_string()
+        } else {
+            format!("listening on {}", sb)
+        }
+    }
+
+    fn pause(ms: u64) -> bool {
+        thread::sleep(Duration::from_millis(ms));
+        true
+    }
+
+    fn is_active(&self, port: i32, ss: &Arc<TcpListener>) -> bool {
+        self.sockets
+            .lock()
+            .unwrap()
+            .get(&port)
+            .is_some_and(|cur| Arc::ptr_eq(cur, ss))
+    }
+
+    fn accept_loop(
+        self: Arc<Self>,
+        cfg: Arc<Mutex<ProxyListener>>,
+        port: i32,
+        ss: Arc<TcpListener>,
+    ) {
+        // Note: Java's virtual thread start returns in microseconds so acceptLoop never falls
+        // behind a burst of connections against macOS's 128-slot listen backlog. Decoupling
+        // blocking accept() from OS thread creation preserves that backlog drain rate.
+        let (tx, rx) = std::sync::mpsc::channel::<(TcpStream, std::net::SocketAddr)>();
+        let spawner_server = Arc::clone(&self);
+        let spawner_cfg = Arc::clone(&cfg);
+        let _ = thread::Builder::new()
+            .name(format!("proxy-spawn-{}", port))
+            .spawn(move || {
+                let mut conn_id: u64 = 0;
+                while let Ok((client, peer)) = rx.recv() {
+                    let server = Arc::clone(&spawner_server);
+                    let cfg_snap = spawner_cfg.lock().unwrap().copy();
+                    conn_id = conn_id.wrapping_add(1);
+                    let spawned = thread::Builder::new()
+                        .name(format!("proxy-conn-{}", conn_id))
+                        .stack_size(256 * 1024)
+                        .spawn(move || {
+                            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                                Connection::new(Arc::clone(&server), cfg_snap, client).run();
+                            }));
+                            if let Err(t) = outcome {
+                                let detail = t
+                                    .downcast_ref::<&str>()
+                                    .map(|s| (*s).to_string())
+                                    .or_else(|| t.downcast_ref::<String>().cloned())
+                                    .unwrap_or_default();
+                                debug::error(
+                                    &format!("proxy connection handling failed for {}", peer),
+                                    Some(&detail),
+                                );
+                            }
+                            server.connections.release();
+                        });
+                    if spawned.is_err() {
+                        spawner_server.connections.release();
+                    }
+                }
+            });
+
+        while self.is_active(port, &ss) {
+            self.connections.acquire();
+            match ss.accept() {
+                Ok((client, peer)) => {
+                    if !self.is_active(port, &ss) {
+                        self.connections.release();
+                        return;
+                    }
+                    if tx.send((client, peer)).is_err() {
+                        self.connections.release();
+                        return;
+                    }
+                }
+                Err(e) => {
+                    self.connections.release();
+                    if !self.is_active(port, &ss) {
+                        return;
+                    }
+                    debug::log(&format!("proxy accept failed: {}", e));
+                    if !Self::pause(200) {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn apply_response_modification(&self, response: &mut HttpMessage) {
+        if self.remove_secure_flag.load(Ordering::SeqCst) {
+            let cookies = response.headers("Set-Cookie");
+            let mut changed = false;
+            let mut rewritten = Vec::new();
+            // Note: Java Pattern.CASE_INSENSITIVE with lookahead maps to fancy_regex (?i).
+            let re = FancyRegex::new(r"(?i);\s*secure(?=\s*(;|$))").unwrap();
+            for c in &cookies {
+                let r = re.replace_all(c, "").into_owned();
+                changed |= r != *c;
+                rewritten.push(r);
+            }
+            if changed {
+                response.remove_header("Set-Cookie");
+                let trailing_nl = Regex::new(r"(\r?\n)+$").unwrap();
+                let mut head = trailing_nl
+                    .replace(&response.header_text(), "")
+                    .into_owned();
+                for c in &rewritten {
+                    head.push_str("\r\nSet-Cookie: ");
+                    head.push_str(c);
+                }
+                head.push_str("\r\n\r\n");
+                let head_bytes = latin1_bytes(Some(&head));
+                let body_bytes = response.body();
+                let raw = bytes::concat(&[Some(&head_bytes), Some(&body_bytes)]);
+                response.set_raw(raw);
+            }
+        }
+        if !self.unhide_hidden_fields.load(Ordering::SeqCst)
+            && !self.enable_disabled_fields.load(Ordering::SeqCst)
+            && !self.remove_length_limits.load(Ordering::SeqCst)
+            && !self.remove_js_validation.load(Ordering::SeqCst)
+            && !self.remove_all_java_script.load(Ordering::SeqCst)
+            && !self.remove_object_tags.load(Ordering::SeqCst)
+            && !self.https_links_to_http.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        if response.mime_type() != "HTML" {
+            return;
+        }
+        let mut b = response.body_text();
+        if self.https_links_to_http.load(Ordering::SeqCst) {
+            let re = Regex::new(r#"(?i-u)((?:href|src|action)\s*=\s*["']?)https://"#).unwrap();
+            b = re.replace_all(&b, "${1}http://").into_owned();
+        }
+        if self.unhide_hidden_fields.load(Ordering::SeqCst)
+            && self.highlight_unhidden.load(Ordering::SeqCst)
+        {
+            // Note: backreference \1 uses fancy_regex (?i).
+            let re = FancyRegex::new(r#"(?i)type\s*=\s*(["']?)hidden\1"#).unwrap();
+            b = re
+                .replace_all(
+                    &b,
+                    "type=${1}text${1} style=${1}border:2px solid #e8590c;background:#fff4e6${1} title=${1}hidden field${1}",
+                )
+                .into_owned();
+        } else if self.unhide_hidden_fields.load(Ordering::SeqCst) {
+            let re = FancyRegex::new(r#"(?i)type\s*=\s*(["']?)hidden\1"#).unwrap();
+            b = re.replace_all(&b, "type=${1}text${1}").into_owned();
+        }
+        if self.enable_disabled_fields.load(Ordering::SeqCst) {
+            let re = Regex::new(r#"(?i-u)\s+disabled(\s*=\s*["']?[^"'>\s]*["']?)?"#).unwrap();
+            b = re.replace_all(&b, "").into_owned();
+        }
+        if self.remove_length_limits.load(Ordering::SeqCst) {
+            let re = Regex::new(r#"(?i-u)\s+maxlength\s*=\s*["']?\d+["']?"#).unwrap();
+            b = re.replace_all(&b, "").into_owned();
+        }
+        if self.remove_js_validation.load(Ordering::SeqCst) {
+            let re = Regex::new(r#"(?i-u)\s+onsubmit\s*=\s*"[^"]*""#).unwrap();
+            b = re.replace_all(&b, "").into_owned();
+        }
+        if self.remove_object_tags.load(Ordering::SeqCst) {
+            let obj = Regex::new(r"(?is-u)<object.*?</object>").unwrap();
+            let emb = Regex::new(r"(?i-u)<embed[^>]*>").unwrap();
+            b = obj.replace_all(&b, "").into_owned();
+            b = emb.replace_all(&b, "").into_owned();
+        }
+        if self.remove_all_java_script.load(Ordering::SeqCst) {
+            let sc = Regex::new(r"(?is-u)<script.*?</script>").unwrap();
+            let ev = Regex::new(r#"(?i-u)\s+on[a-z]+\s*=\s*"[^"]*""#).unwrap();
+            b = sc.replace_all(&b, "").into_owned();
+            b = ev.replace_all(&b, "").into_owned();
+        }
+        response.set_body(&latin1_bytes(Some(&b)));
+        let len = response.body().len().to_string();
+        response.set_header("Content-Length", &len);
+    }
+
+    fn strip_security_response_headers(&self, response: &mut HttpMessage) {
+        if !self.strip_security_headers.load(Ordering::SeqCst) {
+            return;
+        }
+        for h in Self::SECURITY_RESPONSE_HEADERS {
+            response.remove_header(h);
+        }
+    }
+
+    fn parse_host_header(host_header: &str, secure: bool) -> HttpService {
+        let mut h = host_header.trim();
+        let mut port = if secure { 443 } else { 80 };
+        if let Some(c) = h.rfind(':') {
+            let bracket = h.rfind(']').map(|i| i as isize).unwrap_or(-1);
+            if c > 0 && (c as isize) > bracket {
+                if let Ok(p) = h[c + 1..].trim().parse::<i32>() {
+                    port = p;
+                    h = &h[..c];
+                }
+            }
+        }
+        HttpService::new(h.to_string(), port, secure)
+    }
+
+    fn log_entry(&self, entry: LogEntry, svc: &HttpService, request: &HttpMessage) {
+        if self.dont_log.load(Ordering::SeqCst) {
+            return;
+        }
+        let in_scope = self.ctx.scope().is_empty()
+            || self
+                .ctx
+                .scope()
+                .is_in_scope(Some(svc), Some(&request.path()));
+        if !in_scope && !self.log_out_of_scope.load(Ordering::SeqCst) {
+            return;
+        }
+        self.ctx.store().add(entry.clone());
+        self.ctx.site_map_changed(&entry);
+        if let Some(o) = self.observer.read().unwrap().clone() {
+            o.exchange_logged(&entry);
+        }
+    }
+
+    /// A request body sent gzip or deflate encoded, unpacked so it can be read and edited.
+    pub fn unpack_request_body(request: &mut HttpMessage) {
+        Self::unpack_request_body_max(request, Self::MAX_UNPACKED);
+    }
+
+    pub fn unpack_request_body_max(request: &mut HttpMessage, max: usize) {
+        let Some(enc) = request.header("Content-Encoding") else {
+            return;
+        };
+        let body = request.body();
+        if body.is_empty() {
+            return;
+        }
+        let e = enc.trim().to_ascii_lowercase();
+        let mut plain = Vec::new();
+        let read_res = if e == "gzip" || e == "x-gzip" {
+            let dec = GzDecoder::new(body.as_slice());
+            dec.take((max + 1) as u64).read_to_end(&mut plain)
+        } else if e == "deflate" {
+            let dec = ZlibDecoder::new(body.as_slice());
+            dec.take((max + 1) as u64).read_to_end(&mut plain)
+        } else {
+            return;
+        };
+        if read_res.is_err() || plain.len() > max {
+            return;
+        }
+        let len = plain.len().to_string();
+        request.set_body(&plain);
+        request.remove_header("Content-Encoding");
+        request.set_header("Content-Length", &len);
+    }
+
+    /// Take out the headers meant for the proxy itself.
+    pub fn strip_proxy_headers(request: &mut HttpMessage) {
+        let kept = request.header("Proxy-Connection");
+        request.remove_header("Proxy-Connection");
+        request.remove_header("Proxy-Authorization");
+        if kept
+            .as_deref()
+            .is_some_and(|k| k.to_ascii_lowercase().contains("keep-alive"))
+            && request.header("Connection").is_none()
+        {
+            request.set_header("Connection", "keep-alive");
+        }
+    }
+
+    fn is_web_socket_upgrade(request: &HttpMessage) -> bool {
+        let up = request.header("Upgrade");
+        let con = request.header("Connection");
+        up.as_deref()
+            .is_some_and(|u| u.to_ascii_lowercase().contains("websocket"))
+            && con
+                .as_deref()
+                .is_some_and(|c| c.to_ascii_lowercase().contains("upgrade"))
+    }
+
+    fn handle_web_socket(
+        &self,
+        request: &HttpMessage,
+        client_in: &mut dyn Read,
+        client_out: SharedWriter,
+        svc: &HttpService,
+        listener_port: i32,
+        client_raw: Arc<TcpStream>,
+    ) {
+        let up_res = HttpClient::open_socket(svc, 15000, 0);
+        let up = match up_res {
+            Ok(s) => s,
+            Err(e) => {
+                self.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!("WebSocket relay error: {}", e)),
+                );
+                return;
+            }
+        };
+        let (up_in_raw, mut up_out, up_close) = match up.into_split() {
+            Ok(parts) => parts,
+            Err(e) => {
+                self.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!("WebSocket relay error: {}", e)),
+                );
+                return;
+            }
+        };
+        let result: io::Result<()> = (|| {
+            up_out.write_all(request.raw())?;
+            up_out.flush()?;
+
+            let mut up_in = BufReader::with_capacity(32768, up_in_raw);
+            let resp_head = Self::read_head(&mut up_in)?;
+            if resp_head.is_empty() {
+                return Ok(());
+            }
+            let resp = HttpMessage::new(resp_head);
+            {
+                let mut co = client_out.clone();
+                co.write_all(resp.raw())?;
+                co.flush()?;
+            }
+
+            let entry = LogEntry::new("proxy".to_string(), svc.clone(), Some(request.copy()));
+            entry.set_listener_port(listener_port);
+            entry.set_response(Some(resp.copy()));
+            self.log_entry(entry, svc, request);
+
+            if resp.status_code() != 101 {
+                return Ok(());
+            }
+            let _ = client_raw.set_read_timeout(None); // no read timeout for push-only WebSockets
+            self.ctx.alert(
+                Some("proxy"),
+                Some(&format!("WebSocket connected to {}", svc.host())),
+            );
+            let rules = if self.rules_apply(
+                self.ws_match_replace_in_scope_only.load(Ordering::SeqCst),
+                svc,
+                request,
+            ) {
+                Some(Arc::clone(&self.ws_match_replace))
+            } else {
+                Some(Arc::new(RwLock::new(Vec::new())))
+            };
+            let relay = Arc::new(WebSocketConnection::new(
+                self.ctx.clone(),
+                Some(svc.clone()),
+                Some(Box::new(client_out)),
+                Some(up_out),
+                rules,
+            ));
+            relay.set_handshake_request(Some(request.copy()));
+            relay.set_listener_port(listener_port);
+            let client_side: Arc<dyn ClientSide> = client_raw;
+            relay.set_client_side(client_side);
+            relay.run(client_in, Box::new(up_in));
+            Ok(())
+        })();
+        up_close.shutdown();
+        if let Err(e) = result {
+            self.ctx.alert(
+                Some("proxy"),
+                Some(&format!("WebSocket relay error: {}", e)),
+            );
+        }
+    }
+
+    fn refuse_head(out: &mut dyn Write) {
+        let _ = out.write_all(&latin1_bytes(Some(
+            "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )));
+        let _ = out.flush();
+    }
+
+    pub fn read_head(input: &mut dyn Read) -> io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        let mut consecutive = 0;
+        let mut one = [0u8; 1];
+        loop {
+            match input.read(&mut one) {
+                Ok(0) => break,
+                Ok(_) => {
+                    let b = one[0];
+                    buf.push(b);
+                    if b == 10 {
+                        consecutive += 1;
+                        if consecutive == 2 {
+                            break;
+                        }
+                    } else if b != 13 {
+                        consecutive = 0;
+                    }
+                    if buf.len() > Self::MAX_HEAD {
+                        return Err(io::Error::other(HeadTooLarge));
+                    }
+                }
+                Err(e)
+                    if e.kind() == io::ErrorKind::TimedOut
+                        || e.kind() == io::ErrorKind::WouldBlock =>
+                {
+                    return Ok(Vec::new());
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(buf)
+    }
+
+    /// Read a request body framed by Content-Length or chunked encoding.
+    // Note: package-private in Java (invoked via reflection by ChunkedTrailerTest); pub here.
+    pub fn read_body(input: &mut dyn Read, head: &HttpMessage) -> Result<Vec<u8>, ReadBodyError> {
+        let te = head.header("Transfer-Encoding");
+        if te
+            .as_deref()
+            .is_some_and(|t| t.to_ascii_lowercase().contains("chunked"))
+        {
+            let mut out = CappedBody::new(http_client::body_limit() as u64);
+            let mut buf = [0u8; 8192];
+            loop {
+                let Some(mut sz) = http_client::read_chunk_line(input)? else {
+                    break;
+                };
+                sz = sz.trim().to_string();
+                if let Some(semi) = sz.find(';') {
+                    sz.truncate(semi);
+                }
+                let Ok(n) = i32::from_str_radix(sz.trim(), 16) else {
+                    break;
+                };
+                if n < 0 {
+                    break;
+                }
+                out.write(&latin1_bytes(Some(&format!("{:x}\r\n", n))))?;
+                if n == 0 {
+                    // Read the whole trailer section: any field line after the
+                    // last chunk and the blank line that ends it.
+                    while let Some(trailer) = http_client::read_chunk_line(input)? {
+                        if trailer.trim().is_empty() {
+                            break;
+                        }
+                        let stripped = trailer.strip_suffix('\r').unwrap_or(&trailer);
+                        out.write(&latin1_bytes(Some(&format!("{}\r\n", stripped))))?;
+                    }
+                    out.write(&latin1_bytes(Some("\r\n")))?;
+                    break;
+                }
+                let mut remaining = n as usize;
+                while remaining > 0 {
+                    let want = buf.len().min(remaining);
+                    let k = input.read(&mut buf[..want])?;
+                    if k == 0 {
+                        break;
+                    }
+                    out.write(&buf[..k])?;
+                    remaining -= k;
+                }
+                out.write(&latin1_bytes(Some("\r\n")))?;
+                let mut crlf = [0u8; 2];
+                let _ = input.read(&mut crlf[..1]);
+                let _ = input.read(&mut crlf[1..]);
+            }
+            return Ok(out.to_vec());
+        }
+        let Some(cl) = head.header("Content-Length") else {
+            return Ok(Vec::new());
+        };
+        let Ok(n) = cl.trim().parse::<i32>() else {
+            return Ok(Vec::new());
+        };
+        if n <= 0 {
+            return Ok(Vec::new());
+        }
+        let mut out = CappedBody::new(http_client::body_limit() as u64);
+        let mut buf = [0u8; 8192];
+        let mut remaining = n as usize;
+        while remaining > 0 {
+            let want = buf.len().min(remaining);
+            let k = input.read(&mut buf[..want])?;
+            if k == 0 {
+                break;
+            }
+            out.write(&buf[..k])?;
+            remaining -= k;
+        }
+        Ok(out.to_vec())
+    }
+}
+
+// ---------------- shared writer & server-side full-duplex TLS ----------------
+
+// Note: shares one TcpStream fd for Read and Write without duplicating kernel fds.
+#[derive(Clone)]
+struct TcpHandle(Arc<TcpStream>);
+
+impl Read for TcpHandle {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for TcpHandle {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+// Note: lets Connection write HTTP replies and hand the same stream to WebSocketConnection.
+#[derive(Clone)]
+struct SharedWriter(Arc<Mutex<Box<dyn Write + Send>>>);
+
+impl SharedWriter {
+    fn new(w: Box<dyn Write + Send>) -> Self {
+        Self(Arc::new(Mutex::new(w)))
+    }
+}
+
+impl Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.lock().unwrap().flush()
+    }
+}
+
+// Note: full-duplex blocking Reader over rustls::ServerConnection without holding the
+// connection lock across network reads.
+struct SplitServerTlsReader {
+    conn: Arc<Mutex<ServerConnection>>,
+    read_sock: TcpStream,
+    write_sock: Arc<Mutex<TcpStream>>,
+}
+
+impl Read for SplitServerTlsReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let mut raw = [0u8; 16384];
+        loop {
+            let need_more = {
+                let mut conn = self.conn.lock().unwrap();
+                match conn.reader().read(buf) {
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => true,
+                    Err(e) => return Err(e),
+                }
+            };
+            if need_more {
+                let n = self.read_sock.read(&mut raw)?;
+                if n == 0 {
+                    return Ok(0);
+                }
+                let mut pending_out = Vec::new();
+                {
+                    let mut conn = self.conn.lock().unwrap();
+                    let mut slice = &raw[..n];
+                    while !slice.is_empty() {
+                        let taken = conn.read_tls(&mut slice)?;
+                        if taken == 0 {
+                            break;
+                        }
+                        conn.process_new_packets()
+                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                    }
+                    while conn.wants_write() {
+                        conn.write_tls(&mut pending_out)?;
+                    }
+                }
+                if !pending_out.is_empty() {
+                    let mut ws = self.write_sock.lock().unwrap();
+                    ws.write_all(&pending_out)?;
+                    ws.flush()?;
+                }
+            }
+        }
+    }
+}
+
+struct SplitServerTlsWriter {
+    conn: Arc<Mutex<ServerConnection>>,
+    write_sock: Arc<Mutex<TcpStream>>,
+}
+
+impl Write for SplitServerTlsWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let mut out = Vec::new();
+        let written = {
+            let mut conn = self.conn.lock().unwrap();
+            let n = conn.writer().write(buf)?;
+            while conn.wants_write() {
+                conn.write_tls(&mut out)?;
+            }
+            n
+        };
+        if !out.is_empty() {
+            let mut ws = self.write_sock.lock().unwrap();
+            ws.write_all(&out)?;
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let mut out = Vec::new();
+        {
+            let mut conn = self.conn.lock().unwrap();
+            conn.writer().flush()?;
+            while conn.wants_write() {
+                conn.write_tls(&mut out)?;
+            }
+        }
+        let mut ws = self.write_sock.lock().unwrap();
+        if !out.is_empty() {
+            ws.write_all(&out)?;
+        }
+        ws.flush()
+    }
+}
+
+// ---------------- per-connection handling ----------------
+
+struct Connection {
+    server: Arc<ProxyServer>,
+    cfg: ProxyListener,
+    client: Arc<TcpStream>,
+}
+
+impl Connection {
+    fn new(server: Arc<ProxyServer>, cfg: ProxyListener, client: TcpStream) -> Self {
+        Self {
+            server,
+            cfg,
+            client: Arc::new(client),
+        }
+    }
+
+    fn run(self) {
+        let res: io::Result<()> = (|| {
+            self.client
+                .set_read_timeout(Some(Duration::from_millis(120_000)))?;
+            let mut client_in = TcpHandle(Arc::clone(&self.client));
+            let mut client_out = SharedWriter::new(Box::new(TcpHandle(Arc::clone(&self.client))));
+
+            let head = match ProxyServer::read_head(&mut client_in) {
+                Ok(h) => h,
+                Err(e)
+                    if e.get_ref()
+                        .and_then(|r| r.downcast_ref::<HeadTooLarge>())
+                        .is_some() =>
+                {
+                    ProxyServer::refuse_head(&mut client_out);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            if head.is_empty() {
+                return Ok(());
+            }
+            let first = HttpMessage::new(head);
+
+            if first.method().eq_ignore_ascii_case("CONNECT") {
+                self.handle_connect(&first, &mut client_in, &mut client_out)?;
+                return Ok(());
+            }
+            self.handle_plain(&first, &mut client_in, client_out, false, None)?;
+            Ok(())
+        })();
+        if let Err(e) = res {
+            debug::log(&format!("proxy exchange failed: {}", e));
+        }
+        let _ = self.client.shutdown(std::net::Shutdown::Both);
+    }
+
+    fn handle_connect(
+        &self,
+        req: &HttpMessage,
+        client_in: &mut TcpHandle,
+        client_out: &mut SharedWriter,
+    ) -> io::Result<()> {
+        let target = req.request_target();
+        let mut host = target.as_str();
+        let mut port = 443;
+        if let Some(c) = target.rfind(':') {
+            if c > 0 {
+                host = &target[..c];
+                if let Ok(p) = target[c + 1..].parse::<i32>() {
+                    port = p;
+                }
+            }
+        }
+        let tunnel_service = HttpService::new(host.to_string(), port, true);
+        if TlsPassThrough::matches(
+            &TlsPassThrough::entries(&self.server.ctx.settings()),
+            host,
+            port,
+        ) {
+            self.pass_through(host, port, client_in, client_out)?;
+            return Ok(());
+        }
+        client_out.write_all(&latin1_bytes(Some(
+            "HTTP/1.1 200 Connection established\r\n\r\n",
+        )))?;
+        client_out.flush()?;
+
+        let ssl_cfg = match self.server.ca.context_for(host, Some(&self.cfg)) {
+            Ok(c) => c,
+            Err(e) => {
+                self.server.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!(
+                        "listener on port {} could not load its certificate: {}",
+                        self.cfg.port, e
+                    )),
+                );
+                return Ok(());
+            }
+        };
+
+        let mut server_conn = match ServerConnection::new(ssl_cfg) {
+            Ok(c) => c,
+            Err(_) => {
+                if TlsPassThrough::auto_add(&self.server.ctx.settings())
+                    && TlsPassThrough::add(&self.server.ctx.settings(), host)
+                {
+                    self.server.ctx.alert(
+                        Some("proxy"),
+                        Some(&format!(
+                            "TLS negotiation with the client failed for {}; added it to the TLS pass-through list",
+                            host
+                        )),
+                    );
+                }
+                return Ok(());
+            }
+        };
+
+        let mut tls_sock = self.client.try_clone()?;
+        let _ = tls_sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+        let handshake_res: io::Result<()> = (|| {
+            while server_conn.is_handshaking() {
+                server_conn.complete_io(&mut tls_sock)?;
+            }
+            Ok(())
+        })();
+        if handshake_res.is_err() {
+            if TlsPassThrough::auto_add(&self.server.ctx.settings())
+                && TlsPassThrough::add(&self.server.ctx.settings(), host)
+            {
+                self.server.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!(
+                        "TLS negotiation with the client failed for {}; added it to the TLS pass-through list",
+                        host
+                    )),
+                );
+            }
+            return Ok(());
+        }
+
+        let conn_arc = Arc::new(Mutex::new(server_conn));
+        let write_sock = Arc::new(Mutex::new(tls_sock.try_clone()?));
+        let mut tin = BufReader::with_capacity(
+            32768,
+            SplitServerTlsReader {
+                conn: Arc::clone(&conn_arc),
+                read_sock: tls_sock,
+                write_sock: Arc::clone(&write_sock),
+            },
+        );
+        let mut tout = SharedWriter::new(Box::new(SplitServerTlsWriter {
+            conn: conn_arc,
+            write_sock,
+        }));
+
+        loop {
+            let head = match ProxyServer::read_head(&mut tin) {
+                Ok(h) => h,
+                Err(e)
+                    if e.get_ref()
+                        .and_then(|r| r.downcast_ref::<HeadTooLarge>())
+                        .is_some() =>
+                {
+                    ProxyServer::refuse_head(&mut tout);
+                    break;
+                }
+                Err(_) => break,
+            };
+            if head.is_empty() {
+                break;
+            }
+            let m = HttpMessage::new(head);
+            if !self.handle_plain(&m, &mut tin, tout.clone(), true, Some(&tunnel_service))? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    fn pass_through(
+        &self,
+        host: &str,
+        port: i32,
+        client_in: &mut TcpHandle,
+        client_out: &mut SharedWriter,
+    ) -> io::Result<()> {
+        let up = match HttpClient::open_socket(
+            &HttpService::new(host.to_string(), port, false),
+            15000,
+            0,
+        ) {
+            Ok(s) => s,
+            Err(_) => {
+                client_out.write_all(&latin1_bytes(Some(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
+                )))?;
+                client_out.flush()?;
+                return Ok(());
+            }
+        };
+        let (mut uin, mut uout, up_close) = up.into_split()?;
+        client_out.write_all(&latin1_bytes(Some(
+            "HTTP/1.1 200 Connection established\r\n\r\n",
+        )))?;
+        client_out.flush()?;
+        let _ = self.client.set_read_timeout(None);
+
+        let mut back_out = client_out.clone();
+        let client_close = Arc::clone(&self.client);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let back = thread::Builder::new()
+            .name("proxy-passthrough".to_string())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                Self::pump(uin.as_mut(), &mut back_out);
+                let _ = client_close.shutdown(std::net::Shutdown::Both);
+                let _ = done_tx.send(());
+            });
+        Self::pump(client_in, uout.as_mut());
+        up_close.shutdown();
+        if let Ok(handle) = back {
+            if done_rx.recv_timeout(Duration::from_secs(2)).is_ok() {
+                let _ = handle.join();
+            }
+        }
+        Ok(())
+    }
+
+    fn pump(from: &mut dyn Read, to: &mut dyn Write) {
+        let mut buf = [0u8; 16384];
+        loop {
+            match from.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if to.write_all(&buf[..n]).is_err() || to.flush().is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns true when the connection may be reused for another request.
+    fn handle_plain(
+        &self,
+        head_msg: &HttpMessage,
+        input: &mut dyn Read,
+        mut out: SharedWriter,
+        secure: bool,
+        known: Option<&HttpService>,
+    ) -> io::Result<bool> {
+        let request_body = match ProxyServer::read_body(input, head_msg) {
+            Ok(b) => b,
+            Err(ReadBodyError::Full(_)) => {
+                out.write_all(&latin1_bytes(Some(
+                    "HTTP/1.1 413 Content Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )))?;
+                out.flush()?;
+                self.server.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!(
+                        "Refused a request body larger than {} MB",
+                        http_client::body_limit() >> 20
+                    )),
+                );
+                return Ok(false);
+            }
+            Err(ReadBodyError::Io(e)) => return Err(e),
+        };
+        let mut request =
+            HttpMessage::new(bytes::concat(&[Some(head_msg.raw()), Some(&request_body)]));
+
+        let mut svc = known.cloned();
+        if svc.is_none() {
+            let t = request.request_target();
+            if t.starts_with("http://") || t.starts_with("https://") {
+                svc = HttpService::parse(&t);
+                // An absolute-form target becomes origin-form upstream.
+                if let Ok(u) = Url::parse(&t) {
+                    let mut p = if u.path().is_empty() {
+                        "/".to_string()
+                    } else {
+                        u.path().to_string()
+                    };
+                    if let Some(q) = u.query() {
+                        p.push('?');
+                        p.push_str(q);
+                    }
+                    request.set_request_target(&p);
+                }
+            } else {
+                let Some(host_header) = request.header("Host") else {
+                    self.write_error(&mut out, "no Host header in request");
+                    return Ok(false);
+                };
+                svc = Some(ProxyServer::parse_host_header(&host_header, secure));
+            }
+        }
+        let Some(mut svc) = svc else {
+            self.write_error(&mut out, "could not determine target host");
+            return Ok(false);
+        };
+
+        if !self.cfg.redirect_host.trim().is_empty() {
+            svc = HttpService::new(
+                self.cfg.redirect_host.clone(),
+                if self.cfg.redirect_port > 0 {
+                    self.cfg.redirect_port
+                } else {
+                    svc.port()
+                },
+                svc.secure(),
+            );
+        }
+
+        if self.is_local_request(&svc) {
+            if self.server.disable_web_interface.load(Ordering::SeqCst) {
+                out.write_all(&latin1_bytes(Some(
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )))?;
+                out.flush()?;
+                return Ok(false);
+            }
+            let p = request.path();
+            if p.starts_with("/show/") {
+                self.serve_show(&mut out, &p)?;
+            } else {
+                self.serve_certificate(&mut out, &p)?;
+            }
+            return Ok(false);
+        }
+
+        let staged_key = format!("{}{}", svc.url(), request.request_target());
+        let staged = self
+            .server
+            .pending_show_by_url
+            .lock()
+            .unwrap()
+            .remove(&staged_key);
+        if let Some(staged) = staged {
+            out.write_all(&staged)?;
+            out.flush()?;
+            return Ok(false);
+        }
+
+        if self.server.strip_proxy_headers.load(Ordering::SeqCst) {
+            ProxyServer::strip_proxy_headers(&mut request);
+        }
+        if self.server.close_requests.load(Ordering::SeqCst) {
+            request.set_header("Connection", "close");
+        }
+        if self
+            .server
+            .remove_unsupported_encodings
+            .load(Ordering::SeqCst)
+        {
+            if let Some(ae) = request.header("Accept-Encoding") {
+                let kept = ProxyServer::supported_encodings(Some(&ae)).unwrap_or_default();
+                if kept.is_empty() {
+                    request.remove_header("Accept-Encoding");
+                } else {
+                    request.set_header("Accept-Encoding", &kept);
+                }
+            }
+        }
+        if self.server.strip_ws_extensions.load(Ordering::SeqCst)
+            && ProxyServer::is_web_socket_upgrade(&request)
+        {
+            request.remove_header("Sec-WebSocket-Extensions");
+        }
+        if self.server.unpack_requests.load(Ordering::SeqCst) {
+            ProxyServer::unpack_request_body(&mut request);
+        }
+        if self.server.http10.load(Ordering::SeqCst) {
+            let sl = request.start_line().replace("HTTP/1.1", "HTTP/1.0");
+            let raw = request.raw().to_vec();
+            let nl_pat = latin1_bytes(Some("\n"));
+            let nl = bytes::index_of(Some(&raw), Some(&nl_pat), 0);
+            let from = if nl < 0 { 0 } else { nl + 1 };
+            let rest = bytes::slice(Some(&raw), from, raw.len() as i32);
+            let sl_bytes = latin1_bytes(Some(&format!("{}\r\n", sl)));
+            request.set_raw(bytes::concat(&[Some(&sl_bytes), Some(&rest)]));
+        }
+
+        let original = request.copy();
+        let rules_on = self.server.rules_apply(
+            self.server
+                .match_replace_in_scope_only
+                .load(Ordering::SeqCst),
+            &svc,
+            &request,
+        );
+        if rules_on {
+            let mr = self.server.match_replace.read().unwrap();
+            MatchReplaceRule::apply_all(&mr, Some(&mut request), true);
+        }
+
+        let mut was_intercepted = false;
+        let mut was_modified = original.raw() != request.raw();
+
+        if self.server.intercepting_enabled.load(Ordering::SeqCst)
+            && self.server.intercept_requests.load(Ordering::SeqCst)
+            && ProxyRule::evaluate_chain(
+                &self.server.request_rules.read().unwrap(),
+                Some(&svc),
+                Some(&request),
+                None,
+                Some(""),
+                false,
+                was_modified,
+                Some(&self.server.ctx.scope()),
+            )
+        {
+            was_intercepted = true;
+            let p = Arc::new(Pending::new(
+                Some(svc.clone()),
+                request.copy(),
+                true,
+                None,
+            ));
+            let a = self.server.intercept.submit(Arc::clone(&p));
+            if a == Action::Drop {
+                self.server.intercept.completed(p);
+                return Ok(false);
+            }
+            if let Some(edited) = p.edited_bytes() {
+                request.set_raw(edited);
+                was_modified = true;
+                if self.server.fix_request_newlines.load(Ordering::SeqCst) {
+                    let tidied = ProxyServer::tidy_trailing_newlines(request.raw());
+                    request.set_raw(tidied);
+                }
+                if self
+                    .server
+                    .update_content_length_requests
+                    .load(Ordering::SeqCst)
+                {
+                    request.update_content_length();
+                }
+            }
+            self.server.intercept.completed(p);
+        }
+
+        let listener_port = self
+            .client
+            .local_addr()
+            .map(|a| i32::from(a.port()))
+            .unwrap_or(self.cfg.port);
+
+        if ProxyServer::is_web_socket_upgrade(&request) {
+            self.server.handle_web_socket(
+                &request,
+                input,
+                out,
+                &svc,
+                listener_port,
+                Arc::clone(&self.client),
+            );
+            return Ok(false);
+        }
+
+        let entry = LogEntry::new("proxy".to_string(), svc.clone(), Some(request.copy()));
+        entry.set_listener_port(listener_port);
+        if was_modified {
+            entry.set_original_request(Some(original));
+        }
+        entry.set_edited(was_modified);
+
+        let mut opt = Options::default();
+        opt.update_content_length = false;
+        opt.unpack_gzip = self.server.unpack_gzip.load(Ordering::SeqCst);
+        opt.follow_redirects = false;
+        let sessions: Arc<dyn SessionHook + Send + Sync> = self.server.ctx.sessions();
+        opt.session = Some(sessions);
+        opt.session_tool = "proxy".to_string();
+        if let Some(router) = self.server.ctx.live_scan_router() {
+            opt.upstream = router(&svc);
+        }
+        let t0 = now_millis();
+        let res = HttpClient::default().send(&svc, &request, &opt);
+        entry.set_duration_millis(now_millis() - t0);
+        entry.set_remote_ip(Some(res.remote_ip.clone()));
+
+        if !res.ok() {
+            entry.set_error(Some(res.error.clone()));
+            self.server.log_entry(entry, &svc, &request);
+            self.write_error(&mut out, &res.error);
+            return Ok(false);
+        }
+
+        let mut response = res.response.unwrap();
+        let server_response = response.copy();
+        if rules_on {
+            let mr = self.server.match_replace.read().unwrap();
+            MatchReplaceRule::apply_all(&mr, Some(&mut response), false);
+        }
+        self.server.apply_response_modification(&mut response);
+        self.server.strip_security_response_headers(&mut response);
+        if server_response.raw() != response.raw() {
+            entry.set_original_response(Some(server_response));
+        }
+
+        if self.server.intercepting_enabled.load(Ordering::SeqCst)
+            && self.server.intercept_responses.load(Ordering::SeqCst)
+            && ProxyRule::evaluate_chain(
+                &self.server.response_rules.read().unwrap(),
+                Some(&svc),
+                Some(&request),
+                Some(&response),
+                Some(&res.remote_ip),
+                was_intercepted,
+                was_modified,
+                Some(&self.server.ctx.scope()),
+            )
+        {
+            let p = Arc::new(Pending::new(
+                Some(svc.clone()),
+                response.copy(),
+                false,
+                Some(request.copy()),
+            ));
+            let a = self.server.intercept.submit(Arc::clone(&p));
+            if a == Action::Drop {
+                self.server.intercept.completed(p);
+                return Ok(false);
+            }
+            if let Some(edited) = p.edited_bytes() {
+                response.set_raw(edited);
+                if self
+                    .server
+                    .update_content_length_responses
+                    .load(Ordering::SeqCst)
+                {
+                    response.update_content_length();
+                }
+            }
+            self.server.intercept.completed(p);
+        }
+
+        entry.set_response(Some(response.copy()));
+        self.server.log_entry(entry, &svc, &request);
+
+        let http10_resp = self.server.http10_responses.load(Ordering::SeqCst);
+        let close_resp = self.server.close_responses.load(Ordering::SeqCst);
+        if http10_resp || close_resp {
+            response = response.copy();
+            if close_resp {
+                response.set_header("Connection", "close");
+            }
+            if http10_resp && response.start_line().starts_with("HTTP/1.1") {
+                let raw_response = response.raw().to_vec();
+                let nl_pat = latin1_bytes(Some("\n"));
+                let eol = bytes::index_of(Some(&raw_response), Some(&nl_pat), 0);
+                if eol > 0 {
+                    let first_line = response.start_line().replacen("HTTP/1.1", "HTTP/1.0", 1);
+                    let rest = bytes::slice(Some(&raw_response), eol + 1, raw_response.len() as i32);
+                    let first_bytes = latin1_bytes(Some(&format!("{}\r\n", first_line)));
+                    response.set_raw(bytes::concat(&[Some(&first_bytes), Some(&rest)]));
+                }
+            }
+        }
+        out.write_all(response.raw())?;
+        out.flush()?;
+
+        let conn = response.header("Connection");
+        Ok(conn
+            .as_deref()
+            .map_or(true, |c| !c.to_ascii_lowercase().contains("close")))
+    }
+
+    fn is_local_request(&self, svc: &HttpService) -> bool {
+        let h = svc.host();
+        h == "opensuite"
+            || h == "opensuite.proxy"
+            || ((h == "localhost" || h == "127.0.0.1") && svc.port() == self.cfg.port)
+    }
+
+    fn serve_show(&self, out: &mut dyn Write, path: &str) -> io::Result<()> {
+        let mut token = &path["/show/".len()..];
+        if let Some(slash) = token.find('/') {
+            token = &token[..slash];
+        }
+        let staged = {
+            let map = self.server.show_by_token.lock().unwrap();
+            map.get(token).map(|s| (s.url.clone(), s.bytes.clone()))
+        };
+        let Some((url, staged_bytes)) = staged else {
+            let b = latin1_bytes(Some(
+                "<html><body><h2>Open Suite</h2><p>This response is no longer staged for viewing.</p></body></html>",
+            ));
+            out.write_all(&latin1_bytes(Some(&format!(
+                "HTTP/1.1 404 Not Found\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                b.len()
+            ))))?;
+            out.write_all(&b)?;
+            out.flush()?;
+            return Ok(());
+        };
+        let Some(url) = url else {
+            out.write_all(&staged_bytes)?;
+            out.flush()?;
+            return Ok(());
+        };
+        self.server
+            .pending_show_by_url
+            .lock()
+            .unwrap()
+            .insert(url.clone(), staged_bytes);
+        let head = format!(
+            "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            url
+        );
+        out.write_all(&latin1_bytes(Some(&head)))?;
+        out.flush()?;
+        Ok(())
+    }
+
+    fn serve_certificate(&self, out: &mut dyn Write, path: &str) -> io::Result<()> {
+        if path.starts_with("/cert/der") || path.starts_with("/cert/download") {
+            let der = self.server.ca.ca_certificate_der()?;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-x509-ca-cert\r\nContent-Disposition: attachment; filename=\"opensuite-ca.der\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                der.len()
+            );
+            out.write_all(&latin1_bytes(Some(&head)))?;
+            out.write_all(&der)?;
+        } else {
+            let pem = self.server.ca.ca_certificate_pem()?;
+            let body = StartPage::html(self.cfg.port, &pem);
+            let b = latin1_bytes(Some(&body));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                b.len()
+            );
+            out.write_all(&latin1_bytes(Some(&head)))?;
+            out.write_all(&b)?;
+        }
+        out.flush()?;
+        Ok(())
+    }
+
+    fn write_error(&self, out: &mut dyn Write, message: &str) {
+        if self.server.suppress_errors.load(Ordering::SeqCst) {
+            return;
+        }
+        let body = format!(
+            "<html><body><h2>Open Suite proxy error</h2><p>{}</p></body></html>",
+            message.replace('<', "&lt;")
+        );
+        let b = latin1_bytes(Some(&body));
+        let _ = out.write_all(&latin1_bytes(Some(&format!(
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            b.len()
+        ))));
+        let _ = out.write_all(&b);
+        let _ = out.flush();
+    }
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}

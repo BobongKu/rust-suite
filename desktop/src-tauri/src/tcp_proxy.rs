@@ -1,0 +1,2743 @@
+use super::*;
+use crate::protocols::{self, ProtobufFieldEditDto, ProtocolInspectionDto};
+pub use crate::tcp_codec::{
+    codec_summary_label, decrypt_packet_detailed, encrypt_packet, CodecRuntimeState, PacketMeta,
+    TcpCodecConfigDto, TcpCodecDecryptResultDto, TcpCodecDirectionPipelineDto, TcpCodecProfileDto,
+    TcpCodecStageDto, TcpFramingRuleDto, TcpKeyValueDto,
+};
+use rustls::pki_types::ServerName;
+use std::collections::BTreeMap;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::Condvar;
+
+const MAX_TCP_HISTORY: usize = 2000;
+const TCP_CODEC_KEY: &str = "tcp.codec.v2.json";
+const TCP_CODEC_PROFILES_KEY: &str = "tcp.codec.profiles.v1.json";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpCodecSaveResultDto {
+    pub listener_id: Option<u64>,
+    pub listener: Option<TcpListenerDto>,
+    pub config: TcpCodecConfigDto,
+    pub packets: Vec<TcpPacketDto>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpConnectionKeysDto {
+    pub connection_id: u64,
+    pub extracted_hex: BTreeMap<String, String>,
+    pub overrides: BTreeMap<String, TcpKeyValueDto>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpConnectionKeysSaveResultDto {
+    pub keys: TcpConnectionKeysDto,
+    pub packets: Vec<TcpPacketDto>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpListenerConfigDto {
+    pub name: String,
+    pub mode: String, // "forward" | "socks5"
+    pub bind_host: String,
+    pub listen_port: u16,
+    #[serde(default)]
+    pub target_host: String,
+    #[serde(default)]
+    pub target_port: u16,
+    #[serde(default)]
+    pub client_tls: bool, // In forward mode: accept TLS from client. In socks5 mode: auto-MITM TLS ClientHello.
+    #[serde(default)]
+    pub upstream_tls: bool,
+    #[serde(default = "default_auto_str")]
+    pub protocol: String, // "auto" | "raw" | "mqtt" | "grpc" | "protobuf"
+    #[serde(default = "default_auto_str")]
+    pub framing: String, // "auto" | "chunk" | "mqtt" | "grpc" | "line" | "len2_be" | "len4_be" | "len2_le" | "len4_le"
+    #[serde(default)]
+    pub codec: TcpCodecConfigDto,
+}
+
+fn default_auto_str() -> String {
+    "auto".to_string()
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpListenerDto {
+    pub id: u64,
+    pub name: String,
+    pub mode: String,
+    pub bind_host: String,
+    pub listen_port: u16,
+    pub target_host: String,
+    pub target_port: u16,
+    pub client_tls: bool,
+    pub upstream_tls: bool,
+    pub protocol: String,
+    pub framing: String,
+    pub running: bool,
+    pub active_connections: usize,
+    pub total_packets: u64,
+    pub last_error: Option<String>,
+    pub codec: TcpCodecConfigDto,
+    pub codec_summary: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpPacketDto {
+    pub id: u64,
+    pub listener_id: u64,
+    pub connection_id: u64,
+    pub packet_seq: u64,
+    pub listener_name: String,
+    pub time: String,
+    pub direction: String, // "C->S" | "S->C"
+    pub target: String,
+    pub tls: bool,
+    pub protocol: String, // "mqtt" | "grpc" | "protobuf" | "text" | "binary"
+    pub summary: String,
+    pub length: usize,
+    pub edited: bool,
+    pub raw_base64: String,
+    pub hex_preview: String,
+    pub text_preview: String,
+    pub notes: String,
+    pub highlight: Option<String>,
+    pub parsed: ProtocolInspectionDto,
+    pub decrypted_base64: Option<String>,
+    pub decrypted_parsed: Option<ProtocolInspectionDto>,
+    pub decrypt_error: Option<String>,
+    pub decrypted_algorithm: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpInterceptItemDto {
+    pub id: u64,
+    pub listener_id: u64,
+    pub connection_id: u64,
+    pub packet_seq: u64,
+    pub listener_name: String,
+    pub held_at: String,
+    pub direction: String, // "C->S" | "S->C"
+    pub target: String,
+    pub tls: bool,
+    pub protocol: String,
+    pub summary: String,
+    pub length: usize,
+    pub raw_base64: String,
+    pub parsed: ProtocolInspectionDto,
+    pub decrypted_base64: Option<String>,
+    pub decrypted_parsed: Option<ProtocolInspectionDto>,
+    pub decrypt_error: Option<String>,
+    pub decrypted_algorithm: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpStatusDto {
+    pub running_listeners: usize,
+    pub total_listeners: usize,
+    pub intercept_enabled: bool,
+    pub intercept_c2s: bool,
+    pub intercept_s2c: bool,
+    pub held_count: usize,
+    pub packet_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpRepeaterRequestDto {
+    pub host: String,
+    pub port: u16,
+    pub tls: bool,
+    pub protocol_hint: String, // "auto" | "raw" | "mqtt" | "grpc" | "protobuf"
+    pub payload_base64: String,
+    #[serde(default)]
+    pub auto_encrypt: bool,
+    #[serde(default)]
+    pub codec_listener_id: Option<u64>,
+    #[serde(default)]
+    pub codec_override: Option<TcpCodecConfigDto>,
+    #[serde(default)]
+    pub read_timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_read_bytes: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TcpRepeaterResponseDto {
+    pub connected: bool,
+    pub elapsed_ms: u64,
+    pub sent_bytes: usize,
+    pub received_bytes: usize,
+    pub response_base64: String,
+    pub parsed: ProtocolInspectionDto,
+    pub decrypted_base64: Option<String>,
+    pub decrypted_parsed: Option<ProtocolInspectionDto>,
+    pub decrypt_error: Option<String>,
+    pub sent_packet_id: Option<u64>,
+    pub recv_packet_id: Option<u64>,
+    pub error: Option<String>,
+}
+
+enum InterceptDecision {
+    Forward(Vec<u8>, bool), // (bytes, edited)
+    Drop,
+}
+
+struct PendingTcpIntercept {
+    dto: TcpInterceptItemDto,
+    decision: Arc<(Mutex<Option<InterceptDecision>>, Condvar)>,
+}
+
+struct ManagedListener {
+    id: u64,
+    config: TcpListenerConfigDto,
+    running: bool,
+    stop_flag: Option<Arc<AtomicBool>>,
+    active_connections: Arc<AtomicUsize>,
+    total_packets: Arc<AtomicU64>,
+    last_error: Option<String>,
+}
+
+pub struct TcpProxyManager {
+    listeners: Mutex<Vec<ManagedListener>>,
+    next_listener_id: AtomicU64,
+    next_conn_id: AtomicU64,
+    next_packet_id: AtomicU64,
+    next_intercept_id: AtomicU64,
+    history: Mutex<Vec<TcpPacketDto>>,
+    intercept_enabled: AtomicBool,
+    intercept_c2s: AtomicBool,
+    intercept_s2c: AtomicBool,
+    pending: Mutex<Vec<PendingTcpIntercept>>,
+    default_codec: RwLock<TcpCodecConfigDto>,
+    profiles: Mutex<Vec<TcpCodecProfileDto>>,
+    connection_overrides: RwLock<HashMap<u64, BTreeMap<String, TcpKeyValueDto>>>,
+    runtime: Mutex<CodecRuntimeState>,
+    conn_seq: Mutex<HashMap<u64, u64>>,
+    app_handle: RwLock<Option<AppHandle>>,
+}
+
+impl TcpProxyManager {
+    #[cfg(test)]
+    pub fn new() -> Self {
+        Self::with_initial(TcpCodecConfigDto::default(), Vec::new())
+    }
+
+    pub fn with_initial(
+        initial_codec: TcpCodecConfigDto,
+        initial_profiles: Vec<TcpCodecProfileDto>,
+    ) -> Self {
+        Self {
+            listeners: Mutex::new(Vec::new()),
+            next_listener_id: AtomicU64::new(1),
+            next_conn_id: AtomicU64::new(1),
+            next_packet_id: AtomicU64::new(1),
+            next_intercept_id: AtomicU64::new(1),
+            history: Mutex::new(Vec::new()),
+            intercept_enabled: AtomicBool::new(false),
+            intercept_c2s: AtomicBool::new(true),
+            intercept_s2c: AtomicBool::new(false),
+            pending: Mutex::new(Vec::new()),
+            default_codec: RwLock::new(initial_codec),
+            profiles: Mutex::new(initial_profiles),
+            connection_overrides: RwLock::new(HashMap::new()),
+            runtime: Mutex::new(CodecRuntimeState::default()),
+            conn_seq: Mutex::new(HashMap::new()),
+            app_handle: RwLock::new(None),
+        }
+    }
+
+    pub fn bind_app(&self, app: AppHandle) {
+        *self.app_handle.write().unwrap() = Some(app);
+    }
+
+    pub fn emit_event<S: Serialize + Clone>(&self, event: &str, payload: S) {
+        if let Some(app) = self.app_handle.read().unwrap().as_ref() {
+            let _ = app.emit(event, payload);
+        }
+    }
+}
+
+pub fn load_initial_tcp_codec(ctx: &SuiteContext) -> TcpCodecConfigDto {
+    let raw = ctx.settings().get(TCP_CODEC_KEY, "");
+    if raw.trim().is_empty() {
+        return TcpCodecConfigDto::default();
+    }
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn load_initial_tcp_codec_profiles(ctx: &SuiteContext) -> Vec<TcpCodecProfileDto> {
+    let raw = ctx.settings().get(TCP_CODEC_PROFILES_KEY, "");
+    if raw.trim().is_empty() {
+        return Vec::new();
+    }
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn persist_tcp_codec(state: &AppState, cfg: &TcpCodecConfigDto) {
+    if let Ok(json) = serde_json::to_string(cfg) {
+        state.ctx.settings().set(TCP_CODEC_KEY, &json);
+    }
+}
+
+fn persist_tcp_codec_profiles(state: &AppState, profiles: &[TcpCodecProfileDto]) {
+    if let Ok(json) = serde_json::to_string(profiles) {
+        state.ctx.settings().set(TCP_CODEC_PROFILES_KEY, &json);
+    }
+}
+
+pub fn current_tcp_codec(state: &AppState, listener_id: Option<u64>) -> TcpCodecConfigDto {
+    if let Some(lid) = listener_id {
+        if lid > 0 {
+            let listeners = state.tcp.listeners.lock().unwrap();
+            if let Some(l) = listeners.iter().find(|l| l.id == lid) {
+                return l.config.codec.clone();
+            }
+        }
+    }
+    state.tcp.default_codec.read().unwrap().clone()
+}
+
+fn resolve_codec_for_listener(state: &AppState, listener_id: u64) -> TcpCodecConfigDto {
+    if listener_id > 0 {
+        let listeners = state.tcp.listeners.lock().unwrap();
+        if let Some(l) = listeners.iter().find(|l| l.id == listener_id) {
+            if l.config.codec.enabled {
+                return l.config.codec.clone();
+            }
+        }
+    }
+    state.tcp.default_codec.read().unwrap().clone()
+}
+
+fn next_packet_seq(state: &AppState, connection_id: u64) -> u64 {
+    let mut map = state.tcp.conn_seq.lock().unwrap();
+    let counter = map.entry(connection_id).or_insert(0);
+    *counter += 1;
+    *counter
+}
+
+fn redecrypt_history_chronological(
+    state: &AppState,
+    filter_listener_id: Option<u64>,
+    filter_connection_id: Option<u64>,
+) -> Vec<TcpPacketDto> {
+    let overrides = state.tcp.connection_overrides.read().unwrap().clone();
+    let listener_codecs: HashMap<u64, TcpCodecConfigDto> = {
+        let list = state.tcp.listeners.lock().unwrap();
+        list.iter().map(|l| (l.id, l.config.codec.clone())).collect()
+    };
+    let fallback_codec = state.tcp.default_codec.read().unwrap().clone();
+
+    let mut rt = state.tcp.runtime.lock().unwrap();
+    if let Some(cid) = filter_connection_id {
+        rt.clear_connection_streams(cid);
+        rt.vars.remove(&cid);
+        rt.script_sessions.remove(&cid);
+    } else {
+        rt.clear_all_streams();
+        rt.vars.clear();
+        rt.script_sessions.clear();
+    }
+    rt.apply_manual_overrides(&overrides);
+
+    let mut hist = state.tcp.history.lock().unwrap();
+    for pkt in hist.iter_mut() {
+        if let Some(lid) = filter_listener_id {
+            if pkt.listener_id != lid {
+                continue;
+            }
+        }
+        if let Some(cid) = filter_connection_id {
+            if pkt.connection_id != cid {
+                continue;
+            }
+        }
+        let cfg = listener_codecs
+            .get(&pkt.listener_id)
+            .filter(|c| c.enabled)
+            .unwrap_or(&fallback_codec);
+
+        if !cfg.enabled {
+            pkt.decrypted_base64 = None;
+            pkt.decrypted_parsed = None;
+            pkt.decrypt_error = None;
+            pkt.decrypted_algorithm = None;
+            continue;
+        }
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(pkt.raw_base64.as_bytes())
+            .unwrap_or_default();
+        let meta = PacketMeta {
+            connection_id: pkt.connection_id,
+            packet_seq: pkt.packet_seq,
+            direction: &pkt.direction,
+            target: &pkt.target,
+        };
+        let res = decrypt_packet_detailed(&raw, &pkt.parsed, &meta, cfg, &mut rt, false);
+        if res.ok {
+            pkt.decrypted_base64 = Some(res.plaintext_base64);
+            pkt.decrypted_parsed = Some(res.parsed);
+            pkt.decrypt_error = None;
+            pkt.decrypted_algorithm = if res.algorithm.is_empty() {
+                None
+            } else {
+                Some(res.algorithm)
+            };
+        } else if res.skipped {
+            pkt.decrypted_base64 = None;
+            pkt.decrypted_parsed = None;
+            pkt.decrypt_error = None;
+            pkt.decrypted_algorithm = None;
+        } else {
+            pkt.decrypted_base64 = None;
+            pkt.decrypted_parsed = None;
+            pkt.decrypt_error = res.error;
+            pkt.decrypted_algorithm = None;
+        }
+    }
+    hist.clone()
+}
+
+pub fn save_tcp_codec_and_redecrypt(
+    state: &AppState,
+    listener_id: Option<u64>,
+    cfg: TcpCodecConfigDto,
+    redecrypt_history: bool,
+) -> TcpCodecSaveResultDto {
+    let updated_listener = if let Some(lid) = listener_id {
+        if lid > 0 {
+            let mut list = state.tcp.listeners.lock().unwrap();
+            if let Some(entry) = list.iter_mut().find(|l| l.id == lid) {
+                entry.config.codec = cfg.clone();
+            }
+            drop(list);
+            let listeners = list_tcp_listeners(state);
+            state
+                .tcp
+                .emit_event("tcp-listeners-updated", listeners.clone());
+            listeners.into_iter().find(|l| l.id == lid)
+        } else {
+            *state.tcp.default_codec.write().unwrap() = cfg.clone();
+            persist_tcp_codec(state, &cfg);
+            None
+        }
+    } else {
+        *state.tcp.default_codec.write().unwrap() = cfg.clone();
+        persist_tcp_codec(state, &cfg);
+        None
+    };
+
+    let updated_packets = if redecrypt_history {
+        redecrypt_history_chronological(state, listener_id.filter(|&id| id > 0), None)
+    } else {
+        list_tcp_history(state)
+    };
+
+    state.tcp.emit_event("tcp-codec-changed", cfg.clone());
+    crate::project::mark_project_dirty(state);
+    if redecrypt_history {
+        state
+            .tcp
+            .emit_event("tcp-history-updated", updated_packets.clone());
+    }
+    TcpCodecSaveResultDto {
+        listener_id,
+        listener: updated_listener,
+        config: cfg,
+        packets: updated_packets,
+    }
+}
+
+pub fn list_tcp_codec_profiles(state: &AppState) -> Vec<TcpCodecProfileDto> {
+    state.tcp.profiles.lock().unwrap().clone()
+}
+
+pub fn save_tcp_codec_profile(
+    state: &AppState,
+    mut profile: TcpCodecProfileDto,
+) -> Vec<TcpCodecProfileDto> {
+    if profile.id.trim().is_empty() {
+        profile.id = format!(
+            "prof-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis()
+        );
+    }
+    let mut list = state.tcp.profiles.lock().unwrap();
+    if let Some(existing) = list.iter_mut().find(|p| p.id == profile.id) {
+        *existing = profile;
+    } else {
+        list.push(profile);
+    }
+    let snapshot = list.clone();
+    drop(list);
+    persist_tcp_codec_profiles(state, &snapshot);
+    snapshot
+}
+
+pub fn delete_tcp_codec_profile(state: &AppState, id: &str) -> Vec<TcpCodecProfileDto> {
+    let mut list = state.tcp.profiles.lock().unwrap();
+    list.retain(|p| p.id != id);
+    let snapshot = list.clone();
+    drop(list);
+    persist_tcp_codec_profiles(state, &snapshot);
+    snapshot
+}
+
+pub fn get_tcp_connection_keys(state: &AppState, connection_id: u64) -> TcpConnectionKeysDto {
+    let extracted_hex = {
+        let rt = state.tcp.runtime.lock().unwrap();
+        rt.vars
+            .get(&connection_id)
+            .map(|m| {
+                m.iter()
+                    .map(|(k, v)| (k.clone(), protocols::bytes_to_hex(v, v.len())))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let overrides = state
+        .tcp
+        .connection_overrides
+        .read()
+        .unwrap()
+        .get(&connection_id)
+        .cloned()
+        .unwrap_or_default();
+    TcpConnectionKeysDto {
+        connection_id,
+        extracted_hex,
+        overrides,
+    }
+}
+
+pub fn set_tcp_connection_keys(
+    state: &AppState,
+    connection_id: u64,
+    vars: BTreeMap<String, TcpKeyValueDto>,
+    redecrypt_history: bool,
+) -> TcpConnectionKeysSaveResultDto {
+    {
+        let mut map = state.tcp.connection_overrides.write().unwrap();
+        if vars.is_empty() {
+            map.remove(&connection_id);
+        } else {
+            map.insert(connection_id, vars);
+        }
+    }
+    {
+        let overrides = state.tcp.connection_overrides.read().unwrap().clone();
+        let mut rt = state.tcp.runtime.lock().unwrap();
+        rt.apply_manual_overrides(&overrides);
+    }
+    let packets = if redecrypt_history {
+        let p = redecrypt_history_chronological(state, None, Some(connection_id));
+        state.tcp.emit_event("tcp-history-updated", p.clone());
+        p
+    } else {
+        list_tcp_history(state)
+    };
+    TcpConnectionKeysSaveResultDto {
+        keys: get_tcp_connection_keys(state, connection_id),
+        packets,
+    }
+}
+
+fn clock_hms() -> String {
+    Local::now().format("%H:%M:%S").to_string()
+}
+
+pub fn current_tcp_status(state: &AppState) -> TcpStatusDto {
+    let listeners = state.tcp.listeners.lock().unwrap();
+    let running_listeners = listeners.iter().filter(|l| l.running).count();
+    let total_listeners = listeners.len();
+    drop(listeners);
+    let held_count = state.tcp.pending.lock().unwrap().len();
+    let packet_count = state.tcp.history.lock().unwrap().len();
+    TcpStatusDto {
+        running_listeners,
+        total_listeners,
+        intercept_enabled: state.tcp.intercept_enabled.load(Ordering::SeqCst),
+        intercept_c2s: state.tcp.intercept_c2s.load(Ordering::SeqCst),
+        intercept_s2c: state.tcp.intercept_s2c.load(Ordering::SeqCst),
+        held_count,
+        packet_count,
+    }
+}
+
+pub fn list_tcp_listeners(state: &AppState) -> Vec<TcpListenerDto> {
+    let listeners = state.tcp.listeners.lock().unwrap();
+    listeners
+        .iter()
+        .map(|l| TcpListenerDto {
+            id: l.id,
+            name: l.config.name.clone(),
+            mode: l.config.mode.clone(),
+            bind_host: l.config.bind_host.clone(),
+            listen_port: l.config.listen_port,
+            target_host: l.config.target_host.clone(),
+            target_port: l.config.target_port,
+            client_tls: l.config.client_tls,
+            upstream_tls: l.config.upstream_tls,
+            protocol: l.config.protocol.clone(),
+            framing: l.config.framing.clone(),
+            running: l.running,
+            active_connections: l.active_connections.load(Ordering::SeqCst),
+            total_packets: l.total_packets.load(Ordering::SeqCst),
+            last_error: l.last_error.clone(),
+            codec_summary: codec_summary_label(&l.config.codec),
+            codec: l.config.codec.clone(),
+        })
+        .collect()
+}
+
+pub fn list_tcp_history(state: &AppState) -> Vec<TcpPacketDto> {
+    state.tcp.history.lock().unwrap().clone()
+}
+
+fn push_tcp_packet(
+    state: &AppState,
+    listener_id: u64,
+    connection_id: u64,
+    listener_name: &str,
+    direction: &str,
+    target: &str,
+    tls: bool,
+    protocol_hint: &str,
+    bytes: &[u8],
+    edited: bool,
+) -> TcpPacketDto {
+    let packet_seq = next_packet_seq(state, connection_id);
+    let parsed = protocols::inspect_payload(bytes, protocol_hint);
+    let codec_cfg = resolve_codec_for_listener(state, listener_id);
+
+    let (decrypted_base64, decrypted_parsed, decrypt_error, decrypted_algorithm) =
+        if codec_cfg.enabled {
+            let meta = PacketMeta {
+                connection_id,
+                packet_seq,
+                direction,
+                target,
+            };
+            let mut rt = state.tcp.runtime.lock().unwrap();
+            let res = decrypt_packet_detailed(bytes, &parsed, &meta, &codec_cfg, &mut rt, false);
+            if res.ok {
+                (
+                    Some(res.plaintext_base64),
+                    Some(res.parsed),
+                    None,
+                    if res.algorithm.is_empty() {
+                        None
+                    } else {
+                        Some(res.algorithm)
+                    },
+                )
+            } else if res.skipped {
+                (None, None, None, None)
+            } else {
+                (None, None, res.error, None)
+            }
+        } else {
+            (None, None, None, None)
+        };
+
+    let id = state.tcp.next_packet_id.fetch_add(1, Ordering::SeqCst);
+    let raw_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let text_preview = parsed.text_utf8.chars().take(160).collect::<String>();
+    let dto = TcpPacketDto {
+        id,
+        listener_id,
+        connection_id,
+        packet_seq,
+        listener_name: listener_name.to_string(),
+        time: clock_hms(),
+        direction: direction.to_string(),
+        target: target.to_string(),
+        tls,
+        protocol: parsed.detected_protocol.clone(),
+        summary: parsed.summary.clone(),
+        length: bytes.len(),
+        edited,
+        raw_base64,
+        hex_preview: parsed.hex_preview.clone(),
+        text_preview,
+        notes: String::new(),
+        highlight: None,
+        parsed,
+        decrypted_base64,
+        decrypted_parsed,
+        decrypt_error,
+        decrypted_algorithm,
+    };
+
+    let mut hist = state.tcp.history.lock().unwrap();
+    hist.push(dto.clone());
+    if hist.len() > MAX_TCP_HISTORY {
+        let excess = hist.len() - MAX_TCP_HISTORY;
+        hist.drain(0..excess);
+    }
+    drop(hist);
+    state.tcp.emit_event("tcp-packet-added", dto.clone());
+    crate::project::mark_project_dirty(state);
+    dto
+}
+
+fn emit_pending_queue(state: &AppState) {
+    let list: Vec<TcpInterceptItemDto> = state
+        .tcp
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| p.dto.clone())
+        .collect();
+    state.tcp.emit_event("tcp-intercept-updated", list);
+}
+
+fn maybe_intercept_packet(
+    state: &AppState,
+    listener_id: u64,
+    connection_id: u64,
+    listener_name: &str,
+    direction: &str,
+    target: &str,
+    tls: bool,
+    protocol_hint: &str,
+    bytes: Vec<u8>,
+) -> InterceptDecision {
+    if !state.tcp.intercept_enabled.load(Ordering::SeqCst) {
+        return InterceptDecision::Forward(bytes, false);
+    }
+    if direction == "C->S" && !state.tcp.intercept_c2s.load(Ordering::SeqCst) {
+        return InterceptDecision::Forward(bytes, false);
+    }
+    if direction == "S->C" && !state.tcp.intercept_s2c.load(Ordering::SeqCst) {
+        return InterceptDecision::Forward(bytes, false);
+    }
+
+    let id = state.tcp.next_intercept_id.fetch_add(1, Ordering::SeqCst);
+    let upcoming_seq = {
+        let map = state.tcp.conn_seq.lock().unwrap();
+        map.get(&connection_id).copied().unwrap_or(0) + 1
+    };
+    let parsed = protocols::inspect_payload(&bytes, protocol_hint);
+    let codec_cfg = resolve_codec_for_listener(state, listener_id);
+
+    // Clone runtime for preview so stateful stream ciphers do not advance twice before push_tcp_packet
+    let (decrypted_base64, decrypted_parsed, decrypt_error, decrypted_algorithm) =
+        if codec_cfg.enabled {
+            let meta = PacketMeta {
+                connection_id,
+                packet_seq: upcoming_seq,
+                direction,
+                target,
+            };
+            let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone();
+            let res =
+                decrypt_packet_detailed(&bytes, &parsed, &meta, &codec_cfg, &mut rt_snapshot, false);
+            if res.ok {
+                (
+                    Some(res.plaintext_base64),
+                    Some(res.parsed),
+                    None,
+                    if res.algorithm.is_empty() {
+                        None
+                    } else {
+                        Some(res.algorithm)
+                    },
+                )
+            } else if res.skipped {
+                (None, None, None, None)
+            } else {
+                (None, None, res.error, None)
+            }
+        } else {
+            (None, None, None, None)
+        };
+
+    let dto = TcpInterceptItemDto {
+        id,
+        listener_id,
+        connection_id,
+        packet_seq: upcoming_seq,
+        listener_name: listener_name.to_string(),
+        held_at: clock_hms(),
+        direction: direction.to_string(),
+        target: target.to_string(),
+        tls,
+        protocol: parsed.detected_protocol.clone(),
+        summary: parsed.summary.clone(),
+        length: bytes.len(),
+        raw_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        parsed,
+        decrypted_base64,
+        decrypted_parsed,
+        decrypt_error,
+        decrypted_algorithm,
+    };
+    let decision_pair = Arc::new((Mutex::new(None), Condvar::new()));
+    {
+        let mut q = state.tcp.pending.lock().unwrap();
+        q.push(PendingTcpIntercept {
+            dto,
+            decision: Arc::clone(&decision_pair),
+        });
+    }
+    emit_pending_queue(state);
+
+    let (lock, cvar) = &*decision_pair;
+    let mut guard = lock.lock().unwrap();
+    while guard.is_none() {
+        let (g, _) = cvar
+            .wait_timeout(guard, Duration::from_millis(250))
+            .unwrap();
+        guard = g;
+        if guard.is_none() && !state.tcp.intercept_enabled.load(Ordering::SeqCst) {
+            return InterceptDecision::Forward(bytes, false);
+        }
+    }
+    guard.take().unwrap_or(InterceptDecision::Forward(bytes, false))
+}
+
+pub fn resolve_intercept_item(
+    state: &AppState,
+    id: u64,
+    action: &str,
+    edited_base64: Option<&str>,
+) -> Result<(), String> {
+    let removed = {
+        let mut q = state.tcp.pending.lock().unwrap();
+        if let Some(pos) = q.iter().position(|p| p.dto.id == id) {
+            Some(q.remove(pos))
+        } else {
+            None
+        }
+    };
+    let Some(item) = removed else {
+        return Err("Intercept item not found".to_string());
+    };
+
+    let dec = if action.eq_ignore_ascii_case("drop") {
+        InterceptDecision::Drop
+    } else if let Some(b64) = edited_base64 {
+        let edited_bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim().as_bytes())
+            .map_err(|e| format!("Invalid edited base64: {}", e))?;
+        let changed = b64.trim() != item.dto.raw_base64;
+        InterceptDecision::Forward(edited_bytes, changed)
+    } else {
+        let orig = base64::engine::general_purpose::STANDARD
+            .decode(item.dto.raw_base64.as_bytes())
+            .unwrap_or_default();
+        InterceptDecision::Forward(orig, false)
+    };
+
+    let (lock, cvar) = &*item.decision;
+    *lock.lock().unwrap() = Some(dec);
+    cvar.notify_all();
+    emit_pending_queue(state);
+    Ok(())
+}
+
+pub fn resolve_all_intercepts(state: &AppState, action: &str) {
+    let items: Vec<PendingTcpIntercept> = {
+        let mut q = state.tcp.pending.lock().unwrap();
+        std::mem::take(&mut *q)
+    };
+    let drop_all = action.eq_ignore_ascii_case("drop");
+    for item in items {
+        let dec = if drop_all {
+            InterceptDecision::Drop
+        } else {
+            let orig = base64::engine::general_purpose::STANDARD
+                .decode(item.dto.raw_base64.as_bytes())
+                .unwrap_or_default();
+            InterceptDecision::Forward(orig, false)
+        };
+        let (lock, cvar) = &*item.decision;
+        *lock.lock().unwrap() = Some(dec);
+        cvar.notify_all();
+    }
+    emit_pending_queue(state);
+}
+
+// =========================================================================
+// Unified Blocking Plain TCP / rustls TLS Endpoint Abstraction
+// =========================================================================
+
+enum StreamEndpoint {
+    Plain(TcpStream),
+    TlsServer(TcpStream, rustls::ServerConnection),
+    TlsClient(TcpStream, rustls::ClientConnection),
+}
+
+impl StreamEndpoint {
+    fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+        match self {
+            StreamEndpoint::Plain(s)
+            | StreamEndpoint::TlsServer(s, _)
+            | StreamEndpoint::TlsClient(s, _) => s.set_nonblocking(nonblocking),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            StreamEndpoint::Plain(s)
+            | StreamEndpoint::TlsServer(s, _)
+            | StreamEndpoint::TlsClient(s, _) => {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
+    fn try_read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            StreamEndpoint::Plain(sock) => sock.read(buf),
+            StreamEndpoint::TlsServer(sock, conn) => {
+                match conn.reader().read(buf) {
+                    Ok(n) if n > 0 => return Ok(n),
+                    Err(e) if e.kind() != ErrorKind::WouldBlock => return Err(e),
+                    _ => {}
+                }
+                match conn.read_tls(sock) {
+                    Ok(0) => return Ok(0),
+                    Ok(_) => {
+                        conn.process_new_packets()
+                            .map_err(|e| io::Error::other(e.to_string()))?;
+                        while conn.wants_write() {
+                            match conn.write_tls(sock) {
+                                Ok(0) => break,
+                                Ok(_) => {}
+                                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        match conn.reader().read(buf) {
+                            Ok(n) => Ok(n),
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                Err(io::Error::from(ErrorKind::WouldBlock))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            StreamEndpoint::TlsClient(sock, conn) => {
+                match conn.reader().read(buf) {
+                    Ok(n) if n > 0 => return Ok(n),
+                    Err(e) if e.kind() != ErrorKind::WouldBlock => return Err(e),
+                    _ => {}
+                }
+                match conn.read_tls(sock) {
+                    Ok(0) => return Ok(0),
+                    Ok(_) => {
+                        conn.process_new_packets()
+                            .map_err(|e| io::Error::other(e.to_string()))?;
+                        while conn.wants_write() {
+                            match conn.write_tls(sock) {
+                                Ok(0) => break,
+                                Ok(_) => {}
+                                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        match conn.reader().read(buf) {
+                            Ok(n) => Ok(n),
+                            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                Err(io::Error::from(ErrorKind::WouldBlock))
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        }
+    }
+
+    fn write_all_reliable(&mut self, data: &[u8]) -> io::Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        match self {
+            StreamEndpoint::Plain(sock) => {
+                let mut offset = 0;
+                while offset < data.len() {
+                    match sock.write(&data[offset..]) {
+                        Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
+                        Ok(n) => offset += n,
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            }
+            StreamEndpoint::TlsServer(sock, conn) => {
+                conn.writer().write_all(data)?;
+                while conn.wants_write() {
+                    match conn.write_tls(sock) {
+                        Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            }
+            StreamEndpoint::TlsClient(sock, conn) => {
+                conn.writer().write_all(data)?;
+                while conn.wants_write() {
+                    match conn.write_tls(sock) {
+                        Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn accept_client_tls(
+    state: &AppState,
+    mut sock: TcpStream,
+    fallback_host: &str,
+) -> io::Result<(StreamEndpoint, String)> {
+    let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = sock.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut peek_buf = [0u8; 512];
+    let sni = match sock.peek(&mut peek_buf) {
+        Ok(n) if n > 5 => protocols::extract_tls_sni(&peek_buf[..n]),
+        _ => None,
+    };
+    let cert_host = sni
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if fallback_host.trim().is_empty() {
+                "localhost".to_string()
+            } else {
+                fallback_host.to_string()
+            }
+        });
+    let srv_cfg = state.proxy.ca().context_for_host(&cert_host)?;
+    let mut conn = rustls::ServerConnection::new(srv_cfg)
+        .map_err(|e| io::Error::other(format!("TLS server init failed: {}", e)))?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut sock)?;
+    }
+    Ok((StreamEndpoint::TlsServer(sock, conn), cert_host))
+}
+
+fn connect_upstream(
+    host: &str,
+    port: u16,
+    use_tls: bool,
+    timeout_ms: u64,
+) -> io::Result<StreamEndpoint> {
+    let addr_str = format!("{}:{}", host, port);
+    let addr = addr_str
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| io::Error::other(format!("Cannot resolve {}", addr_str)))?;
+    let mut sock = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))?;
+    let _ = sock.set_nodelay(true);
+    if !use_tls {
+        return Ok(StreamEndpoint::Plain(sock));
+    }
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
+    let _ = sock.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
+    let cli_cfg = network_config::context(host, &[])?;
+    let server_name = if let Ok(ip) = host.parse::<IpAddr>() {
+        ServerName::IpAddress(ip.into())
+    } else {
+        ServerName::try_from(host.to_string())
+            .map_err(|e| io::Error::other(format!("Invalid TLS server name '{}': {}", host, e)))?
+    };
+    let mut conn = rustls::ClientConnection::new(cli_cfg, server_name)
+        .map_err(|e| io::Error::other(format!("TLS client init failed: {}", e)))?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut sock)?;
+    }
+    Ok(StreamEndpoint::TlsClient(sock, conn))
+}
+
+/// RFC 1928 SOCKS5 NO-AUTH CONNECT handshake -> returns `(target_host, target_port)`.
+fn perform_socks5_handshake(stream: &mut TcpStream) -> io::Result<(String, u16)> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+
+    let mut hdr = [0u8; 2];
+    stream.read_exact(&mut hdr)?;
+    if hdr[0] != 0x05 {
+        return Err(io::Error::other(format!(
+            "Unsupported SOCKS version {}",
+            hdr[0]
+        )));
+    }
+    let nmethods = hdr[1] as usize;
+    let mut methods = vec![0u8; nmethods];
+    stream.read_exact(&mut methods)?;
+    // Reply: version 5, NO AUTHENTICATION REQUIRED (0x00)
+    stream.write_all(&[0x05, 0x00])?;
+
+    let mut req_hdr = [0u8; 4];
+    stream.read_exact(&mut req_hdr)?;
+    if req_hdr[0] != 0x05 || req_hdr[1] != 0x01 {
+        let _ = stream.write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+        return Err(io::Error::other("Only SOCKS5 CONNECT command is supported"));
+    }
+    let target_host = match req_hdr[3] {
+        0x01 => {
+            let mut ip = [0u8; 4];
+            stream.read_exact(&mut ip)?;
+            Ipv4Addr::from(ip).to_string()
+        }
+        0x03 => {
+            let mut len_b = [0u8; 1];
+            stream.read_exact(&mut len_b)?;
+            let mut domain = vec![0u8; len_b[0] as usize];
+            stream.read_exact(&mut domain)?;
+            String::from_utf8(domain).map_err(|_| io::Error::other("Invalid domain UTF-8"))?
+        }
+        0x04 => {
+            let mut ip = [0u8; 16];
+            stream.read_exact(&mut ip)?;
+            Ipv6Addr::from(ip).to_string()
+        }
+        other => {
+            let _ = stream.write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+            return Err(io::Error::other(format!("Unsupported SOCKS5 ATYP {}", other)));
+        }
+    };
+    let mut port_b = [0u8; 2];
+    stream.read_exact(&mut port_b)?;
+    let target_port = u16::from_be_bytes(port_b);
+
+    // Reply: succeeded
+    stream.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])?;
+    Ok((target_host, target_port))
+}
+
+fn handle_tcp_connection(
+    state: Arc<AppState>,
+    listener_id: u64,
+    mut client_raw: TcpStream,
+    cfg: TcpListenerConfigDto,
+    stop_flag: Arc<AtomicBool>,
+    active_counter: Arc<AtomicUsize>,
+    packet_counter: Arc<AtomicU64>,
+) {
+    let conn_id = state.tcp.next_conn_id.fetch_add(1, Ordering::SeqCst);
+    active_counter.fetch_add(1, Ordering::SeqCst);
+    let _ = client_raw.set_nonblocking(false);
+    let _ = client_raw.set_nodelay(true);
+
+    let result: io::Result<()> = (|| {
+        let (target_host, target_port, is_tls_client, is_tls_upstream) = if cfg.mode == "socks5" {
+            let (h, p) = perform_socks5_handshake(&mut client_raw)?;
+            // Auto-detect TLS ClientHello if MITM TLS is enabled on SOCKS5 listener
+            let mut auto_tls = false;
+            if cfg.client_tls {
+                let _ = client_raw.set_read_timeout(Some(Duration::from_millis(300)));
+                let mut peek = [0u8; 3];
+                if let Ok(n) = client_raw.peek(&mut peek) {
+                    if n >= 2 && peek[0] == 0x16 && peek[1] == 0x03 {
+                        auto_tls = true;
+                    }
+                }
+                let _ = client_raw.set_read_timeout(None);
+            }
+            (h, p, auto_tls, auto_tls || cfg.upstream_tls)
+        } else {
+            (
+                cfg.target_host.clone(),
+                cfg.target_port,
+                cfg.client_tls,
+                cfg.upstream_tls,
+            )
+        };
+
+        let target_label = format!("{}:{}", target_host, target_port);
+        let (mut client_ep, sni_host) = if is_tls_client {
+            accept_client_tls(&state, client_raw, &target_host)?
+        } else {
+            (StreamEndpoint::Plain(client_raw), target_host.clone())
+        };
+
+        let upstream_host = if !target_host.is_empty() {
+            target_host.clone()
+        } else {
+            sni_host
+        };
+        let mut upstream_ep = connect_upstream(&upstream_host, target_port, is_tls_upstream, 8000)?;
+
+        client_ep.set_nonblocking(true)?;
+        upstream_ep.set_nonblocking(true)?;
+
+        let mut c2s_buf: Vec<u8> = Vec::new();
+        let mut s2c_buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 16 * 1024];
+        let mut client_eof = false;
+        let mut upstream_eof = false;
+        let tls_flag = is_tls_client || is_tls_upstream;
+
+        while !stop_flag.load(Ordering::SeqCst) {
+            let mut progressed = false;
+
+            if !client_eof {
+                match client_ep.try_read(&mut tmp) {
+                    Ok(0) => {
+                        client_eof = true;
+                        // Flush any residual partial frame on EOF
+                        if !c2s_buf.is_empty() {
+                            let tail = std::mem::take(&mut c2s_buf);
+                            if let InterceptDecision::Forward(out_bytes, edited) =
+                                maybe_intercept_packet(
+                                    &state,
+                                    listener_id,
+                                    conn_id,
+                                    &cfg.name,
+                                    "C->S",
+                                    &target_label,
+                                    tls_flag,
+                                    &cfg.protocol,
+                                    tail,
+                                )
+                            {
+                                let _ = upstream_ep.write_all_reliable(&out_bytes);
+                                push_tcp_packet(
+                                    &state,
+                                    listener_id,
+                                    conn_id,
+                                    &cfg.name,
+                                    "C->S",
+                                    &target_label,
+                                    tls_flag,
+                                    &cfg.protocol,
+                                    &out_bytes,
+                                    edited,
+                                );
+                                packet_counter.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                    Ok(n) => {
+                        progressed = true;
+                        c2s_buf.extend_from_slice(&tmp[..n]);
+                        while let Some(frame) =
+                            protocols::pop_next_frame(&mut c2s_buf, &cfg.framing, &cfg.protocol)
+                        {
+                            match maybe_intercept_packet(
+                                &state,
+                                listener_id,
+                                conn_id,
+                                &cfg.name,
+                                "C->S",
+                                &target_label,
+                                tls_flag,
+                                &cfg.protocol,
+                                frame,
+                            ) {
+                                InterceptDecision::Forward(out_bytes, edited) => {
+                                    upstream_ep.write_all_reliable(&out_bytes)?;
+                                    push_tcp_packet(
+                                        &state,
+                                        listener_id,
+                                        conn_id,
+                                        &cfg.name,
+                                        "C->S",
+                                        &target_label,
+                                        tls_flag,
+                                        &cfg.protocol,
+                                        &out_bytes,
+                                        edited,
+                                    );
+                                    packet_counter.fetch_add(1, Ordering::SeqCst);
+                                }
+                                InterceptDecision::Drop => {
+                                    // Dropped intentionally by analyst
+                                }
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(_) => client_eof = true,
+                }
+            }
+
+            if !upstream_eof {
+                match upstream_ep.try_read(&mut tmp) {
+                    Ok(0) => {
+                        upstream_eof = true;
+                        if !s2c_buf.is_empty() {
+                            let tail = std::mem::take(&mut s2c_buf);
+                            if let InterceptDecision::Forward(out_bytes, edited) =
+                                maybe_intercept_packet(
+                                    &state,
+                                    listener_id,
+                                    conn_id,
+                                    &cfg.name,
+                                    "S->C",
+                                    &target_label,
+                                    tls_flag,
+                                    &cfg.protocol,
+                                    tail,
+                                )
+                            {
+                                let _ = client_ep.write_all_reliable(&out_bytes);
+                                push_tcp_packet(
+                                    &state,
+                                    listener_id,
+                                    conn_id,
+                                    &cfg.name,
+                                    "S->C",
+                                    &target_label,
+                                    tls_flag,
+                                    &cfg.protocol,
+                                    &out_bytes,
+                                    edited,
+                                );
+                                packet_counter.fetch_add(1, Ordering::SeqCst);
+                            }
+                        }
+                    }
+                    Ok(n) => {
+                        progressed = true;
+                        s2c_buf.extend_from_slice(&tmp[..n]);
+                        while let Some(frame) =
+                            protocols::pop_next_frame(&mut s2c_buf, &cfg.framing, &cfg.protocol)
+                        {
+                            match maybe_intercept_packet(
+                                &state,
+                                listener_id,
+                                conn_id,
+                                &cfg.name,
+                                "S->C",
+                                &target_label,
+                                tls_flag,
+                                &cfg.protocol,
+                                frame,
+                            ) {
+                                InterceptDecision::Forward(out_bytes, edited) => {
+                                    client_ep.write_all_reliable(&out_bytes)?;
+                                    push_tcp_packet(
+                                        &state,
+                                        listener_id,
+                                        conn_id,
+                                        &cfg.name,
+                                        "S->C",
+                                        &target_label,
+                                        tls_flag,
+                                        &cfg.protocol,
+                                        &out_bytes,
+                                        edited,
+                                    );
+                                    packet_counter.fetch_add(1, Ordering::SeqCst);
+                                }
+                                InterceptDecision::Drop => {}
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(_) => upstream_eof = true,
+                }
+            }
+
+            if client_eof && upstream_eof {
+                break;
+            }
+            if !progressed {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        client_ep.shutdown();
+        upstream_ep.shutdown();
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        state.ctx.alert(
+            Some("tcp-proxy"),
+            Some(&format!("{} connection #{} ended: {}", cfg.name, conn_id, err)),
+        );
+    }
+    active_counter.fetch_sub(1, Ordering::SeqCst);
+}
+
+fn spawn_listener_thread(
+    state: Arc<AppState>,
+    listener_id: u64,
+    cfg: TcpListenerConfigDto,
+    active_counter: Arc<AtomicUsize>,
+    packet_counter: Arc<AtomicU64>,
+) -> Result<(Arc<AtomicBool>, u16), String> {
+    let bind_addr = format!("{}:{}", cfg.bind_host, cfg.listen_port);
+    let tcp_listener = TcpListener::bind(&bind_addr)
+        .map_err(|e| format!("Failed to bind TCP listener on {}: {}", bind_addr, e))?;
+    let actual_port = tcp_listener
+        .local_addr()
+        .map(|a| a.port())
+        .unwrap_or(cfg.listen_port);
+    tcp_listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed to set nonblocking: {}", e))?;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_clone = Arc::clone(&stop_flag);
+    thread::Builder::new()
+        .name(format!("rustsuite-tcp-{}", listener_id))
+        .spawn(move || {
+            while !stop_clone.load(Ordering::SeqCst) {
+                match tcp_listener.accept() {
+                    Ok((stream, _peer)) => {
+                        let st = Arc::clone(&state);
+                        let c = cfg.clone();
+                        let sf = Arc::clone(&stop_clone);
+                        let ac = Arc::clone(&active_counter);
+                        let pc = Arc::clone(&packet_counter);
+                        let _ = thread::Builder::new()
+                            .name(format!("rustsuite-tcp-conn-{}", listener_id))
+                            .spawn(move || {
+                                handle_tcp_connection(st, listener_id, stream, c, sf, ac, pc)
+                            });
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => {
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                }
+            }
+        })
+        .map_err(|e| format!("Failed to spawn TCP listener thread: {}", e))?;
+
+    Ok((stop_flag, actual_port))
+}
+
+pub fn add_and_start_listener(
+    state: &Arc<AppState>,
+    mut cfg: TcpListenerConfigDto,
+    start_now: bool,
+) -> Result<TcpListenerDto, String> {
+    if cfg.bind_host.trim().is_empty() {
+        cfg.bind_host = "127.0.0.1".to_string();
+    } else {
+        cfg.bind_host = cfg.bind_host.trim().to_string();
+    }
+    if cfg.mode != "socks5" {
+        cfg.mode = "forward".to_string();
+        if cfg.target_host.trim().is_empty() {
+            return Err("Target host is required for TCP port-forward listener".to_string());
+        }
+        if cfg.target_port == 0 {
+            return Err("Target port must be > 0".to_string());
+        }
+    }
+    if cfg.name.trim().is_empty() {
+        cfg.name = if cfg.mode == "socks5" {
+            format!("SOCKS5 :{}", cfg.listen_port)
+        } else {
+            format!("{} -> {}:{}", cfg.protocol.to_uppercase(), cfg.target_host, cfg.target_port)
+        };
+    }
+
+    let id = state.tcp.next_listener_id.fetch_add(1, Ordering::SeqCst);
+    let active_connections = Arc::new(AtomicUsize::new(0));
+    let total_packets = Arc::new(AtomicU64::new(0));
+
+    let (running, stop_flag, last_error) = if start_now {
+        match spawn_listener_thread(
+            Arc::clone(state),
+            id,
+            cfg.clone(),
+            Arc::clone(&active_connections),
+            Arc::clone(&total_packets),
+        ) {
+            Ok((sf, actual_port)) => {
+                cfg.listen_port = actual_port;
+                (true, Some(sf), None)
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        (false, None, None)
+    };
+
+    {
+        let mut list = state.tcp.listeners.lock().unwrap();
+        list.push(ManagedListener {
+            id,
+            config: cfg,
+            running,
+            stop_flag,
+            active_connections,
+            total_packets,
+            last_error,
+        });
+    }
+    state.tcp.emit_event("tcp-status-changed", current_tcp_status(state));
+    list_tcp_listeners(state)
+        .into_iter()
+        .find(|l| l.id == id)
+        .ok_or_else(|| "Listener created but missing".to_string())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTcpListenerDto {
+    pub id: u64,
+    pub config: TcpListenerConfigDto,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedTcpSessionDto {
+    #[serde(default)]
+    pub listeners: Vec<SavedTcpListenerDto>,
+    #[serde(default)]
+    pub packets: Vec<TcpPacketDto>,
+    #[serde(default)]
+    pub connection_overrides: BTreeMap<u64, BTreeMap<String, TcpKeyValueDto>>,
+    #[serde(default)]
+    pub default_codec: TcpCodecConfigDto,
+}
+
+pub fn snapshot_tcp_session(state: &AppState) -> SavedTcpSessionDto {
+    let listeners = state
+        .tcp
+        .listeners
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|l| SavedTcpListenerDto {
+            id: l.id,
+            config: l.config.clone(),
+        })
+        .collect();
+    let packets = state.tcp.history.lock().unwrap().clone();
+    let connection_overrides: BTreeMap<u64, BTreeMap<String, TcpKeyValueDto>> = state
+        .tcp
+        .connection_overrides
+        .read()
+        .unwrap()
+        .iter()
+        .map(|(&k, v)| (k, v.clone()))
+        .collect();
+    let default_codec = state.tcp.default_codec.read().unwrap().clone();
+    SavedTcpSessionDto {
+        listeners,
+        packets,
+        connection_overrides,
+        default_codec,
+    }
+}
+
+pub fn clear_tcp_session(state: &AppState) {
+    stop_all_tcp_listeners(state);
+    state.tcp.listeners.lock().unwrap().clear();
+    state.tcp.history.lock().unwrap().clear();
+    state.tcp.connection_overrides.write().unwrap().clear();
+    state.tcp.conn_seq.lock().unwrap().clear();
+    {
+        let mut rt = state.tcp.runtime.lock().unwrap();
+        rt.clear_all_streams();
+        rt.vars.clear();
+        rt.script_sessions.clear();
+    }
+    state.tcp.next_listener_id.store(1, Ordering::SeqCst);
+    state.tcp.next_conn_id.store(1, Ordering::SeqCst);
+    state.tcp.next_packet_id.store(1, Ordering::SeqCst);
+    state.tcp.emit_event("tcp-listeners-updated", Vec::<TcpListenerDto>::new());
+    state.tcp.emit_event("tcp-history-updated", Vec::<TcpPacketDto>::new());
+    state.tcp.emit_event("tcp-status-changed", current_tcp_status(state));
+}
+
+pub fn restore_tcp_session(state: &AppState, saved: &SavedTcpSessionDto) {
+    let mut max_lid: u64 = 0;
+    {
+        let mut list = state.tcp.listeners.lock().unwrap();
+        list.clear();
+        for item in &saved.listeners {
+            max_lid = max_lid.max(item.id);
+            let pkt_count = saved
+                .packets
+                .iter()
+                .filter(|p| p.listener_id == item.id)
+                .count() as u64;
+            list.push(ManagedListener {
+                id: item.id,
+                config: item.config.clone(),
+                running: false,
+                stop_flag: None,
+                active_connections: Arc::new(AtomicUsize::new(0)),
+                total_packets: Arc::new(AtomicU64::new(pkt_count)),
+                last_error: None,
+            });
+        }
+    }
+    state
+        .tcp
+        .next_listener_id
+        .store(max_lid.saturating_add(1).max(1), Ordering::SeqCst);
+
+    let mut max_pid: u64 = 0;
+    let mut max_cid: u64 = 0;
+    let mut seq_map: HashMap<u64, u64> = HashMap::new();
+    for p in &saved.packets {
+        max_pid = max_pid.max(p.id);
+        max_cid = max_cid.max(p.connection_id);
+        let entry = seq_map.entry(p.connection_id).or_insert(0);
+        *entry = (*entry).max(p.packet_seq);
+    }
+    *state.tcp.history.lock().unwrap() = saved.packets.clone();
+    *state.tcp.conn_seq.lock().unwrap() = seq_map;
+    state
+        .tcp
+        .next_packet_id
+        .store(max_pid.saturating_add(1).max(1), Ordering::SeqCst);
+    state
+        .tcp
+        .next_conn_id
+        .store(max_cid.saturating_add(1).max(1), Ordering::SeqCst);
+
+    {
+        let mut ov = state.tcp.connection_overrides.write().unwrap();
+        ov.clear();
+        for (&cid, vars) in &saved.connection_overrides {
+            ov.insert(cid, vars.clone());
+        }
+    }
+    *state.tcp.default_codec.write().unwrap() = saved.default_codec.clone();
+    {
+        let overrides = state.tcp.connection_overrides.read().unwrap().clone();
+        let mut rt = state.tcp.runtime.lock().unwrap();
+        rt.apply_manual_overrides(&overrides);
+    }
+
+    state
+        .tcp
+        .emit_event("tcp-listeners-updated", list_tcp_listeners(state));
+    state
+        .tcp
+        .emit_event("tcp-history-updated", saved.packets.clone());
+    state
+        .tcp
+        .emit_event("tcp-codec-changed", saved.default_codec.clone());
+    state
+        .tcp
+        .emit_event("tcp-status-changed", current_tcp_status(state));
+}
+
+pub fn stop_all_tcp_listeners(state: &AppState) {
+    let mut list = state.tcp.listeners.lock().unwrap();
+    for l in list.iter_mut() {
+        if let Some(sf) = l.stop_flag.take() {
+            sf.store(true, Ordering::SeqCst);
+        }
+        l.running = false;
+    }
+    drop(list);
+    resolve_all_intercepts(state, "forward");
+}
+
+pub fn execute_tcp_repeater(
+    state: &Arc<AppState>,
+    req: TcpRepeaterRequestDto,
+) -> TcpRepeaterResponseDto {
+    let started = std::time::Instant::now();
+    let raw_payload = match base64::engine::general_purpose::STANDARD
+        .decode(req.payload_base64.trim().as_bytes())
+    {
+        Ok(b) => b,
+        Err(e) => {
+            return TcpRepeaterResponseDto {
+                connected: false,
+                elapsed_ms: 0,
+                sent_bytes: 0,
+                received_bytes: 0,
+                response_base64: String::new(),
+                parsed: protocols::inspect_payload(&[], &req.protocol_hint),
+                decrypted_base64: None,
+                decrypted_parsed: None,
+                decrypt_error: None,
+                sent_packet_id: None,
+                recv_packet_id: None,
+                error: Some(format!("Invalid payload base64: {}", e)),
+            };
+        }
+    };
+
+    let codec_cfg = if let Some(ref ov) = req.codec_override {
+        ov.clone()
+    } else if let Some(lid) = req.codec_listener_id {
+        resolve_codec_for_listener(state, lid)
+    } else {
+        state.tcp.default_codec.read().unwrap().clone()
+    };
+    let target_label = format!("{}:{}", req.host.trim(), req.port);
+    let conn_id = state.tcp.next_conn_id.fetch_add(1, Ordering::SeqCst);
+    let mut rep_rt = state.tcp.runtime.lock().unwrap().clone();
+
+    let payload = if req.auto_encrypt && codec_cfg.enabled {
+        let meta = PacketMeta {
+            connection_id: conn_id,
+            packet_seq: 1,
+            direction: "C->S",
+            target: &target_label,
+        };
+        match encrypt_packet(&raw_payload, Some(&raw_payload), &meta, &codec_cfg, &mut rep_rt) {
+            Ok(enc) => enc,
+            Err(e) => {
+                return TcpRepeaterResponseDto {
+                    connected: false,
+                    elapsed_ms: 0,
+                    sent_bytes: 0,
+                    received_bytes: 0,
+                    response_base64: String::new(),
+                    parsed: protocols::inspect_payload(&[], &req.protocol_hint),
+                    decrypted_base64: None,
+                    decrypted_parsed: None,
+                    decrypt_error: Some(e.clone()),
+                    sent_packet_id: None,
+                    recv_packet_id: None,
+                    error: Some(format!("Auto-encrypt failed: {}", e)),
+                };
+            }
+        }
+    } else {
+        raw_payload
+    };
+
+    let timeout_ms = req.read_timeout_ms.unwrap_or(1500).clamp(150, 15_000);
+    let max_read = req.max_read_bytes.unwrap_or(256 * 1024).clamp(1024, 4 * 1024 * 1024);
+
+    let mut ep = match connect_upstream(req.host.trim(), req.port, req.tls, 5000) {
+        Ok(ep) => ep,
+        Err(e) => {
+            return TcpRepeaterResponseDto {
+                connected: false,
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                sent_bytes: 0,
+                received_bytes: 0,
+                response_base64: String::new(),
+                parsed: protocols::inspect_payload(&[], &req.protocol_hint),
+                decrypted_base64: None,
+                decrypted_parsed: None,
+                decrypt_error: None,
+                sent_packet_id: None,
+                recv_packet_id: None,
+                error: Some(format!("Connect failed: {}", e)),
+            };
+        }
+    };
+
+    let _ = ep.set_nonblocking(true);
+
+    if let Err(e) = ep.write_all_reliable(&payload) {
+        ep.shutdown();
+        return TcpRepeaterResponseDto {
+            connected: true,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            sent_bytes: 0,
+            received_bytes: 0,
+            response_base64: String::new(),
+            parsed: protocols::inspect_payload(&[], &req.protocol_hint),
+            decrypted_base64: None,
+            decrypted_parsed: None,
+            decrypt_error: None,
+            sent_packet_id: None,
+            recv_packet_id: None,
+            error: Some(format!("Write failed: {}", e)),
+        };
+    }
+
+    let rep_listener_id = req.codec_listener_id.unwrap_or(0);
+    let sent_dto = push_tcp_packet(
+        state,
+        rep_listener_id,
+        conn_id,
+        "TCP Repeater",
+        "C->S",
+        &target_label,
+        req.tls,
+        &req.protocol_hint,
+        &payload,
+        false,
+    );
+
+    let mut received = Vec::new();
+    let mut buf = [0u8; 8192];
+    let read_start = std::time::Instant::now();
+    let mut last_data_at: Option<std::time::Instant> = None;
+
+    while received.len() < max_read {
+        let elapsed_read = read_start.elapsed().as_millis() as u64;
+        if elapsed_read >= timeout_ms {
+            break;
+        }
+        if let Some(last) = last_data_at {
+            // Once data arrives, wait 180ms of quiet time before returning cleanly
+            if last.elapsed().as_millis() >= 180 {
+                break;
+            }
+        }
+        match ep.try_read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                received.extend_from_slice(&buf[..n]);
+                last_data_at = Some(std::time::Instant::now());
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => break,
+        }
+    }
+    ep.shutdown();
+
+    let recv_packet_id = if !received.is_empty() {
+        let rdto = push_tcp_packet(
+            state,
+            rep_listener_id,
+            conn_id,
+            "TCP Repeater",
+            "S->C",
+            &target_label,
+            req.tls,
+            &req.protocol_hint,
+            &received,
+            false,
+        );
+        Some(rdto.id)
+    } else {
+        None
+    };
+
+    let parsed = protocols::inspect_payload(&received, &req.protocol_hint);
+    let (decrypted_base64, decrypted_parsed, decrypt_error) = if !received.is_empty() && codec_cfg.enabled {
+        let meta = PacketMeta {
+            connection_id: conn_id,
+            packet_seq: 2,
+            direction: "S->C",
+            target: &target_label,
+        };
+        let res = decrypt_packet_detailed(&received, &parsed, &meta, &codec_cfg, &mut rep_rt, false);
+        if res.ok {
+            (Some(res.plaintext_base64), Some(res.parsed), None)
+        } else if res.skipped {
+            (None, None, None)
+        } else {
+            (None, None, res.error)
+        }
+    } else {
+        (None, None, None)
+    };
+    TcpRepeaterResponseDto {
+        connected: true,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        sent_bytes: payload.len(),
+        received_bytes: received.len(),
+        response_base64: base64::engine::general_purpose::STANDARD.encode(&received),
+        parsed,
+        decrypted_base64,
+        decrypted_parsed,
+        decrypt_error,
+        sent_packet_id: Some(sent_dto.id),
+        recv_packet_id,
+        error: None,
+    }
+}
+
+// =========================================================================
+// Tauri Commands
+// =========================================================================
+
+#[tauri::command]
+pub fn tcp_status(state: State<'_, Arc<AppState>>) -> TcpStatusDto {
+    current_tcp_status(&state)
+}
+
+#[tauri::command]
+pub fn tcp_listeners_list(state: State<'_, Arc<AppState>>) -> Vec<TcpListenerDto> {
+    list_tcp_listeners(&state)
+}
+
+#[tauri::command]
+pub fn tcp_listener_add(
+    state: State<'_, Arc<AppState>>,
+    config: TcpListenerConfigDto,
+    start_now: Option<bool>,
+) -> Result<TcpListenerDto, String> {
+    add_and_start_listener(&state, config, start_now.unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn tcp_listener_toggle(
+    state: State<'_, Arc<AppState>>,
+    id: u64,
+    running: bool,
+) -> Result<TcpListenerDto, String> {
+    let (cfg, ac, pc) = {
+        let mut list = state.tcp.listeners.lock().unwrap();
+        let entry = list
+            .iter_mut()
+            .find(|l| l.id == id)
+            .ok_or_else(|| "Listener not found".to_string())?;
+        if !running {
+            if let Some(sf) = entry.stop_flag.take() {
+                sf.store(true, Ordering::SeqCst);
+            }
+            entry.running = false;
+            entry.last_error = None;
+            drop(list);
+            state
+                .tcp
+                .emit_event("tcp-status-changed", current_tcp_status(&state));
+            return list_tcp_listeners(&state)
+                .into_iter()
+                .find(|l| l.id == id)
+                .ok_or_else(|| "Listener not found".to_string());
+        }
+        if entry.running {
+            drop(list);
+            return list_tcp_listeners(&state)
+                .into_iter()
+                .find(|l| l.id == id)
+                .ok_or_else(|| "Listener not found".to_string());
+        }
+        (
+            entry.config.clone(),
+            Arc::clone(&entry.active_connections),
+            Arc::clone(&entry.total_packets),
+        )
+    };
+
+    match spawn_listener_thread(Arc::clone(&state), id, cfg, ac, pc) {
+        Ok((sf, actual_port)) => {
+            let mut list = state.tcp.listeners.lock().unwrap();
+            if let Some(entry) = list.iter_mut().find(|l| l.id == id) {
+                entry.config.listen_port = actual_port;
+                entry.stop_flag = Some(sf);
+                entry.running = true;
+                entry.last_error = None;
+            }
+            drop(list);
+            state
+                .tcp
+                .emit_event("tcp-status-changed", current_tcp_status(&state));
+            list_tcp_listeners(&state)
+                .into_iter()
+                .find(|l| l.id == id)
+                .ok_or_else(|| "Listener not found".to_string())
+        }
+        Err(e) => {
+            let mut list = state.tcp.listeners.lock().unwrap();
+            if let Some(entry) = list.iter_mut().find(|l| l.id == id) {
+                entry.running = false;
+                entry.last_error = Some(e.clone());
+            }
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn tcp_listener_delete(state: State<'_, Arc<AppState>>, id: u64) -> Vec<TcpListenerDto> {
+    let mut list = state.tcp.listeners.lock().unwrap();
+    if let Some(pos) = list.iter().position(|l| l.id == id) {
+        let removed = list.remove(pos);
+        if let Some(sf) = removed.stop_flag {
+            sf.store(true, Ordering::SeqCst);
+        }
+    }
+    drop(list);
+    state
+        .tcp
+        .emit_event("tcp-status-changed", current_tcp_status(&state));
+    list_tcp_listeners(&state)
+}
+
+#[tauri::command]
+pub fn tcp_set_intercept(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    c2s: Option<bool>,
+    s2c: Option<bool>,
+) -> TcpStatusDto {
+    state.tcp.intercept_enabled.store(enabled, Ordering::SeqCst);
+    if let Some(v) = c2s {
+        state.tcp.intercept_c2s.store(v, Ordering::SeqCst);
+    }
+    if let Some(v) = s2c {
+        state.tcp.intercept_s2c.store(v, Ordering::SeqCst);
+    }
+    if !enabled {
+        resolve_all_intercepts(&state, "forward");
+    }
+    let st = current_tcp_status(&state);
+    state.tcp.emit_event("tcp-status-changed", st.clone());
+    st
+}
+
+#[tauri::command]
+pub fn tcp_history_list(state: State<'_, Arc<AppState>>) -> Vec<TcpPacketDto> {
+    list_tcp_history(&state)
+}
+
+#[tauri::command]
+pub fn tcp_history_clear(state: State<'_, Arc<AppState>>) {
+    state.tcp.history.lock().unwrap().clear();
+    state
+        .tcp
+        .emit_event("tcp-status-changed", current_tcp_status(&state));
+}
+
+#[tauri::command]
+pub fn tcp_update_note(
+    state: State<'_, Arc<AppState>>,
+    id: u64,
+    notes: Option<String>,
+    highlight: Option<String>,
+) -> Option<TcpPacketDto> {
+    let mut hist = state.tcp.history.lock().unwrap();
+    let item = hist.iter_mut().find(|p| p.id == id)?;
+    if let Some(n) = notes {
+        item.notes = n;
+    }
+    if let Some(h) = highlight {
+        item.highlight = if h.trim().is_empty() { None } else { Some(h) };
+    }
+    Some(item.clone())
+}
+
+#[tauri::command]
+pub fn tcp_intercept_list(state: State<'_, Arc<AppState>>) -> Vec<TcpInterceptItemDto> {
+    state
+        .tcp
+        .pending
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| p.dto.clone())
+        .collect()
+}
+
+#[tauri::command]
+pub fn tcp_intercept_resolve(
+    state: State<'_, Arc<AppState>>,
+    id: u64,
+    action: String,
+    edited_base64: Option<String>,
+) -> Result<(), String> {
+    resolve_intercept_item(&state, id, &action, edited_base64.as_deref())
+}
+
+#[tauri::command]
+pub fn tcp_intercept_resolve_all(state: State<'_, Arc<AppState>>, action: String) {
+    resolve_all_intercepts(&state, &action);
+}
+
+#[tauri::command]
+pub async fn tcp_repeater_send(
+    state: State<'_, Arc<AppState>>,
+    request: TcpRepeaterRequestDto,
+) -> Result<TcpRepeaterResponseDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || execute_tcp_repeater(&st, request))
+        .await
+        .map_err(|e| format!("TCP repeater join error: {}", e))
+}
+
+#[tauri::command]
+pub fn protocol_inspect(
+    raw_base64: String,
+    protocol_hint: Option<String>,
+) -> Result<ProtocolInspectionDto, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(raw_base64.trim().as_bytes())
+        .map_err(|e| format!("Invalid base64: {}", e))?;
+    Ok(protocols::inspect_payload(
+        &bytes,
+        protocol_hint.as_deref().unwrap_or("auto"),
+    ))
+}
+
+#[tauri::command]
+pub fn protocol_build_mqtt_publish(
+    topic: String,
+    payload: String,
+    payload_encoding: Option<String>,
+    qos: u8,
+    retain: bool,
+    dup: bool,
+    packet_id: Option<u16>,
+) -> Result<String, String> {
+    let payload_bytes = match payload_encoding.as_deref().unwrap_or("utf8") {
+        "hex" => protocols::hex_to_bytes(&payload)?,
+        "base64" => base64::engine::general_purpose::STANDARD
+            .decode(payload.trim().as_bytes())
+            .map_err(|e| format!("Invalid base64: {}", e))?,
+        _ => payload.into_bytes(),
+    };
+    let wire = protocols::build_mqtt_publish(&topic, &payload_bytes, qos, retain, dup, packet_id);
+    Ok(base64::engine::general_purpose::STANDARD.encode(wire))
+}
+
+#[tauri::command]
+pub fn protocol_build_mqtt_connect(
+    client_id: String,
+    username: Option<String>,
+    password: Option<String>,
+    keep_alive: Option<u16>,
+    clean_session: Option<bool>,
+) -> String {
+    let wire = protocols::build_mqtt_connect(
+        &client_id,
+        username.as_deref(),
+        password.as_deref(),
+        keep_alive.unwrap_or(60),
+        clean_session.unwrap_or(true),
+    );
+    base64::engine::general_purpose::STANDARD.encode(wire)
+}
+
+#[tauri::command]
+pub fn protocol_build_mqtt_subscribe(packet_id: u16, topic: String, qos: u8) -> String {
+    let wire = protocols::build_mqtt_subscribe(packet_id, &topic, qos);
+    base64::engine::general_purpose::STANDARD.encode(wire)
+}
+
+#[tauri::command]
+pub fn protocol_encode_protobuf(
+    fields: Vec<ProtobufFieldEditDto>,
+    grpc_frame: Option<bool>,
+    compressed: Option<bool>,
+) -> Result<String, String> {
+    let wire = if grpc_frame.unwrap_or(false) {
+        protocols::encode_grpc_frame(compressed.unwrap_or(false), &fields)?
+    } else {
+        protocols::encode_protobuf_fields(&fields)?
+    };
+    Ok(base64::engine::general_purpose::STANDARD.encode(wire))
+}
+
+#[tauri::command]
+pub fn tcp_codec_get(
+    state: State<'_, Arc<AppState>>,
+    listener_id: Option<u64>,
+) -> TcpCodecConfigDto {
+    current_tcp_codec(&state, listener_id)
+}
+
+#[tauri::command]
+pub fn tcp_codec_save(
+    state: State<'_, Arc<AppState>>,
+    config: TcpCodecConfigDto,
+    listener_id: Option<u64>,
+    redecrypt_history: Option<bool>,
+) -> TcpCodecSaveResultDto {
+    save_tcp_codec_and_redecrypt(&state, listener_id, config, redecrypt_history.unwrap_or(true))
+}
+
+#[tauri::command]
+pub fn tcp_codec_decrypt_preview(
+    state: State<'_, Arc<AppState>>,
+    raw_base64: String,
+    config: TcpCodecConfigDto,
+    direction: Option<String>,
+    target: Option<String>,
+    connection_id: Option<u64>,
+    packet_seq: Option<u64>,
+    verify_round_trip: Option<bool>,
+) -> Result<TcpCodecDecryptResultDto, String> {
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(raw_base64.trim().as_bytes())
+        .map_err(|e| format!("Invalid base64: {}", e))?;
+    let orig_parsed = protocols::inspect_payload(&raw, "auto");
+    let mut cfg = config;
+    cfg.enabled = true;
+    let dir = direction.unwrap_or_else(|| "C->S".to_string());
+    let tgt = target.unwrap_or_default();
+    let cid = connection_id.unwrap_or(0);
+    let seq = packet_seq.unwrap_or(1);
+    let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone();
+    // Apply latest manual overrides so preview immediately reflects per-connection keys
+    let overrides = state.tcp.connection_overrides.read().unwrap().clone();
+    rt_snapshot.apply_manual_overrides(&overrides);
+    // Reset stream state for isolated single-packet preview unless replaying history
+    rt_snapshot.clear_all_streams();
+    let meta = PacketMeta {
+        connection_id: cid,
+        packet_seq: seq,
+        direction: &dir,
+        target: &tgt,
+    };
+    Ok(decrypt_packet_detailed(
+        &raw,
+        &orig_parsed,
+        &meta,
+        &cfg,
+        &mut rt_snapshot,
+        verify_round_trip.unwrap_or(true),
+    ))
+}
+
+#[tauri::command]
+pub fn tcp_codec_encrypt_payload(
+    state: State<'_, Arc<AppState>>,
+    plaintext_base64: String,
+    orig_base64: Option<String>,
+    config: Option<TcpCodecConfigDto>,
+    listener_id: Option<u64>,
+    direction: Option<String>,
+    connection_id: Option<u64>,
+) -> Result<String, String> {
+    let pt = base64::engine::general_purpose::STANDARD
+        .decode(plaintext_base64.trim().as_bytes())
+        .map_err(|e| format!("Invalid plaintext base64: {}", e))?;
+    let orig_bytes = match orig_base64 {
+        Some(ref b64) if !b64.trim().is_empty() => Some(
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.trim().as_bytes())
+                .map_err(|e| format!("Invalid original base64: {}", e))?,
+        ),
+        _ => None,
+    };
+    let cfg = config.unwrap_or_else(|| current_tcp_codec(&state, listener_id));
+    let dir = direction.unwrap_or_else(|| "C->S".to_string());
+    let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone();
+    let overrides = state.tcp.connection_overrides.read().unwrap().clone();
+    rt_snapshot.apply_manual_overrides(&overrides);
+    let meta = PacketMeta {
+        connection_id: connection_id.unwrap_or(0),
+        packet_seq: 1,
+        direction: &dir,
+        target: "",
+    };
+    let encrypted = encrypt_packet(&pt, orig_bytes.as_deref(), &meta, &cfg, &mut rt_snapshot)?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(encrypted))
+}
+
+#[tauri::command]
+pub fn tcp_codec_profiles_list(state: State<'_, Arc<AppState>>) -> Vec<TcpCodecProfileDto> {
+    list_tcp_codec_profiles(&state)
+}
+
+#[tauri::command]
+pub fn tcp_codec_profile_save(
+    state: State<'_, Arc<AppState>>,
+    profile: TcpCodecProfileDto,
+) -> Vec<TcpCodecProfileDto> {
+    save_tcp_codec_profile(&state, profile)
+}
+
+#[tauri::command]
+pub fn tcp_codec_profile_delete(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Vec<TcpCodecProfileDto> {
+    delete_tcp_codec_profile(&state, &id)
+}
+
+#[tauri::command]
+pub fn tcp_connection_keys_get(
+    state: State<'_, Arc<AppState>>,
+    connection_id: u64,
+) -> TcpConnectionKeysDto {
+    get_tcp_connection_keys(&state, connection_id)
+}
+
+#[tauri::command]
+pub fn tcp_connection_keys_set(
+    state: State<'_, Arc<AppState>>,
+    connection_id: u64,
+    overrides: BTreeMap<String, TcpKeyValueDto>,
+    redecrypt_history: Option<bool>,
+) -> TcpConnectionKeysSaveResultDto {
+    set_tcp_connection_keys(
+        &state,
+        connection_id,
+        overrides,
+        redecrypt_history.unwrap_or(true),
+    )
+}
+
+#[cfg(test)]
+mod tcp_proxy_tests {
+    use super::*;
+
+    fn make_tcp_test_state() -> Arc<AppState> {
+        let ctx = SuiteContext::new();
+        let tmp_ca = std::env::temp_dir().join(format!(
+            "rustsuite-tcp-ca-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::create_dir_all(&tmp_ca);
+        let proxy = ProxyServer::new(ctx.clone(), &tmp_ca).expect("proxy init");
+        Arc::new(AppState {
+            ctx,
+            proxy: Arc::clone(&proxy),
+            next_id: AtomicU64::new(100),
+            entry_index: Mutex::new(Vec::new()),
+            ws_index: Mutex::new(Vec::new()),
+            pending_index: Mutex::new(Vec::new()),
+            organizer_index: Mutex::new(Vec::new()),
+            active_attacks: Mutex::new(HashMap::new()),
+            logging_enabled: AtomicBool::new(true),
+            highlights: RwLock::new(HashMap::new()),
+            deleted_ids: RwLock::new(HashSet::new()),
+            tls_passthrough: RwLock::new(Vec::new()),
+            tls_passthrough_auto_add: AtomicBool::new(false),
+            logger_config: RwLock::new(LoggerConfigDto::default()),
+            listener_ids: Mutex::new(vec![0]),
+            listener_meta: RwLock::new(HashMap::new()),
+            organizer_collections: RwLock::new(vec!["Inbox".to_string()]),
+            organizer_item_collection: RwLock::new(HashMap::new()),
+            sni_override_lock: Mutex::new(()),
+            browser_noise_enabled: AtomicBool::new(true),
+            browser_noise_hosts: RwLock::new(default_browser_noise_hosts()),
+            browser_start_url: RwLock::new("about:blank".to_string()),
+            suppressed_noise_count: AtomicU64::new(0),
+            project: RwLock::new(project::ProjectSessionState::default()),
+            workspace_state: RwLock::new(serde_json::Value::Null),
+            mcp: Arc::new(mcp::McpManager::new(mcp::McpConfigDto::default())),
+            tcp: Arc::new(TcpProxyManager::new()),
+        })
+    }
+
+    #[test]
+    fn tcp_forward_proxy_captures_and_intercept_edits_mqtt_publish() {
+        let state = make_tcp_test_state();
+
+        // Spawn mock upstream MQTT echo server that returns CONNACK / PUBACK
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let received_on_server = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let rec_clone = Arc::clone(&received_on_server);
+        let up_thread = thread::spawn(move || {
+            let (mut s, _) = upstream.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = s.read(&mut buf) {
+                rec_clone.lock().unwrap().push(buf[..n].to_vec());
+                // Send MQTT PUBACK for packet id 9
+                let _ = s.write_all(&[0x40, 0x02, 0x00, 0x09]);
+            }
+        });
+
+        let listener = add_and_start_listener(
+            &state,
+            TcpListenerConfigDto {
+                name: "MQTT Test".to_string(),
+                mode: "forward".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                listen_port: 0,
+                target_host: "127.0.0.1".to_string(),
+                target_port: up_port,
+                client_tls: false,
+                upstream_tls: false,
+                protocol: "mqtt".to_string(),
+                framing: "mqtt".to_string(),
+                codec: TcpCodecConfigDto::default(),
+            },
+            true,
+        )
+        .expect("start listener");
+
+        // Turn on live C->S intercept
+        state.tcp.intercept_enabled.store(true, Ordering::SeqCst);
+        state.tcp.intercept_c2s.store(true, Ordering::SeqCst);
+
+        let proxy_port = listener.listen_port;
+        let client_thread = thread::spawn(move || {
+            let mut c = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+            let _ = c.set_read_timeout(Some(Duration::from_secs(3)));
+            let orig_pub =
+                protocols::build_mqtt_publish("home/lock", b"lock", 1, false, false, Some(9));
+            c.write_all(&orig_pub).unwrap();
+            let mut reply = [0u8; 64];
+            let n = c.read(&mut reply).unwrap();
+            reply[..n].to_vec()
+        });
+
+        // Wait for packet to hit intercept queue, then tamper "lock" -> "unlock"!
+        let mut held_id = None;
+        for _ in 0..80 {
+            let q = state.tcp.pending.lock().unwrap();
+            if let Some(first) = q.first() {
+                assert_eq!(first.dto.protocol, "mqtt");
+                assert_eq!(
+                    first.dto.parsed.mqtt.as_ref().unwrap().topic.as_deref(),
+                    Some("home/lock")
+                );
+                held_id = Some(first.dto.id);
+                break;
+            }
+            drop(q);
+            thread::sleep(Duration::from_millis(25));
+        }
+        let id = held_id.expect("packet should be held in intercept queue");
+        let tampered =
+            protocols::build_mqtt_publish("home/lock", b"unlock", 1, false, false, Some(9));
+        let tampered_b64 = base64::engine::general_purpose::STANDARD.encode(&tampered);
+        resolve_intercept_item(&state, id, "forward", Some(&tampered_b64)).unwrap();
+
+        let reply = client_thread.join().unwrap();
+        up_thread.join().unwrap();
+        assert_eq!(reply, vec![0x40, 0x02, 0x00, 0x09]);
+
+        // Verify upstream actually received the tampered "unlock" payload
+        let server_got = received_on_server.lock().unwrap().clone();
+        assert_eq!(server_got.len(), 1);
+        let parsed_srv = protocols::parse_mqtt_packet(&server_got[0]).unwrap();
+        assert_eq!(parsed_srv.payload_utf8.as_deref(), Some("unlock"));
+
+        // Verify history logged both edited C->S PUBLISH and S->C PUBACK
+        let hist = list_tcp_history(&state);
+        assert!(hist.len() >= 2);
+        assert!(hist.iter().any(|p| p.direction == "C->S" && p.edited && p.protocol == "mqtt"));
+        assert!(hist.iter().any(|p| p.direction == "S->C" && p.summary.contains("PUBACK")));
+
+        stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn socks5_proxy_relays_grpc_protobuf_and_captures_structured_fields() {
+        let state = make_tcp_test_state();
+
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let up_thread = thread::spawn(move || {
+            let (mut s, _) = upstream.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = s.read(&mut buf) {
+                let _ = s.write_all(&buf[..n]);
+            }
+        });
+
+        let socks = add_and_start_listener(
+            &state,
+            TcpListenerConfigDto {
+                name: "SOCKS5 Auto".to_string(),
+                mode: "socks5".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                listen_port: 0,
+                target_host: String::new(),
+                target_port: 0,
+                client_tls: false,
+                upstream_tls: false,
+                protocol: "auto".to_string(),
+                framing: "auto".to_string(),
+                codec: TcpCodecConfigDto::default(),
+            },
+            true,
+        )
+        .expect("start socks5");
+
+        let mut c = TcpStream::connect(("127.0.0.1", socks.listen_port)).unwrap();
+        let _ = c.set_read_timeout(Some(Duration::from_secs(3)));
+        // SOCKS5 greeting
+        c.write_all(&[0x05, 0x01, 0x00]).unwrap();
+        let mut r1 = [0u8; 2];
+        c.read_exact(&mut r1).unwrap();
+        assert_eq!(r1, [0x05, 0x00]);
+        // SOCKS5 CONNECT 127.0.0.1:up_port
+        let pb = up_port.to_be_bytes();
+        c.write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, pb[0], pb[1]])
+            .unwrap();
+        let mut r2 = [0u8; 10];
+        c.read_exact(&mut r2).unwrap();
+        assert_eq!(r2[1], 0x00);
+
+        // Send a gRPC protobuf frame over the SOCKS5 tunnel
+        let grpc_wire = protocols::encode_grpc_frame(
+            false,
+            &[ProtobufFieldEditDto {
+                field_number: 1,
+                wire_type: "length_delimited".to_string(),
+                value: "hello-grpc".to_string(),
+                value_encoding: Some("utf8".to_string()),
+                nested: None,
+            }],
+        )
+        .unwrap();
+        c.write_all(&grpc_wire).unwrap();
+        let mut echoed = vec![0u8; grpc_wire.len()];
+        c.read_exact(&mut echoed).unwrap();
+        assert_eq!(echoed, grpc_wire);
+        drop(c);
+        up_thread.join().unwrap();
+
+        let hist = list_tcp_history(&state);
+        assert!(hist.iter().any(|p| p.protocol == "grpc"
+            && p.parsed
+                .grpc
+                .as_ref()
+                .is_some_and(|g| g.fields[0].string_value.as_deref() == Some("hello-grpc"))));
+
+        stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn per_listener_codec_aes_cbc_length_header_and_retroactive_redecrypt() {
+        let state = make_tcp_test_state();
+        let listener = add_and_start_listener(
+            &state,
+            TcpListenerConfigDto {
+                name: "HTS Forward".to_string(),
+                mode: "forward".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                listen_port: 0,
+                target_host: "127.0.0.1".to_string(),
+                target_port: 9100,
+                client_tls: false,
+                upstream_tls: false,
+                protocol: "raw".to_string(),
+                framing: "len2_be".to_string(),
+                codec: TcpCodecConfigDto::default(),
+            },
+            false,
+        )
+        .expect("create listener");
+
+        let key = b"0123456789abcdef";
+        let iv: [u8; 16] = *b"fedcba9876543210";
+        let pt = br#"{"cmd":"ORDER","code":"005930","qty":10}"#;
+        let ct = crate::tcp_codec::aes_cbc_encrypt(key, &iv, pt, "pkcs7").unwrap();
+
+        let body_len = (16 + ct.len()) as u16;
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&body_len.to_be_bytes());
+        frame.extend_from_slice(&iv);
+        frame.extend_from_slice(&ct);
+
+        // Capture BEFORE configuring decryption key on this listener
+        let pkt = push_tcp_packet(
+            &state,
+            listener.id,
+            1,
+            "HTS Forward",
+            "C->S",
+            "hts.finance.internal:9100",
+            false,
+            "raw",
+            &frame,
+            false,
+        );
+        assert!(pkt.decrypted_base64.is_none());
+
+        // Save per-listener codec -> retroactively decrypts history belonging to that listener!
+        let cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![TcpCodecStageDto {
+                    kind: "aes-cbc".to_string(),
+                    key: "0123456789abcdef".to_string(),
+                    iv_mode: "prepend".to_string(),
+                    iv_len: 16,
+                    ..TcpCodecStageDto::default()
+                }],
+                framing: TcpFramingRuleDto {
+                    target_scope: "offset".to_string(),
+                    skip_prefix_bytes: 2,
+                    length_field_kind: "u16_be".to_string(),
+                    length_field_offset: 0,
+                    ..TcpFramingRuleDto::default()
+                },
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+        let saved = save_tcp_codec_and_redecrypt(&state, Some(listener.id), cfg.clone(), true);
+        assert_eq!(saved.packets.len(), 1);
+        assert!(saved
+            .listener
+            .as_ref()
+            .unwrap()
+            .codec_summary
+            .contains("AES-CBC"));
+        let dec = saved.packets[0]
+            .decrypted_parsed
+            .as_ref()
+            .expect("retroactively decrypted");
+        assert!(dec.text_utf8.contains("005930"));
+
+        // Edit plaintext to a longer payload -> re-encrypt auto-recalculates 2B BE length header!
+        let new_pt = br#"{"cmd":"ORDER","code":"005930","qty":999999,"account":"admin"}"#;
+        let mut rt = CodecRuntimeState::default();
+        let meta = PacketMeta {
+            connection_id: 1,
+            packet_seq: 1,
+            direction: "C->S",
+            target: "hts.finance.internal:9100",
+        };
+        let re_enc = encrypt_packet(new_pt, Some(&frame), &meta, &cfg, &mut rt).expect("re-encrypt");
+        let new_len = u16::from_be_bytes([re_enc[0], re_enc[1]]) as usize;
+        assert_eq!(new_len, re_enc.len() - 2);
+
+        let re_parsed = protocols::inspect_payload(&re_enc, "raw");
+        let re_dec = decrypt_packet_detailed(&re_enc, &re_parsed, &meta, &cfg, &mut rt, true);
+        assert!(re_dec.ok);
+        assert_eq!(re_dec.parsed.text_utf8, String::from_utf8_lossy(new_pt));
+        assert_eq!(re_dec.round_trip_ok, Some(true));
+    }
+
+    #[test]
+    fn tcp_codec_mqtt_payload_base64_aes_cbc_and_connection_key_override() {
+        let state = make_tcp_test_state();
+        let key = b"supersecretkey16";
+        let iv: [u8; 16] = *b"1234567890abcdef";
+        let pt = br#"{"door":"front","open":false}"#;
+        let ct = crate::tcp_codec::aes_cbc_encrypt(key, &iv, pt, "pkcs7").unwrap();
+        let ct_b64 = base64::engine::general_purpose::STANDARD.encode(&ct);
+        let mqtt_wire = protocols::build_mqtt_publish(
+            "iot/door/1",
+            ct_b64.as_bytes(),
+            1,
+            false,
+            false,
+            Some(7),
+        );
+
+        let cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![
+                    TcpCodecStageDto {
+                        kind: "base64".to_string(),
+                        ..TcpCodecStageDto::default()
+                    },
+                    TcpCodecStageDto {
+                        kind: "aes-cbc".to_string(),
+                        key_var: "session_key".to_string(),
+                        iv: "1234567890abcdef".to_string(),
+                        ..TcpCodecStageDto::default()
+                    },
+                ],
+                framing: TcpFramingRuleDto {
+                    target_scope: "mqtt_payload".to_string(),
+                    ..TcpFramingRuleDto::default()
+                },
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+
+        let listener = add_and_start_listener(
+            &state,
+            TcpListenerConfigDto {
+                name: "MQTT Encrypted".to_string(),
+                mode: "forward".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                listen_port: 0,
+                target_host: "127.0.0.1".to_string(),
+                target_port: 1883,
+                client_tls: false,
+                upstream_tls: false,
+                protocol: "mqtt".to_string(),
+                framing: "mqtt".to_string(),
+                codec: cfg.clone(),
+            },
+            false,
+        )
+        .expect("create mqtt listener");
+
+        // Capture without key yet -> fails decryption cleanly
+        let p = push_tcp_packet(
+            &state,
+            listener.id,
+            42,
+            "MQTT Encrypted",
+            "C->S",
+            "mqtt.iot:8883",
+            true,
+            "mqtt",
+            &mqtt_wire,
+            false,
+        );
+        assert!(p.decrypted_base64.is_none());
+
+        // Inject per-connection key override for connection #42 -> retroactively decrypts!
+        let mut ov = BTreeMap::new();
+        ov.insert(
+            "session_key".to_string(),
+            TcpKeyValueDto {
+                value: "supersecretkey16".to_string(),
+                encoding: "utf8".to_string(),
+            },
+        );
+        let res = set_tcp_connection_keys(&state, 42, ov, true);
+        let dec_pkt = res.packets.iter().find(|x| x.id == p.id).unwrap();
+        assert!(dec_pkt
+            .decrypted_parsed
+            .as_ref()
+            .unwrap()
+            .text_utf8
+            .contains("\"open\":false"));
+
+        // Tamper open:false -> open:true and re-wrap into valid MQTT PUBLISH wire bytes!
+        let mut rt = state.tcp.runtime.lock().unwrap().clone();
+        let meta = PacketMeta {
+            connection_id: 42,
+            packet_seq: 1,
+            direction: "C->S",
+            target: "mqtt.iot:8883",
+        };
+        let tampered_pt = br#"{"door":"front","open":true}"#;
+        let tampered_wire =
+            encrypt_packet(tampered_pt, Some(&mqtt_wire), &meta, &cfg, &mut rt).unwrap();
+        let tampered_parsed = protocols::inspect_payload(&tampered_wire, "mqtt");
+        assert_eq!(
+            tampered_parsed.mqtt.as_ref().unwrap().topic.as_deref(),
+            Some("iot/door/1")
+        );
+        let verify = decrypt_packet_detailed(
+            &tampered_wire,
+            &tampered_parsed,
+            &meta,
+            &cfg,
+            &mut rt,
+            true,
+        );
+        assert!(verify.ok);
+        assert_eq!(verify.parsed.text_utf8, String::from_utf8_lossy(tampered_pt));
+        assert_eq!(verify.round_trip_ok, Some(true));
+    }
+}

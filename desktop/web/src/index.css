@@ -1,0 +1,894 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *, [data-theme="dark"] *));
+
+/* ==========================================================================
+   RUST SUITE: UNIFIED MODERN WORKBENCH DESIGN SYSTEM
+   Reference anchors: Linear (layered surfaces, translucent hairlines, crisp
+   500/600 hierarchy) + Vercel (tinted shell framing crisp elevated canvas)
+   resolved across 8 VS Code-inspired single-accent color themes.
+   ========================================================================== */
+
+/* 1. Rust Suite Light (Default): Cool tinted outer shell + crisp white inset canvas + Rust accent */
+:root,
+:root[data-color-theme="rust-light"] {
+  --radius: 0.5rem;
+
+  /* 3-Step Tonal Architecture: Outer Shell -> Inset Canvas -> Elevated Chrome */
+  --sidebar: #f3f4f6;
+  --sidebar-foreground: #27272a;
+  --sidebar-primary: #c2410c;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e8eaee;
+  --sidebar-accent-foreground: #111318;
+  --sidebar-border: #e2e5ea;
+
+  --background: #ffffff;
+  --foreground: #111318;
+  --card: #ffffff;
+  --card-foreground: #111318;
+  --popover: #ffffff;
+  --popover-foreground: #111318;
+  --chrome: #f9fafb;
+  --chrome-foreground: #111318;
+
+  --primary: #18181b;
+  --primary-foreground: #ffffff;
+  --secondary: #f2f3f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f5f7;
+  --muted-foreground: #525866;
+  --accent: #f1f3f6;
+  --accent-foreground: #111318;
+  --destructive: #b91c1c;
+  --destructive-foreground: #ffffff;
+  --border: #e4e6eb;
+  --input: #d4d8e0;
+  --ring: #c2410c;
+
+  /* Single Theme Accent Family (Rust) */
+  --brand-accent: #c2410c;
+  --brand-accent-fg: #ffffff;
+  --brand-accent-tint: rgba(194, 65, 12, 0.08);
+  --tab-indicator: #c2410c;
+
+  --selection-bg: #fff2ec;
+  --selection-border: rgba(194, 65, 12, 0.34);
+  --selection-fg: #7c2d12;
+  --selection-solid: #c2410c;
+  --selection-solid-fg: #ffffff;
+
+  /* Precision DataGrid tokens (crisp hairline boundaries, zero cage weight) */
+  --grid-header: #f6f7f9;
+  --grid-header-fg: #4b5563;
+  --grid-line: #eceef2;
+  --grid-col-line: #f1f3f6;
+  --grid-zebra: #fafbfc;
+  --grid-hover: #f5f7fa;
+
+  /* Restrained semantic ink (strictly for HTTP status / errors / live indicators) */
+  --ok-fg: #046c4e;
+  --ok-bg: rgba(4, 120, 87, 0.08);
+  --ok-border: rgba(4, 120, 87, 0.25);
+  --warn-fg: #92400e;
+  --warn-bg: rgba(180, 83, 9, 0.09);
+  --warn-border: rgba(180, 83, 9, 0.28);
+  --err-fg: #b91c1c;
+  --err-bg: rgba(185, 28, 28, 0.09);
+  --err-border: rgba(185, 28, 28, 0.28);
+  --info-fg: #9a3412;
+  --info-bg: rgba(194, 65, 12, 0.09);
+  --info-border: rgba(194, 65, 12, 0.28);
+
+  /* Typography-first HTTP method inks */
+  --method-get-fg: #3f3f46;
+  --method-post-fg: #c2410c;
+  --method-put-fg: #9a3412;
+  --method-delete-fg: #b91c1c;
+  --method-other-fg: #525866;
+
+  /* HTTP/JSON syntax tokens */
+  --syn-method: #1d4ed8;
+  --syn-header: #1e40af;
+  --syn-key: #92400e;
+  --syn-string: #047857;
+  --syn-number: #1d4ed8;
+  --syn-cookie-key: #1d4ed8;
+  --syn-cookie-val: #b91c1c;
+  --syn-query-key: #6d28d9;
+  --syn-query-val: #b91c1c;
+  --syn-payload-bg: rgba(220, 38, 38, 0.12);
+  --syn-payload-fg: #b91c1c;
+  --syn-dim: #71717a;
+
+  /* Diff borders */
+  --diff-add-border: rgba(5, 150, 105, 0.4);
+  --diff-del-border: rgba(220, 38, 38, 0.4);
+  --diff-mod-border: rgba(217, 119, 6, 0.45);
+
+  /* 9-color row highlight tints */
+  --hl-red: rgba(239, 68, 68, 0.14);
+  --hl-orange: rgba(249, 115, 22, 0.16);
+  --hl-yellow: rgba(234, 179, 8, 0.2);
+  --hl-green: rgba(34, 197, 94, 0.14);
+  --hl-cyan: rgba(6, 182, 212, 0.14);
+  --hl-blue: rgba(59, 130, 246, 0.14);
+  --hl-pink: rgba(236, 72, 153, 0.14);
+  --hl-magenta: rgba(168, 85, 247, 0.14);
+  --hl-gray: rgba(113, 113, 122, 0.14);
+
+  --html-canvas: #ffffff;
+
+  --ui-font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  --ui-font-size: 13px;
+  --ui-scale: 1;
+  --editor-font-family: ui-monospace, "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "SF Mono", Menlo, Monaco, "D2Coding", monospace;
+  --editor-font-size: 12px;
+  --editor-line-height: 1.55;
+  --table-row-py: 0.375rem;
+}
+
+/* 2. GitHub Light: Primer cool shell + white inset workspace + Cobalt Blue accent */
+:root[data-color-theme="github-light"] {
+  --sidebar: #f3f6f9;
+  --sidebar-foreground: #1f2328;
+  --sidebar-primary: #0969da;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e6ecf2;
+  --sidebar-accent-foreground: #1f2328;
+  --sidebar-border: #d8dee4;
+
+  --background: #ffffff;
+  --foreground: #1f2328;
+  --card: #ffffff;
+  --card-foreground: #1f2328;
+  --popover: #ffffff;
+  --popover-foreground: #1f2328;
+  --chrome: #f6f8fa;
+  --chrome-foreground: #1f2328;
+
+  --primary: #1f2328;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f5f8;
+  --secondary-foreground: #1f2328;
+  --muted: #f6f8fa;
+  --muted-foreground: #57606a;
+  --accent: #eef2f6;
+  --accent-foreground: #1f2328;
+  --destructive: #cf222e;
+  --destructive-foreground: #ffffff;
+  --border: #dce2e8;
+  --input: #cdd4dc;
+  --ring: #0969da;
+
+  --brand-accent: #0969da;
+  --brand-accent-fg: #ffffff;
+  --brand-accent-tint: rgba(9, 105, 218, 0.09);
+  --tab-indicator: #0969da;
+
+  --selection-bg: #eaf5ff;
+  --selection-border: rgba(9, 105, 218, 0.35);
+  --selection-fg: #0550ae;
+  --selection-solid: #0969da;
+  --selection-solid-fg: #ffffff;
+
+  --grid-header: #f5f8fb;
+  --grid-header-fg: #424a53;
+  --grid-line: #e8edf2;
+  --grid-col-line: #f0f3f6;
+  --grid-zebra: #f9fbfd;
+  --grid-hover: #f3f7fc;
+
+  --info-fg: #0969da;
+  --info-bg: rgba(9, 105, 218, 0.09);
+  --info-border: rgba(9, 105, 218, 0.28);
+
+  --method-get-fg: #57606a;
+  --method-post-fg: #0969da;
+  --method-put-fg: #8250df;
+  --method-delete-fg: #cf222e;
+  --method-other-fg: #57606a;
+
+  --syn-method: #0550ae;
+  --syn-header: #0550ae;
+  --syn-key: #953800;
+  --syn-string: #0a3069;
+  --syn-number: #116329;
+  --syn-cookie-key: #0550ae;
+  --syn-cookie-val: #cf222e;
+  --syn-query-key: #8250df;
+  --syn-query-val: #cf222e;
+}
+
+/* 3. Solarized Light: Warm parchment outer shell + luminous cream inset workspace */
+:root[data-color-theme="solarized-light"] {
+  --sidebar: #efe8d3;
+  --sidebar-foreground: #073642;
+  --sidebar-primary: #b84210;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e5dec7;
+  --sidebar-accent-foreground: #073642;
+  --sidebar-border: #dad2bc;
+
+  --background: #fdf6e3;
+  --foreground: #073642;
+  --card: #fdf6e3;
+  --card-foreground: #073642;
+  --popover: #fdf6e3;
+  --popover-foreground: #073642;
+  --chrome: #f7f0db;
+  --chrome-foreground: #073642;
+
+  --primary: #073642;
+  --primary-foreground: #fdf6e3;
+  --secondary: #eee8d5;
+  --secondary-foreground: #073642;
+  --muted: #eee8d5;
+  --muted-foreground: #465d65;
+  --accent: #ebe4cf;
+  --accent-foreground: #073642;
+  --destructive: #b91c1c;
+  --destructive-foreground: #fdf6e3;
+  --border: #dfd8c2;
+  --input: #ccc4ae;
+  --ring: #0f6292;
+
+  --brand-accent: #b84210;
+  --brand-accent-fg: #ffffff;
+  --brand-accent-tint: rgba(184, 66, 16, 0.1);
+  --tab-indicator: #b84210;
+
+  --selection-bg: #f1e6cc;
+  --selection-border: rgba(184, 66, 16, 0.35);
+  --selection-fg: #073642;
+  --selection-solid: #b84210;
+  --selection-solid-fg: #ffffff;
+
+  --grid-header: #f4edd7;
+  --grid-header-fg: #3c535b;
+  --grid-line: #e4dcc6;
+  --grid-col-line: #ece5d2;
+  --grid-zebra: #f8f2df;
+  --grid-hover: #f3ebd6;
+
+  --ok-fg: #155e3c;
+  --ok-bg: rgba(21, 94, 60, 0.1);
+  --ok-border: rgba(21, 94, 60, 0.28);
+  --warn-fg: #855200;
+  --warn-bg: rgba(133, 82, 0, 0.1);
+  --warn-border: rgba(133, 82, 0, 0.28);
+  --err-fg: #9c1a18;
+  --err-bg: rgba(156, 26, 24, 0.1);
+  --err-border: rgba(156, 26, 24, 0.28);
+  --info-fg: #9e3509;
+  --info-bg: rgba(158, 53, 9, 0.1);
+  --info-border: rgba(158, 53, 9, 0.28);
+
+  --method-get-fg: #465d65;
+  --method-post-fg: #943006;
+  --method-put-fg: #0b527c;
+  --method-delete-fg: #9c1a18;
+  --method-other-fg: #465d65;
+
+  --syn-method: #0f6292;
+  --syn-header: #0f6292;
+  --syn-key: #9c6200;
+  --syn-string: #1a7a72;
+  --syn-number: #5f6e00;
+  --syn-cookie-key: #0f6292;
+  --syn-cookie-val: #b84210;
+  --syn-query-key: #5559b5;
+  --syn-query-val: #b84210;
+  --syn-dim: #586e75;
+}
+
+/* 4. Rust Suite Dark: Linear near-black outer shell (#090a0d) + elevated #101217 workspace + Rust accent */
+.dark,
+:root[data-theme="dark"],
+:root[data-color-theme="rust-dark"] {
+  --sidebar: #090a0d;
+  --sidebar-foreground: #d0d5df;
+  --sidebar-primary: #ea580c;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #161820;
+  --sidebar-accent-foreground: #f5f7fa;
+  --sidebar-border: #1e222d;
+
+  --background: #101217;
+  --foreground: #eceef2;
+  --card: #101217;
+  --card-foreground: #eceef2;
+  --popover: #171a22;
+  --popover-foreground: #eceef2;
+  --chrome: #14171e;
+  --chrome-foreground: #eceef2;
+
+  --primary: #eceef2;
+  --primary-foreground: #090a0d;
+  --secondary: #191d26;
+  --secondary-foreground: #eceef2;
+  --muted: #161921;
+  --muted-foreground: #8f97a8;
+  --accent: #1b202b;
+  --accent-foreground: #f5f7fa;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #222733;
+  --input: #303747;
+  --ring: #ea580c;
+
+  --brand-accent: #c2410c;
+  --brand-accent-fg: #ffffff;
+  --brand-accent-tint: rgba(234, 88, 12, 0.16);
+  --tab-indicator: #f97316;
+
+  --selection-bg: #2a1d17;
+  --selection-border: rgba(249, 115, 22, 0.42);
+  --selection-fg: #fed7aa;
+  --selection-solid: #c2410c;
+  --selection-solid-fg: #ffffff;
+
+  --grid-header: #151820;
+  --grid-header-fg: #9aa3b4;
+  --grid-line: #1d212c;
+  --grid-col-line: #181c25;
+  --grid-zebra: #13161d;
+  --grid-hover: #171b24;
+
+  --ok-fg: #6ee7b7;
+  --ok-bg: rgba(16, 185, 129, 0.14);
+  --ok-border: rgba(52, 211, 153, 0.35);
+  --warn-fg: #fcd34d;
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(251, 191, 36, 0.35);
+  --err-fg: #fca5a5;
+  --err-bg: rgba(239, 68, 68, 0.16);
+  --err-border: rgba(248, 113, 113, 0.38);
+  --info-fg: #fb923c;
+  --info-bg: rgba(249, 115, 22, 0.16);
+  --info-border: rgba(251, 146, 60, 0.38);
+
+  --method-get-fg: #b4bcc9;
+  --method-post-fg: #fb923c;
+  --method-put-fg: #fdba74;
+  --method-delete-fg: #fca5a5;
+  --method-other-fg: #8f97a8;
+
+  --syn-method: #93c5fd;
+  --syn-header: #60a5fa;
+  --syn-key: #fbbf24;
+  --syn-string: #34d399;
+  --syn-number: #7dd3fc;
+  --syn-cookie-key: #93c5fd;
+  --syn-cookie-val: #fca5a5;
+  --syn-query-key: #c4b5fd;
+  --syn-query-val: #fca5a5;
+  --syn-payload-bg: rgba(248, 113, 113, 0.22);
+  --syn-payload-fg: #fecaca;
+  --syn-dim: #7c8596;
+
+  --diff-add-border: rgba(52, 211, 153, 0.45);
+  --diff-del-border: rgba(248, 113, 113, 0.45);
+  --diff-mod-border: rgba(251, 191, 36, 0.45);
+
+  --hl-red: rgba(239, 68, 68, 0.22);
+  --hl-orange: rgba(249, 115, 22, 0.22);
+  --hl-yellow: rgba(234, 179, 8, 0.22);
+  --hl-green: rgba(34, 197, 94, 0.22);
+  --hl-cyan: rgba(6, 182, 212, 0.22);
+  --hl-blue: rgba(59, 130, 246, 0.22);
+  --hl-pink: rgba(236, 72, 153, 0.22);
+  --hl-magenta: rgba(168, 85, 247, 0.22);
+  --hl-gray: rgba(148, 163, 184, 0.2);
+}
+
+/* 5. VS Code Dark+: Modern #181818 outer frame + #1f1f1f workspace + VS Code Blue accent */
+:root[data-color-theme="vscode-dark-plus"] {
+  --sidebar: #181818;
+  --sidebar-foreground: #cccccc;
+  --sidebar-primary: #3794ff;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #2a2d2e;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #2b2b2b;
+
+  --background: #1f1f1f;
+  --foreground: #e4e4e7;
+  --card: #1f1f1f;
+  --card-foreground: #e4e4e7;
+  --popover: #252526;
+  --popover-foreground: #e4e4e7;
+  --chrome: #232325;
+  --chrome-foreground: #e4e4e7;
+
+  --primary: #e4e4e7;
+  --primary-foreground: #181818;
+  --secondary: #2a2a2d;
+  --secondary-foreground: #e4e4e7;
+  --muted: #252526;
+  --muted-foreground: #9e9ea6;
+  --accent: #2d2d30;
+  --accent-foreground: #ffffff;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #303034;
+  --input: #424247;
+  --ring: #3794ff;
+
+  --brand-accent: #0e639c;
+  --brand-accent-fg: #ffffff;
+  --brand-accent-tint: rgba(55, 148, 255, 0.15);
+  --tab-indicator: #3794ff;
+
+  --selection-bg: #094771;
+  --selection-border: rgba(55, 148, 255, 0.48);
+  --selection-fg: #ffffff;
+  --selection-solid: #0e639c;
+  --selection-solid-fg: #ffffff;
+
+  --grid-header: #252528;
+  --grid-header-fg: #b4b4bc;
+  --grid-line: #2d2d31;
+  --grid-col-line: #27272b;
+  --grid-zebra: #222225;
+  --grid-hover: #282a2e;
+
+  --info-fg: #6cb6ff;
+  --info-bg: rgba(55, 148, 255, 0.16);
+  --info-border: rgba(55, 148, 255, 0.4);
+
+  --method-get-fg: #c8c8ce;
+  --method-post-fg: #6cb6ff;
+  --method-put-fg: #9cdcfe;
+  --method-delete-fg: #f48771;
+  --method-other-fg: #9e9ea6;
+
+  --syn-method: #569cd6;
+  --syn-header: #9cdcfe;
+  --syn-key: #dcdcaa;
+  --syn-string: #ce9178;
+  --syn-number: #b5cea8;
+  --syn-cookie-key: #9cdcfe;
+  --syn-cookie-val: #f48771;
+  --syn-query-key: #c586c0;
+  --syn-query-val: #f48771;
+  --syn-dim: #858585;
+}
+
+/* 6. Catppuccin Mocha: Mantle #181825 outer frame + Base #1e1e2e workspace + Mauve accent */
+:root[data-color-theme="catppuccin-mocha"] {
+  --sidebar: #181825;
+  --sidebar-foreground: #cdd6f4;
+  --sidebar-primary: #cba6f7;
+  --sidebar-primary-foreground: #11111b;
+  --sidebar-accent: #27273a;
+  --sidebar-accent-foreground: #cdd6f4;
+  --sidebar-border: #313244;
+
+  --background: #1e1e2e;
+  --foreground: #cdd6f4;
+  --card: #1e1e2e;
+  --card-foreground: #cdd6f4;
+  --popover: #242437;
+  --popover-foreground: #cdd6f4;
+  --chrome: #232336;
+  --chrome-foreground: #cdd6f4;
+
+  --primary: #cdd6f4;
+  --primary-foreground: #11111b;
+  --secondary: #2a2b3d;
+  --secondary-foreground: #cdd6f4;
+  --muted: #262637;
+  --muted-foreground: #a6adc8;
+  --accent: #2c2d40;
+  --accent-foreground: #cdd6f4;
+  --destructive: #d9486d;
+  --destructive-foreground: #ffffff;
+  --border: #34364b;
+  --input: #4b4e68;
+  --ring: #cba6f7;
+
+  --brand-accent: #cba6f7;
+  --brand-accent-fg: #11111b;
+  --brand-accent-tint: rgba(203, 166, 247, 0.14);
+  --tab-indicator: #cba6f7;
+
+  --selection-bg: #2f2a45;
+  --selection-border: rgba(203, 166, 247, 0.45);
+  --selection-fg: #efe6ff;
+  --selection-solid: #cba6f7;
+  --selection-solid-fg: #11111b;
+
+  --grid-header: #252538;
+  --grid-header-fg: #b4bcd6;
+  --grid-line: #2e3044;
+  --grid-col-line: #282a3c;
+  --grid-zebra: #222234;
+  --grid-hover: #28283d;
+
+  --ok-fg: #a6e3a1;
+  --warn-fg: #f9e2af;
+  --err-fg: #f38ba8;
+  --info-fg: #cba6f7;
+  --info-bg: rgba(203, 166, 247, 0.14);
+  --info-border: rgba(203, 166, 247, 0.36);
+
+  --method-get-fg: #bac2de;
+  --method-post-fg: #cba6f7;
+  --method-put-fg: #89b4fa;
+  --method-delete-fg: #f38ba8;
+  --method-other-fg: #a6adc8;
+
+  --syn-method: #89b4fa;
+  --syn-header: #89dceb;
+  --syn-key: #f9e2af;
+  --syn-string: #a6e3a1;
+  --syn-number: #fab387;
+  --syn-cookie-key: #89b4fa;
+  --syn-cookie-val: #f38ba8;
+  --syn-query-key: #cba6f7;
+  --syn-query-val: #f38ba8;
+  --syn-dim: #7f849c;
+}
+
+/* 7. Tokyo Night: Midnight #14151e shell + #1a1b26 workspace + Electric Blue accent */
+:root[data-color-theme="tokyo-night"] {
+  --sidebar: #14151e;
+  --sidebar-foreground: #c0caf5;
+  --sidebar-primary: #7aa2f7;
+  --sidebar-primary-foreground: #11131c;
+  --sidebar-accent: #222638;
+  --sidebar-accent-foreground: #e0e8ff;
+  --sidebar-border: #292e46;
+
+  --background: #1a1b26;
+  --foreground: #c0caf5;
+  --card: #1a1b26;
+  --card-foreground: #c0caf5;
+  --popover: #222536;
+  --popover-foreground: #c0caf5;
+  --chrome: #1f2230;
+  --chrome-foreground: #c0caf5;
+
+  --primary: #c0caf5;
+  --primary-foreground: #14151e;
+  --secondary: #24283b;
+  --secondary-foreground: #c0caf5;
+  --muted: #222638;
+  --muted-foreground: #9aa5ce;
+  --accent: #262b40;
+  --accent-foreground: #e0e8ff;
+  --destructive: #db4b6a;
+  --destructive-foreground: #ffffff;
+  --border: #2c314a;
+  --input: #3e4566;
+  --ring: #7aa2f7;
+
+  --brand-accent: #7aa2f7;
+  --brand-accent-fg: #11131c;
+  --brand-accent-tint: rgba(122, 162, 247, 0.14);
+  --tab-indicator: #7aa2f7;
+
+  --selection-bg: #263150;
+  --selection-border: rgba(122, 162, 247, 0.45);
+  --selection-fg: #e6ecff;
+  --selection-solid: #7aa2f7;
+  --selection-solid-fg: #11131c;
+
+  --grid-header: #212434;
+  --grid-header-fg: #a9b4db;
+  --grid-line: #2a2f46;
+  --grid-col-line: #24293d;
+  --grid-zebra: #1e202e;
+  --grid-hover: #242940;
+
+  --ok-fg: #9ece6a;
+  --warn-fg: #e0af68;
+  --err-fg: #f7768e;
+  --info-fg: #7aa2f7;
+  --info-bg: rgba(122, 162, 247, 0.14);
+  --info-border: rgba(122, 162, 247, 0.36);
+
+  --method-get-fg: #a9b1d6;
+  --method-post-fg: #7aa2f7;
+  --method-put-fg: #bb9af7;
+  --method-delete-fg: #f7768e;
+  --method-other-fg: #9aa5ce;
+
+  --syn-method: #7aa2f7;
+  --syn-header: #7dcfff;
+  --syn-key: #e0af68;
+  --syn-string: #9ece6a;
+  --syn-number: #ff9e64;
+  --syn-cookie-key: #7dcfff;
+  --syn-cookie-val: #f7768e;
+  --syn-query-key: #bb9af7;
+  --syn-query-val: #f7768e;
+  --syn-dim: #7982a9;
+}
+
+/* 8. Nord: Polar Deep #262b35 shell + #2e3440 workspace + Frost Cyan accent */
+:root[data-color-theme="nord"] {
+  --sidebar: #262b35;
+  --sidebar-foreground: #e5e9f0;
+  --sidebar-primary: #88c0d0;
+  --sidebar-primary-foreground: #1b2029;
+  --sidebar-accent: #373f4e;
+  --sidebar-accent-foreground: #eceff4;
+  --sidebar-border: #3d4556;
+
+  --background: #2e3440;
+  --foreground: #eceff4;
+  --card: #2e3440;
+  --card-foreground: #eceff4;
+  --popover: #353c4a;
+  --popover-foreground: #eceff4;
+  --chrome: #333a47;
+  --chrome-foreground: #eceff4;
+
+  --primary: #eceff4;
+  --primary-foreground: #242933;
+  --secondary: #3b4252;
+  --secondary-foreground: #eceff4;
+  --muted: #373e4d;
+  --muted-foreground: #b8c2d4;
+  --accent: #3b4252;
+  --accent-foreground: #eceff4;
+  --destructive: #bf616a;
+  --destructive-foreground: #ffffff;
+  --border: #434c5e;
+  --input: #556178;
+  --ring: #88c0d0;
+
+  --brand-accent: #88c0d0;
+  --brand-accent-fg: #1b2029;
+  --brand-accent-tint: rgba(136, 192, 208, 0.14);
+  --tab-indicator: #88c0d0;
+
+  --selection-bg: #394a61;
+  --selection-border: rgba(136, 192, 208, 0.45);
+  --selection-fg: #f0f4f8;
+  --selection-solid: #88c0d0;
+  --selection-solid-fg: #1b2029;
+
+  --grid-header: #353c4a;
+  --grid-header-fg: #c8d1e0;
+  --grid-line: #3e4656;
+  --grid-col-line: #384050;
+  --grid-zebra: #323946;
+  --grid-hover: #384050;
+
+  --ok-fg: #a3be8c;
+  --warn-fg: #ebcb8b;
+  --err-fg: #f08a94;
+  --info-fg: #88c0d0;
+  --info-bg: rgba(136, 192, 208, 0.14);
+  --info-border: rgba(136, 192, 208, 0.36);
+
+  --method-get-fg: #d8dee9;
+  --method-post-fg: #88c0d0;
+  --method-put-fg: #81a1c1;
+  --method-delete-fg: #f08a94;
+  --method-other-fg: #b8c2d4;
+
+  --syn-method: #81a1c1;
+  --syn-header: #88c0d0;
+  --syn-key: #ebcb8b;
+  --syn-string: #a3be8c;
+  --syn-number: #d08770;
+  --syn-cookie-key: #88c0d0;
+  --syn-cookie-val: #f08a94;
+  --syn-query-key: #b48ead;
+  --syn-query-val: #f08a94;
+  --syn-dim: #9aa7bd;
+}
+
+@theme inline {
+  --font-sans: var(--ui-font-family);
+  --font-mono: var(--editor-font-family);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+
+  --radius-sm: calc(var(--radius) - 2px);
+  --radius-md: var(--radius);
+  --radius-lg: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 8px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    height: 100%;
+    overflow: hidden;
+    font-size: calc(100% * var(--ui-scale));
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    font-family: var(--ui-font-family);
+    font-size: var(--ui-font-size);
+    background-color: var(--sidebar);
+    color: var(--foreground);
+  }
+}
+
+.http-editor-text {
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+  line-height: var(--editor-line-height);
+}
+
+/* ==========================================================================
+   Precision DataGrid System (Linear / Caido hairline clarity + high legibility)
+   ========================================================================== */
+table.rs-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  background-color: var(--background);
+}
+
+table.rs-grid thead {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background-color: var(--grid-header);
+}
+
+table.rs-grid thead th {
+  background-color: var(--grid-header);
+  color: var(--grid-header-fg);
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--border);
+  border-right: 1px solid var(--grid-col-line);
+  user-select: none;
+}
+
+table.rs-grid thead th:last-child {
+  border-right: none;
+}
+
+table.rs-grid tbody tr {
+  transition: background-color 100ms ease-out;
+}
+
+table.rs-grid tbody td {
+  padding-top: var(--table-row-py);
+  padding-bottom: var(--table-row-py);
+  border-bottom: 1px solid var(--grid-line);
+  border-right: 1px solid var(--grid-col-line);
+  vertical-align: middle;
+}
+
+table.rs-grid tbody td:last-child {
+  border-right: none;
+}
+
+:root[data-zebra="true"] table.rs-grid tbody tr:nth-child(even):not([data-selected="true"]):not([data-highlighted="true"]) {
+  background-color: var(--grid-zebra);
+}
+
+table.rs-grid tbody tr:not([data-selected="true"]):hover {
+  background-color: var(--grid-hover);
+}
+
+table.rs-grid tbody tr[data-selected="true"] {
+  background-color: var(--selection-bg) !important;
+  color: var(--selection-fg);
+}
+
+table.rs-grid tbody tr[data-selected="true"] td {
+  border-bottom-color: var(--selection-border);
+}
+
+table.rs-grid tbody tr[data-selected="true"] .text-muted-foreground {
+  color: color-mix(in srgb, var(--selection-fg) 84%, transparent);
+}
+
+:root[data-zebra="true"] table:not(.rs-grid) tbody tr:nth-child(even) {
+  background-color: color-mix(in srgb, var(--muted) 42%, transparent);
+}
+
+table:not(.rs-grid) tbody td {
+  padding-top: var(--table-row-py);
+  padding-bottom: var(--table-row-py);
+}
+
+/* Modern typography-first HTTP Method & dot+code Status indicators */
+.rs-method-pill {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+  font-weight: 600;
+  letter-spacing: 0.015em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.rs-method-get {
+  color: var(--method-get-fg);
+}
+
+.rs-method-post {
+  color: var(--method-post-fg);
+}
+
+.rs-method-put,
+.rs-method-patch {
+  color: var(--method-put-fg);
+}
+
+.rs-method-delete {
+  color: var(--method-delete-fg);
+}
+
+.rs-method-other {
+  color: var(--method-other-fg);
+}
+
+.rs-status-pill {
+  @apply inline-flex items-center gap-1.5 whitespace-nowrap font-semibold tabular-nums;
+  font-family: var(--editor-font-family);
+  font-size: var(--editor-font-size);
+  line-height: 1;
+}
+
+.rs-status-pill::before {
+  content: "";
+  @apply h-1.5 w-1.5 shrink-0 rounded-full;
+  background-color: currentColor;
+}
+
+.rs-status-2xx {
+  color: var(--ok-fg);
+}
+
+.rs-status-3xx {
+  color: var(--info-fg);
+}
+
+.rs-status-4xx {
+  color: var(--warn-fg);
+}
+
+.rs-status-5xx {
+  color: var(--err-fg);
+}
+
+.vertical-rail-text {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+}

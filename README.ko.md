@@ -1,0 +1,199 @@
+<div align="center">
+
+<img src="desktop/src-tauri/icons/128x128@2x.png" alt="Rust Suite" width="84" height="84" />
+
+# Rust Suite
+
+**HTTP, WebSocket 및 Non-HTTP TCP 프로토콜 분석을 위한 네이티브 Rust + Tauri v2 보안 프록시 워크벤치.**
+
+[English](README.md) | **한국어**
+
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#다운로드)
+[![Rust](https://img.shields.io/badge/rust-1.80%2B-1f2937?style=flat-square)](#소스에서-빌드)
+[![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
+
+[다운로드](#다운로드) · [사용 예시](#사용-예시) · [아키텍처](#아키텍처) · [주요 기능](#주요-기능) · [MCP 연동](#mcp-연동) · [소스 빌드](#소스에서-빌드)
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proxy.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/proxy-light.png" />
+  <img src="docs/assets/proxy.png" alt="Rust Suite Proxy HTTP History and Inspector" width="100%" />
+</picture>
+
+</div>
+
+---
+
+## 다운로드
+
+운영체제별 설치 파일은 [GitHub Releases](../../releases)에서 내려받을 수 있습니다.
+
+| 플랫폼 | 아키텍처 | 설치 파일 |
+|---|---|---|
+| **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
+| **Windows** | 64비트 (`x64`) | `Rust Suite_<version>_x64-setup.exe` (NSIS) / `.msi` |
+
+<details>
+<summary>미서명 초기 릴리스 실행 안내 (macOS Gatekeeper & Windows SmartScreen)</summary>
+
+초기 릴리스(`v0.1.x`)에는 Apple Developer ID / Windows Authenticode 코드 서명이 아직 적용되지 않았습니다.
+
+- **macOS**: `Rust Suite.app` 우클릭 -> **열기**를 선택하거나 터미널에서 격리 속성을 해제하세요.
+  ```sh
+  xattr -cr "/Applications/Rust Suite.app"
+  ```
+- **Windows**: SmartScreen 경고 창에서 **추가 정보 -> 실행**을 선택하세요.
+
+</details>
+
+---
+
+## 핵심 특징
+
+- **네이티브 Rust, JVM 불필요**: Rust + Tauri v2 + 시스템 WebView 기반의 약 31 MB 단일 데스크톱 바이너리로 즉시 기동하며 메모리 점유가 낮습니다.
+- **HTTP를 넘어 Non-HTTP TCP까지**: Raw TCP, TLS MITM, SOCKS5 스트림 인터셉트에 더해 MQTT(v3.1.1/v5.0), 스키마 없는 gRPC/Protobuf 와이어 디섹터, 리스너별 자동 복호화/재암호화 코덱을 내장합니다.
+- **로컬 우선 및 노이즈 차단**: `.rsuite` 디스크 프로젝트에 HTTP/WebSocket/TCP 세션을 클라우드 전송 없이 로컬 저장하며, 내장 브라우저 노이즈 필터가 크로미움 백그라운드 텔레메트리 요청을 차단합니다.
+- **네이티브 MCP 서버 내장**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, 29개 도구, 기본 비활성화)와 Bearer 인증, Read-Only 안전 모드, 실시간 Activity History 감사 로그를 제공합니다.
+
+---
+
+## 사용 예시
+
+### Non-HTTP TCP 프록시 및 실시간 자동 복호화
+MQTT, gRPC 및 암호화된 바이너리 트래픽(`hts.finance.internal:9100`)이 섞인 단일 스트림 화면입니다. `#4` 패킷의 2바이트 길이 헤더와 XOR 페이로드가 실시간 복호화되어 JSON과 Hex 뷰로 동시에 표시되며, 수정 시 프레임 길이까지 맞춰 자동 재암호화됩니다.
+
+<a href="docs/assets/tcp-stream.png"><img src="docs/assets/tcp-stream.png" alt="Non-HTTP TCP Proxy with Live Auto-Decryption" width="100%" /></a>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/tcp-grpc.png"><img src="docs/assets/tcp-grpc.png" alt="gRPC and Protobuf Wire-Format Dissection" width="100%" /></a>
+      <br />
+      <strong>gRPC / Protobuf 와이어 디섹션</strong><br />
+      <sub><code>.proto</code> 파일 없이 실시간 5바이트 gRPC 프레임(<code>grpc.openbank.test:443</code>)을 <code>length_delimited</code>, <code>varint</code>, <code>zigzag</code> 필드로 구조화해 파싱합니다.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/target-mindmap.png"><img src="docs/assets/target-mindmap.png" alt="Target Interactive Mind Map" width="100%" /></a>
+      <br />
+      <strong>Target 인터랙티브 마인드맵</strong><br />
+      <sub>탐색된 호스트, 경로, HTTP 메서드, 파라미터 및 오류 상태를 그래프로 시각화하고 하단 Request/Response 및 Inspector와 실시간 연동합니다.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/assets/decoder.png"><img src="docs/assets/decoder.png" alt="Multi-Step Decoder Recipe" width="100%" /></a>
+      <br />
+      <strong>멀티스텝 디코더 (62종 연산)</strong><br />
+      <sub>URL 인코딩된 세션 토큰에 <code>URL Decode -> JWT Decode</code> 레시피를 연결해 Header, Payload 클레임, Signature를 한 번에 추출합니다.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/assets/mcp-history.png"><img src="docs/assets/mcp-history.png" alt="Native MCP Server Activity History" width="100%" /></a>
+      <br />
+      <strong>내장 MCP 서버 및 호출 히스토리</strong><br />
+      <sub>AI 도구 호출 내역(<code>list_proxy_history</code>, <code>send_to_repeater</code>)을 실시간 기록하며, Read-Only 정책 활성화 시 <code>send_http_request</code> 호출을 차단합니다.</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 아키텍처
+
+```mermaid
+flowchart LR
+  WebClient["브라우저 / HTTP / WS 클라이언트"] -->|"HTTP/1.1, HTTP/2, WS"| HttpCore["HTTP/TLS MITM 코어"]
+  TcpClient["TCP / MQTT / gRPC 클라이언트"] -->|"Raw TCP / TLS / SOCKS5"| TcpEngine["TCP 프록시 및 와이어 디섹터"]
+  TcpEngine <-->|"복호화 / 프레이밍 / 재암호화"| Codec["리스너별 코덱 및 Rhai 훅"]
+  HttpCore --> Store[("세션 저장소 및 .rsuite")]
+  TcpEngine --> Store
+  Store <--> Desktop["Tauri v2 + React 워크벤치"]
+  Store <--> McpSrv["로컬 MCP 서버 :9877 (29개 도구)"]
+  McpSrv <-->|"Streamable HTTP / SSE"| Agent["MCP 클라이언트 / AI 에이전트"]
+```
+
+---
+
+## 주요 기능
+
+| 영역 | 지원 기능 |
+|---|---|
+| **HTTP / WebSocket 프록시** | HTTP/1.1, HTTP/2, WebSocket MITM, 호스트별 동적 TLS CA (`~/.rustsuite/`), TLS Pass-Through, Match & Replace, Pretty/Raw/Hex/Render 뷰어, Inspector, Chrome/Chromium/Edge/Brave 실행 및 브라우저 노이즈 필터 |
+| **Non-HTTP TCP 프록시** | Raw TCP Forward, TLS MITM, SOCKS5 리스너, Stream History, Intercept(보류/수정/전달/드롭), TCP Repeater, MQTT v3.1.1/v5.0 및 스키마 없는 gRPC/Protobuf 디섹터 + 실시간 리인코더 |
+| **TCP 자동 복호화 코덱** | 다단계 파이프라인(`AES-GCM/CBC/ECB/CTR/CFB`, `XOR`, `RC4`, `Zlib/Gzip/Deflate/Brotli`, `Base64/Hex`), C->S/S->C 분리 설정, 바이트 맵 시각화, 길이/CRC32/HMAC 자동 재계산, 스트림 상태 유지, 동적 핸드셰이크 키, Rhai 스크립트 훅 |
+| **분석 워크벤치** | Target(Site Map + 가로/방사형 마인드맵 + SVG 내보내기), Repeater(SNI 오버라이드, 전송 옵션, 히스토리), Intruder(4종 모드, 페이로드 규칙, Grep), Decoder(62종 연산 + Smart Decode + 엔트로피), Comparer(Words/Bytes/Semantic HTTP), Sequencer(FIPS), Collaborator(OAST), Logger, Organizer |
+| **세션 및 UX** | 임시 메모리 세션 또는 `.rsuite` 디스크 프로젝트(HTTP/WS/TCP + Scope + Organizer + 탭 보존), 라이트/다크 8종 테마, `Cmd+K` / `Ctrl+K` 명령 팔레트, 한국어/영어 실시간 전환 |
+
+<details>
+<summary>자세히 보기: TCP 자동 복호화 및 재암호화 코덱 상세 사양</summary>
+
+- **순서 보장 파이프라인**: 암호화, 압축, 인코딩 단계를 리스너별 원하는 순서로 조합하며 양방향 동일 또는 `C->S` / `S->C` 방향별 분리 설정을 지원합니다.
+- **패킷 바이트 맵 및 왕복 검증**: 캡처된 실제 패킷에서 프리픽스 헤더, 길이 필드, IV/Nonce, 암호문, 태그/트레일러 바이트 오프셋을 하이라이트하고 저장 전 바이트 단위 재암호화 일치 여부를 검증합니다.
+- **프레임 및 무결성 재계산**: 복호화된 페이로드를 수정하면 `u16`/`u32`(BE/LE) 길이 헤더, `CRC32`, `HMAC-SHA256` 트레일러를 자동 재계산합니다.
+- **실전 프로토콜 대응**: 패킷별 IV/Nonce 추출(`prepend`, `append`, `offset`, `fixed`), 스트림 암호(`RC4`, `CTR`, `CFB`) 상태 유지, 핸드셰이크 패킷에서 세션 키 동적 추출, 연결별 수동 키 오버라이드, JSON 필드 및 MQTT 페이로드 범위 제한, 기존 히스토리 소급 복호화, 프로파일 저장, 커스텀 **Rhai** 스크립트 지원.
+
+</details>
+
+---
+
+## MCP 연동
+
+Rust Suite의 **MCP** 탭에서 서버를 시작한 뒤(`auto_start` 기본 비활성화), MCP 호환 클라이언트를 `http://127.0.0.1:9877/mcp`에 연결합니다(레거시 SSE는 `/sse`).
+
+```json
+{
+  "mcpServers": {
+    "rust-suite": {
+      "url": "http://127.0.0.1:9877/mcp",
+      "headers": {
+        "Authorization": "Bearer <MCP-탭에서-확인한-토큰>"
+      }
+    }
+  }
+}
+```
+*(MCP 탭에서 Bearer 토큰 인증을 비활성화한 경우 `headers` 항목은 생략할 수 있습니다.)*
+
+<details>
+<summary>MCP 전체 도구 목록 보기 (29개: Read 20 / Write 6 / Active 3)</summary>
+
+| 권한 분류 | 개수 | 제공 도구 |
+|---|---|---|
+| **Read** | 20 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload` |
+| **Write** | 6 | `update_entry_note`, `add_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project` |
+| **Active** | 3 | `send_http_request`, `tcp_send_packet`, `set_intercept` |
+
+</details>
+
+---
+
+## 소스에서 빌드
+
+**Rust 1.80+**, **Node.js 22+**, **Tauri CLI v2**(`cargo install tauri-cli --version "^2"`), 운영체제별 빌드 도구(macOS: Xcode Command Line Tools, Windows: Visual Studio C++ Build Tools + WebView2)가 필요합니다.
+
+```sh
+# 1. 프론트엔드 번들 빌드
+cd desktop/web && npm ci && npm run build
+
+# 2. 개발 모드 실행
+cd ../src-tauri && cargo tauri dev
+
+# 3. 운영체제 네이티브 설치 패키지 빌드 (macOS .dmg/.app, Windows .exe/.msi)
+cargo tauri build
+```
+
+테스트 실행:
+
+```sh
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
+cargo test --manifest-path core/Cargo.toml
+```
+
+---
+
+## 라이선스 및 법적 고지
+
+- **라이선스**: **GNU AGPL-3.0-or-later**. 전문은 [LICENSE](LICENSE)를 참고하세요.
+- **출처 및 상표 비제휴**: 코어 네트워크 라이브러리 모듈(`core/`)에는 [Open Suite](https://github.com/open-web-security/open-suite)(`AGPL-3.0`) 기반 구성 요소가 포함되어 있습니다. 상세 출처, 서드파티 라이선스 및 상표 비제휴 고지는 [NOTICE](NOTICE)를 참고하세요.
+- **합법적 점검 전용**: 사전 서면 승인을 받은 합법적 보안 점검, 프로토콜 디버깅 및 연구 목적으로만 사용해야 합니다. 자세한 내용은 [SECURITY.md](SECURITY.md)를 참고하세요.

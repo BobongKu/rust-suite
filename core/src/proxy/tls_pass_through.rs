@@ -1,0 +1,142 @@
+//! The TLS pass-through list: destinations whose TLS connections the proxy
+//! relays untouched instead of intercepting.
+//!
+//! An entry is a host with an optional port, `host` or `host:port`. The host may
+//! use `*` as a wildcard, and a leading `*.` also covers the bare domain. With
+//! no port the entry covers every port.
+
+use crate::core::settings::Settings;
+
+pub struct TlsPassThrough;
+
+impl TlsPassThrough {
+    /// The entries, one per line.
+    pub const LIST_KEY: &'static str = "proxy.tls.passthrough";
+    /// Add a host to the list by itself when its client refuses the proxy's certificate.
+    pub const AUTO_ADD_KEY: &'static str = "proxy.tls.passthrough.autoadd";
+
+    pub fn entries(s: &Settings) -> Vec<String> {
+        let mut out = Vec::new();
+        for line in s.get(Self::LIST_KEY, "").split('\n') {
+            let t = line.trim();
+            if !t.is_empty() {
+                out.push(t.to_string());
+            }
+        }
+        out
+    }
+
+    pub fn set_entries(s: &Settings, entries: &[String]) {
+        s.set(Self::LIST_KEY, &entries.join("\n"));
+    }
+
+    pub fn auto_add(s: &Settings) -> bool {
+        s.get_bool(Self::AUTO_ADD_KEY, false)
+    }
+
+    /// Add an entry unless an existing one already covers it. Returns true when added.
+    pub fn add(s: &Settings, entry: &str) -> bool {
+        let e = Self::normalise(entry);
+        if e.is_empty() {
+            return false;
+        }
+        let mut cur = Self::entries(s);
+        for c in &cur {
+            if c.eq_ignore_ascii_case(&e) {
+                return false;
+            }
+        }
+        cur.push(e);
+        Self::set_entries(s, &cur);
+        true
+    }
+
+    /// Tidy what the user typed: a pasted URL is reduced to its host and
+    /// explicit port, and surrounding space is dropped.
+    pub fn normalise(entry: &str) -> String {
+        let mut e = entry.trim().to_string();
+        if let Some(scheme) = e.find("://") {
+            e = e[scheme + 3..].to_string();
+        }
+        if let Some(slash) = e.find('/') {
+            e = e[..slash].to_string();
+        }
+        e.trim().to_string()
+    }
+
+    /// True when any entry covers the destination.
+    pub fn matches(entries: &[String], host: &str, port: i32) -> bool {
+        for e in entries {
+            if Self::matches_one(e, host, port) {
+                return true;
+            }
+        }
+        false
+    }
+
+    // Note: Java overloads matches(String,...) beside matches(List,...).
+    pub fn matches_one(entry: &str, host: &str, port: i32) -> bool {
+        let e = Self::normalise(entry);
+        if e.is_empty() {
+            return false;
+        }
+        let mut pattern = e.clone();
+        // A trailing :digits is a port. A bracketed IPv6 literal keeps its colons.
+        if let Some(colon) = e.rfind(':') {
+            let last_bracket = e.rfind(']').map(|i| i as i64).unwrap_or(-1);
+            if colon > 0
+                && colon as i64 > last_bracket
+                && colon < e.len() - 1
+                && e[colon + 1..].chars().all(|c| c.is_ascii_digit())
+            {
+                match e[colon + 1..].parse::<i32>() {
+                    Ok(p) => {
+                        if p != port {
+                            return false;
+                        }
+                    }
+                    Err(_) => return false,
+                }
+                pattern = e[..colon].to_string();
+            }
+        }
+        let h = host.to_ascii_lowercase();
+        let p = pattern.to_ascii_lowercase();
+        if let Some(bare) = p.strip_prefix("*.") {
+            if h == bare {
+                return true;
+            }
+        }
+        wildcard(&p, &h)
+    }
+}
+
+/// Glob match where `*` stands for any run of characters.
+fn wildcard(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let mut pi = 0;
+    let mut ti = 0;
+    let mut star: Option<usize> = None;
+    let mut mark = 0;
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            pi += 1;
+            mark = ti;
+        } else if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}

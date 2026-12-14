@@ -1,0 +1,1893 @@
+import * as React from "react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  Copy,
+  Link2,
+  Play,
+  RefreshCw,
+  Search,
+  Shield,
+  Square,
+  Trash2,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { backend } from "@/bridge/client";
+import type {
+  McpConfigDto,
+  McpLogEntryDto,
+  McpRiskLevel,
+  McpStatusDto,
+  ToolId,
+} from "@/bridge/types";
+import { SubTabStrip } from "@/components/workbench/SubTabStrip";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
+
+interface McpViewProps {
+  status: McpStatusDto;
+  logs: McpLogEntryDto[];
+  onStatusChange: (next: McpStatusDto) => void;
+  onLogsCleared: () => void;
+  onJumpToTool?: (tool: ToolId) => void;
+  onNotifyError?: (message: string) => void;
+}
+
+type McpSubTab = "activity" | "connect" | "permissions";
+type ClientSnippetTab = "antigravity" | "claude-code" | "sse";
+type RiskFilter = "all" | McpRiskLevel;
+type HistoryFilter = "all" | McpRiskLevel | "blocked";
+type DetailViewMode = "summary" | "raw";
+
+const TOOL_RISK_MAP: Record<string, McpRiskLevel> = {
+  get_proxy_status: "read",
+  list_proxy_history: "read",
+  get_http_message: "read",
+  search_http_traffic: "read",
+  get_site_map: "read",
+  list_scope_rules: "read",
+  list_ws_history: "read",
+  list_organizer_items: "read",
+  list_issues: "read",
+  decoder_transform: "read",
+  decoder_smart_decode: "read",
+  decoder_recipe: "read",
+  decoder_analyze: "read",
+  list_tcp_history: "read",
+  get_tcp_packet: "read",
+  inspect_binary_payload: "read",
+  list_tcp_listeners: "read",
+  build_protocol_packet: "read",
+  get_tcp_codec: "read",
+  decrypt_tcp_payload: "read",
+  update_entry_note: "write",
+  add_organizer_item: "write",
+  set_scope_rules: "write",
+  send_to_repeater: "write",
+  send_to_intruder: "write",
+  save_project: "write",
+  send_http_request: "active",
+  tcp_send_packet: "active",
+  set_intercept: "active",
+};
+
+const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
+  get_proxy_status: "mcp.action.get_proxy_status",
+  list_proxy_history: "mcp.action.list_proxy_history",
+  get_http_message: "mcp.action.get_http_message",
+  search_http_traffic: "mcp.action.search_http_traffic",
+  get_site_map: "mcp.action.get_site_map",
+  list_scope_rules: "mcp.action.list_scope_rules",
+  list_ws_history: "mcp.action.list_ws_history",
+  list_organizer_items: "mcp.action.list_organizer_items",
+  list_issues: "mcp.action.list_issues",
+  decoder_transform: "mcp.action.decoder_transform",
+  decoder_smart_decode: "mcp.action.decoder_smart_decode",
+  decoder_recipe: "mcp.action.decoder_recipe",
+  decoder_analyze: "mcp.action.decoder_analyze",
+  list_tcp_history: "mcp.action.list_tcp_history",
+  get_tcp_packet: "mcp.action.get_tcp_packet",
+  inspect_binary_payload: "mcp.action.inspect_binary_payload",
+  list_tcp_listeners: "mcp.action.list_tcp_listeners",
+  build_protocol_packet: "mcp.action.build_protocol_packet",
+  get_tcp_codec: "mcp.action.get_tcp_codec",
+  decrypt_tcp_payload: "mcp.action.decrypt_tcp_payload",
+  update_entry_note: "mcp.action.update_entry_note",
+  add_organizer_item: "mcp.action.add_organizer_item",
+  set_scope_rules: "mcp.action.set_scope_rules",
+  send_to_repeater: "mcp.action.send_to_repeater",
+  send_to_intruder: "mcp.action.send_to_intruder",
+  save_project: "mcp.action.save_project",
+  send_http_request: "mcp.action.send_http_request",
+  tcp_send_packet: "mcp.action.tcp_send_packet",
+  set_intercept: "mcp.action.set_intercept",
+};
+
+const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = {
+  get_proxy_status: { tool: "proxy", navKey: "nav.proxy" },
+  list_proxy_history: { tool: "proxy", navKey: "nav.proxy" },
+  get_http_message: { tool: "proxy", navKey: "nav.proxy" },
+  search_http_traffic: { tool: "logger", navKey: "nav.logger" },
+  get_site_map: { tool: "target", navKey: "nav.target" },
+  list_scope_rules: { tool: "target", navKey: "nav.target" },
+  set_scope_rules: { tool: "target", navKey: "nav.target" },
+  list_ws_history: { tool: "proxy", navKey: "nav.proxy" },
+  list_organizer_items: { tool: "organizer", navKey: "nav.organizer" },
+  add_organizer_item: { tool: "organizer", navKey: "nav.organizer" },
+  decoder_transform: { tool: "decoder", navKey: "nav.decoder" },
+  decoder_smart_decode: { tool: "decoder", navKey: "nav.decoder" },
+  decoder_recipe: { tool: "decoder", navKey: "nav.decoder" },
+  decoder_analyze: { tool: "decoder", navKey: "nav.decoder" },
+  update_entry_note: { tool: "proxy", navKey: "nav.proxy" },
+  send_to_repeater: { tool: "repeater", navKey: "nav.repeater" },
+  send_to_intruder: { tool: "intruder", navKey: "nav.intruder" },
+  send_http_request: { tool: "proxy", navKey: "nav.proxy" },
+  set_intercept: { tool: "proxy", navKey: "nav.proxy" },
+  list_tcp_history: { tool: "tcp", navKey: "nav.tcp" },
+  get_tcp_packet: { tool: "tcp", navKey: "nav.tcp" },
+  inspect_binary_payload: { tool: "tcp", navKey: "nav.tcp" },
+  list_tcp_listeners: { tool: "tcp", navKey: "nav.tcp" },
+  build_protocol_packet: { tool: "tcp", navKey: "nav.tcp" },
+  tcp_send_packet: { tool: "tcp", navKey: "nav.tcp" },
+  get_tcp_codec: { tool: "tcp", navKey: "nav.tcp" },
+  decrypt_tcp_payload: { tool: "tcp", navKey: "nav.tcp" },
+};
+
+const SYSTEM_METHODS = new Set([
+  "initialize",
+  "notifications/initialized",
+  "ping",
+  "tools/list",
+  "resources/list",
+]);
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return h === "127.0.0.1" || h === "localhost" || h === "::1";
+}
+
+function safeParseJson(raw: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return null;
+}
+
+function extractCallArguments(row: McpLogEntryDto): Record<string, unknown> {
+  const parsed = safeParseJson(row.requestJson);
+  if (!parsed) return {};
+  const params = parsed.params as Record<string, unknown> | undefined;
+  if (!params || typeof params !== "object") return {};
+  if (row.method === "tools/call") {
+    const args = params.arguments;
+    if (args && typeof args === "object" && !Array.isArray(args)) {
+      return args as Record<string, unknown>;
+    }
+    return {};
+  }
+  return params;
+}
+
+function extractStructuredResult(row: McpLogEntryDto): {
+  data: Record<string, unknown> | null;
+  errorText: string | null;
+} {
+  const parsed = safeParseJson(row.responseJson);
+  if (!parsed) return { data: null, errorText: null };
+
+  const rpcErr = parsed.error as Record<string, unknown> | undefined;
+  if (rpcErr && typeof rpcErr === "object") {
+    return {
+      data: null,
+      errorText: String(rpcErr.message ?? "JSON-RPC error"),
+    };
+  }
+
+  const res = parsed.result as Record<string, unknown> | undefined;
+  if (!res || typeof res !== "object") return { data: null, errorText: null };
+
+  const content = Array.isArray(res.content)
+    ? (res.content as Array<Record<string, unknown>>)
+    : [];
+  const firstText = content.find((c) => typeof c?.text === "string")?.text as
+    | string
+    | undefined;
+
+  if (res.isError) {
+    return { data: null, errorText: firstText || row.summary };
+  }
+
+  if (
+    res.structuredContent &&
+    typeof res.structuredContent === "object" &&
+    !Array.isArray(res.structuredContent)
+  ) {
+    return {
+      data: res.structuredContent as Record<string, unknown>,
+      errorText: null,
+    };
+  }
+
+  if (firstText) {
+    const unwrapped = safeParseJson(firstText);
+    if (unwrapped) {
+      return { data: unwrapped, errorText: null };
+    }
+    return { data: { text: firstText }, errorText: null };
+  }
+
+  if (Array.isArray(res.contents) && res.contents.length > 0) {
+    const firstItem = res.contents[0] as Record<string, unknown>;
+    if (typeof firstItem?.text === "string") {
+      const unwrapped = safeParseJson(firstItem.text);
+      if (unwrapped) return { data: unwrapped, errorText: null };
+      return { data: { uri: firstItem.uri, text: firstItem.text }, errorText: null };
+    }
+  }
+
+  return { data: res, errorText: null };
+}
+
+function firstRequestLine(raw: string): string {
+  const line = raw.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return line.length > 64 ? `${line.slice(0, 61)}...` : line;
+}
+
+function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): string {
+  const tool = row.toolName;
+  if (row.method === "resources/read") {
+    return String(args.uri ?? "-");
+  }
+  if (row.method === "initialize") {
+    const ci = args.clientInfo as Record<string, unknown> | undefined;
+    if (ci?.name) {
+      return `${String(ci.name)}${ci.version ? ` v${String(ci.version)}` : ""}`;
+    }
+    return String(args.protocolVersion ?? "-");
+  }
+  if (!tool) return "-";
+
+  switch (tool) {
+    case "list_proxy_history": {
+      const parts: string[] = [];
+      if (args.host) parts.push(`host=${String(args.host)}`);
+      if (args.method) parts.push(String(args.method).toUpperCase());
+      if (args.search) parts.push(`"${String(args.search)}"`);
+      if (args.in_scope_only) parts.push("in-scope");
+      if (args.limit != null) parts.push(`limit=${String(args.limit)}`);
+      return parts.length ? parts.join(", ") : "all recent";
+    }
+    case "get_http_message":
+      return args.id != null ? `#${String(args.id)}` : "-";
+    case "search_http_traffic":
+      return args.query ? `"${String(args.query)}"${args.regex ? " (regex)" : ""}` : "-";
+    case "get_site_map":
+      return args.in_scope_only ? "in-scope hosts" : "all hosts";
+    case "list_ws_history":
+      return args.host ? `host=${String(args.host)}` : "all frames";
+    case "list_organizer_items":
+      return args.collection ? String(args.collection) : "all collections";
+    case "decoder_transform": {
+      const op = String(args.op ?? "");
+      const inp = String(args.input ?? "");
+      const preview = inp.length > 26 ? `${inp.slice(0, 26)}...` : inp;
+      return op ? `${op} (${preview})` : preview || "-";
+    }
+    case "update_entry_note": {
+      const parts: string[] = [];
+      if (args.id != null) parts.push(`#${String(args.id)}`);
+      if (args.highlight) parts.push(`[${String(args.highlight)}]`);
+      if (args.notes) {
+        const note = String(args.notes);
+        parts.push(note.length > 36 ? `${note.slice(0, 36)}...` : note);
+      }
+      return parts.join(" ") || "-";
+    }
+    case "add_organizer_item": {
+      const col = String(args.collection ?? "Inbox");
+      if (args.entry_id != null) return `#${String(args.entry_id)} -> ${col}`;
+      return `${String(args.host ?? "item")} -> ${col}`;
+    }
+    case "set_scope_rules": {
+      const rules = Array.isArray(args.rules) ? args.rules : [];
+      const first = rules[0] as Record<string, unknown> | undefined;
+      const prefix = first?.prefix ? String(first.prefix) : "";
+      return rules.length > 1
+        ? `${prefix} (+${rules.length - 1})`
+        : prefix || `${rules.length} rules`;
+    }
+    case "send_to_repeater": {
+      const host = String(args.host ?? "");
+      const reqLine = typeof args.raw_request === "string" ? firstRequestLine(args.raw_request) : "";
+      const pathPart = reqLine.split(/\s+/).slice(0, 2).join(" ");
+      return [args.title ? `[${String(args.title)}]` : "", pathPart || host].filter(Boolean).join(" ");
+    }
+    case "send_to_intruder":
+      return String(args.target ?? args.title ?? "-");
+    case "send_http_request": {
+      const host = String(args.host ?? "");
+      const reqLine = typeof args.raw_request === "string" ? firstRequestLine(args.raw_request) : "";
+      const parts = reqLine.split(/\s+/);
+      if (parts.length >= 2) {
+        return `${parts[0]} ${host}${parts[1]}`;
+      }
+      return host || "-";
+    }
+    case "set_intercept":
+      return args.enabled ? "Intercept ON" : "Intercept OFF";
+    default: {
+      const entries = Object.entries(args);
+      if (!entries.length) return "-";
+      return entries
+        .slice(0, 3)
+        .map(([k, v]) => `${k}=${typeof v === "string" ? v : JSON.stringify(v)}`)
+        .join(", ");
+    }
+  }
+}
+
+function getRowCategory(row: McpLogEntryDto): McpRiskLevel | "system" {
+  if (row.toolName && TOOL_RISK_MAP[row.toolName]) {
+    return TOOL_RISK_MAP[row.toolName];
+  }
+  if (row.method === "resources/read") return "read";
+  return "system";
+}
+
+function buildClientSnippet(tab: ClientSnippetTab, status: McpStatusDto): string {
+  const { endpointUrl, sseUrl, config } = status;
+  if (tab === "antigravity") {
+    const serverDef: Record<string, unknown> = {
+      url: endpointUrl,
+    };
+    if (config.requireAuth && config.authToken) {
+      serverDef.headers = {
+        Authorization: `Bearer ${config.authToken}`,
+      };
+    }
+    return JSON.stringify(
+      {
+        mcpServers: {
+          "rust-suite": serverDef,
+        },
+      },
+      null,
+      2,
+    );
+  }
+  if (tab === "claude-code") {
+    const authFlag =
+      config.requireAuth && config.authToken
+        ? ` \\\n  --header "Authorization: Bearer ${config.authToken}"`
+        : "";
+    return `claude mcp add --transport http rust-suite ${endpointUrl}${authFlag}`;
+  }
+  const sseDef: Record<string, unknown> = {
+    url: sseUrl,
+    transport: "sse",
+  };
+  if (config.requireAuth && config.authToken) {
+    sseDef.headers = {
+      Authorization: `Bearer ${config.authToken}`,
+    };
+  }
+  return JSON.stringify(
+    {
+      mcpServers: {
+        "rust-suite-sse": sseDef,
+      },
+    },
+    null,
+    2,
+  );
+}
+
+function CategoryPill({
+  category,
+  blocked,
+}: {
+  category: McpRiskLevel | "system";
+  blocked?: boolean;
+}) {
+  const { t } = useI18n();
+  const label =
+    category === "read"
+      ? t("mcp.riskRead")
+      : category === "write"
+        ? t("mcp.riskWrite")
+        : category === "active"
+          ? t("mcp.riskActive")
+          : t("mcp.riskSystem");
+
+  const colorClass =
+    category === "read"
+      ? "bg-[var(--ok-bg)] text-[var(--ok-fg)] border-[var(--ok-border)]"
+      : category === "write"
+        ? "bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)]"
+        : category === "active"
+          ? "bg-[var(--err-bg)] text-[var(--err-fg)] border-[var(--err-border)]"
+          : "bg-secondary text-muted-foreground border-border";
+
+  const dotClass =
+    category === "read"
+      ? "bg-[var(--ok-fg)]"
+      : category === "write"
+        ? "bg-[var(--warn-fg)]"
+        : category === "active"
+          ? "bg-[var(--err-fg)]"
+          : "bg-muted-foreground";
+
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-sm border px-1.5 py-0.5 text-xs font-medium leading-none whitespace-nowrap",
+          colorClass,
+        )}
+      >
+        <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", dotClass)} aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+      {blocked && (
+        <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 text-xs font-medium leading-none text-muted-foreground whitespace-nowrap">
+          {t("mcp.blockedTag")}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function OutcomeCell({ status, summary }: { status: McpLogEntryDto["status"]; summary: string }) {
+  const dot =
+    status === "ok"
+      ? "bg-[var(--ok-fg)]"
+      : status === "blocked"
+        ? "bg-[var(--warn-fg)]"
+        : "bg-[var(--err-fg)]";
+  const textTone =
+    status === "ok"
+      ? "text-foreground"
+      : status === "blocked"
+        ? "text-[var(--warn-fg)] font-medium"
+        : "text-[var(--err-fg)] font-medium";
+  return (
+    <span className={cn("inline-flex max-w-full items-center gap-1.5 text-xs", textTone)}>
+      <span className={cn("h-1.5 w-1.5 rounded-full shrink-0", dot)} aria-hidden="true" />
+      <span className="truncate">{summary}</span>
+    </span>
+  );
+}
+
+function renderHttpStatusDot(code: number) {
+  const tone =
+    code >= 500
+      ? "text-[var(--err-fg)]"
+      : code >= 400
+        ? "text-[var(--warn-fg)]"
+        : code >= 200 && code < 300
+          ? "text-[var(--ok-fg)]"
+          : "text-muted-foreground";
+  return <span className={cn("font-mono font-semibold tabular-nums", tone)}>{code}</span>;
+}
+
+export function McpView({
+  status,
+  logs,
+  onStatusChange,
+  onLogsCleared,
+  onJumpToTool,
+  onNotifyError,
+}: McpViewProps) {
+  const { t } = useI18n();
+  const [subTab, setSubTab] = React.useState<McpSubTab>("activity");
+  const [busy, setBusy] = React.useState(false);
+  const [localError, setLocalError] = React.useState<string | null>(null);
+
+  // Connection form drafts synced when server config changes
+  const [hostDraft, setHostDraft] = React.useState(status.config.host);
+  const [portDraft, setPortDraft] = React.useState(String(status.config.port));
+  const [maxBodyDraft, setMaxBodyDraft] = React.useState(String(status.config.maxBodyBytes));
+
+  React.useEffect(() => {
+    setHostDraft(status.config.host);
+    setPortDraft(String(status.config.port));
+    setMaxBodyDraft(String(status.config.maxBodyBytes));
+  }, [status.config.host, status.config.port, status.config.maxBodyBytes]);
+
+  // Copy feedback
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
+  const copyText = React.useCallback((key: string, text: string) => {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text);
+    }
+    setCopiedKey(key);
+    window.setTimeout(() => {
+      setCopiedKey((prev) => (prev === key ? null : prev));
+    }, 1600);
+  }, []);
+
+  // Client setup tab
+  const [snippetTab, setSnippetTab] = React.useState<ClientSnippetTab>("antigravity");
+
+  // Activity history filters & inspector state
+  const [historySearch, setHistorySearch] = React.useState("");
+  const [historyFilter, setHistoryFilter] = React.useState<HistoryFilter>("all");
+  const [showSystemEvents, setShowSystemEvents] = React.useState(false);
+  const [selectedLogId, setSelectedLogId] = React.useState<number | null>(null);
+  const [detailViewMode, setDetailViewMode] = React.useState<DetailViewMode>("summary");
+
+  // Permissions tab filters
+  const [toolSearch, setToolSearch] = React.useState("");
+  const [riskFilter, setRiskFilter] = React.useState<RiskFilter>("all");
+
+  const reportError = React.useCallback(
+    (err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLocalError(msg);
+      onNotifyError?.(msg);
+    },
+    [onNotifyError],
+  );
+
+  const handleToggleServer = React.useCallback(async () => {
+    setBusy(true);
+    setLocalError(null);
+    try {
+      const next = status.running ? await backend.mcpStop() : await backend.mcpStart();
+      onStatusChange(next);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setBusy(false);
+    }
+  }, [status.running, onStatusChange, reportError]);
+
+  const saveConfigPatch = React.useCallback(
+    async (patch: Partial<McpConfigDto>) => {
+      setLocalError(null);
+      try {
+        const nextCfg: McpConfigDto = {
+          ...status.config,
+          ...patch,
+        };
+        const next = await backend.mcpSaveConfig(nextCfg);
+        onStatusChange(next);
+      } catch (err) {
+        reportError(err);
+      }
+    },
+    [status.config, onStatusChange, reportError],
+  );
+
+  const handleApplyNetworkConfig = React.useCallback(async () => {
+    const parsedPort = Number.parseInt(portDraft, 10);
+    const parsedMax = Number.parseInt(maxBodyDraft, 10);
+    const port = Number.isFinite(parsedPort) ? Math.max(1024, Math.min(65535, parsedPort)) : 9876;
+    const maxBodyBytes = Number.isFinite(parsedMax)
+      ? Math.max(1024, Math.min(2 * 1024 * 1024, parsedMax))
+      : 32768;
+    await saveConfigPatch({
+      host: hostDraft.trim() || "127.0.0.1",
+      port,
+      maxBodyBytes,
+    });
+  }, [hostDraft, portDraft, maxBodyDraft, saveConfigPatch]);
+
+  const handleRotateToken = React.useCallback(async () => {
+    setLocalError(null);
+    try {
+      const next = await backend.mcpRotateToken();
+      onStatusChange(next);
+    } catch (err) {
+      reportError(err);
+    }
+  }, [onStatusChange, reportError]);
+
+  const handleToggleTool = React.useCallback(
+    async (toolName: string, enable: boolean) => {
+      const current = new Set(status.config.disabledTools);
+      if (enable) {
+        current.delete(toolName);
+      } else {
+        current.add(toolName);
+      }
+      await saveConfigPatch({ disabledTools: Array.from(current) });
+    },
+    [status.config.disabledTools, saveConfigPatch],
+  );
+
+  const handleApplyPreset = React.useCallback(
+    async (preset: "all" | "readonly" | "none") => {
+      if (preset === "all") {
+        await saveConfigPatch({ readOnly: false, disabledTools: [] });
+      } else if (preset === "readonly") {
+        await saveConfigPatch({ readOnly: true, disabledTools: [] });
+      } else {
+        await saveConfigPatch({
+          disabledTools: status.tools.map((item) => item.name),
+        });
+      }
+    },
+    [status.tools, saveConfigPatch],
+  );
+
+  const handleClearLogs = React.useCallback(async () => {
+    try {
+      await backend.mcpClearLogs();
+      setSelectedLogId(null);
+      onLogsCleared();
+    } catch (err) {
+      reportError(err);
+    }
+  }, [onLogsCleared, reportError]);
+
+  const resolveActionTitle = React.useCallback(
+    (row: McpLogEntryDto): string => {
+      if (row.toolName && TOOL_ACTION_KEYS[row.toolName]) {
+        return t(TOOL_ACTION_KEYS[row.toolName]);
+      }
+      if (row.method === "resources/read") return t("mcp.action.resources_read");
+      if (row.method === "initialize") return t("mcp.action.initialize");
+      if (row.method === "tools/list") return t("mcp.action.tools_list");
+      if (row.method === "resources/list") return t("mcp.action.resources_list");
+      if (row.method === "ping") return t("mcp.action.ping");
+      return row.toolName || row.method;
+    },
+    [t],
+  );
+
+  const enrichedLogs = React.useMemo(() => {
+    return [...logs].reverse().map((row) => {
+      const args = extractCallArguments(row);
+      const category = getRowCategory(row);
+      const isSystem = SYSTEM_METHODS.has(row.method) && !row.toolName;
+      const actionTitle = resolveActionTitle(row);
+      const targetText = summarizeTarget(row, args);
+      return { row, args, category, isSystem, actionTitle, targetText };
+    });
+  }, [logs, resolveActionTitle]);
+
+  const actionCounts = React.useMemo(() => {
+    let meaningful = 0;
+    let read = 0;
+    let write = 0;
+    let active = 0;
+    let blocked = 0;
+    for (const item of enrichedLogs) {
+      if (!item.isSystem) meaningful += 1;
+      if (item.row.status !== "ok") blocked += 1;
+      if (item.category === "read") read += 1;
+      else if (item.category === "write") write += 1;
+      else if (item.category === "active") active += 1;
+    }
+    return { meaningful, read, write, active, blocked };
+  }, [enrichedLogs]);
+
+  const filteredActivity = React.useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    return enrichedLogs.filter((item) => {
+      if (!showSystemEvents && item.isSystem) return false;
+      if (historyFilter === "blocked") {
+        if (item.row.status === "ok") return false;
+      } else if (historyFilter !== "all") {
+        if (item.category !== historyFilter) return false;
+      }
+      if (!q) return true;
+      return `${item.actionTitle} ${item.row.toolName ?? ""} ${item.row.method} ${item.targetText} ${item.row.summary}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [enrichedLogs, showSystemEvents, historyFilter, historySearch]);
+
+  const selectedItem = React.useMemo(() => {
+    if (selectedLogId != null) {
+      const found = filteredActivity.find((item) => item.row.id === selectedLogId);
+      if (found) return found;
+    }
+    return filteredActivity[0] ?? null;
+  }, [filteredActivity, selectedLogId]);
+
+  const selectedParsedResult = React.useMemo(() => {
+    if (!selectedItem) return { data: null, errorText: null };
+    return extractStructuredResult(selectedItem.row);
+  }, [selectedItem]);
+
+  const filteredTools = React.useMemo(() => {
+    const q = toolSearch.trim().toLowerCase();
+    return status.tools.filter((tool) => {
+      if (riskFilter !== "all" && tool.risk !== riskFilter) return false;
+      if (!q) return true;
+      const actionLabel = TOOL_ACTION_KEYS[tool.name] ? t(TOOL_ACTION_KEYS[tool.name]) : "";
+      return (
+        tool.name.toLowerCase().includes(q) ||
+        actionLabel.toLowerCase().includes(q) ||
+        tool.description.toLowerCase().includes(q)
+      );
+    });
+  }, [status.tools, toolSearch, riskFilter, t]);
+
+  const enabledToolCount = React.useMemo(
+    () => status.tools.filter((tool) => tool.enabled && !tool.blockedByReadOnly).length,
+    [status.tools],
+  );
+
+  const snippetText = React.useMemo(
+    () => buildClientSnippet(snippetTab, status),
+    [snippetTab, status],
+  );
+
+  const showNonLoopbackWarn =
+    !isLoopbackHost(status.config.host) && !status.config.requireAuth;
+
+  const activeError = localError || status.lastError;
+
+  const subTabs = React.useMemo(
+    () => [
+      {
+        id: "activity",
+        label:
+          actionCounts.meaningful > 0
+            ? `${t("mcp.tabActivity")} (${actionCounts.meaningful})`
+            : t("mcp.tabActivity"),
+        dot: actionCounts.meaningful > 0,
+      },
+      { id: "connect", label: t("mcp.tabConnect") },
+      {
+        id: "permissions",
+        label: `${t("mcp.tabPermissions")} (${enabledToolCount}/${status.tools.length})`,
+      },
+    ],
+    [t, actionCounts.meaningful, enabledToolCount, status.tools.length],
+  );
+
+  const jumpDest = selectedItem?.row.toolName
+    ? TOOL_DEST_MAP[selectedItem.row.toolName] ?? null
+    : null;
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <SubTabStrip
+        tabs={subTabs}
+        activeId={subTab}
+        onSelect={(id) => setSubTab(id as McpSubTab)}
+        rightSlot={
+          <div className="flex items-center gap-2">
+            <span
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none",
+                status.running
+                  ? "border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)]"
+                  : "border-border bg-secondary text-muted-foreground",
+              )}
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  status.running ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
+                )}
+                aria-hidden="true"
+              />
+              <span>{status.running ? t("mcp.statusRunning") : t("mcp.statusStopped")}</span>
+              {status.running && (
+                <span className="ml-1 font-mono text-xs">{status.boundAddress}</span>
+              )}
+            </span>
+
+            {status.running && (
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                onClick={() => copyText("top-url", status.endpointUrl)}
+                aria-label={t("mcp.copyUrl")}
+                title={status.endpointUrl}
+              >
+                {copiedKey === "top-url" ? (
+                  <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            )}
+
+            <Button
+              type="button"
+              size="xs"
+              variant={status.running ? "outline" : "default"}
+              disabled={busy}
+              onClick={() => void handleToggleServer()}
+              className="gap-1.5"
+            >
+              {status.running ? (
+                <>
+                  <Square className="h-3 w-3" />
+                  <span>{busy ? t("mcp.stopping") : t("mcp.stopServer")}</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3 w-3" />
+                  <span>{busy ? t("mcp.starting") : t("mcp.startServer")}</span>
+                </>
+              )}
+            </Button>
+          </div>
+        }
+      />
+
+      {activeError && (
+        <div
+          role="alert"
+          className="flex shrink-0 items-center gap-2 border-b border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-1.5 text-xs text-[var(--err-fg)]"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span className="font-mono break-all">{activeError}</span>
+        </div>
+      )}
+
+      {/* 1. ACTIVITY HISTORY (Primary Operational View) */}
+      {subTab === "activity" && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={historySearch}
+                  onChange={(e) => setHistorySearch(e.target.value)}
+                  placeholder={t("mcp.historySearch")}
+                  className="h-7 pl-8 text-xs"
+                />
+              </div>
+
+              <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+                {(
+                  [
+                    ["all", t("common.all")],
+                    ["read", `${t("mcp.riskRead")} (${actionCounts.read})`],
+                    ["write", `${t("mcp.riskWrite")} (${actionCounts.write})`],
+                    ["active", `${t("mcp.riskActive")} (${actionCounts.active})`],
+                    ["blocked", `${t("mcp.filterBlocked")} (${actionCounts.blocked})`],
+                  ] as [HistoryFilter, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setHistoryFilter(id)}
+                    className={cn(
+                      "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                      historyFilter === id
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                <Switch
+                  checked={showSystemEvents}
+                  onCheckedChange={setShowSystemEvents}
+                  aria-label={t("mcp.showSystemEvents")}
+                />
+                <span>{t("mcp.showSystemEvents")}</span>
+              </label>
+
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={logs.length === 0}
+                onClick={() => void handleClearLogs()}
+                className="gap-1.5"
+              >
+                <Trash2 className="h-3 w-3" />
+                <span>{t("mcp.historyClear")}</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1">
+            {filteredActivity.length === 0 ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-[var(--chrome)] text-muted-foreground">
+                  <Activity className="h-5 w-5" />
+                </div>
+                <div className="max-w-md space-y-1">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    {t("mcp.historyEmptyTitle")}
+                  </h3>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t("mcp.historyEmptyBody")}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 pt-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setSubTab("connect")}
+                    className="gap-1.5"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    <span>{t("mcp.goToConnect")}</span>
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <ResizablePanelGroup direction="vertical" className="h-full min-h-0">
+                <ResizablePanel defaultSize={55} minSize={26}>
+                  <div className="h-full overflow-auto">
+                    <table className="rs-grid w-full text-left text-xs">
+                      <thead>
+                        <tr>
+                          <th className="w-12 px-2.5 py-1.5 text-right">#</th>
+                          <th className="w-24 px-2.5 py-1.5">{t("mcp.colTime")}</th>
+                          <th className="w-24 px-2.5 py-1.5">{t("mcp.colCategory")}</th>
+                          <th className="w-72 px-2.5 py-1.5">{t("mcp.colAction")}</th>
+                          <th className="px-2.5 py-1.5">{t("mcp.colTarget")}</th>
+                          <th className="w-60 px-2.5 py-1.5">{t("mcp.colOutcome")}</th>
+                          <th className="w-20 px-2.5 py-1.5 text-right">{t("mcp.colDuration")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredActivity.map((item) => {
+                          const selected = selectedItem?.row.id === item.row.id;
+                          return (
+                            <tr
+                              key={item.row.id}
+                              data-selected={selected ? "true" : undefined}
+                              onClick={() => setSelectedLogId(item.row.id)}
+                              className="cursor-pointer"
+                            >
+                              <td className="px-2.5 text-right font-mono tabular-nums text-muted-foreground">
+                                {item.row.id}
+                              </td>
+                              <td className="px-2.5 font-mono tabular-nums text-muted-foreground">
+                                {item.row.time}
+                              </td>
+                              <td className="px-2.5">
+                                <CategoryPill category={item.category} />
+                              </td>
+                              <td className="px-2.5">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="truncate font-medium text-foreground">
+                                    {item.actionTitle}
+                                  </span>
+                                  {item.row.toolName && (
+                                    <span className="hidden shrink-0 font-mono text-xs text-muted-foreground xl:inline">
+                                      {item.row.toolName}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="max-w-[340px] truncate px-2.5 font-mono text-foreground">
+                                {item.targetText}
+                              </td>
+                              <td className="max-w-[240px] px-2.5">
+                                <OutcomeCell
+                                  status={item.row.status}
+                                  summary={item.row.summary}
+                                />
+                              </td>
+                              <td className="px-2.5 text-right font-mono tabular-nums text-muted-foreground">
+                                {item.row.durationMs} ms
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </ResizablePanel>
+
+                <ResizableHandle />
+
+                <ResizablePanel defaultSize={45} minSize={24}>
+                  {selectedItem ? (
+                    <div className="flex h-full min-h-0 flex-col bg-background">
+                      {/* Action Inspector Header */}
+                      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <CategoryPill
+                            category={selectedItem.category}
+                            blocked={selectedItem.row.status === "blocked"}
+                          />
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {selectedItem.actionTitle}
+                          </span>
+                          {selectedItem.row.toolName && (
+                            <span className="hidden font-mono text-xs text-muted-foreground sm:inline">
+                              {selectedItem.row.toolName}
+                            </span>
+                          )}
+                          <span className="hidden text-border sm:inline" aria-hidden="true">
+                            |
+                          </span>
+                          <span className="hidden font-mono text-xs text-muted-foreground tabular-nums md:inline">
+                            {selectedItem.row.time}
+                          </span>
+                          <span className="hidden font-mono text-xs text-muted-foreground tabular-nums md:inline">
+                            {selectedItem.row.durationMs} ms
+                          </span>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {jumpDest && onJumpToTool && selectedItem.row.status === "ok" && (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              onClick={() => onJumpToTool(jumpDest.tool)}
+                              className="gap-1"
+                            >
+                              <span>{t("mcp.jumpOpenTool", { tool: t(jumpDest.navKey) })}</span>
+                              <ArrowUpRight className="h-3 w-3" />
+                            </Button>
+                          )}
+
+                          <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+                            {(
+                              [
+                                ["summary", t("mcp.viewSummary")],
+                                ["raw", t("mcp.viewRaw")],
+                              ] as [DetailViewMode, string][]
+                            ).map(([mode, label]) => (
+                              <button
+                                key={mode}
+                                type="button"
+                                onClick={() => setDetailViewMode(mode)}
+                                className={cn(
+                                  "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                                  detailViewMode === mode
+                                    ? "bg-secondary text-foreground"
+                                    : "text-muted-foreground hover:text-foreground",
+                                )}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Inspector Body */}
+                      {detailViewMode === "summary" ? (
+                        <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                          {/* Left: AI Request Parameters */}
+                          <div
+                            tabIndex={0}
+                            aria-label={t("mcp.detailInput")}
+                            className="flex min-h-0 flex-col gap-2.5 overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <div className="text-xs font-semibold text-foreground">
+                              {t("mcp.detailInput")}
+                            </div>
+
+                            {Object.keys(selectedItem.args).length === 0 ? (
+                              <div className="text-xs text-muted-foreground">
+                                {t("mcp.detailNoParams")}
+                              </div>
+                            ) : (
+                              <div className="space-y-2.5">
+                                {(() => {
+                                  const rawReq =
+                                    typeof selectedItem.args.raw_request === "string"
+                                      ? selectedItem.args.raw_request
+                                      : typeof selectedItem.args.marked_request === "string"
+                                        ? selectedItem.args.marked_request
+                                        : null;
+                                  const otherEntries = Object.entries(selectedItem.args).filter(
+                                    ([k]) => k !== "raw_request" && k !== "marked_request",
+                                  );
+                                  return (
+                                    <>
+                                      {otherEntries.length > 0 && (
+                                        <div className="divide-y divide-border rounded-md border border-border bg-card">
+                                          {otherEntries.map(([key, val]) => (
+                                            <div
+                                              key={key}
+                                              className="grid grid-cols-[120px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-xs"
+                                            >
+                                              <span className="truncate font-mono text-muted-foreground">
+                                                {key}
+                                              </span>
+                                              <span className="break-all font-mono text-foreground">
+                                                {typeof val === "string"
+                                                  ? val
+                                                  : JSON.stringify(val)}
+                                              </span>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                      {rawReq && (
+                                        <div className="overflow-hidden rounded-md border border-border">
+                                          <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
+                                            <span className="font-mono text-xs text-muted-foreground">
+                                              HTTP Request
+                                            </span>
+                                            <Button
+                                              type="button"
+                                              size="icon-xs"
+                                              variant="ghost"
+                                              aria-label={t("common.copy")}
+                                              onClick={() => copyText("detail-req", rawReq)}
+                                            >
+                                              {copiedKey === "detail-req" ? (
+                                                <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </Button>
+                                          </div>
+                                          <pre className="overflow-x-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                            {rawReq}
+                                          </pre>
+                                        </div>
+                                      )}
+                                    </>
+                                  );
+                                })()}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Right: Rust Suite Structured Outcome */}
+                          <div
+                            tabIndex={0}
+                            aria-label={t("mcp.detailOutput")}
+                            className="flex min-h-0 flex-col gap-2.5 overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <div className="text-xs font-semibold text-foreground">
+                              {t("mcp.detailOutput")}
+                            </div>
+
+                            {selectedParsedResult.errorText ? (
+                              <div
+                                className={cn(
+                                  "rounded-md border px-3 py-2.5 text-xs",
+                                  selectedItem.row.status === "blocked"
+                                    ? "border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]"
+                                    : "border-[var(--err-border)] bg-[var(--err-bg)] text-[var(--err-fg)]",
+                                )}
+                              >
+                                <div className="font-semibold">
+                                  {selectedItem.row.status === "blocked"
+                                    ? t("mcp.detailBlockedTitle")
+                                    : t("mcp.detailErrorTitle")}
+                                </div>
+                                <div className="mt-1 font-mono leading-relaxed">
+                                  {selectedParsedResult.errorText}
+                                </div>
+                              </div>
+                            ) : selectedParsedResult.data ? (
+                              <div className="space-y-2.5">
+                                {(() => {
+                                  const data = selectedParsedResult.data;
+                                  const scalarEntries = Object.entries(data).filter(
+                                    ([k, v]) =>
+                                      k !== "requestRaw" &&
+                                      k !== "responseRaw" &&
+                                      k !== "output" &&
+                                      (typeof v === "string" ||
+                                        typeof v === "number" ||
+                                        typeof v === "boolean"),
+                                  );
+                                  const itemsList = Array.isArray(data.items)
+                                    ? (data.items as Array<Record<string, unknown>>)
+                                    : Array.isArray(data.entries)
+                                      ? (data.entries as Array<Record<string, unknown>>)
+                                      : Array.isArray(data.packets)
+                                        ? (data.packets as Array<Record<string, unknown>>)
+                                        : Array.isArray(data.matches)
+                                          ? (data.matches as Array<Record<string, unknown>>)
+                                          : Array.isArray(data.hosts)
+                                            ? (data.hosts as Array<Record<string, unknown>>)
+                                            : Array.isArray(data.rules)
+                                              ? (data.rules as Array<Record<string, unknown>>)
+                                              : Array.isArray(data.listeners)
+                                                ? (data.listeners as Array<Record<string, unknown>>)
+                                                : null;
+                                  const outputText =
+                                    typeof data.output === "string" ? data.output : null;
+                                  const reqRaw =
+                                    typeof data.requestRaw === "string" ? data.requestRaw : null;
+                                  const respRaw =
+                                    typeof data.responseRaw === "string" ? data.responseRaw : null;
+
+                                  return (
+                                    <>
+                                      {scalarEntries.length > 0 && (
+                                        <div className="flex flex-wrap gap-1.5">
+                                          {scalarEntries.map(([k, v]) => (
+                                            <span
+                                              key={k}
+                                              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs"
+                                            >
+                                              <span className="text-muted-foreground">{k}</span>
+                                              <span className="font-medium text-foreground">
+                                                {String(v)}
+                                              </span>
+                                            </span>
+                                          ))}
+                                        </div>
+                                      )}
+
+                                      {outputText !== null && (
+                                        <div className="overflow-hidden rounded-md border border-border">
+                                          <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
+                                            <span className="font-mono text-xs text-muted-foreground">
+                                              Output
+                                            </span>
+                                            <Button
+                                              type="button"
+                                              size="icon-xs"
+                                              variant="ghost"
+                                              aria-label={t("common.copy")}
+                                              onClick={() => copyText("detail-out", outputText)}
+                                            >
+                                              {copiedKey === "detail-out" ? (
+                                                <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                                              ) : (
+                                                <Copy className="h-3 w-3" />
+                                              )}
+                                            </Button>
+                                          </div>
+                                          <pre className="overflow-x-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                            {outputText}
+                                          </pre>
+                                        </div>
+                                      )}
+
+                                      {itemsList && itemsList.length > 0 && (
+                                        <div className="overflow-hidden rounded-md border border-border">
+                                          <div className="divide-y divide-border">
+                                            {itemsList.slice(0, 12).map((entry, idx) => (
+                                              <div
+                                                key={String(entry.id ?? idx)}
+                                                className="flex items-center justify-between gap-2 bg-card px-2.5 py-1.5 text-xs"
+                                              >
+                                                <div className="flex min-w-0 items-center gap-2">
+                                                  {entry.id != null && (
+                                                    <span className="font-mono text-muted-foreground tabular-nums">
+                                                      #{String(entry.id)}
+                                                    </span>
+                                                  )}
+                                                  {typeof entry.method === "string" && (
+                                                    <span className="font-mono font-semibold text-foreground">
+                                                      {entry.method}
+                                                    </span>
+                                                  )}
+                                                  <span className="truncate font-mono text-foreground">
+                                                    {String(
+                                                      entry.url ??
+                                                        entry.summary ??
+                                                        entry.prefix ??
+                                                        entry.host ??
+                                                        JSON.stringify(entry),
+                                                    )}
+                                                  </span>
+                                                </div>
+                                                <div className="flex shrink-0 items-center gap-2">
+                                                  {typeof entry.statusCode === "number" &&
+                                                    entry.statusCode > 0 &&
+                                                    renderHttpStatusDot(entry.statusCode)}
+                                                  {typeof entry.length === "number" && (
+                                                    <span className="font-mono text-muted-foreground tabular-nums">
+                                                      {entry.length} B
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      )}
+
+                                      {reqRaw && (
+                                        <div className="overflow-hidden rounded-md border border-border">
+                                          <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 font-mono text-xs text-muted-foreground">
+                                            Request
+                                          </div>
+                                          <pre className="max-h-36 overflow-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                            {reqRaw}
+                                          </pre>
+                                        </div>
+                                      )}
+
+                                      {respRaw && (
+                                        <div className="overflow-hidden rounded-md border border-border">
+                                          <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 font-mono text-xs text-muted-foreground">
+                                            Response
+                                          </div>
+                                          <pre className="max-h-36 overflow-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                            {respRaw}
+                                          </pre>
+                                        </div>
+                                      )}
+
+                                      {!outputText &&
+                                        !itemsList &&
+                                        !reqRaw &&
+                                        !respRaw &&
+                                        scalarEntries.length === 0 && (
+                                          <pre className="overflow-auto rounded-md border border-border bg-[var(--chrome)] p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                            {JSON.stringify(data, null, 2)}
+                                          </pre>
+                                        )}
+                                    </>
+                                  );
+                                })()}
+                              </div>
+                            ) : (
+                              <div className="text-xs text-muted-foreground">
+                                {selectedItem.row.summary}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <ResizablePanelGroup direction="horizontal" className="min-h-0 flex-1">
+                          <ResizablePanel defaultSize={50} minSize={25}>
+                            <div className="flex h-full flex-col bg-background">
+                              <div className="flex h-8 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3">
+                                <span className="text-xs font-semibold text-foreground">
+                                  {t("mcp.logRequest")}
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={t("common.copy")}
+                                  onClick={() => copyText("req-log", selectedItem.row.requestJson)}
+                                >
+                                  {copiedKey === "req-log" ? (
+                                    <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                </Button>
+                              </div>
+                              <pre
+                                tabIndex={0}
+                                aria-label={t("mcp.logRequest")}
+                                className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                              >
+                                {selectedItem.row.requestJson}
+                              </pre>
+                            </div>
+                          </ResizablePanel>
+
+                          <ResizableHandle />
+
+                          <ResizablePanel defaultSize={50} minSize={25}>
+                            <div className="flex h-full flex-col bg-background">
+                              <div className="flex h-8 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3">
+                                <span className="text-xs font-semibold text-foreground">
+                                  {t("mcp.logResponse")}
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="icon-xs"
+                                  variant="ghost"
+                                  aria-label={t("common.copy")}
+                                  onClick={() => copyText("resp-log", selectedItem.row.responseJson)}
+                                >
+                                  {copiedKey === "resp-log" ? (
+                                    <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                </Button>
+                              </div>
+                              <pre
+                                tabIndex={0}
+                                aria-label={t("mcp.logResponse")}
+                                className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                              >
+                                {selectedItem.row.responseJson}
+                              </pre>
+                            </div>
+                          </ResizablePanel>
+                        </ResizablePanelGroup>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="flex h-full items-center justify-center px-6 text-xs text-muted-foreground">
+                      {t("mcp.historySelectPrompt")}
+                    </div>
+                  )}
+                </ResizablePanel>
+              </ResizablePanelGroup>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 2. CONNECTION (Connection & Client Setup Only) */}
+      {subTab === "connect" && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <div className="mx-auto flex max-w-[1280px] flex-col gap-4">
+            {showNonLoopbackWarn && (
+              <div
+                role="status"
+                className="flex items-center gap-2 rounded-md border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-2 text-xs text-[var(--warn-fg)]"
+              >
+                <Shield className="h-4 w-4 shrink-0" />
+                <span>{t("mcp.nonLoopbackWarn")}</span>
+              </div>
+            )}
+
+            {/* Endpoint Strip */}
+            <div className="grid grid-cols-1 divide-y divide-border rounded-lg border border-border bg-[var(--chrome)] md:grid-cols-12 md:divide-x md:divide-y-0">
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 md:col-span-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {t("mcp.endpoint")}
+                  </div>
+                  <div className="truncate font-mono text-xs font-medium text-foreground">
+                    {status.endpointUrl}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => copyText("endpoint", status.endpointUrl)}
+                  aria-label={t("mcp.copyUrl")}
+                  title={t("mcp.copyUrl")}
+                >
+                  {copiedKey === "endpoint" ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 md:col-span-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {t("mcp.sseEndpoint")}
+                  </div>
+                  <div className="truncate font-mono text-xs font-medium text-foreground">
+                    {status.sseUrl}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => copyText("sse", status.sseUrl)}
+                  aria-label={t("mcp.copyUrl")}
+                  title={t("mcp.copyUrl")}
+                >
+                  {copiedKey === "sse" ? (
+                    <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              </div>
+
+              <div className="px-3.5 py-2.5 md:col-span-2">
+                <div className="text-xs font-medium text-muted-foreground">
+                  {t("mcp.protocol")}
+                </div>
+                <div className="font-mono text-xs font-medium text-foreground tabular-nums">
+                  {status.protocolVersion}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 md:col-span-2">
+                <div>
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {t("mcp.calls")}
+                  </div>
+                  <div className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                    {status.totalCalls}
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    {t("mcp.sseClients")}
+                  </div>
+                  <div className="font-mono text-xs font-semibold text-foreground tabular-nums">
+                    {status.activeSseSessions}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+              {/* Left: Connection & Security Settings */}
+              <section className="rounded-lg border border-border bg-card xl:col-span-5">
+                <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {t("mcp.serverSettings")}
+                  </h3>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {status.serverName} v{status.serverVersion}
+                  </span>
+                </div>
+
+                <div className="space-y-4 p-4">
+                  <div className="grid grid-cols-12 items-end gap-2.5">
+                    <div className="col-span-5 space-y-1">
+                      <label
+                        htmlFor="mcp-bind-host"
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        {t("mcp.bindHost")}
+                      </label>
+                      <Input
+                        id="mcp-bind-host"
+                        value={hostDraft}
+                        onChange={(e) => setHostDraft(e.target.value)}
+                        className="h-8 font-mono text-xs"
+                      />
+                    </div>
+                    <div className="col-span-3 space-y-1">
+                      <label
+                        htmlFor="mcp-bind-port"
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        {t("mcp.port")}
+                      </label>
+                      <Input
+                        id="mcp-bind-port"
+                        type="number"
+                        min={1024}
+                        max={65535}
+                        value={portDraft}
+                        onChange={(e) => setPortDraft(e.target.value)}
+                        className="h-8 font-mono text-xs tabular-nums"
+                      />
+                    </div>
+                    <div className="col-span-4 space-y-1">
+                      <label
+                        htmlFor="mcp-max-body"
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        {t("mcp.maxBodyBytes")}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          id="mcp-max-body"
+                          type="number"
+                          min={1024}
+                          max={2097152}
+                          step={4096}
+                          value={maxBodyDraft}
+                          onChange={(e) => setMaxBodyDraft(e.target.value)}
+                          className="h-8 font-mono text-xs tabular-nums"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleApplyNetworkConfig()}
+                          className="h-8 shrink-0 px-2.5 text-xs"
+                        >
+                          {t("mcp.applyRestart")}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-border rounded-md border border-border">
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                      <span className="text-xs font-medium text-foreground">
+                        {t("mcp.autoStart")}
+                      </span>
+                      <Switch
+                        checked={status.config.autoStart}
+                        onCheckedChange={(checked) =>
+                          void saveConfigPatch({ autoStart: checked })
+                        }
+                        aria-label={t("mcp.autoStart")}
+                      />
+                    </label>
+
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          {t("mcp.readOnly")}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t("mcp.readOnlyHint")}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={status.config.readOnly}
+                        onCheckedChange={(checked) =>
+                          void saveConfigPatch({ readOnly: checked })
+                        }
+                        aria-label={t("mcp.readOnly")}
+                      />
+                    </label>
+
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          {t("mcp.requireAuth")}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t("mcp.requireAuthHint")}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={status.config.requireAuth}
+                        onCheckedChange={(checked) =>
+                          void saveConfigPatch({ requireAuth: checked })
+                        }
+                        aria-label={t("mcp.requireAuth")}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t("mcp.authToken")}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => copyText("token", status.config.authToken)}
+                          className="h-6 gap-1 px-2 text-xs"
+                        >
+                          {copiedKey === "token" ? (
+                            <>
+                              <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                              <span>{t("mcp.copied")}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              <span>{t("common.copy")}</span>
+                            </>
+                          )}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => void handleRotateToken()}
+                          className="h-6 gap-1 px-2 text-xs"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>{t("mcp.rotateToken")}</span>
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="truncate rounded-md border border-border bg-[var(--chrome)] px-2.5 py-1.5 font-mono text-xs text-foreground">
+                      {status.config.authToken}
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* Right: AI Client Setup */}
+              <section className="flex flex-col overflow-hidden rounded-lg border border-border bg-card xl:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold text-foreground">
+                      {t("mcp.clientSetup")}
+                    </h3>
+                    <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+                      {(
+                        [
+                          ["antigravity", t("mcp.clientAntigravity")],
+                          ["claude-code", t("mcp.clientClaudeCode")],
+                          ["sse", t("mcp.clientSse")],
+                        ] as [ClientSnippetTab, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setSnippetTab(id)}
+                          className={cn(
+                            "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                            snippetTab === id
+                              ? "bg-background text-foreground shadow-xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => copyText("snippet", snippetText)}
+                    className="gap-1.5"
+                  >
+                    {copiedKey === "snippet" ? (
+                      <>
+                        <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                        <span>{t("mcp.copied")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" />
+                        <span>{t("mcp.copySnippet")}</span>
+                      </>
+                    )}
+                  </Button>
+                </div>
+
+                <div className="flex flex-1 flex-col gap-3 p-4">
+                  <p className="text-xs text-muted-foreground">{t("mcp.clientSetupHint")}</p>
+                  <pre
+                    tabIndex={0}
+                    aria-label={t("mcp.clientSetup")}
+                    className="flex-1 overflow-x-auto rounded-md border border-border bg-[var(--chrome)] px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {snippetText}
+                  </pre>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3. TOOL PERMISSIONS (Clean Permission Editor, Zero Debug Runner) */}
+      {subTab === "permissions" && (
+        <div className="flex min-h-0 flex-1 flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={toolSearch}
+                  onChange={(e) => setToolSearch(e.target.value)}
+                  placeholder={t("mcp.searchTools")}
+                  className="h-7 pl-8 text-xs"
+                />
+              </div>
+
+              <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+                {(
+                  [
+                    ["all", t("common.all")],
+                    ["read", t("mcp.riskRead")],
+                    ["write", t("mcp.riskWrite")],
+                    ["active", t("mcp.riskActive")],
+                  ] as [RiskFilter, string][]
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setRiskFilter(id)}
+                    className={cn(
+                      "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                      riskFilter === id
+                        ? "bg-background text-foreground shadow-xs"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <span className="text-xs text-muted-foreground">
+                {t("mcp.toolsSummary", {
+                  enabled: enabledToolCount,
+                  total: status.tools.length,
+                })}
+              </span>
+
+              {status.config.readOnly && (
+                <span className="rounded-sm border border-[var(--warn-border)] bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-medium text-[var(--warn-fg)]">
+                  {t("mcp.toolsReadOnlyActive")}
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void handleApplyPreset("all")}
+              >
+                {t("mcp.presetAll")}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void handleApplyPreset("readonly")}
+              >
+                {t("mcp.presetReadOnly")}
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => void handleApplyPreset("none")}
+              >
+                {t("mcp.presetDisableAll")}
+              </Button>
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-auto">
+            <table className="rs-grid w-full text-left text-xs">
+              <thead>
+                <tr>
+                  <th className="w-16 px-2.5 py-1.5 text-center">{t("mcp.colEnabled")}</th>
+                  <th className="w-72 px-2.5 py-1.5">{t("mcp.colTool")}</th>
+                  <th className="w-36 px-2.5 py-1.5">{t("mcp.colRisk")}</th>
+                  <th className="px-2.5 py-1.5">{t("mcp.colDescription")}</th>
+                  <th className="w-20 px-2.5 py-1.5 text-right">{t("mcp.colCalls")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredTools.map((tool) => {
+                  const actionTitle = TOOL_ACTION_KEYS[tool.name]
+                    ? t(TOOL_ACTION_KEYS[tool.name])
+                    : tool.name;
+                  return (
+                    <tr key={tool.name}>
+                      <td className="px-2.5 text-center">
+                        <div className="inline-flex h-6 items-center justify-center">
+                          <Switch
+                            checked={tool.enabled}
+                            onCheckedChange={(checked) => void handleToggleTool(tool.name, checked)}
+                            aria-label={`Toggle ${tool.name}`}
+                          />
+                        </div>
+                      </td>
+                      <td className="px-2.5">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="font-medium text-foreground">{actionTitle}</span>
+                          <span className="font-mono text-xs text-muted-foreground">
+                            {tool.name}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="px-2.5">
+                        <CategoryPill category={tool.risk} blocked={tool.blockedByReadOnly} />
+                      </td>
+                      <td className="px-2.5 text-muted-foreground">{tool.description}</td>
+                      <td className="px-2.5 text-right font-mono tabular-nums text-foreground">
+                        {tool.callCount}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

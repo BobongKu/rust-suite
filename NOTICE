@@ -1,0 +1,50 @@
+Rust Suite
+Copyright (c) 2026 Rust Suite Contributors
+
+This software is licensed under the GNU Affero General Public License v3.0
+or later (AGPL-3.0-or-later). See the LICENSE file for the full license text.
+
+===========================================================================
+UPSTREAM ATTRIBUTION
+===========================================================================
+
+The core proxy and networking library in `core/` is derived from Open Suite:
+
+  Project:  Open Suite (open-web-security/open-suite)
+  Source:   https://github.com/open-web-security/open-suite (commit efc9fd6)
+  License:  GNU Affero General Public License v3.0 (AGPL-3.0)
+
+Significant modifications and additions in this repository include:
+  - Native Rust core crate (`core/`) implementing HTTP/1.1, HTTP/2,
+    WebSocket, TLS MITM CA, Intruder, Collaborator, Sequencer, Decoder,
+    Comparer, Organizer, and Rhai scripting primitives.
+  - Native Tauri v2 + React desktop workbench (`desktop/`) with Korean and
+    English localization, VS Code-inspired theme gallery, Target Mind Map,
+    `.rsuite` disk session persistence, Non-HTTP TCP/TLS/SOCKS5 proxy with
+    MQTT and gRPC/Protobuf wire dissection, per-listener multi-stage
+    auto-decrypt/re-encrypt codec engine (AES-GCM/CBC/ECB/CTR/CFB, XOR,
+    RC4, Zlib/Gzip/Deflate/Brotli, framing integrity, dynamic handshake
+    keys, and Rhai script hooks), and a pure-Rust MCP server.
+
+===========================================================================
+TRADEMARK NOTICE
+===========================================================================
+
+Rust Suite is an independent open-source project and is not affiliated with,
+endorsed by, or sponsored by:
+  - The Rust Foundation (Rust is a trademark of the Rust Foundation)
+  - PortSwigger Ltd.
+  - GCHQ
+  - Open Web Security / Open Suite upstream maintainers
+
+All product names, logos, and brands mentioned in documentation or
+compatibility notes are the property of their respective owners.
+
+===========================================================================
+THIRD-PARTY DEPENDENCIES
+===========================================================================
+
+Third-party Rust crates (Cargo.lock) and JavaScript/TypeScript packages
+(desktop/web/package-lock.json) are used under their respective permissive
+open-source licenses (MIT, Apache-2.0, BSD-3-Clause, ISC, Zlib, MPL-2.0,
+Unicode-3.0, CC0-1.0), all compatible with AGPL-3.0-or-later.

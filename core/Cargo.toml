@@ -1,0 +1,132 @@
+[workspace]
+
+[package]
+name = "rustsuite_core"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+autotests = false
+
+[[test]]
+name = "suite"
+path = "tests/suite.rs"
+
+[[test]]
+name = "comparer_diff_memory_test"
+path = "tests/comparer_diff_memory_test.rs"
+
+[[test]]
+name = "core_untrusted_peer_test"
+path = "tests/core_untrusted_peer_test.rs"
+
+[[test]]
+name = "core_web_socket_preview_test"
+path = "tests/core_web_socket_preview_test.rs"
+
+[[test]]
+name = "core_platform_auth_test"
+path = "tests/core_platform_auth_test.rs"
+
+[[test]]
+name = "core_rest_api_test"
+path = "tests/core_rest_api_test.rs"
+
+[[test]]
+name = "engine_login_store_test"
+path = "tests/engine_login_store_test.rs"
+
+[[test]]
+name = "engine_scan_config_store_test"
+path = "tests/engine_scan_config_store_test.rs"
+
+[[test]]
+name = "oast_collaborator_restart_test"
+path = "tests/oast_collaborator_restart_test.rs"
+
+[[test]]
+name = "proxy_web_socket_inject_test"
+path = "tests/proxy_web_socket_inject_test.rs"
+
+[[test]]
+name = "core_suite_context_registry_test"
+path = "tests/core_suite_context_registry_test.rs"
+
+[[test]]
+name = "core_drop_out_of_scope_test"
+path = "tests/core_drop_out_of_scope_test.rs"
+
+[[test]]
+name = "core_issue_attribution_test"
+path = "tests/core_issue_attribution_test.rs"
+
+[[test]]
+name = "core_launch_test"
+path = "tests/core_launch_test.rs"
+
+[[test]]
+name = "script_scan_checks_test"
+path = "tests/script_scan_checks_test.rs"
+
+[[test]]
+name = "proxy_proxy_defaults_test"
+path = "tests/proxy_proxy_defaults_test.rs"
+
+[[test]]
+name = "proxy_proxy_connections_test"
+path = "tests/proxy_proxy_connections_test.rs"
+
+[[test]]
+name = "proxy_proxy_oversize_test"
+path = "tests/proxy_proxy_oversize_test.rs"
+
+[[test]]
+name = "proxy_tls_pass_through_test"
+path = "tests/proxy_tls_pass_through_test.rs"
+
+[[test]]
+name = "proxy_web_socket_relay_close_test"
+path = "tests/proxy_web_socket_relay_close_test.rs"
+
+[[test]]
+name = "proxy_web_socket_idle_browser_test"
+path = "tests/proxy_web_socket_idle_browser_test.rs"
+
+[[test]]
+name = "proxy_browser_installer_test"
+path = "tests/proxy_browser_installer_test.rs"
+
+[dependencies]
+regex = "1"
+fancy-regex = "0.14"
+url = "2"
+flate2 = "1"
+brotli = "9"
+webpki-roots = "1"
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+crc32fast = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = { version = "0.8", features = ["getrandom"] }
+if-addrs = "0.13"
+base64 = "0.22"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
+zip = "2"
+rcgen = "0.12"
+rustls-pemfile = "2"
+hmac = "0.12"
+aes = "0.8"
+cfb-mode = "0.8"
+ctr = "0.9"
+rsa = "0.9"
+p12-keystore = "0.4"
+x509-parser = "0.18"
+rustls = "0.23"
+ureq = "2"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "http2", "rustls", "gzip", "deflate", "socks"] }
+encoding_rs = "0.8"
+rhai = { version = "1", features = ["sync"] }
+sysinfo = "0.40"
+tungstenite = "0.30"
