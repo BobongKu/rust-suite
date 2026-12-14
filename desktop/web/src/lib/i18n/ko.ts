@@ -485,7 +485,7 @@ export const ko: Record<TranslationKey, string> = {
   "settings.browserNoiseToggle": "브라우저 백그라운드 노이즈 자동 차단",
   "settings.browserNoiseToggleDesc": "강화된 Chromium 실행 플래그, Default/Preferences 초기화, --proxy-bypass-list 제외, TLS 패스스루 및 평문 HTTP 노이즈 필터를 적용합니다. 실제 타겟이나 OAuth 로그인 호스트는 차단하지 않습니다.",
   "settings.browserStartUrl": "브라우저 시작 URL",
-  "settings.browserStartUrlHint": "기본값은 about:blank이며 브라우저 실행 직후 불필요한 초기 패킷이 발생하지 않습니다.",
+  "settings.browserStartUrlHint": "기본값은 rustsuite:start(내장 로컬 무트래픽 시작 페이지)입니다. 원하면 about:blank 또는 원하는 URL로 바꿀 수 있습니다.",
   "settings.browserNoiseHosts": "노이즈 제외 호스트 패턴 (줄당 와일드카드 호스트 1개)",
   "settings.browserNoiseSuppressed": "차단됨: {count}건",
   "settings.browserNoisePatternsCount": "패턴 {count}개",

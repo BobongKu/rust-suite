@@ -2546,12 +2546,12 @@ export function SettingsDialog({
   const [browserRelaxSecurity, setBrowserRelaxSecurity] = React.useState(true);
   const [browserNoise, setBrowserNoise] = React.useState<BrowserNoiseConfigDto>({
     enabled: true,
-    startUrl: "about:blank",
+    startUrl: "rustsuite:start",
     hosts: [],
     defaultHosts: [],
     suppressedCount: 0,
   });
-  const [browserStartUrlDraft, setBrowserStartUrlDraft] = React.useState("about:blank");
+  const [browserStartUrlDraft, setBrowserStartUrlDraft] = React.useState("rustsuite:start");
   const [newNoiseHostInput, setNewNoiseHostInput] = React.useState("");
   const [noiseFilterQuery, setNoiseFilterQuery] = React.useState("");
   const [browserNoiseStatusMsg, setBrowserNoiseStatusMsg] = React.useState<string | null>(null);
@@ -2668,7 +2668,7 @@ export function SettingsDialog({
         ]) => {
           if (!active) return;
           setBrowserNoise(noiseCfg);
-          setBrowserStartUrlDraft(noiseCfg.startUrl || "about:blank");
+          setBrowserStartUrlDraft(noiseCfg.startUrl || "rustsuite:start");
           setListeners(list);
           setSelectedListenerIdx((prev) =>
             prev !== null && list.some((l) => l.index === prev)
@@ -3147,7 +3147,7 @@ export function SettingsDialog({
     try {
       const next = await backend.saveBrowserNoiseConfig(enabled, startUrl, hosts);
       setBrowserNoise(next);
-      setBrowserStartUrlDraft(next.startUrl || "about:blank");
+      setBrowserStartUrlDraft(next.startUrl || "rustsuite:start");
       if (feedback) {
         setBrowserNoiseStatusMsg(feedback);
         window.setTimeout(() => setBrowserNoiseStatusMsg(null), 2200);
@@ -3192,7 +3192,7 @@ export function SettingsDialog({
     try {
       const next = await backend.resetBrowserNoiseConfig();
       setBrowserNoise(next);
-      setBrowserStartUrlDraft(next.startUrl || "about:blank");
+      setBrowserStartUrlDraft(next.startUrl || "rustsuite:start");
       setBrowserNoiseStatusMsg(t("settings.browserNoiseReset"));
       window.setTimeout(() => setBrowserNoiseStatusMsg(null), 2200);
     } catch (err) {
@@ -4812,7 +4812,7 @@ export function SettingsDialog({
                                   );
                                 }
                               }}
-                              placeholder="about:blank"
+                              placeholder="rustsuite:start"
                               className="h-7 flex-1 font-mono text-xs"
                             />
                             <Button

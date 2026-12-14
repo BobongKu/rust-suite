@@ -48,6 +48,7 @@ use rustsuite_core::proxy::proxy_rule::ProxyRule;
 use rustsuite_core::proxy::proxy_server::{Observer as ProxyObserver, ProxyServer};
 use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
 
+mod browser_home;
 mod mcp;
 mod project;
 mod protocols;
@@ -2918,7 +2919,7 @@ fn browser_noise_config_save(
 ) -> BrowserNoiseConfigDto {
     let cleaned_hosts = normalize_noise_hosts(hosts);
     let cleaned_url = if start_url.trim().is_empty() {
-        "about:blank".to_string()
+        browser_home::BUILTIN_START_PAGE_TOKEN.to_string()
     } else {
         start_url.trim().to_string()
     };
@@ -2944,12 +2945,12 @@ fn browser_noise_config_reset(state: State<'_, Arc<AppState>>) -> BrowserNoiseCo
     let defaults = default_browser_noise_hosts();
     state.browser_noise_enabled.store(true, Ordering::SeqCst);
     *state.browser_noise_hosts.write().unwrap() = defaults.clone();
-    *state.browser_start_url.write().unwrap() = "about:blank".to_string();
+    *state.browser_start_url.write().unwrap() = browser_home::BUILTIN_START_PAGE_TOKEN.to_string();
 
     let settings = state.ctx.settings();
     settings.set(BROWSER_NOISE_ENABLED_KEY, "true");
     settings.set(BROWSER_NOISE_HOSTS_KEY, &defaults.join("\n"));
-    settings.set(BROWSER_START_URL_KEY, "about:blank");
+    settings.set(BROWSER_START_URL_KEY, browser_home::BUILTIN_START_PAGE_TOKEN);
 
     sync_effective_tls_passthrough(&state);
     current_browser_noise_dto(&state)
@@ -3148,12 +3149,135 @@ fn launch_proxy_browser(
         args.push("--use-mock-keychain".to_string());
     }
     args.push("--new-window".to_string());
-    let default_start = state.browser_start_url.read().unwrap().clone();
-    let target_url = match start_url {
+    let raw_start = match start_url {
         Some(u) if !u.trim().is_empty() => u.trim().to_string(),
-        _ if !default_start.trim().is_empty() => default_start,
-        _ => "about:blank".to_string(),
+        _ => {
+            let default_start = state.browser_start_url.read().unwrap().clone();
+            if default_start.trim().is_empty() {
+                browser_home::BUILTIN_START_PAGE_TOKEN.to_string()
+            } else {
+                default_start
+            }
+        }
     };
+
+    let home_file_url = {
+        let mut quick_targets: Vec<browser_home::QuickTargetLink> = Vec::new();
+        let mut seen_urls = HashSet::<String>::new();
+
+        // 1. Active in-scope include prefixes
+        for rule in state.ctx.scope().include().read().unwrap().iter() {
+            if !rule.enabled {
+                continue;
+            }
+            let desc = rule.describe();
+            let trimmed = desc.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                trimmed.to_string()
+            } else {
+                format!("https://{}/", trimmed.trim_start_matches("*."))
+            };
+            let label = url
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .to_string();
+            if seen_urls.insert(url.to_ascii_lowercase()) && quick_targets.len() < 4 {
+                quick_targets.push(browser_home::QuickTargetLink {
+                    label,
+                    url,
+                    tag: "scope".to_string(),
+                });
+            }
+        }
+
+        // 2. Recent HTTP history origins (newest first)
+        {
+            let entries = state.entry_index.lock().unwrap();
+            for (_, entry) in entries.iter().rev() {
+                if quick_targets.len() >= 6 {
+                    break;
+                }
+                let svc = entry.service();
+                let url = format!("{}/", svc.url().trim_end_matches('/'));
+                let label = svc
+                    .url()
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .to_string();
+                if !label.is_empty() && seen_urls.insert(url.to_ascii_lowercase()) {
+                    quick_targets.push(browser_home::QuickTargetLink {
+                        label,
+                        url,
+                        tag: "recent".to_string(),
+                    });
+                }
+            }
+        }
+
+        // 3. Helpful local defaults when workspace has few or no captured targets yet
+        for (label, url) in [
+            ("localhost:3000", "http://localhost:3000/"),
+            ("localhost:8080", "http://localhost:8080/"),
+            ("127.0.0.1:5000", "http://127.0.0.1:5000/"),
+            ("example.com", "https://example.com/"),
+        ] {
+            if quick_targets.len() >= 6 {
+                break;
+            }
+            if seen_urls.insert(url.to_string()) {
+                quick_targets.push(browser_home::QuickTargetLink {
+                    label: label.to_string(),
+                    url: url.to_string(),
+                    tag: "local".to_string(),
+                });
+            }
+        }
+
+        let proj = state.project.read().unwrap().clone();
+        let mcp_st = mcp::current_status_dto(state);
+        let tcp_st = tcp_proxy::current_tcp_status(state);
+        let http_count = state.entry_index.lock().unwrap().len();
+        let ca_pem = server.ca().ca_certificate_pem().unwrap_or_default();
+        let fp_short = if spki.len() > 22 {
+            format!("{}...", &spki[..22])
+        } else {
+            spki.clone()
+        };
+
+        let ctx = browser_home::BrowserHomeContext {
+            proxy_host: "127.0.0.1".to_string(),
+            proxy_port: port,
+            intercept_enabled: server.intercepting_enabled.load(Ordering::SeqCst),
+            noise_filter_enabled: suppress_noise,
+            noise_host_count: noise_hosts.len(),
+            relax_security,
+            persistent_profile: keep,
+            project_name: proj.name,
+            project_mode: proj.mode,
+            http_count,
+            tcp_count: tcp_st.packet_count,
+            mcp_running: mcp_st.running,
+            mcp_endpoint: mcp_st.endpoint_url,
+            ca_fingerprint_short: fp_short,
+            ca_pem,
+            quick_targets,
+        };
+        browser_home::write_browser_home_page(&profile, &ctx).ok()
+    };
+
+    let target_url = if raw_start.eq_ignore_ascii_case(browser_home::BUILTIN_START_PAGE_TOKEN) {
+        home_file_url.clone().unwrap_or_else(|| "about:blank".to_string())
+    } else {
+        raw_start
+    };
+    if let Some(ref home_url) = home_file_url {
+        args.retain(|a| !a.starts_with("--homepage="));
+        args.push(format!("--homepage={}", home_url));
+    }
     args.push(target_url);
 
     let child = match Command::new(&binary)
@@ -11300,7 +11424,7 @@ fn load_initial_browser_noise(ctx: &SuiteContext) -> (bool, Vec<String>, String)
     };
     let raw_url = settings.get(BROWSER_START_URL_KEY, "");
     let start_url = if raw_url.trim().is_empty() {
-        "about:blank".to_string()
+        browser_home::BUILTIN_START_PAGE_TOKEN.to_string()
     } else {
         raw_url.trim().to_string()
     };

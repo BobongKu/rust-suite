@@ -483,7 +483,7 @@ export const en = {
   "settings.browserNoiseToggle": "Suppress browser background noise automatically",
   "settings.browserNoiseToggleDesc": "Applies hardened Chromium flags, clean Default/Preferences seeding, --proxy-bypass-list exclusions, TLS pass-through, and plain-HTTP noise filtering without blocking real targets or OAuth.",
   "settings.browserStartUrl": "Browser startup URL",
-  "settings.browserStartUrlHint": "Defaults to about:blank so launching Chromium produces zero startup traffic.",
+  "settings.browserStartUrlHint": "Defaults to rustsuite:start (built-in local zero-traffic start page). Use about:blank or any URL to override.",
   "settings.browserNoiseHosts": "Excluded noise host patterns (one wildcard host per line)",
   "settings.browserNoiseSuppressed": "Suppressed: {count}",
   "settings.browserNoisePatternsCount": "{count} host patterns",

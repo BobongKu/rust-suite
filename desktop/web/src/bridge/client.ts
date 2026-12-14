@@ -403,7 +403,7 @@ const DEFAULT_LOCAL_NOISE_HOSTS: string[] = [
 ];
 let localBrowserNoiseConfig: BrowserNoiseConfigDto = {
   enabled: true,
-  startUrl: "about:blank",
+  startUrl: "rustsuite:start",
   hosts: [...DEFAULT_LOCAL_NOISE_HOSTS],
   defaultHosts: [...DEFAULT_LOCAL_NOISE_HOSTS],
   suppressedCount: 0,
@@ -3610,7 +3610,7 @@ export const backend = {
     localBrowserNoiseConfig = {
       ...localBrowserNoiseConfig,
       enabled,
-      startUrl: startUrl.trim() || "about:blank",
+      startUrl: startUrl.trim() || "rustsuite:start",
       hosts: cleaned,
     };
     return this.getBrowserNoiseConfig();
@@ -3620,7 +3620,7 @@ export const backend = {
     if (isTauri()) return tauriInvoke("browser_noise_config_reset");
     localBrowserNoiseConfig = {
       enabled: true,
-      startUrl: "about:blank",
+      startUrl: "rustsuite:start",
       hosts: [...DEFAULT_LOCAL_NOISE_HOSTS],
       defaultHosts: [...DEFAULT_LOCAL_NOISE_HOSTS],
       suppressedCount: localBrowserNoiseConfig.suppressedCount,
