@@ -1,0 +1,32 @@
+name: Feature Request
+description: Propose a new capability, protocol dissector, or workflow improvement
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - HTTP / WebSocket Proxy
+        - Non-HTTP TCP & Protocol Dissectors
+        - TCP Auto-Decrypt Codec / Rhai Hooks
+        - MCP Server & Tools
+        - Decoder / Repeater / Intruder / Target
+        - UI / Themes / Keyboard Shortcuts
+        - Packaging / OS Support
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: Describe the real-world testing or debugging workflow this solves.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Outline expected behavior, UI/protocol details, or edge cases.
+    validations:
+      required: true

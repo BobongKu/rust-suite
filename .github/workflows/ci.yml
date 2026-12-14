@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend (TypeScript & Vite Build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: desktop/web
+        run: npm ci
+
+      - name: Type-check and build
+        working-directory: desktop/web
+        run: |
+          npx tsc --noEmit
+          npm run build
+
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/web/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop/src-tauri -> target
+            core -> target
+
+      - name: Build web dist for Tauri checks
+        working-directory: desktop/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run desktop backend unit tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+      - name: Verify custom-protocol desktop build
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --features custom-protocol
+
+      - name: Verify core crate compilation and tests
+        run: cargo check --manifest-path core/Cargo.toml --tests

@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a bug in Rust Suite Desktop or the core proxy engine
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not report security vulnerabilities in public issues. Use GitHub Security Advisories instead (see `SECURITY.md`).
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon arm64)
+        - Windows (x64)
+        - Built from source (other)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or Commit Hash
+      placeholder: "e.g. v0.1.0 or 0daca79"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Area
+      options:
+        - HTTP / WebSocket Proxy & TLS CA
+        - Non-HTTP TCP / TLS / SOCKS5 Proxy
+        - TCP Auto-Decrypt Codec & Byte Map
+        - MQTT / gRPC / Protobuf Dissector
+        - Target / Mind Map
+        - Repeater / Intruder
+        - Multi-Step Decoder / Comparer / Sequencer
+        - Native MCP Server
+        - .rsuite Project Persistence
+        - UI / Theme / Localization
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Concise summary of what went wrong and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open ...
+        2. Configure ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Screenshots (optional)
+      description: Paste relevant Event Log entries or attach redacted screenshots (remove secrets/tokens first).
