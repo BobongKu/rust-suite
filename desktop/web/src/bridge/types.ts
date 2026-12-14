@@ -624,6 +624,25 @@ export interface BrowserNoiseConfigDto {
   suppressedCount: number;
 }
 
+export interface DetectedBrowserDto {
+  kind: string;
+  label: string;
+  path: string;
+  degoogled: boolean;
+  active: boolean;
+}
+
+export interface BrowserEngineInfoDto {
+  activePath: string | null;
+  activeLabel: string;
+  activeDegoogled: boolean;
+  configuredPath: string;
+  configuredValid: boolean;
+  detected: DetectedBrowserDto[];
+  ungoogledInstallHint: string;
+  platform: string;
+}
+
 export interface MemoryStatsDto {
   usedMb: number;
   totalGb: number;

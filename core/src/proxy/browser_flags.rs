@@ -24,7 +24,7 @@ impl BrowserFlags {
         "Translate",
     ];
 
-    const BLOCKING_FEATURES: [&'static str; 8] = [
+    const BLOCKING_FEATURES: [&'static str; 6] = [
         // Blocks a public page from reaching a private or loopback address.
         "BlockInsecurePrivateNetworkRequests",
         "PrivateNetworkAccessSendPreflights",
@@ -32,9 +32,6 @@ impl BrowserFlags {
         // Silently rewrites http sub-resources on an https page to https, which
         // hides the mixed content rather than letting it be observed.
         "AutoupgradeMixedContent",
-        // Opaque responses never reach script, so cross-origin reads look empty.
-        "CrossOriginOpenerPolicy",
-        "CrossOriginEmbedderPolicy",
         // Opaque responses never reach script, so cross-origin reads look empty.
         "CrossOriginOpenerPolicy",
         "CrossOriginEmbedderPolicy",
@@ -67,6 +64,31 @@ impl BrowserFlags {
     pub const GPU: &'static str = "browser.gpu";
     pub const LOG: &'static str = "browser.log";
     pub const LOG_FOLDER: &'static str = "browser.logFolder";
+    /// Minimal-flag stealth launch hygiene inspired by nodriver/zendriver.
+    pub const STEALTH_MODE: &'static str = "browser.stealthMode";
+    /// Launch Chromium in official Guest Mode (`--guest`, no Google sign-in, ephemeral storage).
+    pub const GUEST_MODE: &'static str = "browser.guestMode";
+    /// Optional explicit browser executable path override (e.g. ungoogled-chromium).
+    pub const BINARY_PATH: &'static str = "browser.binaryPath";
+
+    pub fn stealth_mode(s: Option<&Settings>) -> bool {
+        match s {
+            None => true,
+            Some(s) => s.get_bool(Self::STEALTH_MODE, true),
+        }
+    }
+
+    pub fn guest_mode(s: Option<&Settings>) -> bool {
+        match s {
+            None => false,
+            Some(s) => s.get_bool(Self::GUEST_MODE, false),
+        }
+    }
+
+    pub fn binary_path(s: Option<&Settings>) -> String {
+        s.map(|s| s.get(Self::BINARY_PATH, "").trim().to_string())
+            .unwrap_or_default()
+    }
 
     pub fn default_data_folder() -> String {
         format!("{}/.opensuite/browser", home())

@@ -34,6 +34,7 @@ import { cn } from "@/lib/utils";
 import { useI18n, type LocaleId, type TranslationKey } from "@/lib/i18n";
 import { backend } from "@/bridge/client";
 import type {
+  BrowserEngineInfoDto,
   BrowserNoiseConfigDto,
   NetworkOptionsDto,
   ProxyCertMode,
@@ -2543,7 +2544,12 @@ export function SettingsDialog({
   // Browser settings
   const [browserStoreData, setBrowserStoreData] = React.useState(false);
   const [browserNoSandbox, setBrowserNoSandbox] = React.useState(false);
-  const [browserRelaxSecurity, setBrowserRelaxSecurity] = React.useState(true);
+  const [browserRelaxSecurity, setBrowserRelaxSecurity] = React.useState(false);
+  const [browserStealthMode, setBrowserStealthMode] = React.useState(true);
+  const [browserGuestMode, setBrowserGuestMode] = React.useState(false);
+  const [browserEngineInfo, setBrowserEngineInfo] = React.useState<BrowserEngineInfoDto | null>(null);
+  const [browserBinaryPathDraft, setBrowserBinaryPathDraft] = React.useState("");
+  const [browserEngineMsg, setBrowserEngineMsg] = React.useState<string | null>(null);
   const [browserNoise, setBrowserNoise] = React.useState<BrowserNoiseConfigDto>({
     enabled: true,
     startUrl: "rustsuite:start",
@@ -2652,6 +2658,7 @@ export function SettingsDialog({
       backend.getNetworkOptions(),
       backend.listSystemFonts(),
       backend.getBrowserNoiseConfig(),
+      backend.getBrowserEngineInfo(),
     ])
       .then(
         ([
@@ -2665,10 +2672,13 @@ export function SettingsDialog({
           netOpts,
           fonts,
           noiseCfg,
+          engineInfo,
         ]) => {
           if (!active) return;
           setBrowserNoise(noiseCfg);
           setBrowserStartUrlDraft(noiseCfg.startUrl || "rustsuite:start");
+          setBrowserEngineInfo(engineInfo);
+          setBrowserBinaryPathDraft(engineInfo.configuredPath || "");
           setListeners(list);
           setSelectedListenerIdx((prev) =>
             prev !== null && list.some((l) => l.index === prev)
@@ -2695,7 +2705,9 @@ export function SettingsDialog({
           );
           setBrowserStoreData(settings["browser.storeData"] === "true");
           setBrowserNoSandbox(settings["browser.noSandbox"] === "true");
-          setBrowserRelaxSecurity(settings["browser.relaxSecurity"] !== "false");
+          setBrowserRelaxSecurity(settings["browser.relaxSecurity"] === "true");
+          setBrowserStealthMode(settings["browser.stealthMode"] !== "false");
+          setBrowserGuestMode(settings["browser.guestMode"] === "true");
           setOastServer(settings["oast.server"] || "https://oast.pro");
           setOastToken(settings["oast.token"] || "");
           if (
@@ -3125,14 +3137,44 @@ export function SettingsDialog({
 
   // Browser & OAST handlers
   const saveBrowserSetting = async (
-    key: "browser.storeData" | "browser.noSandbox" | "browser.relaxSecurity",
+    key:
+      | "browser.storeData"
+      | "browser.noSandbox"
+      | "browser.relaxSecurity"
+      | "browser.stealthMode"
+      | "browser.guestMode",
     checked: boolean,
   ) => {
     if (key === "browser.storeData") setBrowserStoreData(checked);
     if (key === "browser.noSandbox") setBrowserNoSandbox(checked);
     if (key === "browser.relaxSecurity") setBrowserRelaxSecurity(checked);
+    if (key === "browser.stealthMode") setBrowserStealthMode(checked);
+    if (key === "browser.guestMode") setBrowserGuestMode(checked);
     try {
       await backend.setSetting(key, checked ? "true" : "false");
+    } catch (err) {
+      onAlert?.("browser", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const saveBrowserBinaryPath = async (nextPath: string) => {
+    const trimmed = nextPath.trim();
+    setBrowserBinaryPathDraft(trimmed);
+    try {
+      await backend.setSetting("browser.binaryPath", trimmed);
+      const updated = await backend.getBrowserEngineInfo();
+      setBrowserEngineInfo(updated);
+      setBrowserEngineMsg(t("settings.browserEngineSaved"));
+      window.setTimeout(() => setBrowserEngineMsg(null), 2200);
+    } catch (err) {
+      onAlert?.("browser", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const refreshBrowserEngineInfo = async () => {
+    try {
+      const updated = await backend.getBrowserEngineInfo();
+      setBrowserEngineInfo(updated);
     } catch (err) {
       onAlert?.("browser", err instanceof Error ? err.message : String(err));
     }
@@ -4691,31 +4733,52 @@ export function SettingsDialog({
                           {t("settings.browserTitle")}
                         </h2>
                         <p className="mt-1 text-xs text-muted-foreground">
-                          Launches Chromium preconfigured with --proxy-server=http://
-                          {proxyStatus.address}, CA SPKI trust pin, QUIC disabled, and an isolated
-                          profile.
+                          {t("settings.browserDesc", { address: proxyStatus.address })}
                         </p>
                       </div>
                       <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
                         <SwitchRow
-                          label="Store browser profile data between sessions"
-                          checked={browserStoreData}
+                          label={t("settings.browserStealthMode")}
+                          description={t("settings.browserStealthModeDesc")}
+                          checked={browserStealthMode}
+                          onCheckedChange={(checked) =>
+                            void saveBrowserSetting("browser.stealthMode", checked)
+                          }
+                        />
+                        <SwitchRow
+                          label={t("settings.browserGuestMode")}
+                          description={t("settings.browserGuestModeDesc")}
+                          checked={browserGuestMode}
+                          onCheckedChange={(checked) =>
+                            void saveBrowserSetting("browser.guestMode", checked)
+                          }
+                        />
+                        <SwitchRow
+                          label={t("settings.browserStoreData")}
+                          description={
+                            browserGuestMode
+                              ? t("settings.browserStoreDataGuestNote")
+                              : undefined
+                          }
+                          checked={browserGuestMode ? false : browserStoreData}
+                          disabled={browserGuestMode}
                           onCheckedChange={(checked) =>
                             void saveBrowserSetting("browser.storeData", checked)
                           }
                         />
                         <SwitchRow
-                          label="Allow Rust Suite browser to run without a sandbox"
-                          checked={browserNoSandbox}
-                          onCheckedChange={(checked) =>
-                            void saveBrowserSetting("browser.noSandbox", checked)
-                          }
-                        />
-                        <SwitchRow
-                          label="Relax browser certificate and CORS security checks"
+                          label={t("settings.browserRelaxSecurity")}
+                          description={t("settings.browserRelaxSecurityDesc")}
                           checked={browserRelaxSecurity}
                           onCheckedChange={(checked) =>
                             void saveBrowserSetting("browser.relaxSecurity", checked)
+                          }
+                        />
+                        <SwitchRow
+                          label={t("settings.browserNoSandbox")}
+                          checked={browserNoSandbox}
+                          onCheckedChange={(checked) =>
+                            void saveBrowserSetting("browser.noSandbox", checked)
                           }
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
@@ -4728,6 +4791,158 @@ export function SettingsDialog({
                         </div>
                       </div>
                     </div>
+
+                    {/* Browser Engine & ungoogled-chromium selector */}
+                    <section className="flex flex-col gap-3 border-t border-border pt-5">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                            <h2 className="text-xs font-semibold text-foreground">
+                              {t("settings.browserEngineTitle")}
+                            </h2>
+                            {browserEngineInfo && (
+                              <Badge
+                                variant={browserEngineInfo.activeDegoogled ? "default" : "secondary"}
+                              >
+                                {browserEngineInfo.activeDegoogled
+                                  ? t("settings.browserEngineDegoogledBadge")
+                                  : t("settings.browserEngineStandardBadge")}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="text-xs text-muted-foreground max-w-[78ch]">
+                            {t("settings.browserEngineDesc")}
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => void refreshBrowserEngineInfo()}
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          <span>{t("common.refresh")}</span>
+                        </Button>
+                      </div>
+
+                      {browserEngineMsg && (
+                        <div
+                          role="status"
+                          className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-secondary/60 px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]"
+                        >
+                          <Check className="h-3.5 w-3.5 shrink-0" />
+                          <span>{browserEngineMsg}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-3 rounded-md border border-border bg-background/50 p-4">
+                        {browserEngineInfo && (
+                          <div className="flex flex-col gap-1">
+                            <span className="text-xs font-medium text-foreground">
+                              {t("settings.browserEngineActive")}: {browserEngineInfo.activeLabel}
+                            </span>
+                            <span className="break-all font-mono text-xs text-muted-foreground">
+                              {browserEngineInfo.activePath ?? "Not detected"}
+                            </span>
+                            {browserEngineInfo.configuredPath &&
+                              !browserEngineInfo.configuredValid && (
+                                <span className="text-xs text-[var(--warn-fg)]">
+                                  {t("settings.browserEngineInvalidPath")}
+                                </span>
+                              )}
+                          </div>
+                        )}
+
+                        {browserEngineInfo && browserEngineInfo.detected.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant={!browserEngineInfo.configuredPath ? "default" : "outline"}
+                              onClick={() => void saveBrowserBinaryPath("")}
+                            >
+                              {t("settings.browserEngineAuto")}
+                            </Button>
+                            {browserEngineInfo.detected.map((b) => (
+                              <Button
+                                key={b.path}
+                                type="button"
+                                size="xs"
+                                variant={
+                                  browserEngineInfo.configuredPath === b.path
+                                    ? "default"
+                                    : "outline"
+                                }
+                                onClick={() => void saveBrowserBinaryPath(b.path)}
+                                title={b.path}
+                              >
+                                <span>{b.label}</span>
+                                {b.degoogled && (
+                                  <span className="ml-1 opacity-80">
+                                    ({t("settings.browserEngineDegoogledBadge")})
+                                  </span>
+                                )}
+                              </Button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-2 border-t border-border pt-3">
+                          <Input
+                            id="browser-binary-path"
+                            type="text"
+                            value={browserBinaryPathDraft}
+                            onChange={(e) => setBrowserBinaryPathDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                void saveBrowserBinaryPath(browserBinaryPathDraft);
+                              }
+                            }}
+                            placeholder={t("settings.browserEngineCustomPlaceholder")}
+                            aria-label={t("settings.browserEngineTitle")}
+                            className="h-7 flex-1 font-mono text-xs"
+                          />
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void saveBrowserBinaryPath(browserBinaryPathDraft)}
+                          >
+                            {t("common.save")}
+                          </Button>
+                        </div>
+
+                        {browserEngineInfo && !browserEngineInfo.activeDegoogled && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-card px-3 py-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="text-muted-foreground">
+                                {t("settings.browserEngineInstallHint")}
+                              </span>
+                              <code className="break-all font-mono text-foreground">
+                                {browserEngineInfo.ungoogledInstallHint}
+                              </code>
+                            </div>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() => {
+                                void navigator.clipboard
+                                  ?.writeText(browserEngineInfo.ungoogledInstallHint)
+                                  .then(() => {
+                                    setBrowserEngineMsg(t("common.copied"));
+                                    window.setTimeout(() => setBrowserEngineMsg(null), 1800);
+                                  });
+                              }}
+                            >
+                              <Copy className="h-3 w-3" />
+                              <span>{t("common.copy")}</span>
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    </section>
 
                     {/* Chromium & External Browser Background Noise Suppression */}
                     <section className="flex flex-col gap-3 border-t border-border pt-5">

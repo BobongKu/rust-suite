@@ -22,18 +22,28 @@ use crate::proxy::browser_flags::BrowserFlags;
 use crate::proxy::new_tab_page::NewTabPage;
 use crate::proxy::proxy_server::ProxyServer;
 
-/// Candidate browser binaries, in order of preference.
-const CANDIDATES: [&str; 9] = [
+/// Candidate browser binaries, in order of preference (de-googled / Chromium builds first).
+const CANDIDATES: [&str; 11] = [
+    "/usr/bin/ungoogled-chromium",
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
+    "/snap/bin/chromium",
     "/usr/bin/google-chrome",
     "/usr/bin/google-chrome-stable",
     "/usr/bin/brave-browser",
-    "/snap/bin/chromium",
+    "/Applications/Ungoogled Chromium.app/Contents/MacOS/Chromium",
     "/Applications/Chromium.app/Contents/MacOS/Chromium",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
     "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedBrowser {
+    pub kind: String,
+    pub label: String,
+    pub path: String,
+    pub degoogled: bool,
+}
 
 // Note: Java's static volatile Process running and Path throwaway become Mutex-guarded
 // statics; Arc<Mutex<Child>> lets both shutdown() and the exit-watcher thread inspect the Child.
@@ -66,7 +76,23 @@ impl EmbeddedBrowser {
     /// Where a Chromium-family browser is installed on this system, most preferred first.
     fn system_browsers() -> Vec<String> {
         if !os::WINDOWS {
-            return CANDIDATES.iter().map(|s| (*s).to_string()).collect();
+            let mut out: Vec<String> = CANDIDATES.iter().map(|s| (*s).to_string()).collect();
+            if os::MAC {
+                let home = user_home();
+                // Insert user-level macOS app installs ahead of stock Google Chrome.
+                let user_cands = [
+                    home.join("Applications/Ungoogled Chromium.app/Contents/MacOS/Chromium"),
+                    home.join("Applications/Chromium.app/Contents/MacOS/Chromium"),
+                ];
+                let insert_at = out
+                    .iter()
+                    .position(|p| p.contains("Google Chrome.app"))
+                    .unwrap_or(out.len());
+                for (idx, p) in user_cands.into_iter().enumerate() {
+                    out.insert(insert_at + idx, p.to_string_lossy().to_string());
+                }
+            }
+            return out;
         }
         let mut out = Vec::new();
         for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
@@ -76,6 +102,11 @@ impl EmbeddedBrowser {
             if base.trim().is_empty() {
                 continue;
             }
+            out.push(format!("{}\\ungoogled-chromium\\chrome.exe", base));
+            out.push(format!(
+                "{}\\Ungoogled Chromium\\Application\\chrome.exe",
+                base
+            ));
             out.push(format!("{}\\Chromium\\Application\\chrome.exe", base));
             out.push(format!("{}\\Google\\Chrome\\Application\\chrome.exe", base));
             out.push(format!(
@@ -84,6 +115,90 @@ impl EmbeddedBrowser {
             ));
         }
         out
+    }
+
+    /// Classifies a Chromium-family binary path into a stable kind, display label, and
+    /// whether it is free of Google Account sync integrations by default.
+    pub fn classify_browser_path(path: &str) -> (&'static str, &'static str, bool) {
+        let lower = path.to_ascii_lowercase();
+        if lower.contains("ungoogled") {
+            ("ungoogled", "Ungoogled Chromium", true)
+        } else if lower.contains("chromium") {
+            ("chromium", "Chromium / Ungoogled", true)
+        } else if lower.contains("brave") {
+            ("brave", "Brave Browser", true)
+        } else if lower.contains("google chrome")
+            || lower.contains("google-chrome")
+            || lower.contains("\\google\\chrome\\")
+            || lower.contains("/google/chrome/")
+        {
+            ("chrome", "Google Chrome", false)
+        } else if lower.contains("edge") {
+            ("edge", "Microsoft Edge", false)
+        } else {
+            ("custom", "Custom Chromium Binary", false)
+        }
+    }
+
+    /// Returns all runnable Chromium-family browsers detected on this system, ordered by preference.
+    pub fn detect_installed_browsers() -> Vec<DetectedBrowser> {
+        let mut found = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut push_if_new = |path: String| {
+            let key = if os::WINDOWS {
+                path.to_ascii_lowercase()
+            } else {
+                path.clone()
+            };
+            if seen.insert(key) {
+                let (kind, label, degoogled) = Self::classify_browser_path(&path);
+                found.push(DetectedBrowser {
+                    kind: kind.to_string(),
+                    label: label.to_string(),
+                    path,
+                    degoogled,
+                });
+            }
+        };
+
+        if let Some(bundled) = Self::bundled_browser() {
+            push_if_new(abs_string(&bundled));
+        }
+        for c in Self::system_browsers() {
+            if Self::runnable(Path::new(&c)) {
+                push_if_new(c);
+            }
+        }
+        if !os::WINDOWS {
+            for name in [
+                "ungoogled-chromium",
+                "chromium",
+                "chromium-browser",
+                "google-chrome",
+                "brave-browser",
+            ] {
+                if let Ok(output) = Command::new("which").arg(name).output() {
+                    if output.status.success() {
+                        let out = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                        if !out.is_empty() && can_execute(Path::new(&out)) {
+                            push_if_new(out);
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Resolves the browser binary to launch, honoring an explicit custom path when valid.
+    pub fn resolve_binary(custom_path: Option<&str>) -> Option<String> {
+        if let Some(raw) = custom_path {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && Self::runnable(Path::new(trimmed)) {
+                return Some(trimmed.to_string());
+            }
+        }
+        Self::find_binary()
     }
 
     /// Whether a program file is there to be run. Windows has no execute bit, and
@@ -100,6 +215,9 @@ impl EmbeddedBrowser {
     fn bundled_browser() -> Option<PathBuf> {
         for root in Self::product_dirs() {
             let cands = [
+                root.join("browser/ungoogled-chromium/Chromium.app/Contents/MacOS/Chromium"),
+                root.join("browser/ungoogled-chromium/chrome"),
+                root.join("browser/ungoogled-chromium/chrome.exe"),
                 root.join("browser/chrome-linux/chrome"), // plain Chromium snapshot
                 root.join("browser/chrome-linux64/chrome"), // Chrome for Testing layout
                 root.join("browser/chrome-mac/Chromium.app/Contents/MacOS/Chromium"), // macOS snapshot
@@ -136,6 +254,7 @@ impl EmbeddedBrowser {
         }
         let home = user_home();
         Self::tidy_old_install(&home);
+        dirs.push(home.join(".rustsuite").join("bundled"));
         dirs.push(Self::fetched_root(&home));
         dirs.push(home.join(Self::OLD_ROOT)); // a copy fetched by an earlier version that could not be moved
         if let Ok(cwd) = std::env::current_dir() {
@@ -345,7 +464,13 @@ impl EmbeddedBrowser {
             return None; // no "which" there, and the places above are where it would be
         }
         // Last resort: rely on PATH.
-        for name in ["chromium", "chromium-browser", "google-chrome"] {
+        for name in [
+            "ungoogled-chromium",
+            "chromium",
+            "chromium-browser",
+            "google-chrome",
+            "brave-browser",
+        ] {
             if let Ok(output) = Command::new("which").arg(name).output() {
                 if output.status.success() {
                     let out = String::from_utf8_lossy(&output.stdout).trim().to_string();

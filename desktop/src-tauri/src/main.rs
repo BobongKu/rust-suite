@@ -2667,6 +2667,8 @@ const DEFAULT_BROWSER_NOISE_HOSTS: &[&str] = &[
     "chromewebstore.googleapis.com",
     "chromefeedcontentsuggestions-pa.googleapis.com",
     "chromesyncpasswords-pa.googleapis.com",
+    "oauthaccountmanager.googleapis.com",
+    "peoplestack-pa.googleapis.com",
     "chromiumdash.appspot.com",
     "translate.googleapis.com",
     "translate-pa.googleapis.com",
@@ -2788,10 +2790,36 @@ fn json_deep_merge(target: &mut serde_json::Value, patch: serde_json::Value) {
     }
 }
 
+/// Resets Chromium's crash flag in `Default/Preferences` so force-closing the browser
+/// never triggers a "Restore pages?" bubble on the next launch.
+fn seed_chromium_crash_clean_state(profile: &Path) {
+    let default_dir = profile.join("Default");
+    if fs::create_dir_all(&default_dir).is_err() {
+        return;
+    }
+    let prefs_path = default_dir.join("Preferences");
+    let mut root = fs::read_to_string(&prefs_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    let patch = serde_json::json!({
+        "profile": {
+            "exit_type": "Normal",
+            "exited_cleanly": true
+        }
+    });
+    json_deep_merge(&mut root, patch);
+    if let Ok(serialized) = serde_json::to_string_pretty(&root) {
+        let _ = fs::write(&prefs_path, serialized);
+    }
+}
+
 /// Seeds Chromium `Default/Preferences` cleanly (deep-merging into existing preferences
-/// when profile persistence is enabled) to silence Safe Browsing, Omnibox search suggest,
-/// Autofill crowdsourcing, Optimization Guide, DNS prefetching, Translate, Media Router,
-/// and Privacy Sandbox background requests.
+/// when profile persistence is enabled) to silence Google sign-in/sync prompts, password
+/// manager bubbles, Safe Browsing, Omnibox search suggest, Autofill crowdsourcing,
+/// Optimization Guide, DNS prefetching, Translate, Media Router, and Privacy Sandbox.
 fn seed_chromium_clean_preferences(profile: &Path) {
     let default_dir = profile.join("Default");
     if fs::create_dir_all(&default_dir).is_err() {
@@ -2824,7 +2852,8 @@ fn seed_chromium_clean_preferences(profile: &Path) {
         "autofill": {
             "enabled": false,
             "profile_enabled": false,
-            "credit_card_enabled": false
+            "credit_card_enabled": false,
+            "iban_enabled": false
         },
         "translate": {
             "enabled": false
@@ -2839,6 +2868,7 @@ fn seed_chromium_clean_preferences(profile: &Path) {
             "allowed": false,
             "allowed_on_next_startup": false
         },
+        "account_consistency": 0,
         "sync_disabled": true,
         "optimization_guide": {
             "hints_fetcher_enabled": false
@@ -2854,8 +2884,12 @@ fn seed_chromium_clean_preferences(profile: &Path) {
             }
         },
         "credentials_enable_service": false,
+        "credentials_enable_autosignin": false,
         "profile": {
-            "password_manager_enabled": false
+            "password_manager_enabled": false,
+            "password_manager_leak_detection": false,
+            "exit_type": "Normal",
+            "exited_cleanly": true
         }
     });
 
@@ -3005,13 +3039,235 @@ fn browser_noise_add_host(
     current_browser_noise_dto(&state)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DetectedBrowserDto {
+    kind: String,
+    label: String,
+    path: String,
+    degoogled: bool,
+    active: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserEngineInfoDto {
+    active_path: Option<String>,
+    active_label: String,
+    active_degoogled: bool,
+    configured_path: String,
+    configured_valid: bool,
+    detected: Vec<DetectedBrowserDto>,
+    ungoogled_install_hint: String,
+    platform: String,
+}
+
+#[tauri::command]
+fn browser_engine_info(state: State<'_, Arc<AppState>>) -> BrowserEngineInfoDto {
+    let settings = state.ctx.settings();
+    let configured_path = BrowserFlags::binary_path(Some(&settings));
+    let configured_valid =
+        !configured_path.is_empty() && EmbeddedBrowser::runnable(Path::new(&configured_path));
+    let active_path = EmbeddedBrowser::resolve_binary(Some(&configured_path));
+    let (active_label, active_degoogled) = match active_path.as_deref() {
+        Some(p) => {
+            let (_, label, degoogled) = EmbeddedBrowser::classify_browser_path(p);
+            (label.to_string(), degoogled)
+        }
+        None => ("Not found".to_string(), false),
+    };
+    let detected = EmbeddedBrowser::detect_installed_browsers()
+        .into_iter()
+        .map(|b| {
+            let active = active_path
+                .as_deref()
+                .map(|a| {
+                    if cfg!(target_os = "windows") {
+                        a.eq_ignore_ascii_case(&b.path)
+                    } else {
+                        a == b.path
+                    }
+                })
+                .unwrap_or(false);
+            DetectedBrowserDto {
+                kind: b.kind,
+                label: b.label,
+                path: b.path,
+                degoogled: b.degoogled,
+                active,
+            }
+        })
+        .collect();
+    let (platform, ungoogled_install_hint) = if cfg!(target_os = "macos") {
+        ("macos", "brew install --cask ungoogled-chromium")
+    } else if cfg!(target_os = "windows") {
+        (
+            "windows",
+            "https://github.com/ungoogled-software/ungoogled-chromium-windows/releases",
+        )
+    } else {
+        (
+            "linux",
+            "https://ungoogled-software.github.io/ungoogled-chromium-binaries/",
+        )
+    };
+    BrowserEngineInfoDto {
+        active_path,
+        active_label,
+        active_degoogled,
+        configured_path,
+        configured_valid,
+        detected,
+        ungoogled_install_hint: ungoogled_install_hint.to_string(),
+        platform: platform.to_string(),
+    }
+}
+
+struct ChromiumLaunchOptions<'a> {
+    profile: &'a Path,
+    port: i32,
+    spki: &'a str,
+    bypass_list: &'a str,
+    suppress_noise: bool,
+    relax_security: bool,
+    stealth_mode: bool,
+    guest_mode: bool,
+}
+
+fn build_chromium_launch_args(opts: &ChromiumLaunchOptions<'_>) -> Vec<String> {
+    let mut disable_features = vec![
+        "ChromeWhatsNewUI",
+        "HttpsUpgrades",
+        "TrackingProtection3pcd",
+        "HttpsFirstModeV2",
+        "HttpsFirstBalancedMode",
+        "HttpsFirstBalancedModeAutoEnable",
+        "Translate",
+        // Disable browser-level Google sign-in promos, account consistency, FedCM One Tap,
+        // and password manager popups while preserving standard web OAuth 2.0 / OIDC flows.
+        "AccountConsistency",
+        "FedCm",
+        "FedCmAutoSelectedFlag",
+        "FedCmIdPRegistration",
+        "UnoDesktop",
+        "SignInProfileCreation",
+        "SyncPromoAfterSigninIntercept",
+        "PasswordManagerOnboarding",
+        "PasswordLeakDetection",
+    ];
+    if opts.suppress_noise {
+        disable_features.extend([
+            "OptimizationHints",
+            "OptimizationGuideModelDownloading",
+            "OptimizationHintsFetching",
+            "OptimizationTargetPrediction",
+            "OptimizationGuideFetchingForSRP",
+            "MediaRouter",
+            "DialMediaRouteProvider",
+            "GlobalMediaControls",
+            "AutofillServerCommunication",
+            "AutofillEnableAccountWalletStorage",
+            "InterestFeedContentSuggestions",
+            "FeedPositionStudy",
+            "SafeBrowsingEnhancedProtection",
+            "SafeBrowsingAsyncRealTimeCheck",
+            "HashPrefixRealTimeLookups",
+            "PrivacySandboxSettings4",
+            "PrivacySandboxAdsAPIsOverride",
+            "BrowsingTopics",
+            "AttributionReportingCrossAppWeb",
+            "CertificateTransparencyComponentUpdater",
+            "SCTAuditing",
+            "DnsOverHttps",
+            "AsyncDns",
+            "PreloadMediaEngagementData",
+            "NetworkTimeServiceQuerying",
+            "LensOverlay",
+            "SidePanelPinning",
+            "TabOrganization",
+            "Compose",
+        ]);
+    }
+
+    let mut args = vec![
+        format!("--user-data-dir={}", opts.profile.display()),
+        format!("--proxy-server=http://127.0.0.1:{}", opts.port),
+        format!("--proxy-bypass-list={}", opts.bypass_list),
+        format!("--ignore-certificate-errors-spki-list={}", opts.spki),
+        "--test-type".to_string(),
+        "--no-first-run".to_string(),
+        "--no-default-browser-check".to_string(),
+        "--hide-crash-restore-bubble".to_string(),
+        "--disable-background-networking".to_string(),
+        "--disable-sync".to_string(),
+        "--disable-signin-promo".to_string(),
+        "--disable-signin-scoped-device-id".to_string(),
+        "--disable-component-update".to_string(),
+        "--disable-quic".to_string(),
+        "--disk-cache-size=0".to_string(),
+        "--password-store=basic".to_string(),
+    ];
+
+    if opts.guest_mode {
+        args.push("--guest".to_string());
+    }
+
+    // In stealth mode (nodriver-inspired), avoid blanket --ignore-certificate-errors,
+    // --deny-permission-prompts (which flips Notification.permission to 'denied'), and
+    // --disable-extensions (redundant in an isolated profile and a classic automation tell).
+    if opts.relax_security || !opts.stealth_mode {
+        args.push("--ignore-certificate-errors".to_string());
+    }
+
+    if opts.suppress_noise {
+        args.extend([
+            "--disable-client-side-phishing-detection".to_string(),
+            "--disable-domain-reliability".to_string(),
+            "--disable-default-apps".to_string(),
+            "--disable-component-extensions-with-background-pages".to_string(),
+            "--disable-breakpad".to_string(),
+            "--disable-crash-reporter".to_string(),
+            "--metrics-recording-only".to_string(),
+            "--no-pings".to_string(),
+            "--homepage=about:blank".to_string(),
+        ]);
+        if !opts.stealth_mode {
+            args.extend([
+                "--disable-extensions".to_string(),
+                "--deny-permission-prompts".to_string(),
+                "--disable-notifications".to_string(),
+            ]);
+        }
+    }
+
+    if opts.relax_security {
+        args.push("--disable-web-security".to_string());
+        args.push("--allow-running-insecure-content".to_string());
+        args.push("--allow-insecure-localhost".to_string());
+        args.push("--disable-popup-blocking".to_string());
+        args.push("--disable-site-isolation-trials".to_string());
+        disable_features.extend([
+            "BlockInsecurePrivateNetworkRequests",
+            "PrivateNetworkAccessSendPreflights",
+            "PrivateNetworkAccessRespectPreflightResults",
+            "AutoupgradeMixedContent",
+            "CrossOriginOpenerPolicy",
+            "CrossOriginEmbedderPolicy",
+        ]);
+    }
+    args.push(format!("--disable-features={}", disable_features.join(",")));
+    args
+}
+
 fn launch_proxy_browser(
     state: &AppState,
     start_url: Option<&str>,
     relax_security: bool,
 ) -> Option<String> {
     let server = &state.proxy;
-    let Some(binary) = EmbeddedBrowser::find_binary() else {
+    let settings = server.settings();
+    let custom_bin = BrowserFlags::binary_path(Some(&settings));
+    let Some(binary) = EmbeddedBrowser::resolve_binary(Some(&custom_bin)) else {
         return Some(EmbeddedBrowser::NO_BROWSER.to_string());
     };
     let port = {
@@ -3035,8 +3291,9 @@ fn launch_proxy_browser(
         Ok(s) => s,
         Err(e) => return Some(format!("Could not read the CA fingerprint: {}", e)),
     };
-    let settings = server.settings();
-    let keep = BrowserFlags::stores_data(Some(&settings));
+    let stealth_mode = BrowserFlags::stealth_mode(Some(&settings));
+    let guest_mode = BrowserFlags::guest_mode(Some(&settings));
+    let keep = !guest_mode && BrowserFlags::stores_data(Some(&settings));
     let profile = if keep {
         let configured = settings.get(BrowserFlags::DATA_FOLDER, "");
         if configured.trim().is_empty() {
@@ -3076,101 +3333,21 @@ fn launch_proxy_browser(
     let noise_hosts = state.browser_noise_hosts.read().unwrap().clone();
     if suppress_noise {
         seed_chromium_clean_preferences(&profile);
-    }
-
-    let mut disable_features = vec![
-        "ChromeWhatsNewUI",
-        "HttpsUpgrades",
-        "TrackingProtection3pcd",
-        "HttpsFirstModeV2",
-        "HttpsFirstBalancedMode",
-        "HttpsFirstBalancedModeAutoEnable",
-        "Translate",
-    ];
-    if suppress_noise {
-        disable_features.extend([
-            "OptimizationHints",
-            "OptimizationGuideModelDownloading",
-            "OptimizationHintsFetching",
-            "OptimizationTargetPrediction",
-            "OptimizationGuideFetchingForSRP",
-            "MediaRouter",
-            "DialMediaRouteProvider",
-            "GlobalMediaControls",
-            "AutofillServerCommunication",
-            "AutofillEnableAccountWalletStorage",
-            "InterestFeedContentSuggestions",
-            "FeedPositionStudy",
-            "SafeBrowsingEnhancedProtection",
-            "SafeBrowsingAsyncRealTimeCheck",
-            "HashPrefixRealTimeLookups",
-            "PrivacySandboxSettings4",
-            "PrivacySandboxAdsAPIsOverride",
-            "BrowsingTopics",
-            "AttributionReportingCrossAppWeb",
-            "CertificateTransparencyComponentUpdater",
-            "SCTAuditing",
-            "DnsOverHttps",
-            "AsyncDns",
-            "PreloadMediaEngagementData",
-            "NetworkTimeServiceQuerying",
-            "LensOverlay",
-            "SidePanelPinning",
-            "TabOrganization",
-            "Compose",
-        ]);
+    } else {
+        seed_chromium_crash_clean_state(&profile);
     }
 
     let bypass_list = build_chromium_proxy_bypass_list(suppress_noise, &noise_hosts);
-
-    let mut args = vec![
-        format!("--user-data-dir={}", profile.display()),
-        format!("--proxy-server=http://127.0.0.1:{}", port),
-        format!("--proxy-bypass-list={}", bypass_list),
-        "--ignore-certificate-errors".to_string(),
-        format!("--ignore-certificate-errors-spki-list={}", spki),
-        "--test-type".to_string(),
-        "--no-first-run".to_string(),
-        "--no-default-browser-check".to_string(),
-        "--disable-background-networking".to_string(),
-        "--disable-sync".to_string(),
-        "--disable-component-update".to_string(),
-        "--disable-quic".to_string(),
-        "--disk-cache-size=0".to_string(),
-    ];
-    if suppress_noise {
-        args.extend([
-            "--disable-client-side-phishing-detection".to_string(),
-            "--disable-domain-reliability".to_string(),
-            "--disable-default-apps".to_string(),
-            "--disable-extensions".to_string(),
-            "--disable-component-extensions-with-background-pages".to_string(),
-            "--disable-breakpad".to_string(),
-            "--disable-crash-reporter".to_string(),
-            "--metrics-recording-only".to_string(),
-            "--no-pings".to_string(),
-            "--password-store=basic".to_string(),
-            "--deny-permission-prompts".to_string(),
-            "--disable-notifications".to_string(),
-            "--homepage=about:blank".to_string(),
-        ]);
-    }
-    if relax_security {
-        args.push("--disable-web-security".to_string());
-        args.push("--allow-running-insecure-content".to_string());
-        args.push("--allow-insecure-localhost".to_string());
-        args.push("--disable-popup-blocking".to_string());
-        args.push("--disable-site-isolation-trials".to_string());
-        disable_features.extend([
-            "BlockInsecurePrivateNetworkRequests",
-            "PrivateNetworkAccessSendPreflights",
-            "PrivateNetworkAccessRespectPreflightResults",
-            "AutoupgradeMixedContent",
-            "CrossOriginOpenerPolicy",
-            "CrossOriginEmbedderPolicy",
-        ]);
-    }
-    args.push(format!("--disable-features={}", disable_features.join(",")));
+    let mut args = build_chromium_launch_args(&ChromiumLaunchOptions {
+        profile: &profile,
+        port,
+        spki: &spki,
+        bypass_list: &bypass_list,
+        suppress_noise,
+        relax_security,
+        stealth_mode,
+        guest_mode,
+    });
     args.extend(BrowserFlags::from_settings(Some(&settings)));
     #[cfg(target_os = "macos")]
     {
@@ -3190,91 +3367,9 @@ fn launch_proxy_browser(
     };
 
     let home_file_url = {
-        let mut quick_targets: Vec<browser_home::QuickTargetLink> = Vec::new();
-        let mut seen_urls = HashSet::<String>::new();
-
-        // 1. Active in-scope include prefixes
-        for rule in state.ctx.scope().include().read().unwrap().iter() {
-            if !rule.enabled {
-                continue;
-            }
-            let desc = rule.describe();
-            let trimmed = desc.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-                trimmed.to_string()
-            } else {
-                format!("https://{}/", trimmed.trim_start_matches("*."))
-            };
-            let label = url
-                .trim_start_matches("https://")
-                .trim_start_matches("http://")
-                .trim_end_matches('/')
-                .to_string();
-            if seen_urls.insert(url.to_ascii_lowercase()) && quick_targets.len() < 4 {
-                quick_targets.push(browser_home::QuickTargetLink {
-                    label,
-                    url,
-                    tag: "scope".to_string(),
-                });
-            }
-        }
-
-        // 2. Recent HTTP history origins (newest first)
-        {
-            let entries = state.entry_index.lock().unwrap();
-            for (_, entry) in entries.iter().rev() {
-                if quick_targets.len() >= 6 {
-                    break;
-                }
-                let svc = entry.service();
-                let url = format!("{}/", svc.url().trim_end_matches('/'));
-                let label = svc
-                    .url()
-                    .trim_start_matches("https://")
-                    .trim_start_matches("http://")
-                    .to_string();
-                if !label.is_empty() && seen_urls.insert(url.to_ascii_lowercase()) {
-                    quick_targets.push(browser_home::QuickTargetLink {
-                        label,
-                        url,
-                        tag: "recent".to_string(),
-                    });
-                }
-            }
-        }
-
-        // 3. Helpful local defaults when workspace has few or no captured targets yet
-        for (label, url) in [
-            ("localhost:3000", "http://localhost:3000/"),
-            ("localhost:8080", "http://localhost:8080/"),
-            ("127.0.0.1:5000", "http://127.0.0.1:5000/"),
-            ("example.com", "https://example.com/"),
-        ] {
-            if quick_targets.len() >= 6 {
-                break;
-            }
-            if seen_urls.insert(url.to_string()) {
-                quick_targets.push(browser_home::QuickTargetLink {
-                    label: label.to_string(),
-                    url: url.to_string(),
-                    tag: "local".to_string(),
-                });
-            }
-        }
-
         let proj = state.project.read().unwrap().clone();
         let mcp_st = mcp::current_status_dto(state);
-        let tcp_st = tcp_proxy::current_tcp_status(state);
-        let http_count = state.entry_index.lock().unwrap().len();
         let ca_pem = server.ca().ca_certificate_pem().unwrap_or_default();
-        let fp_short = if spki.len() > 22 {
-            format!("{}...", &spki[..22])
-        } else {
-            spki.clone()
-        };
 
         let ctx = browser_home::BrowserHomeContext {
             proxy_host: "127.0.0.1".to_string(),
@@ -3282,17 +3377,9 @@ fn launch_proxy_browser(
             intercept_enabled: server.intercepting_enabled.load(Ordering::SeqCst),
             noise_filter_enabled: suppress_noise,
             noise_host_count: noise_hosts.len(),
-            relax_security,
-            persistent_profile: keep,
             project_name: proj.name,
-            project_mode: proj.mode,
-            http_count,
-            tcp_count: tcp_st.packet_count,
             mcp_running: mcp_st.running,
-            mcp_endpoint: mcp_st.endpoint_url,
-            ca_fingerprint_short: fp_short,
             ca_pem,
-            quick_targets,
         };
         browser_home::write_browser_home_page(&profile, &ctx).ok()
     };
@@ -3347,8 +3434,8 @@ fn launch_browser(state: State<'_, Arc<AppState>>, start_url: Option<String>) ->
     let relax = state
         .ctx
         .settings()
-        .get(BrowserFlags::RELAX_KEY, "true")
-        != "false";
+        .get(BrowserFlags::RELAX_KEY, "false")
+        == "true";
     launch_proxy_browser(&state, start_url.as_deref(), relax)
 }
 
@@ -11287,7 +11374,19 @@ fn settings_get_all(state: State<'_, Arc<AppState>>) -> HashMap<String, String> 
     );
     out.insert(
         BrowserFlags::RELAX_KEY.to_string(),
-        s.get(BrowserFlags::RELAX_KEY, "true"),
+        s.get(BrowserFlags::RELAX_KEY, "false"),
+    );
+    out.insert(
+        BrowserFlags::STEALTH_MODE.to_string(),
+        s.get(BrowserFlags::STEALTH_MODE, "true"),
+    );
+    out.insert(
+        BrowserFlags::GUEST_MODE.to_string(),
+        s.get(BrowserFlags::GUEST_MODE, "false"),
+    );
+    out.insert(
+        BrowserFlags::BINARY_PATH.to_string(),
+        s.get(BrowserFlags::BINARY_PATH, ""),
     );
     out.insert(
         "oast.server".to_string(),
@@ -11616,6 +11715,7 @@ fn main() {
             logger_config_get,
             logger_config_set,
             launch_browser,
+            browser_engine_info,
             browser_noise_config_get,
             browser_noise_config_save,
             browser_noise_config_reset,
@@ -12412,7 +12512,72 @@ mod tests {
         assert_eq!(after["search"]["suggest_enabled"], false);
         assert_eq!(after["autofill"]["enabled"], false);
         assert_eq!(after["optimization_guide"]["hints_fetcher_enabled"], false);
+        assert_eq!(after["signin"]["allowed"], false);
+        assert_eq!(after["account_consistency"], 0);
+        assert_eq!(after["credentials_enable_autosignin"], false);
+        assert_eq!(after["profile"]["exit_type"], "Normal");
+        assert_eq!(after["profile"]["exited_cleanly"], true);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn chromium_stealth_and_guest_launch_flags_suppress_signin_and_avoid_bot_tells() {
+        let profile = PathBuf::from("/tmp/rust-suite-flag-test");
+        let stealth_args = build_chromium_launch_args(&ChromiumLaunchOptions {
+            profile: &profile,
+            port: 8081,
+            spki: "TESTSPKI==",
+            bypass_list: "<-loopback>",
+            suppress_noise: true,
+            relax_security: false,
+            stealth_mode: true,
+            guest_mode: false,
+        });
+        assert!(stealth_args.contains(&"--ignore-certificate-errors-spki-list=TESTSPKI==".to_string()));
+        assert!(stealth_args.contains(&"--hide-crash-restore-bubble".to_string()));
+        assert!(stealth_args.contains(&"--disable-signin-promo".to_string()));
+        assert!(stealth_args.contains(&"--disable-signin-scoped-device-id".to_string()));
+        assert!(!stealth_args.contains(&"--ignore-certificate-errors".to_string()));
+        assert!(!stealth_args.contains(&"--deny-permission-prompts".to_string()));
+        assert!(!stealth_args.contains(&"--disable-extensions".to_string()));
+        assert!(!stealth_args.contains(&"--enable-automation".to_string()));
+        assert!(!stealth_args.contains(&"--guest".to_string()));
+        let features = stealth_args
+            .iter()
+            .find(|a| a.starts_with("--disable-features="))
+            .expect("missing --disable-features");
+        assert!(features.contains("AccountConsistency"));
+        assert!(features.contains("FedCm"));
+        assert!(features.contains("UnoDesktop"));
+        assert!(features.contains("SignInProfileCreation"));
+
+        let guest_relax_args = build_chromium_launch_args(&ChromiumLaunchOptions {
+            profile: &profile,
+            port: 8081,
+            spki: "TESTSPKI==",
+            bypass_list: "<-loopback>",
+            suppress_noise: true,
+            relax_security: true,
+            stealth_mode: false,
+            guest_mode: true,
+        });
+        assert!(guest_relax_args.contains(&"--guest".to_string()));
+        assert!(guest_relax_args.contains(&"--disable-web-security".to_string()));
+        assert!(guest_relax_args.contains(&"--ignore-certificate-errors".to_string()));
+        assert!(guest_relax_args.contains(&"--deny-permission-prompts".to_string()));
+
+        assert_eq!(
+            EmbeddedBrowser::classify_browser_path("/Applications/Ungoogled Chromium.app/Contents/MacOS/Chromium"),
+            ("ungoogled", "Ungoogled Chromium", true)
+        );
+        assert_eq!(
+            EmbeddedBrowser::classify_browser_path("/Applications/Chromium.app/Contents/MacOS/Chromium"),
+            ("chromium", "Chromium / Ungoogled", true)
+        );
+        assert_eq!(
+            EmbeddedBrowser::classify_browser_path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+            ("chrome", "Google Chrome", false)
+        );
     }
 
     #[test]

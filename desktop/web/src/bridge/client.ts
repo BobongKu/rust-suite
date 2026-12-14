@@ -1,5 +1,6 @@
 import type {
   AlertItem,
+  BrowserEngineInfoDto,
   BrowserNoiseConfigDto,
   DecodedMessageDto,
   DecoderAnalysisDto,
@@ -508,7 +509,10 @@ let localProxyRules: ProxyRuleDto[] = [
 let localSettings: Record<string, string> = {
   "browser.storeData": "false",
   "browser.noSandbox": "false",
-  "browser.relaxSecurity": "true",
+  "browser.relaxSecurity": "false",
+  "browser.stealthMode": "true",
+  "browser.guestMode": "false",
+  "browser.binaryPath": "",
   "oast.server": "https://oast.pro",
   "oast.token": "",
 };
@@ -3581,6 +3585,30 @@ export const backend = {
   async launchBrowser(startUrl?: string): Promise<string | null> {
     if (isTauri()) return tauriInvoke("launch_browser", { startUrl: startUrl ?? null });
     return null;
+  },
+
+  async getBrowserEngineInfo(): Promise<BrowserEngineInfoDto> {
+    if (isTauri()) return tauriInvoke("browser_engine_info");
+    const configured = localSettings["browser.binaryPath"] ?? "";
+    const activePath = configured || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    return {
+      activePath,
+      activeLabel: configured ? "Custom Chromium Binary" : "Google Chrome",
+      activeDegoogled: activePath.toLowerCase().includes("chromium") || activePath.toLowerCase().includes("ungoogled"),
+      configuredPath: configured,
+      configuredValid: configured.length > 0,
+      detected: [
+        {
+          kind: "chrome",
+          label: "Google Chrome",
+          path: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+          degoogled: false,
+          active: !configured,
+        },
+      ],
+      ungoogledInstallHint: "brew install --cask ungoogled-chromium",
+      platform: "macos",
+    };
   },
 
   async getBrowserNoiseConfig(): Promise<BrowserNoiseConfigDto> {
