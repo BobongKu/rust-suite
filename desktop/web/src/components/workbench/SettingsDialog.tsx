@@ -52,6 +52,8 @@ import {
   DEFAULT_INSPECTOR_WIDGETS,
   DEFAULT_REQUEST_VIEWS,
   DEFAULT_RESPONSE_VIEWS,
+  fontStackForMono,
+  fontStackForUi,
   usePreferences,
   type CharsetMode,
   type EditorViewConfig,
@@ -338,6 +340,9 @@ const FULL_CHARSET_OPTIONS: { value: string; label: string }[] = [
 ];
 
 const CURATED_MONO_FONTS = [
+  "Cascadia Mono",
+  "Cascadia Code",
+  "Consolas",
   "JetBrainsMonoNL Nerd Font Mono",
   "JetBrainsMono Nerd Font Mono",
   "JetBrains Mono",
@@ -350,17 +355,17 @@ const CURATED_MONO_FONTS = [
   "MesloLGS NF",
   "NanumGothicCoding",
   "Geist Mono",
-  "Consolas",
 ] as const;
 
 const CURATED_UI_FONTS = [
   "System UI",
+  "Segoe UI",
+  "Malgun Gothic",
   "Apple SD Gothic Neo",
   "Pretendard",
   "Inter",
   "Geist",
   "Noto Sans KR",
-  "Malgun Gothic",
 ] as const;
 
 const FONT_CHOOSER_SIZES = Array.from({ length: 20 }, (_, i) => i + 9); // 9..28
@@ -1871,11 +1876,7 @@ function FontChooserDialog({
   }, [allFonts, search]);
 
   const previewFontCss =
-    mode === "editor"
-      ? `"${family.replace(/"/g, "")}", "D2Coding", "SF Mono", Menlo, ui-monospace, monospace`
-      : family === "System UI"
-        ? `"Geist", "Inter", "Apple SD Gothic Neo", -apple-system, BlinkMacSystemFont, sans-serif`
-        : `"${family.replace(/"/g, "")}", "Apple SD Gothic Neo", -apple-system, sans-serif`;
+    mode === "editor" ? fontStackForMono(family) : fontStackForUi(family);
 
   const sizeOptions = mode === "editor" ? FONT_CHOOSER_SIZES : [...UI_FONT_SIZES];
 
@@ -1887,7 +1888,7 @@ function FontChooserDialog({
             {mode === "editor" ? "Choose HTTP message editor font" : "Choose user interface font"}
           </DialogTitle>
           <DialogDescription className="sr-only">
-            Search installed system fonts including macOS Nerd Fonts, choose font size and line
+            Search installed system fonts across macOS and Windows, choose font size and line
             height, and preview syntax-highlighted HTTP and Korean text.
           </DialogDescription>
         </div>
@@ -2068,7 +2069,9 @@ function FontChooserDialog({
                           fontFamily:
                             f === "System UI"
                               ? "var(--ui-font-family)"
-                              : `"${f.replace(/"/g, "")}", sans-serif`,
+                              : mode === "editor"
+                                ? fontStackForMono(f)
+                                : fontStackForUi(f),
                         }}
                       >
                         {f}

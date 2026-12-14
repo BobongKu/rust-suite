@@ -1138,7 +1138,7 @@ export function McpView({
                                               )}
                                             </Button>
                                           </div>
-                                          <pre className="overflow-x-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                          <pre className="http-editor-text overflow-x-auto bg-background p-2.5 text-foreground">
                                             {rawReq}
                                           </pre>
                                         </div>
@@ -1251,7 +1251,7 @@ export function McpView({
                                               )}
                                             </Button>
                                           </div>
-                                          <pre className="overflow-x-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                          <pre className="http-editor-text overflow-x-auto bg-background p-2.5 text-foreground">
                                             {outputText}
                                           </pre>
                                         </div>
@@ -1307,7 +1307,7 @@ export function McpView({
                                           <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 font-mono text-xs text-muted-foreground">
                                             Request
                                           </div>
-                                          <pre className="max-h-36 overflow-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                          <pre className="http-editor-text max-h-36 overflow-auto bg-background p-2.5 text-foreground">
                                             {reqRaw}
                                           </pre>
                                         </div>
@@ -1318,7 +1318,7 @@ export function McpView({
                                           <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 font-mono text-xs text-muted-foreground">
                                             Response
                                           </div>
-                                          <pre className="max-h-36 overflow-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                          <pre className="http-editor-text max-h-36 overflow-auto bg-background p-2.5 text-foreground">
                                             {respRaw}
                                           </pre>
                                         </div>
@@ -1329,7 +1329,7 @@ export function McpView({
                                         !reqRaw &&
                                         !respRaw &&
                                         scalarEntries.length === 0 && (
-                                          <pre className="overflow-auto rounded-md border border-border bg-[var(--chrome)] p-2.5 font-mono text-xs leading-relaxed text-foreground">
+                                          <pre className="http-editor-text overflow-auto rounded-md border border-border bg-[var(--chrome)] p-2.5 text-foreground">
                                             {JSON.stringify(data, null, 2)}
                                           </pre>
                                         )}
@@ -1369,7 +1369,7 @@ export function McpView({
                               <pre
                                 tabIndex={0}
                                 aria-label={t("mcp.logRequest")}
-                                className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                className="http-editor-text min-h-0 flex-1 overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                               >
                                 {selectedItem.row.requestJson}
                               </pre>
@@ -1401,7 +1401,7 @@ export function McpView({
                               <pre
                                 tabIndex={0}
                                 aria-label={t("mcp.logResponse")}
-                                className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                                className="http-editor-text min-h-0 flex-1 overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                               >
                                 {selectedItem.row.responseJson}
                               </pre>

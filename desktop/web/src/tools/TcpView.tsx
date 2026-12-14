@@ -340,7 +340,7 @@ function MqttDetailView({ mqtt }: { mqtt: MqttPacketDto }) {
         <pre
           tabIndex={0}
           aria-label="MQTT payload"
-          className="min-h-[120px] flex-1 overflow-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {prettyPayload || mqtt.payloadHex || "(empty payload)"}
         </pre>
@@ -416,7 +416,7 @@ function PacketInspectionPane({
                 <pre
                   tabIndex={0}
                   aria-label="Decrypted UTF-8 or JSON payload"
-                  className="min-h-[120px] flex-1 overflow-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   {formatMaybeJson(decryptedParsed.textUtf8 || "(empty)")}
                 </pre>
@@ -428,7 +428,7 @@ function PacketInspectionPane({
                 <pre
                   tabIndex={0}
                   aria-label="Decrypted Hex dump"
-                  className="min-h-[120px] flex-1 overflow-auto bg-background p-2.5 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   {formatHexDump(decryptedBase64)}
                 </pre>
@@ -455,7 +455,7 @@ function PacketInspectionPane({
       <pre
         tabIndex={0}
         aria-label="Hex dump"
-        className="h-full overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="http-editor-text h-full overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {formatHexDump(rawBase64)}
       </pre>
@@ -466,7 +466,7 @@ function PacketInspectionPane({
       <pre
         tabIndex={0}
         aria-label="UTF-8 payload"
-        className="h-full overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="http-editor-text h-full overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {parsed.textUtf8 || "(empty)"}
       </pre>
@@ -477,7 +477,7 @@ function PacketInspectionPane({
       <pre
         tabIndex={0}
         aria-label="EUC-KR payload"
-        className="h-full overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="http-editor-text h-full overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {parsed.textEuckr || "(empty)"}
       </pre>
@@ -509,7 +509,7 @@ function PacketInspectionPane({
           {parsed.grpc.fields.length > 0 ? (
             <ProtobufTree fields={parsed.grpc.fields} />
           ) : (
-            <pre className="rounded-md border border-border bg-[var(--chrome)] p-2.5 font-mono text-xs">
+            <pre className="http-editor-text rounded-md border border-border bg-[var(--chrome)] p-2.5">
               {parsed.grpc.rawPayloadHex}
             </pre>
           )}
@@ -525,7 +525,7 @@ function PacketInspectionPane({
         <pre
           tabIndex={0}
           aria-label="Raw hex dump"
-          className="overflow-auto rounded-md border border-border bg-[var(--chrome)] p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="http-editor-text overflow-auto rounded-md border border-border bg-[var(--chrome)] p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           {formatHexDump(rawBase64)}
         </pre>

@@ -3180,7 +3180,7 @@ export function TargetMindMap({
               }
             }}
             className={cn(
-              "block h-full w-full select-none",
+              "block h-full w-full select-none font-sans",
               isPanning ? "cursor-grabbing" : "cursor-grab",
             )}
           >

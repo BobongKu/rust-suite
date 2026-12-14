@@ -139,6 +139,9 @@ export const SUPPORTED_CHARSETS: { value: string; label: string }[] = [
   { value: "UTF-16BE", label: "UTF-16BE" },
 ];
 
+const IS_WINDOWS_CLIENT =
+  typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+
 export const DEFAULT_PREFERENCES: UiPreferences = {
   language: DEFAULT_LOCALE,
   theme: "light",
@@ -154,7 +157,7 @@ export const DEFAULT_PREFERENCES: UiPreferences = {
   zebraStripe: false,
   tableDensity: "compact",
 
-  editorFontFamily: "SF Mono",
+  editorFontFamily: IS_WINDOWS_CLIENT ? "Cascadia Mono" : "SF Mono",
   editorFontSize: 12,
   editorLineHeight: 1.55,
   editorTabSize: 2,
@@ -248,20 +251,20 @@ function mergePreferences(base: UiPreferences, patch: Partial<UiPreferences>): U
   return merged;
 }
 
-function fontStackForUi(name: string): string {
+export function fontStackForUi(name: string): string {
   const n = name.trim();
   if (!n || n === "System UI") {
-    return `"Geist", "Inter", "Apple SD Gothic Neo", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    return `"Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif`;
   }
-  return `"${n.replace(/"/g, "")}", "Apple SD Gothic Neo", -apple-system, BlinkMacSystemFont, sans-serif`;
+  return `"${n.replace(/"/g, "")}", "Segoe UI Variable Text", "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", -apple-system, BlinkMacSystemFont, sans-serif`;
 }
 
-function fontStackForMono(name: string): string {
+export function fontStackForMono(name: string): string {
   const n = name.trim();
-  if (!n) {
-    return `"SF Mono", "JetBrains Mono", "D2Coding", Menlo, Monaco, ui-monospace, monospace`;
+  if (!n || n === "System Mono") {
+    return `"SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "D2Coding", Menlo, Consolas, "Apple SD Gothic Neo", "Malgun Gothic", ui-monospace, monospace`;
   }
-  return `"${n.replace(/"/g, "")}", "D2Coding", "SF Mono", Menlo, ui-monospace, monospace`;
+  return `"${n.replace(/"/g, "")}", "D2Coding", "SF Mono", "Cascadia Mono", "Cascadia Code", Menlo, Consolas, "Apple SD Gothic Neo", "Malgun Gothic", ui-monospace, monospace`;
 }
 
 function applyPreferencesToDom(p: UiPreferences) {
@@ -277,11 +280,13 @@ function applyPreferencesToDom(p: UiPreferences) {
   root.setAttribute("data-zebra", p.zebraStripe ? "true" : "false");
   root.setAttribute("data-density", p.tableDensity);
 
+  const clampedUiSize = Math.max(10, Math.min(20, p.uiFontSize));
   root.style.setProperty("--ui-font-family", fontStackForUi(p.uiFontFamily));
-  root.style.setProperty("--ui-font-size", `${Math.max(10, Math.min(20, p.uiFontSize))}px`);
+  root.style.setProperty("--ui-font-size", `${clampedUiSize}px`);
+  root.style.setProperty("--ui-font-ratio", String(clampedUiSize / 13));
   root.style.setProperty("--ui-scale", String(p.scaleFactor));
   root.style.setProperty("--editor-font-family", fontStackForMono(p.editorFontFamily));
-  root.style.setProperty("--editor-font-size", `${Math.max(9, Math.min(22, p.editorFontSize))}px`);
+  root.style.setProperty("--editor-font-size", `${Math.max(9, Math.min(28, p.editorFontSize))}px`);
   root.style.setProperty("--editor-line-height", String(p.editorLineHeight));
   const rowPy =
     p.tableDensity === "comfortable"

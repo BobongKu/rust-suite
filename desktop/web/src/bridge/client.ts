@@ -3484,6 +3484,8 @@ export const backend = {
     return {
       ui: [
         "System UI",
+        "Segoe UI",
+        "Malgun Gothic",
         "Apple SD Gothic Neo",
         "Pretendard",
         "Inter",
@@ -3491,6 +3493,9 @@ export const backend = {
         "Noto Sans KR",
       ],
       mono: [
+        "Cascadia Mono",
+        "Cascadia Code",
+        "Consolas",
         "SF Mono",
         "JetBrains Mono",
         "D2Coding",
@@ -3500,7 +3505,23 @@ export const backend = {
         "NanumGothicCoding",
         "Geist Mono",
       ],
-      all: ["Apple SD Gothic Neo", "D2Coding", "Fira Code", "Inter", "JetBrains Mono", "Menlo", "Monaco", "Pretendard", "SF Mono"],
+      all: [
+        "Apple SD Gothic Neo",
+        "Cascadia Code",
+        "Cascadia Mono",
+        "Consolas",
+        "D2Coding",
+        "Fira Code",
+        "Inter",
+        "JetBrains Mono",
+        "Malgun Gothic",
+        "Menlo",
+        "Monaco",
+        "Noto Sans KR",
+        "Pretendard",
+        "Segoe UI",
+        "SF Mono",
+      ],
     };
   },
 

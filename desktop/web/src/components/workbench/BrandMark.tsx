@@ -60,7 +60,7 @@ export function BrandMark({ className }: BrandMarkProps) {
         x="50"
         y="61"
         textAnchor="middle"
-        fontFamily="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif"
+        fontFamily="'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI Variable Display', 'Segoe UI', sans-serif"
         fontSize="43"
         fontWeight="800"
         letterSpacing="-2.6"

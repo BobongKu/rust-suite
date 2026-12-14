@@ -119,10 +119,11 @@
 
   --html-canvas: #ffffff;
 
-  --ui-font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Segoe UI", sans-serif;
+  --ui-font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
   --ui-font-size: 13px;
+  --ui-font-ratio: 1;
   --ui-scale: 1;
-  --editor-font-family: ui-monospace, "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "SF Mono", Menlo, Monaco, "D2Coding", monospace;
+  --editor-font-family: "SF Mono", "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "D2Coding", Menlo, Consolas, "Apple SD Gothic Neo", "Malgun Gothic", ui-monospace, monospace;
   --editor-font-size: 12px;
   --editor-line-height: 1.55;
   --table-row-py: 0.375rem;
@@ -727,7 +728,8 @@
   html {
     height: 100%;
     overflow: hidden;
-    font-size: calc(100% * var(--ui-scale));
+    font-family: var(--ui-font-family);
+    font-size: calc(100% * var(--ui-scale) * var(--ui-font-ratio, 1));
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
@@ -739,6 +741,29 @@
     font-size: var(--ui-font-size);
     background-color: var(--sidebar);
     color: var(--foreground);
+  }
+  button,
+  input,
+  select,
+  optgroup,
+  option,
+  textarea {
+    font-family: inherit;
+  }
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--editor-font-family);
+  }
+  svg,
+  svg text,
+  svg tspan {
+    font-family: var(--ui-font-family);
+  }
+  svg .font-mono,
+  svg .mm-mono {
+    font-family: var(--editor-font-family);
   }
 }
 

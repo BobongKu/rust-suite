@@ -2346,7 +2346,7 @@ export function TcpCodecModal({
                   <pre
                     tabIndex={0}
                     aria-label="Live decrypted preview output"
-                    className="max-h-64 overflow-auto bg-background p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="http-editor-text max-h-64 overflow-auto bg-background p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     {previewView === "text"
                       ? formatMaybeJson(previewResult.parsed.textUtf8 || "(empty)")
