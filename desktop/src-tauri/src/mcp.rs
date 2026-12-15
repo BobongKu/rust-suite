@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 
 const MCP_CONFIG_KEY: &str = "mcp.config.json";
 const MCP_SERVER_NAME: &str = "rust-suite-mcp";
-const MCP_SERVER_VERSION: &str = "0.1.2";
+const MCP_SERVER_VERSION: &str = "0.1.3";
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_MCP_LOGS: usize = 500;
 
@@ -21,7 +21,11 @@ pub struct McpConfigDto {
     pub read_only: bool,
     pub max_body_bytes: usize,
     pub disabled_tools: Vec<String>,
+    #[serde(default)]
+    pub seeded_disabled_defaults: Vec<String>,
 }
+
+const DEFAULT_DISABLED_MCP_TOOLS: &[&str] = &["browser_eval_js"];
 
 impl Default for McpConfigDto {
     fn default() -> Self {
@@ -33,7 +37,14 @@ impl Default for McpConfigDto {
             auth_token: generate_auth_token(),
             read_only: false,
             max_body_bytes: 32_768,
-            disabled_tools: Vec::new(),
+            disabled_tools: DEFAULT_DISABLED_MCP_TOOLS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            seeded_disabled_defaults: DEFAULT_DISABLED_MCP_TOOLS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
         }
     }
 }
@@ -143,6 +154,21 @@ pub fn load_initial_mcp_config(ctx: &SuiteContext) -> McpConfigDto {
     }
     if cfg.max_body_bytes < 1024 {
         cfg.max_body_bytes = 32_768;
+    }
+    let mut migrated = false;
+    for tool in DEFAULT_DISABLED_MCP_TOOLS {
+        if !cfg.seeded_disabled_defaults.iter().any(|s| s == tool) {
+            cfg.seeded_disabled_defaults.push((*tool).to_string());
+            if !cfg.disabled_tools.iter().any(|s| s == tool) {
+                cfg.disabled_tools.push((*tool).to_string());
+            }
+            migrated = true;
+        }
+    }
+    if migrated {
+        if let Ok(json) = serde_json::to_string(&cfg) {
+            ctx.settings().set(MCP_CONFIG_KEY, &json);
+        }
     }
     cfg
 }
@@ -616,6 +642,142 @@ fn tool_catalog() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "browser_status",
+            risk: "read",
+            description: "Return Rust Suite proxied Chromium status, loopback CDP readiness, proxy port, open tab count, and active tab metadata.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: "browser_list_tabs",
+            risk: "read",
+            description: "List all open page tabs in Rust Suite's proxied Chromium browser with tab IDs, titles, URLs, and active state.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: "browser_get_page_info",
+            risk: "read",
+            description: "Inspect the active (or specified) Chromium tab: URL, title, viewport dimensions, visible text excerpt, links, forms, input selectors, and buttons.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string", "description": "Optional target tab ID from browser_list_tabs (defaults to active tab)." },
+                    "max_text_chars": { "type": "integer", "description": "Max visible text characters to return (default 4000, max 32768)." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "browser_screenshot",
+            risk: "read",
+            description: "Capture a PNG or JPEG screenshot of the active (or specified) Chromium tab and return it as a native MCP image content block plus page metadata.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." },
+                    "format": { "type": "string", "description": "Image format: png (default) or jpeg." },
+                    "quality": { "type": "integer", "description": "JPEG quality 20-100 (default 82, ignored for png)." },
+                    "full_page": { "type": "boolean", "description": "Capture full scrollable page beyond viewport (default false)." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "browser_get_storage",
+            risk: "read",
+            description: "Read browser cookies (including HttpOnly, Secure, and SameSite flags via CDP), localStorage, and sessionStorage for the active or specified tab.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." },
+                    "all_cookies": { "type": "boolean", "description": "Return all cookies across all origins in the browser profile instead of only the current tab URL (default false)." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "browser_launch",
+            risk: "write",
+            description: "Launch Rust Suite's proxied Chromium browser with loopback CDP control enabled (or reuse the already running instance). All traffic routes automatically through Rust Suite Proxy.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string", "description": "Optional initial http://, https://, or about:blank URL to open." },
+                    "relax_security": { "type": "boolean", "description": "Optional: relax browser web security / CORS checks (default false)." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "browser_manage_tabs",
+            risk: "write",
+            description: "Open a new tab, activate an existing tab, or close a tab in Rust Suite's proxied Chromium browser.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "description": "Tab action: new | activate | close." },
+                    "tab_id": { "type": "string", "description": "Target tab ID (required for activate and close)." },
+                    "url": { "type": "string", "description": "Optional initial http://, https://, or about:blank URL when action='new'." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "browser_navigate",
+            risk: "active",
+            description: "Navigate a Chromium tab (goto, reload, back, forward) through Rust Suite Proxy and return page metadata along with newly captured Proxy HTTP history entries.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "description": "Navigation action: goto (default) | reload | back | forward." },
+                    "url": { "type": "string", "description": "Target http://, https://, or about:blank URL (required when action='goto')." },
+                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." },
+                    "wait_ms": { "type": "integer", "description": "Max milliseconds to wait for page load (default 8000, max 25000)." },
+                    "wait_until": { "type": "string", "description": "Wait condition: load (default, with 3s tracker grace after DOMContentLoaded) | domcontentloaded | none." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "browser_interact",
+            risk: "active",
+            description: "Interact with page elements in Chromium (click, fill, type, press, select, scroll, accept_dialog, dismiss_dialog) using real CDP input events, auto-tracking target=_blank new tabs and returning newly captured Proxy HTTP history entries.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": { "type": "string", "description": "Interaction action: click | fill | type | press | select | scroll | accept_dialog | dismiss_dialog." },
+                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." },
+                    "selector": { "type": "string", "description": "CSS selector for click, fill, type, press focus, select, or scroll-into-view." },
+                    "text": { "type": "string", "description": "Visible button/link text fallback for click, or text value for fill/type/select." },
+                    "value": { "type": "string", "description": "Value to insert for fill/type or option value/label for select." },
+                    "key": { "type": "string", "description": "Key or modifier chord for press (e.g. Enter, Tab, Escape, Control+a, Meta+a, Shift+Enter)." },
+                    "x": { "type": "number", "description": "Optional viewport X coordinate for click." },
+                    "y": { "type": "number", "description": "Optional viewport Y coordinate for click." },
+                    "delta_y": { "type": "number", "description": "Vertical scroll delta in pixels for scroll (default 600)." },
+                    "submit": { "type": "boolean", "description": "Press Enter after fill/type to submit a form (default false)." },
+                    "clear": { "type": "boolean", "description": "Override whether to clear input before inserting (default true for fill, false for type)." },
+                    "prompt_text": { "type": "string", "description": "Optional text to submit when accepting a JavaScript prompt() dialog." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "browser_eval_js",
+            risk: "active",
+            description: "Evaluate an arbitrary JavaScript expression inside a Chromium tab via CDP Runtime.evaluate. Disabled by default in MCP Permissions; enable explicitly when needed.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["expression"],
+                "properties": {
+                    "expression": { "type": "string", "description": "JavaScript expression to evaluate in page context." },
+                    "tab_id": { "type": "string", "description": "Optional target tab ID (defaults to active tab)." },
+                    "await_promise": { "type": "boolean", "description": "Await returned Promise before serializing result (default true)." }
+                }
+            }),
+        },
     ]
 }
 
@@ -739,20 +901,180 @@ fn rpc_err(id: serde_json::Value, code: i64, message: &str) -> serde_json::Value
     })
 }
 
-fn tool_text_result(payload: serde_json::Value, is_error: bool) -> serde_json::Value {
+fn tool_text_result(mut payload: serde_json::Value, is_error: bool) -> serde_json::Value {
+    let mcp_image = payload
+        .as_object_mut()
+        .and_then(|obj| obj.remove("__mcpImage"));
     let text = match payload {
         serde_json::Value::String(s) => s,
         other => serde_json::to_string_pretty(&other).unwrap_or_else(|_| other.to_string()),
     };
+    let mut content = vec![serde_json::json!({
+        "type": "text",
+        "text": text
+    })];
+    if let Some(img) = mcp_image {
+        if let (Some(data), Some(mime)) = (
+            img.get("data").and_then(|v| v.as_str()),
+            img.get("mimeType").and_then(|v| v.as_str()),
+        ) {
+            content.push(serde_json::json!({
+                "type": "image",
+                "data": data,
+                "mimeType": mime
+            }));
+        }
+    }
     serde_json::json!({
-        "content": [
-            {
-                "type": "text",
-                "text": text
-            }
-        ],
+        "content": content,
         "isError": is_error
     })
+}
+
+fn sanitize_response_for_audit_log(response: &serde_json::Value) -> String {
+    const MAX_AUDIT_IMAGE_B64_CHARS: usize = 600_000;
+    let needs_trim = response
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(|c| c.as_array())
+        .map(|arr| {
+            arr.iter().any(|item| {
+                item.get("type").and_then(|v| v.as_str()) == Some("image")
+                    && item
+                        .get("data")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.len() > MAX_AUDIT_IMAGE_B64_CHARS)
+                        .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false);
+
+    if !needs_trim {
+        return serde_json::to_string_pretty(response).unwrap_or_default();
+    }
+
+    let mut cloned = response.clone();
+    if let Some(arr) = cloned
+        .get_mut("result")
+        .and_then(|r| r.get_mut("content"))
+        .and_then(|c| c.as_array_mut())
+    {
+        for item in arr.iter_mut() {
+            if item.get("type").and_then(|v| v.as_str()) == Some("image") {
+                if let Some(len) = item
+                    .get("data")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.len())
+                    .filter(|&l| l > MAX_AUDIT_IMAGE_B64_CHARS)
+                {
+                    if let Some(obj) = item.as_object_mut() {
+                        obj.insert("data".to_string(), serde_json::json!(""));
+                        obj.insert("omittedFromLog".to_string(), serde_json::json!(true));
+                        obj.insert("originalBase64Length".to_string(), serde_json::json!(len));
+                    }
+                }
+            }
+        }
+    }
+    serde_json::to_string_pretty(&cloned).unwrap_or_default()
+}
+
+fn ensure_browser_cdp_port(state: &AppState) -> Result<u16, (String, bool)> {
+    state.browser_cdp.port().ok_or_else(|| {
+        let cdp_setting = BrowserFlags::cdp_enabled(Some(&state.proxy.settings()));
+        let msg = if cdp_setting {
+            "No proxied Chromium instance with CDP control is running. Call browser_launch first (or click Open Browser in Proxy > Intercept)."
+        } else {
+            "No proxied Chromium instance with CDP control is running, and Settings > Tools > Browser > Enable MCP Browser Control (CDP) is currently OFF. Call browser_launch (which enables CDP for the launched session) or enable Browser CDP in Settings."
+        };
+        (msg.to_string(), false)
+    })
+}
+
+fn map_cdp_error(state: &AppState, port: u16, err: String) -> (String, bool) {
+    if (err.contains("Cannot connect to Chromium CDP")
+        || err.contains("Failed to connect CDP WebSocket")
+        || err.contains("Connection refused"))
+        && crate::browser_cdp::get_version(port).is_err()
+    {
+        if state.browser_cdp.port() == Some(port) {
+            state.browser_cdp.set_port(None);
+        }
+        return (
+            "Proxied Chromium is no longer running (loopback CDP port closed). Call browser_launch to start a fresh proxied browser."
+                .to_string(),
+            false,
+        );
+    }
+    (err, false)
+}
+
+fn attach_intercept_warning_if_active(state: &AppState, out: &mut serde_json::Value) {
+    if state.proxy.intercepting_enabled.load(Ordering::SeqCst) {
+        let held_count = state.pending_index.lock().unwrap().len();
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("interceptEnabled".to_string(), serde_json::json!(true));
+            obj.insert("pendingInterceptCount".to_string(), serde_json::json!(held_count));
+            obj.insert(
+                "warning".to_string(),
+                serde_json::json!(format!(
+                    "Proxy Intercept is currently ON ({} request(s) held in Proxy > Intercept). Browser loads will pause until requests are forwarded or set_intercept(enabled=false) is called.",
+                    held_count
+                )),
+            );
+        }
+    }
+}
+
+fn current_max_history_id(state: &AppState) -> u64 {
+    state
+        .entry_index
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(id, _)| *id)
+        .max()
+        .unwrap_or(0)
+}
+
+fn collect_captured_requests_since(
+    state: &AppState,
+    after_id: u64,
+    limit: usize,
+) -> Vec<serde_json::Value> {
+    let deleted = state.deleted_ids.read().unwrap().clone();
+    let idx = state.entry_index.lock().unwrap();
+    let mut out = Vec::new();
+    for (id, e) in idx.iter() {
+        if *id <= after_id || deleted.contains(id) {
+            continue;
+        }
+        let dto = entry_to_dto(*id, state, e);
+        out.push(serde_json::json!({
+            "id": dto.id,
+            "method": dto.method,
+            "host": dto.host,
+            "url": dto.url,
+            "statusCode": dto.status_code,
+            "length": dto.length,
+            "mimeType": dto.mime_type,
+        }));
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
+fn active_proxy_listener_port(state: &AppState) -> Option<i32> {
+    let listeners = state.proxy.listeners().lock().unwrap().clone();
+    for l in listeners {
+        let g = l.lock().unwrap();
+        if g.running {
+            return Some(g.port);
+        }
+    }
+    None
 }
 
 fn execute_tool(
@@ -1986,6 +2308,488 @@ fn execute_tool(
             ))
         }
 
+        "browser_status" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let proxy_port = active_proxy_listener_port(state);
+            let cdp_setting = BrowserFlags::cdp_enabled(Some(&state.proxy.settings()));
+            let intercept_on = state.proxy.intercepting_enabled.load(Ordering::SeqCst);
+            if let Some(port) = state.browser_cdp.port() {
+                let active_id = state.browser_cdp.active_tab();
+                match crate::browser_cdp::get_version(port) {
+                    Ok(ver) => {
+                        let tabs = crate::browser_cdp::list_tabs(port, active_id.as_deref())
+                            .unwrap_or_default();
+                        let active_tab = tabs.iter().find(|t| t.active).cloned();
+                        let tab_count = tabs.len();
+                        Ok((
+                            serde_json::json!({
+                                "running": true,
+                                "cdpEnabledSetting": cdp_setting,
+                                "cdpHost": "127.0.0.1",
+                                "cdpPort": port,
+                                "proxyPort": proxy_port,
+                                "interceptEnabled": intercept_on,
+                                "browser": ver.browser,
+                                "protocolVersion": ver.protocol_version,
+                                "userAgent": ver.user_agent,
+                                "tabCount": tab_count,
+                                "activeTab": active_tab,
+                            }),
+                            format!("running ({} tab(s), cdp :{})", tab_count, port),
+                        ))
+                    }
+                    Err(e) => {
+                        state.browser_cdp.set_port(None);
+                        Ok((
+                            serde_json::json!({
+                                "running": false,
+                                "cdpEnabledSetting": cdp_setting,
+                                "proxyPort": proxy_port,
+                                "interceptEnabled": intercept_on,
+                                "tabCount": 0,
+                                "stalePortCleared": port,
+                                "error": e,
+                            }),
+                            "not running (cleared stale CDP port)".to_string(),
+                        ))
+                    }
+                }
+            } else {
+                Ok((
+                    serde_json::json!({
+                        "running": false,
+                        "cdpEnabledSetting": cdp_setting,
+                        "proxyPort": proxy_port,
+                        "interceptEnabled": intercept_on,
+                        "tabCount": 0,
+                    }),
+                    "not running".to_string(),
+                ))
+            }
+        }
+
+        "browser_list_tabs" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let active_id = state.browser_cdp.active_tab();
+            let tabs = crate::browser_cdp::list_tabs(port, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            if let Some(act) = tabs.iter().find(|t| t.active) {
+                state.browser_cdp.set_active_tab(Some(act.id.clone()));
+            }
+            let count = tabs.len();
+            Ok((
+                serde_json::json!({ "count": count, "tabs": tabs }),
+                format!("{} open tab(s)", count),
+            ))
+        }
+
+        "browser_get_page_info" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let req_tab = args.get("tab_id").and_then(|v| v.as_str());
+            let max_text = args
+                .get("max_text_chars")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(4000) as usize;
+            let active_id = state.browser_cdp.active_tab();
+            let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            let info = crate::browser_cdp::get_page_info(&tab, max_text)
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            state.browser_cdp.set_active_tab(Some(tab.id.clone()));
+            let url = info.get("url").and_then(|v| v.as_str()).unwrap_or(&tab.url);
+            Ok((info.clone(), format!("inspected {}", url)))
+        }
+
+        "browser_screenshot" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let req_tab = args.get("tab_id").and_then(|v| v.as_str());
+            let format = args
+                .get("format")
+                .and_then(|v| v.as_str())
+                .unwrap_or("png");
+            let quality = args
+                .get("quality")
+                .and_then(|v| v.as_u64())
+                .map(|q| q.min(100) as u8);
+            let full_page = args
+                .get("full_page")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let active_id = state.browser_cdp.active_tab();
+            let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            let shot = crate::browser_cdp::capture_screenshot(&tab, format, quality, full_page)
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            state.browser_cdp.set_active_tab(Some(tab.id.clone()));
+            let sum = format!(
+                "{} {}x{} ({:.1} KB)",
+                shot.mime_type,
+                shot.viewport_width,
+                shot.viewport_height,
+                shot.byte_len as f64 / 1024.0
+            );
+            Ok((
+                serde_json::json!({
+                    "tabId": shot.tab_id,
+                    "url": shot.url,
+                    "title": shot.title,
+                    "mimeType": shot.mime_type,
+                    "byteLen": shot.byte_len,
+                    "fullPage": shot.full_page,
+                    "viewportWidth": shot.viewport_width,
+                    "viewportHeight": shot.viewport_height,
+                    "__mcpImage": {
+                        "data": shot.base64_data,
+                        "mimeType": shot.mime_type
+                    }
+                }),
+                sum,
+            ))
+        }
+
+        "browser_get_storage" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let req_tab = args.get("tab_id").and_then(|v| v.as_str());
+            let all_cookies = args
+                .get("all_cookies")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let active_id = state.browser_cdp.active_tab();
+            let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            let storage = crate::browser_cdp::get_storage(&tab, all_cookies)
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            state.browser_cdp.set_active_tab(Some(tab.id.clone()));
+            let cookie_count = storage
+                .get("cookieCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            Ok((storage, format!("{} cookie(s) + web storage", cookie_count)))
+        }
+
+        "browser_launch" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let raw_url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let validated_url = match raw_url {
+                Some(u) => Some(crate::browser_cdp::validate_navigable_url(u).map_err(|e| (e, false))?),
+                None => None,
+            };
+            let relax_security = args
+                .get("relax_security")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            // Reuse an already running proxied Chromium with live CDP if healthy
+            if let Some(existing_port) = state.browser_cdp.port() {
+                if let Ok(ver) = crate::browser_cdp::get_version(existing_port) {
+                    let mut opened_tab = None;
+                    if let Some(ref target_url) = validated_url {
+                        if let Ok(new_tab) =
+                            crate::browser_cdp::open_new_tab(existing_port, Some(target_url))
+                        {
+                            state.browser_cdp.set_active_tab(Some(new_tab.id.clone()));
+                            opened_tab = Some(new_tab);
+                        }
+                    }
+                    let active_id = state.browser_cdp.active_tab();
+                    let tabs = crate::browser_cdp::list_tabs(existing_port, active_id.as_deref())
+                        .unwrap_or_default();
+                    return Ok((
+                        serde_json::json!({
+                            "launched": false,
+                            "alreadyRunning": true,
+                            "cdpPort": existing_port,
+                            "proxyPort": active_proxy_listener_port(state),
+                            "browser": ver.browser,
+                            "openedTab": opened_tab,
+                            "tabs": tabs,
+                        }),
+                        format!("reused running Chromium (cdp :{})", existing_port),
+                    ));
+                } else {
+                    state.browser_cdp.set_port(None);
+                }
+            }
+
+            if let Some(err) =
+                launch_proxy_browser(state, validated_url.as_deref(), relax_security, true)
+            {
+                return Err((err, false));
+            }
+            let cdp_port = ensure_browser_cdp_port(state)?;
+            let ver = crate::browser_cdp::wait_until_cdp_ready(cdp_port, 9000)
+                .map_err(|e| map_cdp_error(state, cdp_port, e))?;
+            // Wait briefly for Chromium's initial page target to register
+            let mut tabs = Vec::new();
+            for _ in 0..16 {
+                tabs = crate::browser_cdp::list_tabs(cdp_port, None).unwrap_or_default();
+                if !tabs.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            if let Some(first) = tabs.first() {
+                state.browser_cdp.set_active_tab(Some(first.id.clone()));
+            }
+            state.mcp.emit_event(
+                "mcp-state-changed",
+                serde_json::json!({ "scope": "browser", "cdpPort": cdp_port }),
+            );
+            Ok((
+                serde_json::json!({
+                    "launched": true,
+                    "alreadyRunning": false,
+                    "cdpPort": cdp_port,
+                    "proxyPort": active_proxy_listener_port(state),
+                    "browser": ver.browser,
+                    "protocolVersion": ver.protocol_version,
+                    "tabs": tabs,
+                }),
+                format!("launched {} (cdp :{})", ver.browser, cdp_port),
+            ))
+        }
+
+        "browser_manage_tabs" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ("Missing required parameter 'action' (new | activate | close).".to_string(), false)
+                })?;
+
+            match action.as_str() {
+                "new" => {
+                    let url = args.get("url").and_then(|v| v.as_str());
+                    let tab = crate::browser_cdp::open_new_tab(port, url)
+                        .map_err(|e| map_cdp_error(state, port, e))?;
+                    state.browser_cdp.set_active_tab(Some(tab.id.clone()));
+                    let sum = format!("opened tab {} ({})", tab.id, tab.url);
+                    Ok((
+                        serde_json::json!({ "action": "new", "tab": tab }),
+                        sum,
+                    ))
+                }
+                "activate" => {
+                    let tab_id = args
+                        .get("tab_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| ("Missing required parameter 'tab_id' for activate.".to_string(), false))?;
+                    crate::browser_cdp::activate_tab(port, tab_id)
+                        .map_err(|e| map_cdp_error(state, port, e))?;
+                    state.browser_cdp.set_active_tab(Some(tab_id.to_string()));
+                    Ok((
+                        serde_json::json!({ "action": "activate", "tabId": tab_id, "activated": true }),
+                        format!("activated tab {}", tab_id),
+                    ))
+                }
+                "close" => {
+                    let tab_id = args
+                        .get("tab_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| ("Missing required parameter 'tab_id' for close.".to_string(), false))?;
+                    crate::browser_cdp::close_tab(port, tab_id)
+                        .map_err(|e| map_cdp_error(state, port, e))?;
+                    if state.browser_cdp.active_tab().as_deref() == Some(tab_id) {
+                        state.browser_cdp.set_active_tab(None);
+                    }
+                    std::thread::sleep(Duration::from_millis(120));
+                    let (remaining, browser_closed) = match crate::browser_cdp::list_tabs(port, None) {
+                        Ok(list) => {
+                            if let Some(first) = list.first() {
+                                state.browser_cdp.set_active_tab(Some(first.id.clone()));
+                            }
+                            (list, false)
+                        }
+                        Err(_) => {
+                            // Closing the final tab shuts down Chromium cleanly
+                            state.browser_cdp.set_port(None);
+                            (Vec::new(), true)
+                        }
+                    };
+                    Ok((
+                        serde_json::json!({
+                            "action": "close",
+                            "closedTabId": tab_id,
+                            "remainingCount": remaining.len(),
+                            "browserClosed": browser_closed,
+                            "tabs": remaining,
+                        }),
+                        format!(
+                            "closed tab {}{}",
+                            tab_id,
+                            if browser_closed { " (browser exited)" } else { "" }
+                        ),
+                    ))
+                }
+                other => Err((
+                    format!("Unsupported browser_manage_tabs action '{}'. Expected: new | activate | close.", other),
+                    false,
+                )),
+            }
+        }
+
+        "browser_navigate" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("goto");
+            let url = args.get("url").and_then(|v| v.as_str());
+            let req_tab = args.get("tab_id").and_then(|v| v.as_str());
+            let wait_until = args
+                .get("wait_until")
+                .and_then(|v| v.as_str())
+                .unwrap_or("load");
+            let intercept_on = state.proxy.intercepting_enabled.load(Ordering::SeqCst);
+            let raw_wait_ms = args.get("wait_ms").and_then(|v| v.as_u64()).unwrap_or(8000);
+            let effective_wait_ms = if intercept_on {
+                raw_wait_ms.min(2500)
+            } else {
+                raw_wait_ms
+            };
+            let active_id = state.browser_cdp.active_tab();
+            let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+
+            let before_id = current_max_history_id(state);
+            let mut nav = crate::browser_cdp::navigate_tab(
+                &tab,
+                action,
+                url,
+                effective_wait_ms,
+                wait_until,
+            )
+            .map_err(|e| map_cdp_error(state, port, e))?;
+            state.browser_cdp.set_active_tab(Some(tab.id.clone()));
+            std::thread::sleep(Duration::from_millis(200));
+            let captured = collect_captured_requests_since(state, before_id, 25);
+            let cap_count = captured.len();
+            if let Some(obj) = nav.as_object_mut() {
+                obj.insert("capturedRequestCount".to_string(), serde_json::json!(cap_count));
+                obj.insert("capturedRequests".to_string(), serde_json::json!(captured));
+            }
+            attach_intercept_warning_if_active(state, &mut nav);
+            let final_url = nav.get("url").and_then(|v| v.as_str()).unwrap_or(&tab.url);
+            let dialog_suffix = if nav.get("dialog").is_some() {
+                " [JS dialog open]"
+            } else {
+                ""
+            };
+            Ok((
+                nav.clone(),
+                format!("{} {} (+{} req){}", action, final_url, cap_count, dialog_suffix),
+            ))
+        }
+
+        "browser_interact" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    ("Missing required parameter 'action' (click | fill | type | press | select | scroll | accept_dialog | dismiss_dialog).".to_string(), false)
+                })?;
+            let req_tab = args.get("tab_id").and_then(|v| v.as_str());
+            let active_id = state.browser_cdp.active_tab();
+            let before_tabs = crate::browser_cdp::list_tabs(port, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            let before_tab_ids: HashSet<String> = before_tabs.iter().map(|t| t.id.clone()).collect();
+            let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+
+            let interact_args = crate::browser_cdp::InteractArgs {
+                action,
+                selector: args.get("selector").and_then(|v| v.as_str()),
+                text: args.get("text").and_then(|v| v.as_str()),
+                value: args.get("value").and_then(|v| v.as_str()),
+                key: args.get("key").and_then(|v| v.as_str()),
+                x: args.get("x").and_then(|v| v.as_f64()),
+                y: args.get("y").and_then(|v| v.as_f64()),
+                delta_y: args.get("delta_y").and_then(|v| v.as_f64()),
+                submit: args.get("submit").and_then(|v| v.as_bool()).unwrap_or(false),
+                clear: args.get("clear").and_then(|v| v.as_bool()),
+                prompt_text: args.get("prompt_text").and_then(|v| v.as_str()),
+            };
+
+            let before_id = current_max_history_id(state);
+            let mut out = crate::browser_cdp::interact_tab(&tab, &interact_args)
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            state.browser_cdp.set_active_tab(Some(tab.id.clone()));
+            std::thread::sleep(Duration::from_millis(200));
+
+            // Auto-detect target="_blank" or window.open() new tabs spawned by click/press
+            let mut new_tab_note = String::new();
+            if action.eq_ignore_ascii_case("click") || action.eq_ignore_ascii_case("press") {
+                if let Ok(after_tabs) = crate::browser_cdp::list_tabs(port, None) {
+                    if let Some(new_tab) = after_tabs.into_iter().find(|t| !before_tab_ids.contains(&t.id)) {
+                        state.browser_cdp.set_active_tab(Some(new_tab.id.clone()));
+                        new_tab_note = format!(" [switched to new tab {}]", new_tab.id);
+                        if let Some(obj) = out.as_object_mut() {
+                            obj.insert("openedNewTab".to_string(), serde_json::json!(new_tab));
+                        }
+                    }
+                }
+            }
+
+            let captured = collect_captured_requests_since(state, before_id, 25);
+            let cap_count = captured.len();
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("capturedRequestCount".to_string(), serde_json::json!(cap_count));
+                obj.insert("capturedRequests".to_string(), serde_json::json!(captured));
+            }
+            attach_intercept_warning_if_active(state, &mut out);
+            let target_hint = interact_args
+                .selector
+                .or(interact_args.text)
+                .or(interact_args.key)
+                .unwrap_or("page");
+            Ok((
+                out,
+                format!("{} {} (+{} req){}", action, target_hint, cap_count, new_tab_note),
+            ))
+        }
+
+        "browser_eval_js" => {
+            let _cdp_guard = state.browser_cdp.lock_op();
+            let port = ensure_browser_cdp_port(state)?;
+            let expression = args
+                .get("expression")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| ("Missing required parameter 'expression'.".to_string(), false))?;
+            let req_tab = args.get("tab_id").and_then(|v| v.as_str());
+            let await_promise = args
+                .get("await_promise")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
+            let active_id = state.browser_cdp.active_tab();
+            let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            let res = crate::browser_cdp::eval_js(&tab, expression, await_promise)
+                .map_err(|e| map_cdp_error(state, port, e))?;
+            state.browser_cdp.set_active_tab(Some(tab.id.clone()));
+            Ok((res, format!("evaluated JS on {}", tab.url)))
+        }
+
         _ => Err((format!("Unhandled MCP tool '{}'", tool_name), false)),
     }
 }
@@ -2015,6 +2819,25 @@ fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Val
             )
             .map_err(|(e, _)| e)?;
             Ok(val)
+        }
+        "rustsuite://browser/tabs" => {
+            if let Some(port) = state.browser_cdp.port() {
+                let active_id = state.browser_cdp.active_tab();
+                let tabs = crate::browser_cdp::list_tabs(port, active_id.as_deref())
+                    .unwrap_or_default();
+                Ok(serde_json::json!({
+                    "running": true,
+                    "cdpPort": port,
+                    "count": tabs.len(),
+                    "tabs": tabs,
+                }))
+            } else {
+                Ok(serde_json::json!({
+                    "running": false,
+                    "count": 0,
+                    "tabs": [],
+                }))
+            }
         }
         _ => Err(format!("Unknown resource URI: {}", uri)),
     }
@@ -2081,7 +2904,7 @@ pub fn dispatch_jsonrpc(
                         "name": MCP_SERVER_NAME,
                         "version": MCP_SERVER_VERSION
                     },
-                    "instructions": "Rust Suite native security proxy MCP server. Use list_proxy_history, get_http_message, search_http_traffic, get_site_map, decoder_transform, send_to_repeater, and send_http_request to analyze and test web traffic."
+                    "instructions": "Rust Suite native security proxy MCP server. Use list_proxy_history, get_http_message, search_http_traffic, get_site_map, decoder_transform, send_to_repeater, send_http_request, and proxied Chromium browser controls (browser_launch, browser_navigate, browser_interact, browser_get_page_info, browser_screenshot, browser_get_storage) to inspect and test web traffic."
                 }),
             );
             (res, None, "ok", format!("client={} protocol={}", client_name, proto))
@@ -2177,13 +3000,19 @@ pub fn dispatch_jsonrpc(
                     "name": "Recent Proxy HTTP History",
                     "description": "Latest 25 captured HTTP requests and responses.",
                     "mimeType": "application/json"
+                },
+                {
+                    "uri": "rustsuite://browser/tabs",
+                    "name": "Proxied Browser Tabs",
+                    "description": "Open tabs and active page state in Rust Suite's proxied Chromium browser.",
+                    "mimeType": "application/json"
                 }
             ]);
             (
                 rpc_ok(req_id, serde_json::json!({ "resources": resources })),
                 None,
                 "ok",
-                "listed 4 resources".to_string(),
+                "listed 5 resources".to_string(),
             )
         }
 
@@ -2228,7 +3057,7 @@ pub fn dispatch_jsonrpc(
     };
 
     let elapsed = started.elapsed().as_millis() as u64;
-    let resp_str = serde_json::to_string_pretty(&response).unwrap_or_default();
+    let resp_str = sanitize_response_for_audit_log(&response);
     push_audit_log(
         state,
         transport,
@@ -2680,6 +3509,11 @@ pub fn mcp_config_save(
 
     let (was_running, addr_changed) = {
         let old = state.mcp.config.read().unwrap();
+        for seeded in &old.seeded_disabled_defaults {
+            if !config.seeded_disabled_defaults.iter().any(|s| s == seeded) {
+                config.seeded_disabled_defaults.push(seeded.clone());
+            }
+        }
         let changed = old.host != config.host || old.port != config.port;
         let running = state.mcp.running.lock().unwrap().is_some();
         (running, changed)
@@ -2782,6 +3616,7 @@ mod mcp_tests {
             workspace_state: RwLock::new(serde_json::Value::Null),
             mcp: Arc::new(McpManager::new(cfg)),
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),
+            browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
         })
     }
 
@@ -2836,7 +3671,7 @@ mod mcp_tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], MCP_SERVER_NAME);
 
-        // 2. tools/list
+        // 2. tools/list (39 total tools, browser_eval_js disabled by default => 38 listed)
         let (code, body) = http_post_json(
             &addr,
             "/mcp",
@@ -2845,7 +3680,46 @@ mod mcp_tests {
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 29);
+        let listed_tools = v["result"]["tools"].as_array().unwrap();
+        assert_eq!(listed_tools.len(), 38);
+        assert!(listed_tools.iter().any(|t| t["name"] == "browser_launch"));
+        assert!(listed_tools.iter().any(|t| t["name"] == "browser_navigate"));
+        assert!(listed_tools.iter().any(|t| t["name"] == "browser_screenshot"));
+        assert!(!listed_tools.iter().any(|t| t["name"] == "browser_eval_js"));
+
+        // 2b. browser_eval_js is blocked by default until explicitly enabled
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"browser_eval_js","arguments":{"expression":"1+1"}}}"#,
+            None,
+        );
+        assert_eq!(code, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["result"]["isError"], true);
+        assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("disabled"));
+
+        // 2c. browser_status works in read-only mode even when browser isn't running yet
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"browser_status","arguments":{}}}"#,
+            None,
+        );
+        assert_eq!(code, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(v["result"]["isError"], false);
+        assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("\"running\": false"));
+
+        // 2d. rustsuite://browser/tabs resource returns cleanly when browser not started
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":23,"method":"resources/read","params":{"uri":"rustsuite://browser/tabs"}}"#,
+            None,
+        );
+        assert_eq!(code, 200);
+        assert!(body.contains("rustsuite://browser/tabs"));
 
         // 3. list_proxy_history + decoder_transform
         let (code, body) = http_post_json(
@@ -2924,5 +3798,443 @@ mod mcp_tests {
 
         let stopped = stop_server(&state);
         assert!(!stopped.running);
+    }
+
+    #[test]
+    fn tool_text_result_unwraps_mcp_image_and_audit_sanitizer_caps_large_blobs() {
+        let payload = serde_json::json!({
+            "tabId": "T1",
+            "url": "https://example.test",
+            "__mcpImage": {
+                "data": "iVBORw0KGgo=",
+                "mimeType": "image/png"
+            }
+        });
+        let res = tool_text_result(payload, false);
+        let content = res["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        assert!(!content[0]["text"].as_str().unwrap().contains("__mcpImage"));
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        assert_eq!(content[1]["data"], "iVBORw0KGgo=");
+
+        // Small image stays intact in audit log for McpView preview
+        let small_rpc = rpc_ok(serde_json::json!(1), res);
+        let small_log = sanitize_response_for_audit_log(&small_rpc);
+        assert!(small_log.contains("iVBORw0KGgo="));
+
+        // Oversized image (> 600KB base64) is omitted from audit log string while keeping metadata
+        let huge = "A".repeat(700_000);
+        let huge_rpc = rpc_ok(
+            serde_json::json!(2),
+            tool_text_result(
+                serde_json::json!({
+                    "tabId": "T1",
+                    "__mcpImage": { "data": huge, "mimeType": "image/png" }
+                }),
+                false,
+            ),
+        );
+        let huge_log = sanitize_response_for_audit_log(&huge_rpc);
+        assert!(huge_log.contains("\"omittedFromLog\": true"));
+        assert!(huge_log.contains("\"originalBase64Length\": 700000"));
+        assert!(huge_log.len() < 2000);
+    }
+
+    #[test]
+    fn browser_readonly_guard_allows_reads_and_blocks_writes_and_active() {
+        let state = make_mcp_test_state();
+        state.mcp.config.write().unwrap().read_only = true;
+        // Read tool passes policy check
+        let status_res = execute_tool(&state, "browser_status", &serde_json::json!({}));
+        assert!(status_res.is_ok());
+        // Write & Active browser tools are blocked by read-only policy
+        for blocked_tool in [
+            "browser_launch",
+            "browser_manage_tabs",
+            "browser_navigate",
+            "browser_interact",
+        ] {
+            let err = execute_tool(&state, blocked_tool, &serde_json::json!({})).unwrap_err();
+            assert!(err.1, "{} should be marked blocked in read-only mode", blocked_tool);
+            assert!(err.0.contains("Read-Only"));
+        }
+    }
+
+    #[test]
+    #[ignore = "spawns real local Chromium binary to verify live CDP + Proxy + MCP E2E"]
+    fn live_chromium_mcp_e2e_navigation_interaction_storage_screenshot_and_proxy_correlation() {
+        let Some(chrome_bin) = EmbeddedBrowser::resolve_binary(None) else {
+            eprintln!("Skipping live Chromium E2E: no Chromium/Chrome binary installed.");
+            return;
+        };
+
+        // 1. Start a local target web app on an ephemeral loopback port
+        let target_listener = TcpListener::bind("127.0.0.1:0").expect("bind target web app");
+        let target_port = target_listener.local_addr().unwrap().port();
+        let target_stop = Arc::new(AtomicBool::new(false));
+        let target_stop_bg = Arc::clone(&target_stop);
+        target_listener.set_nonblocking(true).unwrap();
+        let target_thread = thread::spawn(move || {
+            let html = r#"<!doctype html>
+<html>
+<head><title>Rust Suite E2E Target</title></head>
+<body style="background:#111;color:#eee;font-family:sans-serif;padding:24px;">
+  <h1>Pentest Target</h1>
+  <form id="loginForm" onsubmit="return false;">
+    <input id="username" name="username" placeholder="Username" />
+    <button id="submitBtn" type="button">Sign In</button>
+    <button id="xssBtn" type="button" onclick="alert('XSS_ALERT_OK')">Trigger Alert</button>
+    <a id="blankLink" href="/popup" target="_blank">Open Popup Tab</a>
+  </form>
+  <div id="status">idle</div>
+  <script>
+    localStorage.setItem("rs_demo_token", "tok_local_777");
+    document.getElementById("submitBtn").addEventListener("click", async () => {
+      const u = document.getElementById("username").value;
+      const r = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user: u })
+      });
+      const j = await r.json();
+      document.getElementById("status").textContent = "logged-in:" + j.user;
+    });
+  </script>
+</body>
+</html>"#;
+            while !target_stop_bg.load(Ordering::SeqCst) {
+                match target_listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                        let mut buf = [0u8; 4096];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first = req.lines().next().unwrap_or("");
+                        if first.starts_with("POST /api/login") {
+                            let body = r#"{"ok":true,"user":"alice"}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        } else {
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: rs_session=httponly_secret_999; HttpOnly; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                html.len(),
+                                html
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        let _ = stream.flush();
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // 2. Start Rust Suite Proxy on an ephemeral loopback port + wire observer into AppState
+        let state = make_mcp_test_state();
+        let proxy_port = crate::browser_cdp::pick_ephemeral_loopback_port().unwrap();
+        {
+            let listeners = state.proxy.listeners().lock().unwrap().clone();
+            if let Some(first) = listeners.first() {
+                let mut g = first.lock().unwrap();
+                g.port = proxy_port as i32;
+                g.bind_address = "127.0.0.1".to_string();
+            }
+        }
+        struct TestObserver(Arc<AppState>);
+        impl ProxyObserver for TestObserver {
+            fn exchange_logged(&self, entry: &LogEntry) {
+                let id = self.0.next_id.fetch_add(1, Ordering::SeqCst);
+                self.0.entry_index.lock().unwrap().push((id, entry.clone()));
+            }
+            fn status_changed(&self, _text: &str) {}
+        }
+        state.proxy.set_observer(Some(Arc::new(TestObserver(Arc::clone(&state)))));
+        state.proxy.start_all();
+
+        let mcp_status = start_server(&state).expect("start mcp");
+        let mcp_addr = mcp_status.bound_address.clone();
+
+        // 3. Launch real Chromium headlessly routed through Rust Suite Proxy + loopback CDP
+        let cdp_port = crate::browser_cdp::pick_ephemeral_loopback_port().unwrap();
+        let profile = std::env::temp_dir().join(format!(
+            "rust-suite-live-cdp-e2e-{}-{}",
+            std::process::id(),
+            project::now_epoch_ms()
+        ));
+        let _ = fs::create_dir_all(&profile);
+        let spki = state.proxy.ca().spki_fingerprint().unwrap();
+        let mut chrome_args = build_chromium_launch_args(&ChromiumLaunchOptions {
+            profile: &profile,
+            port: proxy_port as i32,
+            spki: &spki,
+            bypass_list: "<-loopback>",
+            suppress_noise: true,
+            relax_security: false,
+            stealth_mode: true,
+            guest_mode: false,
+            cdp_port: Some(cdp_port),
+        });
+        chrome_args.push("--headless=new".to_string());
+        chrome_args.push("--window-size=1280,800".to_string());
+        chrome_args.push("about:blank".to_string());
+
+        struct ChromeGuard {
+            child: std::process::Child,
+            profile: PathBuf,
+        }
+        impl Drop for ChromeGuard {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                let _ = fs::remove_dir_all(&self.profile);
+            }
+        }
+        let child = Command::new(&chrome_bin)
+            .args(&chrome_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn headless chromium");
+        let _guard = ChromeGuard { child, profile };
+
+        state.browser_cdp.set_port(Some(cdp_port));
+        let ver = crate::browser_cdp::wait_until_cdp_ready(cdp_port, 10_000)
+            .expect("chromium CDP ready");
+        assert!(!ver.browser.is_empty());
+
+        let call_mcp = |id: u64, tool: &str, arguments: serde_json::Value| -> serde_json::Value {
+            let body = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": { "name": tool, "arguments": arguments }
+            })
+            .to_string();
+            let (code, resp) = http_post_json(&mcp_addr, "/mcp", &body, None);
+            assert_eq!(code, 200, "MCP HTTP failed for {}", tool);
+            serde_json::from_str(&resp).expect("valid json-rpc response")
+        };
+
+        // A. browser_status & browser_list_tabs
+        let st_resp = call_mcp(10, "browser_status", serde_json::json!({}));
+        assert_eq!(st_resp["result"]["isError"], false);
+        let st_json: serde_json::Value =
+            serde_json::from_str(st_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(st_json["running"], true);
+        assert_eq!(st_json["cdpPort"], cdp_port);
+
+        let tabs_resp = call_mcp(11, "browser_list_tabs", serde_json::json!({}));
+        assert_eq!(tabs_resp["result"]["isError"], false);
+        let tabs_json: serde_json::Value =
+            serde_json::from_str(tabs_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(tabs_json["count"].as_u64().unwrap() >= 1);
+
+        // B. browser_navigate -> verifies page load AND Proxy HTTP History correlation!
+        let target_url = format!("http://127.0.0.1:{}/login", target_port);
+        let nav_resp = call_mcp(
+            12,
+            "browser_navigate",
+            serde_json::json!({ "url": target_url }),
+        );
+        assert_eq!(nav_resp["result"]["isError"], false, "nav_resp={}", nav_resp);
+        let nav_json: serde_json::Value =
+            serde_json::from_str(nav_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(nav_json["title"], "Rust Suite E2E Target");
+        let nav_caps = nav_json["capturedRequests"].as_array().unwrap();
+        assert!(
+            nav_caps.iter().any(|r| r["url"].as_str().unwrap_or("").contains("/login")),
+            "Expected Proxy HTTP History to capture /login, got {:?}",
+            nav_caps
+        );
+
+        // C. browser_get_page_info -> inspects inputs, forms, buttons
+        let info_resp = call_mcp(13, "browser_get_page_info", serde_json::json!({}));
+        assert_eq!(info_resp["result"]["isError"], false);
+        let info_json: serde_json::Value =
+            serde_json::from_str(info_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(info_json["inputs"].as_array().unwrap().iter().any(|i| i["selector"] == "#username"));
+        assert!(info_json["buttons"].as_array().unwrap().iter().any(|b| b["selector"] == "#submitBtn"));
+
+        // D. browser_interact (fill + type append + click) -> triggers POST /api/login captured in Proxy History!
+        let fill_resp = call_mcp(
+            14,
+            "browser_interact",
+            serde_json::json!({ "action": "fill", "selector": "#username", "value": "al" }),
+        );
+        assert_eq!(fill_resp["result"]["isError"], false, "fill_resp={}", fill_resp);
+
+        let type_resp = call_mcp(
+            141,
+            "browser_interact",
+            serde_json::json!({ "action": "type", "selector": "#username", "value": "ice" }),
+        );
+        assert_eq!(type_resp["result"]["isError"], false, "type_resp={}", type_resp);
+
+        let click_resp = call_mcp(
+            15,
+            "browser_interact",
+            serde_json::json!({ "action": "click", "selector": "#submitBtn" }),
+        );
+        assert_eq!(click_resp["result"]["isError"], false, "click_resp={}", click_resp);
+        let click_json: serde_json::Value =
+            serde_json::from_str(click_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let click_caps = click_json["capturedRequests"].as_array().unwrap();
+        assert!(
+            click_caps
+                .iter()
+                .any(|r| r["method"] == "POST" && r["url"].as_str().unwrap_or("").contains("/api/login")),
+            "Expected Proxy HTTP History to capture POST /api/login after click, got {:?}",
+            click_caps
+        );
+
+        // E. browser_get_storage -> reads HttpOnly cookie AND localStorage!
+        let stor_resp = call_mcp(16, "browser_get_storage", serde_json::json!({}));
+        assert_eq!(stor_resp["result"]["isError"], false, "stor_resp={}", stor_resp);
+        let stor_json: serde_json::Value =
+            serde_json::from_str(stor_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let cookies = stor_json["cookies"].as_array().unwrap();
+        assert!(
+            cookies.iter().any(|c| c["name"] == "rs_session"
+                && c["value"] == "httponly_secret_999"
+                && c["httpOnly"] == true),
+            "Expected HttpOnly cookie rs_session via CDP, got {:?}",
+            cookies
+        );
+        assert_eq!(stor_json["localStorage"]["rs_demo_token"], "tok_local_777");
+
+        // F. browser_screenshot -> native MCP image content block with real PNG header!
+        let shot_resp = call_mcp(17, "browser_screenshot", serde_json::json!({ "format": "png" }));
+        assert_eq!(shot_resp["result"]["isError"], false);
+        let content = shot_resp["result"]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[1]["type"], "image");
+        assert_eq!(content[1]["mimeType"], "image/png");
+        let b64 = content[1]["data"].as_str().unwrap();
+        let png_bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "Invalid PNG magic bytes!");
+
+        // G. browser_eval_js -> blocked by default, then enabled and verified!
+        let blocked_eval = call_mcp(
+            18,
+            "browser_eval_js",
+            serde_json::json!({ "expression": "document.getElementById('status').textContent" }),
+        );
+        assert_eq!(blocked_eval["result"]["isError"], true);
+        state.mcp.config.write().unwrap().disabled_tools.clear();
+        let ok_eval = call_mcp(
+            19,
+            "browser_eval_js",
+            serde_json::json!({ "expression": "document.getElementById('status').textContent" }),
+        );
+        assert_eq!(ok_eval["result"]["isError"], false, "ok_eval={}", ok_eval);
+        let eval_json: serde_json::Value =
+            serde_json::from_str(ok_eval["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(eval_json["result"], "logged-in:alice");
+
+        // H. browser_manage_tabs (new -> activate -> close)
+        let new_tab_resp = call_mcp(
+            20,
+            "browser_manage_tabs",
+            serde_json::json!({ "action": "new", "url": "about:blank" }),
+        );
+        assert_eq!(new_tab_resp["result"]["isError"], false, "new_tab={}", new_tab_resp);
+        let new_tab_json: serde_json::Value =
+            serde_json::from_str(new_tab_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let created_id = new_tab_json["tab"]["id"].as_str().unwrap().to_string();
+        let act_resp = call_mcp(
+            21,
+            "browser_manage_tabs",
+            serde_json::json!({ "action": "activate", "tab_id": created_id }),
+        );
+        assert_eq!(act_resp["result"]["isError"], false);
+        let close_resp = call_mcp(
+            22,
+            "browser_manage_tabs",
+            serde_json::json!({ "action": "close", "tab_id": created_id }),
+        );
+        assert_eq!(close_resp["result"]["isError"], false);
+
+        // I. Same-document #hash SPA navigation returns quickly without load timeout
+        let hash_t0 = std::time::Instant::now();
+        let hash_resp = call_mcp(
+            23,
+            "browser_navigate",
+            serde_json::json!({ "url": format!("{}#section2", target_url), "wait_ms": 10000 }),
+        );
+        assert_eq!(hash_resp["result"]["isError"], false, "hash_resp={}", hash_resp);
+        assert!(hash_t0.elapsed() < Duration::from_secs(3), "Same-document hash nav should not stall");
+        let hash_json: serde_json::Value =
+            serde_json::from_str(hash_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(hash_json["sameDocument"], true);
+
+        // J. XSS alert() dialog detection + accept_dialog recovery (zero deadlock!)
+        let alert_resp = call_mcp(
+            24,
+            "browser_interact",
+            serde_json::json!({ "action": "click", "selector": "#xssBtn" }),
+        );
+        assert_eq!(alert_resp["result"]["isError"], false, "alert_resp={}", alert_resp);
+        let alert_json: serde_json::Value =
+            serde_json::from_str(alert_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(alert_json["dialog"]["type"], "alert");
+        assert_eq!(alert_json["dialog"]["message"], "XSS_ALERT_OK");
+
+        let accept_resp = call_mcp(
+            25,
+            "browser_interact",
+            serde_json::json!({ "action": "accept_dialog" }),
+        );
+        assert_eq!(accept_resp["result"]["isError"], false, "accept_resp={}", accept_resp);
+
+        // K. target="_blank" click auto-detects and switches active tab!
+        let blank_resp = call_mcp(
+            26,
+            "browser_interact",
+            serde_json::json!({ "action": "click", "selector": "#blankLink" }),
+        );
+        assert_eq!(blank_resp["result"]["isError"], false, "blank_resp={}", blank_resp);
+        let blank_json: serde_json::Value =
+            serde_json::from_str(blank_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert!(
+            blank_json.get("openedNewTab").is_some(),
+            "Expected openedNewTab on target=_blank click, got {}",
+            blank_json
+        );
+
+        // Clean shutdown
+        let _ = stop_server(&state);
+        state.proxy.stop_all();
+        target_stop.store(true, Ordering::SeqCst);
+        let _ = target_thread.join();
+    }
+
+    #[test]
+    fn stale_cdp_port_is_automatically_cleared_by_status_and_error_recovery() {
+        let state = make_mcp_test_state();
+        let dead_port = crate::browser_cdp::pick_ephemeral_loopback_port().unwrap();
+        state.browser_cdp.set_port(Some(dead_port));
+
+        let (val, _) = execute_tool(&state, "browser_status", &serde_json::json!({})).unwrap();
+        assert_eq!(val["running"], false);
+        assert_eq!(val["stalePortCleared"], dead_port);
+        assert_eq!(state.browser_cdp.port(), None);
+
+        // Also test map_cdp_error recovery when a browser exits mid-session
+        state.browser_cdp.set_port(Some(dead_port));
+        let (msg, blocked) = execute_tool(&state, "browser_list_tabs", &serde_json::json!({})).unwrap_err();
+        assert!(!blocked);
+        assert!(msg.contains("no longer running"));
+        assert_eq!(state.browser_cdp.port(), None);
     }
 }

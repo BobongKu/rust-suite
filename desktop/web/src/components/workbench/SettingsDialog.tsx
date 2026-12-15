@@ -2561,6 +2561,7 @@ export function SettingsDialog({
   const [browserRelaxSecurity, setBrowserRelaxSecurity] = React.useState(false);
   const [browserStealthMode, setBrowserStealthMode] = React.useState(true);
   const [browserGuestMode, setBrowserGuestMode] = React.useState(false);
+  const [browserCdpEnabled, setBrowserCdpEnabled] = React.useState(true);
   const [browserEngineInfo, setBrowserEngineInfo] = React.useState<BrowserEngineInfoDto | null>(null);
   const [browserBinaryPathDraft, setBrowserBinaryPathDraft] = React.useState("");
   const [browserEngineMsg, setBrowserEngineMsg] = React.useState<string | null>(null);
@@ -2722,6 +2723,7 @@ export function SettingsDialog({
           setBrowserRelaxSecurity(settings["browser.relaxSecurity"] === "true");
           setBrowserStealthMode(settings["browser.stealthMode"] !== "false");
           setBrowserGuestMode(settings["browser.guestMode"] === "true");
+          setBrowserCdpEnabled(settings["browser.cdpEnabled"] !== "false");
           setOastServer(settings["oast.server"] || "https://oast.pro");
           setOastToken(settings["oast.token"] || "");
           if (
@@ -3156,7 +3158,8 @@ export function SettingsDialog({
       | "browser.noSandbox"
       | "browser.relaxSecurity"
       | "browser.stealthMode"
-      | "browser.guestMode",
+      | "browser.guestMode"
+      | "browser.cdpEnabled",
     checked: boolean,
   ) => {
     if (key === "browser.storeData") setBrowserStoreData(checked);
@@ -3164,6 +3167,7 @@ export function SettingsDialog({
     if (key === "browser.relaxSecurity") setBrowserRelaxSecurity(checked);
     if (key === "browser.stealthMode") setBrowserStealthMode(checked);
     if (key === "browser.guestMode") setBrowserGuestMode(checked);
+    if (key === "browser.cdpEnabled") setBrowserCdpEnabled(checked);
     try {
       await backend.setSetting(key, checked ? "true" : "false");
     } catch (err) {
@@ -4813,6 +4817,14 @@ export function SettingsDialog({
                           checked={browserGuestMode}
                           onCheckedChange={(checked) =>
                             void saveBrowserSetting("browser.guestMode", checked)
+                          }
+                        />
+                        <SwitchRow
+                          label={t("settings.browserCdpEnabled")}
+                          description={t("settings.browserCdpEnabledDesc")}
+                          checked={browserCdpEnabled}
+                          onCheckedChange={(checked) =>
+                            void saveBrowserSetting("browser.cdpEnabled", checked)
                           }
                         />
                         <SwitchRow

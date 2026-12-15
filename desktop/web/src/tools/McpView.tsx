@@ -84,6 +84,16 @@ const TOOL_RISK_MAP: Record<string, McpRiskLevel> = {
   send_http_request: "active",
   tcp_send_packet: "active",
   set_intercept: "active",
+  browser_status: "read",
+  browser_list_tabs: "read",
+  browser_get_page_info: "read",
+  browser_screenshot: "read",
+  browser_get_storage: "read",
+  browser_launch: "write",
+  browser_manage_tabs: "write",
+  browser_navigate: "active",
+  browser_interact: "active",
+  browser_eval_js: "active",
 };
 
 const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
@@ -116,6 +126,16 @@ const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
   send_http_request: "mcp.action.send_http_request",
   tcp_send_packet: "mcp.action.tcp_send_packet",
   set_intercept: "mcp.action.set_intercept",
+  browser_status: "mcp.action.browser_status",
+  browser_list_tabs: "mcp.action.browser_list_tabs",
+  browser_get_page_info: "mcp.action.browser_get_page_info",
+  browser_screenshot: "mcp.action.browser_screenshot",
+  browser_get_storage: "mcp.action.browser_get_storage",
+  browser_launch: "mcp.action.browser_launch",
+  browser_manage_tabs: "mcp.action.browser_manage_tabs",
+  browser_navigate: "mcp.action.browser_navigate",
+  browser_interact: "mcp.action.browser_interact",
+  browser_eval_js: "mcp.action.browser_eval_js",
 };
 
 const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = {
@@ -146,6 +166,16 @@ const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = 
   tcp_send_packet: { tool: "tcp", navKey: "nav.tcp" },
   get_tcp_codec: { tool: "tcp", navKey: "nav.tcp" },
   decrypt_tcp_payload: { tool: "tcp", navKey: "nav.tcp" },
+  browser_status: { tool: "proxy", navKey: "nav.proxy" },
+  browser_list_tabs: { tool: "proxy", navKey: "nav.proxy" },
+  browser_get_page_info: { tool: "proxy", navKey: "nav.proxy" },
+  browser_screenshot: { tool: "proxy", navKey: "nav.proxy" },
+  browser_get_storage: { tool: "proxy", navKey: "nav.proxy" },
+  browser_launch: { tool: "proxy", navKey: "nav.proxy" },
+  browser_manage_tabs: { tool: "proxy", navKey: "nav.proxy" },
+  browser_navigate: { tool: "proxy", navKey: "nav.proxy" },
+  browser_interact: { tool: "proxy", navKey: "nav.proxy" },
+  browser_eval_js: { tool: "proxy", navKey: "nav.proxy" },
 };
 
 const SYSTEM_METHODS = new Set([
@@ -188,23 +218,31 @@ function extractCallArguments(row: McpLogEntryDto): Record<string, unknown> {
   return params;
 }
 
+interface ExtractedMcpImage {
+  mimeType: string;
+  data: string;
+  omitted: boolean;
+}
+
 function extractStructuredResult(row: McpLogEntryDto): {
   data: Record<string, unknown> | null;
   errorText: string | null;
+  image: ExtractedMcpImage | null;
 } {
   const parsed = safeParseJson(row.responseJson);
-  if (!parsed) return { data: null, errorText: null };
+  if (!parsed) return { data: null, errorText: null, image: null };
 
   const rpcErr = parsed.error as Record<string, unknown> | undefined;
   if (rpcErr && typeof rpcErr === "object") {
     return {
       data: null,
       errorText: String(rpcErr.message ?? "JSON-RPC error"),
+      image: null,
     };
   }
 
   const res = parsed.result as Record<string, unknown> | undefined;
-  if (!res || typeof res !== "object") return { data: null, errorText: null };
+  if (!res || typeof res !== "object") return { data: null, errorText: null, image: null };
 
   const content = Array.isArray(res.content)
     ? (res.content as Array<Record<string, unknown>>)
@@ -212,9 +250,27 @@ function extractStructuredResult(row: McpLogEntryDto): {
   const firstText = content.find((c) => typeof c?.text === "string")?.text as
     | string
     | undefined;
+  const imageBlock = content.find(
+    (c) => c?.type === "image" && typeof c?.mimeType === "string",
+  );
+  const image: ExtractedMcpImage | null = imageBlock
+    ? typeof imageBlock.data === "string" && imageBlock.data.length > 0
+      ? {
+          mimeType: String(imageBlock.mimeType),
+          data: imageBlock.data,
+          omitted: false,
+        }
+      : imageBlock.omittedFromLog
+        ? {
+            mimeType: String(imageBlock.mimeType ?? "image/png"),
+            data: "",
+            omitted: true,
+          }
+        : null
+    : null;
 
   if (res.isError) {
-    return { data: null, errorText: firstText || row.summary };
+    return { data: null, errorText: firstText || row.summary, image: null };
   }
 
   if (
@@ -225,27 +281,39 @@ function extractStructuredResult(row: McpLogEntryDto): {
     return {
       data: res.structuredContent as Record<string, unknown>,
       errorText: null,
+      image,
     };
   }
 
   if (firstText) {
     const unwrapped = safeParseJson(firstText);
     if (unwrapped) {
-      return { data: unwrapped, errorText: null };
+      return { data: unwrapped, errorText: null, image };
     }
-    return { data: { text: firstText }, errorText: null };
+    return { data: { text: firstText }, errorText: null, image };
   }
 
   if (Array.isArray(res.contents) && res.contents.length > 0) {
     const firstItem = res.contents[0] as Record<string, unknown>;
     if (typeof firstItem?.text === "string") {
       const unwrapped = safeParseJson(firstItem.text);
-      if (unwrapped) return { data: unwrapped, errorText: null };
-      return { data: { uri: firstItem.uri, text: firstItem.text }, errorText: null };
+      if (unwrapped) return { data: unwrapped, errorText: null, image };
+      return { data: { uri: firstItem.uri, text: firstItem.text }, errorText: null, image };
     }
   }
 
-  return { data: res, errorText: null };
+  return { data: res, errorText: null, image };
+}
+
+function formatRawResponseForDisplay(raw: string): string {
+  if (raw.length < 4096 || !raw.includes('"type": "image"')) {
+    return raw;
+  }
+  return raw.replace(
+    /("data"\s*:\s*")([A-Za-z0-9+/=]{2048,})(")/g,
+    (_m, pre, b64: string, post) =>
+      `${pre}<base64 image omitted in raw view: ${b64.length} chars>${post}`,
+  );
 }
 
 function firstRequestLine(raw: string): string {
@@ -335,6 +403,33 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
     }
     case "set_intercept":
       return args.enabled ? "Intercept ON" : "Intercept OFF";
+    case "browser_launch":
+      return args.url ? String(args.url) : "proxied Chromium";
+    case "browser_navigate": {
+      const act = String(args.action ?? "goto");
+      return args.url ? `${act} ${String(args.url)}` : act;
+    }
+    case "browser_interact": {
+      const act = String(args.action ?? "interact");
+      const target = args.selector ?? args.text ?? args.key ?? "";
+      return target ? `${act} ${String(target)}` : act;
+    }
+    case "browser_manage_tabs": {
+      const act = String(args.action ?? "tab");
+      const target = args.url ?? args.tab_id ?? "";
+      return target ? `${act} ${String(target)}` : act;
+    }
+    case "browser_screenshot": {
+      const fmt = String(args.format ?? "png").toUpperCase();
+      return args.full_page ? `${fmt} (full page)` : fmt;
+    }
+    case "browser_get_page_info":
+    case "browser_get_storage":
+      return args.tab_id ? `tab ${String(args.tab_id).slice(0, 10)}` : "active tab";
+    case "browser_eval_js": {
+      const expr = String(args.expression ?? "");
+      return expr.length > 44 ? `${expr.slice(0, 41)}...` : expr || "-";
+    }
     default: {
       const entries = Object.entries(args);
       if (!entries.length) return "-";
@@ -735,7 +830,7 @@ export function McpView({
   }, [filteredActivity, selectedLogId]);
 
   const selectedParsedResult = React.useMemo(() => {
-    if (!selectedItem) return { data: null, errorText: null };
+    if (!selectedItem) return { data: null, errorText: null, image: null };
     return extractStructuredResult(selectedItem.row);
   }, [selectedItem]);
 
@@ -1279,30 +1374,47 @@ export function McpView({
                               <div className="space-y-2.5">
                                 {(() => {
                                   const data = selectedParsedResult.data;
+                                  const warningText =
+                                    typeof data.warning === "string" && data.warning.length > 0
+                                      ? data.warning
+                                      : null;
+                                  const dialogInfo =
+                                    data.dialog &&
+                                    typeof data.dialog === "object" &&
+                                    !Array.isArray(data.dialog)
+                                      ? (data.dialog as Record<string, unknown>)
+                                      : null;
                                   const scalarEntries = Object.entries(data).filter(
                                     ([k, v]) =>
                                       k !== "requestRaw" &&
                                       k !== "responseRaw" &&
                                       k !== "output" &&
+                                      k !== "warning" &&
                                       (typeof v === "string" ||
                                         typeof v === "number" ||
                                         typeof v === "boolean"),
                                   );
-                                  const itemsList = Array.isArray(data.items)
-                                    ? (data.items as Array<Record<string, unknown>>)
-                                    : Array.isArray(data.entries)
-                                      ? (data.entries as Array<Record<string, unknown>>)
-                                      : Array.isArray(data.packets)
-                                        ? (data.packets as Array<Record<string, unknown>>)
-                                        : Array.isArray(data.matches)
-                                          ? (data.matches as Array<Record<string, unknown>>)
-                                          : Array.isArray(data.hosts)
-                                            ? (data.hosts as Array<Record<string, unknown>>)
-                                            : Array.isArray(data.rules)
-                                              ? (data.rules as Array<Record<string, unknown>>)
-                                              : Array.isArray(data.listeners)
-                                                ? (data.listeners as Array<Record<string, unknown>>)
-                                                : null;
+                                  const itemsList = Array.isArray(data.capturedRequests)
+                                    ? (data.capturedRequests as Array<Record<string, unknown>>)
+                                    : Array.isArray(data.tabs)
+                                      ? (data.tabs as Array<Record<string, unknown>>)
+                                      : Array.isArray(data.cookies)
+                                        ? (data.cookies as Array<Record<string, unknown>>)
+                                        : Array.isArray(data.items)
+                                          ? (data.items as Array<Record<string, unknown>>)
+                                          : Array.isArray(data.entries)
+                                            ? (data.entries as Array<Record<string, unknown>>)
+                                            : Array.isArray(data.packets)
+                                              ? (data.packets as Array<Record<string, unknown>>)
+                                              : Array.isArray(data.matches)
+                                                ? (data.matches as Array<Record<string, unknown>>)
+                                                : Array.isArray(data.hosts)
+                                                  ? (data.hosts as Array<Record<string, unknown>>)
+                                                  : Array.isArray(data.rules)
+                                                    ? (data.rules as Array<Record<string, unknown>>)
+                                                    : Array.isArray(data.listeners)
+                                                      ? (data.listeners as Array<Record<string, unknown>>)
+                                                      : null;
                                   const outputText =
                                     typeof data.output === "string" ? data.output : null;
                                   const reqRaw =
@@ -1312,6 +1424,19 @@ export function McpView({
 
                                   return (
                                     <>
+                                      {warningText && (
+                                        <div className="rounded-md border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-2 text-xs text-[var(--warn-fg)]">
+                                          {warningText}
+                                        </div>
+                                      )}
+
+                                      {dialogInfo && (
+                                        <div className="rounded-md border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-2 font-mono text-xs text-[var(--warn-fg)]">
+                                          JS {String(dialogInfo.type ?? "alert")} dialog:{" "}
+                                          {String(dialogInfo.message ?? "")}
+                                        </div>
+                                      )}
+
                                       {scalarEntries.length > 0 && (
                                         <div className="flex flex-wrap gap-1.5">
                                           {scalarEntries.map(([k, v]) => (
@@ -1325,6 +1450,29 @@ export function McpView({
                                               </span>
                                             </span>
                                           ))}
+                                        </div>
+                                      )}
+
+                                      {selectedParsedResult.image && (
+                                        <div className="overflow-hidden rounded-md border border-border bg-card">
+                                          <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
+                                            <span className="font-mono text-xs text-muted-foreground">
+                                              {t("mcp.screenshotPreview")} ({selectedParsedResult.image.mimeType})
+                                            </span>
+                                          </div>
+                                          {selectedParsedResult.image.data ? (
+                                            <div className="bg-background p-2">
+                                              <img
+                                                src={`data:${selectedParsedResult.image.mimeType};base64,${selectedParsedResult.image.data}`}
+                                                alt={t("mcp.screenshotPreview")}
+                                                className="max-h-72 w-full rounded-sm border border-border object-contain"
+                                              />
+                                            </div>
+                                          ) : (
+                                            <div className="px-3 py-2 text-xs text-muted-foreground">
+                                              {t("mcp.screenshotOmitted")}
+                                            </div>
+                                          )}
                                         </div>
                                       )}
 
@@ -1365,7 +1513,9 @@ export function McpView({
                                                 <div className="flex min-w-0 items-center gap-2">
                                                   {entry.id != null && (
                                                     <span className="font-mono text-muted-foreground tabular-nums">
-                                                      #{String(entry.id)}
+                                                      {typeof entry.id === "number"
+                                                        ? `#${entry.id}`
+                                                        : String(entry.id).slice(0, 8)}
                                                     </span>
                                                   )}
                                                   {typeof entry.method === "string" && (
@@ -1374,13 +1524,15 @@ export function McpView({
                                                     </span>
                                                   )}
                                                   <span className="truncate font-mono text-foreground">
-                                                    {String(
-                                                      entry.url ??
-                                                        entry.summary ??
-                                                        entry.prefix ??
-                                                        entry.host ??
-                                                        JSON.stringify(entry),
-                                                    )}
+                                                    {typeof entry.name === "string" && "domain" in entry
+                                                      ? `${entry.name}=${String(entry.value ?? "").slice(0, 36)} (${String(entry.domain ?? "")})${entry.httpOnly ? " [HttpOnly]" : ""}`
+                                                      : String(
+                                                          entry.url ??
+                                                            entry.summary ??
+                                                            entry.prefix ??
+                                                            entry.host ??
+                                                            JSON.stringify(entry),
+                                                        )}
                                                   </span>
                                                 </div>
                                                 <div className="flex shrink-0 items-center gap-2">
@@ -1425,6 +1577,7 @@ export function McpView({
                                         !itemsList &&
                                         !reqRaw &&
                                         !respRaw &&
+                                        !selectedParsedResult.image &&
                                         scalarEntries.length === 0 && (
                                           <pre className="http-editor-text overflow-auto rounded-md border border-border bg-[var(--chrome)] p-2.5 text-foreground">
                                             {JSON.stringify(data, null, 2)}
@@ -1500,7 +1653,7 @@ export function McpView({
                                 aria-label={t("mcp.logResponse")}
                                 className="http-editor-text min-h-0 flex-1 overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                               >
-                                {selectedItem.row.responseJson}
+                                {formatRawResponseForDisplay(selectedItem.row.responseJson)}
                               </pre>
                             </div>
                           </ResizablePanel>

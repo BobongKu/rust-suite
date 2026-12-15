@@ -2329,6 +2329,7 @@ mod tcp_proxy_tests {
             browser_noise_enabled: AtomicBool::new(true),
             browser_noise_hosts: RwLock::new(default_browser_noise_hosts()),
             browser_start_url: RwLock::new("about:blank".to_string()),
+            browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
             suppressed_noise_count: AtomicU64::new(0),
             project: RwLock::new(project::ProjectSessionState::default()),
             workspace_state: RwLock::new(serde_json::Value::Null),

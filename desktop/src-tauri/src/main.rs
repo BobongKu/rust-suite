@@ -48,6 +48,7 @@ use rustsuite_core::proxy::proxy_rule::ProxyRule;
 use rustsuite_core::proxy::proxy_server::{Observer as ProxyObserver, ProxyServer};
 use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
 
+mod browser_cdp;
 mod browser_home;
 mod mcp;
 mod project;
@@ -85,6 +86,7 @@ struct AppState {
     browser_noise_enabled: AtomicBool,
     browser_noise_hosts: RwLock<Vec<String>>,
     browser_start_url: RwLock<String>,
+    browser_cdp: Arc<browser_cdp::BrowserCdpState>,
     suppressed_noise_count: AtomicU64,
     project: RwLock<project::ProjectSessionState>,
     workspace_state: RwLock<serde_json::Value>,
@@ -3171,6 +3173,7 @@ struct ChromiumLaunchOptions<'a> {
     relax_security: bool,
     stealth_mode: bool,
     guest_mode: bool,
+    cdp_port: Option<u16>,
 }
 
 fn build_chromium_launch_args(opts: &ChromiumLaunchOptions<'_>) -> Vec<String> {
@@ -3251,6 +3254,11 @@ fn build_chromium_launch_args(opts: &ChromiumLaunchOptions<'_>) -> Vec<String> {
         args.push("--guest".to_string());
     }
 
+    if let Some(cdp_port) = opts.cdp_port {
+        args.push(format!("--remote-debugging-port={}", cdp_port));
+        args.push("--remote-debugging-address=127.0.0.1".to_string());
+    }
+
     // In stealth mode (nodriver-inspired), avoid blanket --ignore-certificate-errors,
     // --deny-permission-prompts (which flips Notification.permission to 'denied'), and
     // --disable-extensions (redundant in an isolated profile and a classic automation tell).
@@ -3302,6 +3310,7 @@ fn launch_proxy_browser(
     state: &AppState,
     start_url: Option<&str>,
     relax_security: bool,
+    force_cdp: bool,
 ) -> Option<String> {
     let server = &state.proxy;
     let settings = server.settings();
@@ -3332,6 +3341,12 @@ fn launch_proxy_browser(
     };
     let stealth_mode = BrowserFlags::stealth_mode(Some(&settings));
     let guest_mode = BrowserFlags::guest_mode(Some(&settings));
+    let cdp_enabled = force_cdp || BrowserFlags::cdp_enabled(Some(&settings));
+    let cdp_port = if cdp_enabled {
+        browser_cdp::pick_ephemeral_loopback_port().ok()
+    } else {
+        None
+    };
     let keep = !guest_mode && BrowserFlags::stores_data(Some(&settings));
     let profile = if keep {
         let configured = settings.get(BrowserFlags::DATA_FOLDER, "");
@@ -3386,6 +3401,7 @@ fn launch_proxy_browser(
         relax_security,
         stealth_mode,
         guest_mode,
+        cdp_port,
     });
     args.extend(BrowserFlags::from_settings(Some(&settings)));
     #[cfg(target_os = "macos")]
@@ -3448,23 +3464,28 @@ fn launch_proxy_browser(
     let child_arc = Arc::new(Mutex::new(child));
     let cleanup_profile = if keep { None } else { Some(profile.clone()) };
     EmbeddedBrowser::track(Some(Arc::clone(&child_arc)), cleanup_profile);
-    if !keep {
-        let _ = thread::Builder::new()
-            .name("rust-suite-browser-cleanup".to_string())
-            .spawn(move || {
-                loop {
-                    let done = matches!(
-                        child_arc.lock().unwrap_or_else(|e| e.into_inner()).try_wait(),
-                        Ok(Some(_)) | Err(_)
-                    );
-                    if done {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(250));
+    state.browser_cdp.set_port(cdp_port);
+    let cdp_state_for_cleanup = Arc::clone(&state.browser_cdp);
+    let _ = thread::Builder::new()
+        .name("rust-suite-browser-cleanup".to_string())
+        .spawn(move || {
+            loop {
+                let done = matches!(
+                    child_arc.lock().unwrap_or_else(|e| e.into_inner()).try_wait(),
+                    Ok(Some(_)) | Err(_)
+                );
+                if done {
+                    break;
                 }
+                thread::sleep(Duration::from_millis(250));
+            }
+            if cdp_port.is_some() && cdp_state_for_cleanup.port() == cdp_port {
+                cdp_state_for_cleanup.set_port(None);
+            }
+            if !keep {
                 let _ = fs::remove_dir_all(&profile);
-            });
-    }
+            }
+        });
     None
 }
 
@@ -3475,7 +3496,7 @@ fn launch_browser(state: State<'_, Arc<AppState>>, start_url: Option<String>) ->
         .settings()
         .get(BrowserFlags::RELAX_KEY, "false")
         == "true";
-    launch_proxy_browser(&state, start_url.as_deref(), relax)
+    launch_proxy_browser(&state, start_url.as_deref(), relax, false)
 }
 
 #[tauri::command]
@@ -11451,6 +11472,10 @@ fn settings_get_all(state: State<'_, Arc<AppState>>) -> HashMap<String, String> 
         s.get(BrowserFlags::GUEST_MODE, "false"),
     );
     out.insert(
+        BrowserFlags::CDP_ENABLED.to_string(),
+        s.get(BrowserFlags::CDP_ENABLED, "true"),
+    );
+    out.insert(
         BrowserFlags::BINARY_PATH.to_string(),
         s.get(BrowserFlags::BINARY_PATH, ""),
     );
@@ -11704,6 +11729,7 @@ fn main() {
         browser_noise_enabled: AtomicBool::new(init_noise_enabled),
         browser_noise_hosts: RwLock::new(init_noise_hosts),
         browser_start_url: RwLock::new(init_start_url),
+        browser_cdp: Arc::new(browser_cdp::BrowserCdpState::default()),
         suppressed_noise_count: AtomicU64::new(0),
         project: RwLock::new(project::ProjectSessionState::default()),
         workspace_state: RwLock::new(serde_json::Value::Null),
@@ -12598,7 +12624,11 @@ mod tests {
             relax_security: false,
             stealth_mode: true,
             guest_mode: false,
+            cdp_port: Some(9222),
         });
+        assert!(stealth_args.contains(&"--remote-debugging-port=9222".to_string()));
+        assert!(stealth_args.contains(&"--remote-debugging-address=127.0.0.1".to_string()));
+        assert!(!stealth_args.iter().any(|a| a.starts_with("--remote-allow-origins")));
         assert!(stealth_args.contains(&"--ignore-certificate-errors-spki-list=TESTSPKI==".to_string()));
         assert!(stealth_args.contains(&"--hide-crash-restore-bubble".to_string()));
         assert!(stealth_args.contains(&"--disable-signin-promo".to_string()));
@@ -12626,7 +12656,9 @@ mod tests {
             relax_security: true,
             stealth_mode: false,
             guest_mode: true,
+            cdp_port: None,
         });
+        assert!(!guest_relax_args.iter().any(|a| a.starts_with("--remote-debugging-port")));
         assert!(guest_relax_args.contains(&"--guest".to_string()));
         assert!(guest_relax_args.contains(&"--disable-web-security".to_string()));
         assert!(guest_relax_args.contains(&"--ignore-certificate-errors".to_string()));

@@ -5330,6 +5330,66 @@ const PREVIEW_MCP_TOOLS: PreviewMcpToolDef[] = [
     description: "Turn Proxy Intercept on or off in real time.",
     inputSchema: { type: "object", required: ["enabled"], properties: { enabled: { type: "boolean" } } },
   },
+  {
+    name: "browser_status",
+    risk: "read",
+    description: "Return Rust Suite proxied Chromium status, loopback CDP readiness, proxy port, open tab count, and active tab metadata.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "browser_list_tabs",
+    risk: "read",
+    description: "List all open page tabs in Rust Suite's proxied Chromium browser with tab IDs, titles, URLs, and active state.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "browser_get_page_info",
+    risk: "read",
+    description: "Inspect the active (or specified) Chromium tab: URL, title, viewport dimensions, visible text excerpt, links, forms, input selectors, and buttons.",
+    inputSchema: { type: "object", properties: { tab_id: { type: "string" }, max_text_chars: { type: "integer" } } },
+  },
+  {
+    name: "browser_screenshot",
+    risk: "read",
+    description: "Capture a PNG or JPEG screenshot of the active (or specified) Chromium tab and return it as a native MCP image content block plus page metadata.",
+    inputSchema: { type: "object", properties: { tab_id: { type: "string" }, format: { type: "string" }, quality: { type: "integer" }, full_page: { type: "boolean" } } },
+  },
+  {
+    name: "browser_get_storage",
+    risk: "read",
+    description: "Read browser cookies (including HttpOnly, Secure, and SameSite flags via CDP), localStorage, and sessionStorage for the active or specified tab.",
+    inputSchema: { type: "object", properties: { tab_id: { type: "string" }, all_cookies: { type: "boolean" } } },
+  },
+  {
+    name: "browser_launch",
+    risk: "write",
+    description: "Launch Rust Suite's proxied Chromium browser with loopback CDP control enabled (or reuse the already running instance).",
+    inputSchema: { type: "object", properties: { url: { type: "string" }, relax_security: { type: "boolean" } } },
+  },
+  {
+    name: "browser_manage_tabs",
+    risk: "write",
+    description: "Open a new tab, activate an existing tab, or close a tab in Rust Suite's proxied Chromium browser.",
+    inputSchema: { type: "object", required: ["action"], properties: { action: { type: "string" }, tab_id: { type: "string" }, url: { type: "string" } } },
+  },
+  {
+    name: "browser_navigate",
+    risk: "active",
+    description: "Navigate a Chromium tab (goto, reload, back, forward) through Rust Suite Proxy and return page metadata along with newly captured Proxy HTTP history entries.",
+    inputSchema: { type: "object", properties: { action: { type: "string" }, url: { type: "string" }, tab_id: { type: "string" }, wait_ms: { type: "integer" }, wait_until: { type: "string" } } },
+  },
+  {
+    name: "browser_interact",
+    risk: "active",
+    description: "Interact with page elements in Chromium (click, fill, type, press, select, scroll, accept_dialog, dismiss_dialog) using real CDP input events, auto-tracking target=_blank new tabs and returning newly captured Proxy HTTP history entries.",
+    inputSchema: { type: "object", required: ["action"], properties: { action: { type: "string" }, tab_id: { type: "string" }, selector: { type: "string" }, text: { type: "string" }, value: { type: "string" }, key: { type: "string" }, submit: { type: "boolean" }, clear: { type: "boolean" }, prompt_text: { type: "string" } } },
+  },
+  {
+    name: "browser_eval_js",
+    risk: "active",
+    description: "Evaluate an arbitrary JavaScript expression inside a Chromium tab via CDP Runtime.evaluate. Disabled by default in MCP Permissions.",
+    inputSchema: { type: "object", required: ["expression"], properties: { expression: { type: "string" }, tab_id: { type: "string" }, await_promise: { type: "boolean" } } },
+  },
 ];
 
 function randomPreviewMcpToken(): string {
@@ -5382,7 +5442,7 @@ let previewMcpLogs: McpLogEntryDto[] = [
         id: 1,
         result: {
           protocolVersion: "2025-03-26",
-          serverInfo: { name: "rust-suite-mcp", version: "0.1.2" },
+          serverInfo: { name: "rust-suite-mcp", version: "0.1.3" },
         },
       },
       null,
@@ -5689,7 +5749,7 @@ let previewMcpConfig: McpConfigDto = {
   authToken: "rsmcp_8b4e2f7a1c9043d6e10b5f2a9c4d7e310a",
   readOnly: false,
   maxBodyBytes: 32768,
-  disabledTools: [],
+  disabledTools: ["browser_eval_js"],
 };
 
 function buildPreviewMcpStatus(): McpStatusDto {
@@ -5710,7 +5770,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     sseUrl: `http://${addr}/sse`,
     protocolVersion: "2025-03-26",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.1.2",
+    serverVersion: "0.1.3",
     totalCalls: previewMcpTotalCalls,
     activeSseSessions: 0,
     lastError: previewMcpLastError,

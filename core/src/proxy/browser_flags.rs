@@ -68,6 +68,8 @@ impl BrowserFlags {
     pub const STEALTH_MODE: &'static str = "browser.stealthMode";
     /// Launch Chromium in official Guest Mode (`--guest`, no Google sign-in, ephemeral storage).
     pub const GUEST_MODE: &'static str = "browser.guestMode";
+    /// Expose loopback-only Chrome DevTools Protocol (`127.0.0.1` random port) for Rust Suite MCP browser control.
+    pub const CDP_ENABLED: &'static str = "browser.cdpEnabled";
     /// Optional explicit browser executable path override (e.g. ungoogled-chromium).
     pub const BINARY_PATH: &'static str = "browser.binaryPath";
 
@@ -82,6 +84,13 @@ impl BrowserFlags {
         match s {
             None => false,
             Some(s) => s.get_bool(Self::GUEST_MODE, false),
+        }
+    }
+
+    pub fn cdp_enabled(s: Option<&Settings>) -> bool {
+        match s {
+            None => true,
+            Some(s) => s.get_bool(Self::CDP_ENABLED, true),
         }
     }
 

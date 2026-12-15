@@ -4,6 +4,24 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-15
+
+### Added
+- **Native Proxied Chromium Control via MCP (10 New Browser Tools + 1 Resource, 39 Tools Total)**:
+  - **Pure-Rust Loopback CDP Controller**: Built a zero-dependency HTTP/1.1 + RFC 6455 WebSocket Chrome DevTools Protocol client (`browser_cdp.rs`) that binds only an ephemeral `127.0.0.1` debugging port (`--remote-debugging-address=127.0.0.1`, never `0.0.0.0`, never `--remote-allow-origins=*`, never `--enable-automation`), connects on demand per call with polite close frames, and avoids `Runtime.enable` to preserve anti-bot stealth.
+  - **Read Tools (Allowed in Read-Only Mode)**: `browser_status`, `browser_list_tabs`, `browser_get_page_info` (unique CSS selector generation, headings, links, forms, inputs including `contenteditable`, buttons, and iframe summary), `browser_screenshot` (MCP 2025-03-26 native `image` content blocks with 8000px full-page safety cap), and `browser_get_storage` (CDP `Network.getCookies` exposing `HttpOnly`/`Secure`/`SameSite` cookies + `cookieSummary` + `localStorage`/`sessionStorage`).
+  - **Write & Active Tools**: `browser_launch` (reuses running proxied Chromium or spawns a new CDP-enabled instance), `browser_manage_tabs` (`new`/`activate`/`close`), `browser_navigate` (`goto`/`reload`/`back`/`forward` with `wait_until` modes and same-document `#hash` detection), `browser_interact` (`click` with `target="_blank"` new-tab auto-switching, `fill` vs `type`, `press` with modifier chords such as `Control+a`/`Meta+a`/`Shift+Enter`, `select`, `scroll`, `accept_dialog`, `dismiss_dialog`), and `browser_eval_js` (opt-in, **disabled by default** in MCP Permissions with one-time safe migration).
+  - **Automatic Proxy HTTP History Correlation**: `browser_navigate` and `browser_interact` automatically correlate and return newly captured Proxy HTTP History entries (`capturedRequests`) so AI clients can jump directly to `get_http_message(id)`.
+  - **New MCP Resource**: `rustsuite://browser/tabs` (5 MCP resources total).
+- **Inline Screenshot Previews, Dialog/Intercept Alerts & Browser CDP Setting**:
+  - **MCP Activity History**: Renders inline screenshot previews in the Summary pane, highlights Proxy Intercept warnings and JavaScript dialog events, and redacts huge inline Base64 image blobs in the Raw JSON tab to keep UI rendering smooth at 60fps.
+  - **Settings > Tools > Browser**: Added `Enable MCP Browser Control (loopback CDP)` (`browser.cdpEnabled`, enabled by default) with full English and Korean i18n coverage.
+
+### Hardened & Fixed
+- **JavaScript Modal Dialog Deadlock Prevention**: Detects `Page.javascriptDialogOpening` (`alert`/`confirm`/`prompt`/`beforeunload`) during navigation and input events and resolves dialogs inline on the active CDP session (`alert` accepted, `confirm`/`prompt`/`beforeunload` dismissed by default, or submitted with `prompt_text`), reporting exact dialog metadata (`type`, `message`, `url`, `handled`) without ever freezing the browser renderer.
+- **Proxy Intercept Deadlock Guard & Stale Port Self-Healing**: Caps navigation wait and surfaces clear warnings (`interceptEnabled`, `pendingInterceptCount`) when Proxy Intercept is ON; serializes concurrent CDP operations via an internal lock; automatically clears stale CDP ports when Chromium exits externally; validates URL schemes (`http://`, `https://`, `about:blank` only) and `tab_id` syntax; and uses proper HTTP/1.1 `Content-Length`/chunked framing to prevent keep-alive timeouts against Chromium's CDP server.
+- **Windows Release Packaging**: Switched Windows CI releases to MSI-only (`Rust.Suite_<ver>_x64_en-US.msi`) for cleaner installer distribution.
+
 ## [0.1.2] - 2026-12-15
 
 ### Added
