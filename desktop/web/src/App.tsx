@@ -1232,15 +1232,7 @@ export default function App() {
         {activeTool === "target" && (
           <TargetView
             entries={entries}
-            scopeRules={scopeRules}
-            issues={issues}
-            onSaveScope={(rules) => {
-              setScopeRules(rules);
-              void backend.saveScope(rules);
-            }}
-            onUpdateNote={handleUpdateNote}
             makeContextActions={makeContextActions}
-            onOpenSettings={openSettings}
           />
         )}
 
