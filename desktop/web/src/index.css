@@ -1181,3 +1181,35 @@ table:not(.rs-grid) tbody td {
   writing-mode: vertical-rl;
   text-orientation: mixed;
 }
+
+/* Attack Surface subtle theme-adaptive dot grids & vertical tick bar */
+.rs-dot-grid {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--foreground) 11%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 16px 16px;
+}
+
+.rs-dot-grid-dense {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--foreground) 9%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 10px 10px;
+}
+
+.rs-tick-bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 18px;
+  overflow: hidden;
+}
+
+.rs-tick-bar > span {
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  flex-shrink: 0;
+}

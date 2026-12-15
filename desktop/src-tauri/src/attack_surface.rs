@@ -1697,6 +1697,8 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
 
 pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfaceSnapshotDto> {
     let deleted = state.deleted_ids.read().unwrap().clone();
+    let scope_sig = compute_scope_sig(state);
+    let surface_version = state.attack_surface.version();
     let (http_entries, http_total_len, last_http_id): (Vec<(u64, LogEntry)>, usize, u64) = {
         let idx = state.entry_index.lock().unwrap();
         let total = idx.len();
@@ -1709,8 +1711,8 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             deleted_len: deleted.len(),
             ws_len,
             tcp_len,
-            scope_sig: compute_scope_sig(state),
-            surface_version: state.attack_surface.version(),
+            scope_sig,
+            surface_version,
         };
         if let Some((ref cached_key, ref cached_snap)) =
             *state.attack_surface.snapshot_cache.read().unwrap()
@@ -1734,8 +1736,8 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         deleted_len: deleted.len(),
         ws_len: ws_frames.len(),
         tcp_len: tcp_packets.len(),
-        scope_sig: compute_scope_sig(state),
-        surface_version: state.attack_surface.version(),
+        scope_sig,
+        surface_version,
     };
 
     let annotations_map = state.attack_surface.annotations.read().unwrap().clone();
@@ -1915,11 +1917,10 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             }
         }
 
-        let skip_static_get_params = method == "GET"
-            && query_str.is_empty()
+        let skip_req_params = query_str.is_empty()
             && req_body_bytes.is_empty()
-            && is_static_extension(&raw_path);
-        if !skip_static_get_params {
+            && (is_static_extension(&raw_path) || req.header("Cookie").is_none());
+        if !skip_req_params {
             for p in req.parameters() {
                 let loc = match p.r#type() {
                     CoreParamType::Url => "query",
@@ -1984,61 +1985,68 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             && !content_type.contains("multipart")
             && !content_type.contains("form-urlencoded")
             && req_body_trim.len() >= 40
-            && shannon_entropy(req_body_trim.as_bytes()) >= 4.7
             && acc.encoded_body_info.is_none()
         {
-            acc.encoded_body_info = Some(format!(
-                "High-entropy body ({} B, H={:.2})",
-                req_body_trim.len(),
-                shannon_entropy(req_body_trim.as_bytes())
-            ));
+            let ent = shannon_entropy(req_body_trim.as_bytes());
+            if ent >= 4.7 {
+                acc.encoded_body_info = Some(format!(
+                    "High-entropy body ({} B, H={:.2})",
+                    req_body_trim.len(),
+                    ent
+                ));
+            }
         }
 
-        // Data Flow edges
-        let to_label = acc.label();
-        for (field_name, sink_loc, raw_val) in consumer_values {
-            if let Some(prod) = flow_producers.get(&raw_val) {
-                if prod.endpoint_id != ep_id {
-                    let edge_key = (
-                        prod.endpoint_id.clone(),
-                        ep_id.clone(),
-                        prod.field_name.clone(),
-                        sink_loc.clone(),
-                    );
-                    let flow = flow_edges.entry(edge_key).or_insert_with(|| {
-                        let fid = stable_hash_id(
-                            "flow",
-                            &format!(
-                                "{}|{}|{}|{}",
-                                prod.endpoint_id, ep_id, prod.field_name, sink_loc
-                            ),
+        // Data Flow edges (skip completely when no producer values exist yet)
+        if !flow_producers.is_empty() && !consumer_values.is_empty() {
+            let mut to_label_cache: Option<String> = None;
+            for (field_name, sink_loc, raw_val) in consumer_values {
+                if let Some(prod) = flow_producers.get(&raw_val) {
+                    if prod.endpoint_id != ep_id {
+                        let edge_key = (
+                            prod.endpoint_id.clone(),
+                            ep_id.clone(),
+                            prod.field_name.clone(),
+                            sink_loc.clone(),
                         );
-                        SurfaceDataFlowDto {
-                            id: fid,
-                            from_endpoint_id: prod.endpoint_id.clone(),
-                            from_label: prod.endpoint_label.clone(),
-                            to_endpoint_id: ep_id.clone(),
-                            to_label: to_label.clone(),
-                            field_name: if field_name == prod.field_name {
-                                field_name.clone()
-                            } else {
-                                format!("{} -> {}", prod.field_name, field_name)
-                            },
-                            source_location: prod.source_location.clone(),
-                            sink_location: sink_loc.clone(),
-                            value_kind: prod.value_kind.clone(),
-                            sample_redacted: if matches!(
-                                prod.value_kind.as_str(),
-                                "jwt" | "cookie" | "token" | "csrf"
-                            ) {
-                                redact_secret(&raw_val)
-                            } else {
-                                clip_utf8(&raw_val, 32)
-                            },
-                            count: 0,
-                        }
-                    });
-                    flow.count += 1;
+                        let flow = flow_edges.entry(edge_key).or_insert_with(|| {
+                            let to_label = to_label_cache
+                                .get_or_insert_with(|| acc.label())
+                                .clone();
+                            let fid = stable_hash_id(
+                                "flow",
+                                &format!(
+                                    "{}|{}|{}|{}",
+                                    prod.endpoint_id, ep_id, prod.field_name, sink_loc
+                                ),
+                            );
+                            SurfaceDataFlowDto {
+                                id: fid,
+                                from_endpoint_id: prod.endpoint_id.clone(),
+                                from_label: prod.endpoint_label.clone(),
+                                to_endpoint_id: ep_id.clone(),
+                                to_label,
+                                field_name: if field_name == prod.field_name {
+                                    field_name.clone()
+                                } else {
+                                    format!("{} -> {}", prod.field_name, field_name)
+                                },
+                                source_location: prod.source_location.clone(),
+                                sink_location: sink_loc.clone(),
+                                value_kind: prod.value_kind.clone(),
+                                sample_redacted: if matches!(
+                                    prod.value_kind.as_str(),
+                                    "jwt" | "cookie" | "token" | "csrf"
+                                ) {
+                                    redact_secret(&raw_val)
+                                } else {
+                                    clip_utf8(&raw_val, 32)
+                                },
+                                count: 0,
+                            }
+                        });
+                        flow.count += 1;
+                    }
                 }
             }
         }
@@ -2073,7 +2081,7 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 }
             }
 
-            let from_label = acc.label();
+            let mut from_label_cache: Option<String> = None;
             for sc in resp_msg.headers("Set-Cookie") {
                 if let Some((kv, _)) = sc.split_once(';').or(Some((sc.as_str(), ""))) {
                     if let Some((cname, cval)) = kv.split_once('=') {
@@ -2082,11 +2090,14 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                         if is_session_cookie_name(cn) && cv.len() >= 6 {
                             acc.sets_auth_cookie = true;
                             if flow_producers.len() < MAX_FLOW_PRODUCERS {
+                                let from_label = from_label_cache
+                                    .get_or_insert_with(|| acc.label())
+                                    .clone();
                                 flow_producers.insert(
                                     cv.to_string(),
                                     FlowProducer {
                                         endpoint_id: ep_id.clone(),
-                                        endpoint_label: from_label.clone(),
+                                        endpoint_label: from_label,
                                         field_name: cn.to_string(),
                                         source_location: "set_cookie".to_string(),
                                         value_kind: if cn.to_ascii_lowercase().contains("csrf") {
@@ -2116,16 +2127,21 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             };
 
             let tech_set = host_techs.entry(host.clone()).or_default();
-            let preview_slice = if resp_body.len() > 4096 {
-                let mut e = 4096;
-                while e > 0 && !resp_body.is_char_boundary(e) {
-                    e -= 1;
-                }
-                &resp_body[..e]
-            } else {
-                &resp_body
-            };
-            detect_technologies(resp_msg, &raw_path, preview_slice, tech_set);
+            if tech_set.len() < 16 {
+                let scan_html = resp_ct.contains("html") || resp_ct.is_empty();
+                let preview_slice = if !scan_html {
+                    ""
+                } else if resp_body.len() > 4096 {
+                    let mut e = 4096;
+                    while e > 0 && !resp_body.is_char_boundary(e) {
+                        e -= 1;
+                    }
+                    &resp_body[..e]
+                } else {
+                    &resp_body
+                };
+                detect_technologies(resp_msg, &raw_path, preview_slice, tech_set);
+            }
 
             let resp_trim = resp_body.trim();
             if !skip_body
@@ -2144,11 +2160,14 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                         }
                         if let Some(vkind) = classify_flow_field(&k, &s) {
                             if flow_producers.len() < MAX_FLOW_PRODUCERS && !s.ends_with('…') {
+                                let from_label = from_label_cache
+                                    .get_or_insert_with(|| acc.label())
+                                    .clone();
                                 flow_producers.insert(
                                     s,
                                     FlowProducer {
                                         endpoint_id: ep_id.clone(),
-                                        endpoint_label: from_label.clone(),
+                                        endpoint_label: from_label,
                                         field_name: k,
                                         source_location: "response_json".to_string(),
                                         value_kind: vkind.to_string(),
@@ -2160,7 +2179,21 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 }
             }
 
-            if !skip_body && !resp_body.is_empty() && resp_body_total <= 1_500_000 {
+            let might_have_routes = !skip_body
+                && !resp_body.is_empty()
+                && resp_body_total <= 1_500_000
+                && (mime.eq_ignore_ascii_case("script")
+                    || mime.eq_ignore_ascii_case("html")
+                    || resp_ct.contains("javascript")
+                    || resp_ct.contains("ecmascript")
+                    || resp_ct.contains("html")
+                    || raw_path.ends_with(".js")
+                    || raw_path.ends_with(".mjs")
+                    || raw_path.to_ascii_lowercase().contains("openapi")
+                    || raw_path.to_ascii_lowercase().contains("swagger")
+                    || resp_body.contains("\"paths\"")
+                    || resp_body.contains("\"openapi\""));
+            if might_have_routes {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 host.hash(&mut hasher);
