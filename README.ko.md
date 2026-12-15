@@ -48,7 +48,7 @@ https://github.com/user-attachments/assets/f5925671-2ba3-40e2-8a96-eed639c6bb58
 - **네이티브 Rust, JVM 불필요**: Rust + Tauri v2 + 시스템 WebView 기반의 약 31 MB 단일 데스크톱 바이너리로 즉시 기동하며 메모리 점유가 낮습니다.
 - **HTTP를 넘어 Non-HTTP TCP까지**: Raw TCP, TLS MITM, SOCKS5 스트림 인터셉트에 더해 MQTT(v3.1.1/v5.0), 스키마 없는 gRPC/Protobuf 와이어 디섹터, 리스너별 자동 복호화/재암호화 코덱을 내장합니다.
 - **로컬 우선 및 노이즈 차단**: `.rsuite` 디스크 프로젝트에 HTTP/WebSocket/TCP 세션을 클라우드 전송 없이 로컬 저장하며, 내장 브라우저 노이즈 필터가 크로미움 백그라운드 텔레메트리 요청을 차단합니다.
-- **네이티브 MCP 서버 내장**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, 프록시 Chromium CDP 제어 포함 40개 도구, 기본 비활성화)와 Bearer 인증, Read-Only 안전 모드, 스크린샷 미리보기를 포함한 실시간 Activity History 감사 로그를 제공합니다.
+- **네이티브 MCP 서버 내장**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, Attack Surface 분석 및 프록시 Chromium CDP 제어 포함 46개 도구, 기본 비활성화)와 Bearer 인증, Read-Only 안전 모드, 스크린샷 미리보기를 포함한 실시간 Activity History 감사 로그를 제공합니다.
 
 ---
 
@@ -111,7 +111,7 @@ flowchart LR
   HttpCore --> Store[("세션 저장소 및 .rsuite")]
   TcpEngine --> Store
   Store <--> Desktop["Tauri v2 + React 워크벤치"]
-  Store <--> McpSrv["로컬 MCP 서버 :9877 (40개 도구)"]
+  Store <--> McpSrv["로컬 MCP 서버 :9877 (46개 도구)"]
   McpSrv <-->|"Streamable HTTP / SSE"| Agent["MCP 클라이언트 / AI 에이전트"]
 ```
 
@@ -124,7 +124,7 @@ flowchart LR
 | **HTTP / WebSocket 프록시** | HTTP/1.1, HTTP/2, WebSocket MITM, 호스트별 동적 TLS CA (`~/.rustsuite/`), TLS Pass-Through, Match & Replace, Pretty/Raw/Hex/Render 뷰어, Inspector, Chrome/Chromium/Edge/Brave 실행 및 브라우저 노이즈 필터 |
 | **Non-HTTP TCP 프록시** | Raw TCP Forward, TLS MITM, SOCKS5 리스너, Stream History, Intercept(보류/수정/전달/드롭), TCP Repeater, MQTT v3.1.1/v5.0 및 스키마 없는 gRPC/Protobuf 디섹터 + 실시간 리인코더 |
 | **TCP 자동 복호화 코덱** | 다단계 파이프라인(`AES-GCM/CBC/ECB/CTR/CFB`, `XOR`, `RC4`, `Zlib/Gzip/Deflate/Brotli`, `Base64/Hex`), C->S/S->C 분리 설정, 바이트 맵 시각화, 길이/CRC32/HMAC 자동 재계산, 스트림 상태 유지, 동적 핸드셰이크 키, Rhai 스크립트 훅 |
-| **분석 워크벤치** | Target(Site Map + 가로/방사형 마인드맵 + SVG 내보내기), Repeater(SNI 오버라이드, 전송 옵션, 히스토리), Intruder(4종 모드, 페이로드 규칙, Grep), Decoder(62종 연산 + Smart Decode + 엔트로피), Comparer(Words/Bytes/Semantic HTTP), Sequencer(FIPS), Collaborator(OAST), Logger, Organizer |
+| **분석 워크벤치** | Target(Attack Surface Overview + 줌 가능 Sitemap Board + 정규화 Endpoints + Auth 매트릭스 및 데이터 플로우), Repeater(SNI 오버라이드, 전송 옵션, 히스토리), Intruder(4종 모드, 페이로드 규칙, Grep), Decoder(62종 연산 + Smart Decode + 엔트로피), Comparer(Words/Bytes/Semantic HTTP), Sequencer(FIPS), Collaborator(OAST), Logger, Organizer |
 | **세션 및 UX** | 임시 메모리 세션 또는 `.rsuite` 디스크 프로젝트(HTTP/WS/TCP + Scope + Organizer + 탭 보존), 라이트/다크 8종 테마, `Cmd+K` / `Ctrl+K` 명령 팔레트, 한국어/영어 실시간 전환 |
 
 <details>
@@ -158,12 +158,12 @@ Rust Suite의 **MCP** 탭에서 서버를 시작한 뒤(`auto_start` 기본 비�
 *(MCP 탭에서 Bearer 토큰 인증을 비활성화한 경우 `headers` 항목은 생략할 수 있습니다.)*
 
 <details>
-<summary>MCP 전체 도구 목록 보기 (40개: Read 25 / Write 9 / Active 6)</summary>
+<summary>MCP 전체 도구 목록 보기 (46개: Read 30 / Write 10 / Active 6)</summary>
 
 | 권한 분류 | 개수 | 제공 도구 |
 |---|---|---|
-| **Read** | 25 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage` |
-| **Write** | 9 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs` |
+| **Read** | 30 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage`, `get_attack_surface_overview`, `query_attack_surface`, `get_endpoint_dossier`, `get_auth_matrix`, `get_data_flows` |
+| **Write** | 10 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs`, `annotate_attack_surface` |
 | **Active** | 6 | `send_http_request`, `tcp_send_packet`, `set_intercept`, `browser_navigate`, `browser_interact`, `browser_eval_js` *(기본 비활성화)* |
 
 </details>

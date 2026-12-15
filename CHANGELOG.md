@@ -4,6 +4,29 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-15
+
+### Added
+- **Dual-Projection Attack Surface Intelligence Engine (`attack_surface.rs`)**:
+  - **Pure-Factual Structural Modeling**: Automatically normalizes HTTP/1.1, HTTP/2, WebSocket, GraphQL (`#query`/`#mutation`), MQTT, and gRPC/Protobuf traffic into canonical endpoints (`{int}`, `{uuid}`, `{hex_id}`, `{date}`, `{email}`, `{token}`), parameter schemas with inferred types and sample values, technology stack fingerprints, passive JavaScript route/endpoint discovery, principal/auth response matrices, and cross-endpoint data flows (JWTs, cookies, CSRF tokens, entity IDs) — with zero speculative vulnerability scores or fabricated risk heuristics.
+  - **4-Lens Target Workbench (`AttackSurfaceView`)**: Replaced legacy Site map / Mind map / Scope / All issues tabs with a unified Attack Surface workspace featuring **Overview** (4-segment proportional vertical tick-strip, primary domain surfaces, radial coverage gauge, tech stack breakdown, host directory), **Sitemap Board** (multi-domain horizontal path-cluster board with quick-jump domain pills and right-side zoom rail), **Endpoints** (searchable canonical endpoint table), **Auth & Flows** (principal response matrix with inline principal renaming + token/cookie/ID lineage), slide-over **Endpoint Dossier** with human/AI notes & hypotheses, and one-click **Copy AI JSON** brief export.
+  - **Persistent Human + AI Annotations**: Coverage status, starred focus flags, notes, custom tags, principal labels, and hypotheses persist cleanly inside `.rsuite` project files.
+- **6 New MCP Attack Surface Tools & 4 Resources (46 Tools / 9 Resources Total)**:
+  - **Read Tools (30 total)**: `get_attack_surface_overview`, `query_attack_surface`, `get_endpoint_dossier`, `get_auth_matrix`, and `get_data_flows` for compact, token-efficient AI reasoning over normalized endpoints, parameters, auth diffs, and data flows.
+  - **Write Tool (10 total)**: `annotate_attack_surface` allowing AI agents to attach coverage statuses, tags, hypotheses, notes, and principal labels back into the live workbench.
+  - **MCP Resources**: `rustsuite://surface/overview`, `rustsuite://surface/endpoints`, `rustsuite://surface/auth-matrix`, and `rustsuite://surface/flows` (enforcing per-tool disable policy on `resources/list` and `resources/read`).
+
+### Changed
+- **Full-App Monochrome-First UI/UX Overhaul & WCAG 2.2 AA Accessibility (`DESIGN.md`)**:
+  - **Monochrome-First Workbench Aesthetic**: Toned down all 8 light/dark palettes (`Rust Suite Light/Dark`, `GitHub Light`, `Solarized Light`, `VS Code Dark+`, `Catppuccin Mocha`, `Tokyo Night`, `Nord`) and every tool view to a restrained, low-saturation monochrome hierarchy — neutral high-contrast primary buttons/switches, slate/graphite table selections, typography-first HTTP methods, calm `.rs-status-pill` dot indicators, and quiet syntax highlighting while preserving each theme's surface atmosphere.
+  - **Unified Workbench Chrome & Responsive Layout**: Standardized 40px `ToolHeader`/`SubTabStrip`/`DynamicTabStrip` bars, non-clipping `flex-wrap` filter toolbars down to 1120px, shared `<ConfirmDialog>` safety guards for destructive bulk actions, OS-aware shortcut rendering (`Cmd`/`Opt` on macOS, `Ctrl`/`Alt` on Windows/Linux), and full 1:1 EN/KO localization parity (1,006 keys).
+  - **Keyboard-First Accessibility**: Full APG roving `tabIndex` + arrow-key navigation across all tablists, keyboard-navigable selectable table rows (`Enter`/`Space`/`ArrowUp`/`ArrowDown`), accessible labels for all 112 Settings switches, and polite `aria-live` status announcements.
+
+### Fixed
+- **Performance, Security & Stability Audit Fixes**:
+  - Added cached incremental Attack Surface snapshots, off-main-thread async Tauri command execution (`spawn_blocking`), O(N) pre-indexed host/flow aggregates, and memoized UI rendering to eliminate lag on large multi-domain captures.
+  - Hardened MCP server enforcement (per-tool disable gates on `resources/list` & `resources/read`, `host` validation on loopback bindings, safe IPv6 host/port parsing), resolved dead code and React state/cleanup edge cases across backend and frontend, and tuned Rust dev-profile optimization for hot regex/JSON/crypto crates.
+
 ## [0.1.4] - 2026-12-15
 
 ### Added
