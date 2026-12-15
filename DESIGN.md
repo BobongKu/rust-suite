@@ -7,7 +7,7 @@
 
 Rust Suite uses a quiet three-step layered tonal surface model across all 8 built-in palettes (3 light + 5 dark):
 
-1. **Outer Shell (`--sidebar`)**: Top 40px command bar, left collapsible tool rail, bottom 28px status bar.
+1. **Outer Shell (`--sidebar`)**: Top 40px integrated OS titlebar & command bar (macOS native `Overlay` traffic lights with fullscreen-aware left clearance; Windows/Linux frameless `WindowControls` flush top-right; `data-tauri-drag-region` drag strip; OS theme sync), left collapsible tool rail, bottom 28px status bar.
 2. **Inset Workspace Canvas (`--background` / `--card`)**: Elevated rounded-xl inset container hosting the active tool.
 3. **Structured Chrome (`--chrome`)**: 40px top tool headers (`ToolHeader`, `SubTabStrip`, `DynamicTabStrip`), 36px pane headers, modal headers/footers, and `RightRailDock`.
 

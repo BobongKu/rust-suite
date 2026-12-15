@@ -40,6 +40,11 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { THEME_PRESETS } from "@/lib/themes";
 import { formatShortcut } from "@/lib/platform";
 import { BrandMark } from "@/components/workbench/BrandMark";
+import {
+  WindowControls,
+  isFramelessDesktopWindow,
+  useMacTrafficLightInset,
+} from "@/components/workbench/WindowControls";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -237,6 +242,8 @@ export function WorkbenchShell({
 }: WorkbenchShellProps) {
   const { prefs, updatePrefs } = usePreferences();
   const { locale, setLocale, t } = useI18n();
+  const macTrafficLightInset = useMacTrafficLightInset();
+  const framelessDesktop = isFramelessDesktopWindow();
   const [collapsed, setCollapsed] = React.useState(false);
   const [hovered, setHovered] = React.useState(false);
   const [internalDrawer, setInternalDrawer] = React.useState<BottomDrawerTab>(null);
@@ -373,9 +380,16 @@ export function WorkbenchShell({
       >
         {t("shell.skipToWorkspace")}
       </a>
-      {/* 1. Seamless Outer Shell Top Bar (40px, Linear/Raycast Command Bar + Status + Theme Switcher) */}
-      <header className="flex h-10 shrink-0 items-center justify-between bg-sidebar px-3 gap-3">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* 1. Seamless Outer Shell Top Bar (40px, integrated OS titlebar + Command Bar + Theme Switcher) */}
+      <header
+        data-tauri-drag-region
+        className={cn(
+          "flex h-10 shrink-0 items-center justify-between bg-sidebar gap-3 select-none",
+          macTrafficLightInset ? "pl-[78px]" : "pl-3",
+          framelessDesktop ? "pr-0" : "pr-3",
+        )}
+      >
+        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
           <BrandMark className="h-6 w-6 rounded-md shadow-2xs" />
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -512,24 +526,30 @@ export function WorkbenchShell({
         </div>
 
         {/* Centered Global Command Trigger (Cmd+K) */}
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onOpenCommand}
-          className="h-7 w-full max-w-md justify-between gap-2 rounded-md border-border/80 bg-background/90 px-2.5 text-xs font-normal text-muted-foreground shadow-2xs hover:bg-background hover:text-foreground"
+        <div
+          data-tauri-drag-region
+          className="flex flex-1 min-w-0 items-center justify-center px-1"
         >
-          <span className="flex items-center gap-2 truncate">
-            <Search className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">{t("shell.searchPlaceholder")}</span>
-          </span>
-          <span className="hidden sm:inline-flex items-center rounded-xs border border-border bg-muted px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground shrink-0">
-            {formatShortcut("Mod+K")}
-          </span>
-        </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onOpenCommand}
+            className="h-7 w-full max-w-md justify-between gap-2 rounded-md border-border/80 bg-background/90 px-2.5 text-xs font-normal text-muted-foreground shadow-2xs hover:bg-background hover:text-foreground"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("shell.searchPlaceholder")}</span>
+            </span>
+            <span className="hidden sm:inline-flex items-center rounded-xs border border-border bg-muted px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground shrink-0">
+              {formatShortcut("Mod+K")}
+            </span>
+          </Button>
+        </div>
 
-        {/* Top-Right Action Icons: Browser, Language, Theme, Settings */}
-        <div className="flex items-center gap-0.5 shrink-0">
+        {/* Top-Right Action Icons + Integrated OS Window Controls */}
+        <div className="flex items-center shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
           <Button
             variant="ghost"
             size="icon"
@@ -656,6 +676,16 @@ export function WorkbenchShell({
           >
             <Settings className="h-4 w-4" />
           </Button>
+          </div>
+          {framelessDesktop && (
+            <>
+              <span
+                aria-hidden="true"
+                className="ml-1.5 mr-0.5 h-4 w-px shrink-0 bg-sidebar-border"
+              />
+              <WindowControls />
+            </>
+          )}
         </div>
       </header>
 

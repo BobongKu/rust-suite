@@ -44,6 +44,10 @@ export const en = {
   "shell.issue": "Issue",
   "shell.location": "Location",
   "shell.openConsole": "Open console",
+  "window.minimize": "Minimize",
+  "window.maximize": "Maximize",
+  "window.restore": "Restore",
+  "window.close": "Close",
 
   // Common actions and states
   "common.add": "Add",

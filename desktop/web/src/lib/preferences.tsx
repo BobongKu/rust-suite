@@ -1,5 +1,6 @@
 import * as React from "react";
 import { backend } from "@/bridge/client";
+import { syncNativeWindowTheme } from "@/components/workbench/WindowControls";
 import {
   DEFAULT_LOCALE,
   getLocaleDirection,
@@ -331,6 +332,7 @@ function applyPreferencesToDom(p: UiPreferences) {
   root.setAttribute("data-theme", dark ? "dark" : "light");
   root.setAttribute("data-color-theme", p.colorTheme);
   root.classList.toggle("dark", dark);
+  syncNativeWindowTheme(dark);
   root.setAttribute("data-zebra", p.zebraStripe ? "true" : "false");
   root.setAttribute("data-density", p.tableDensity);
 

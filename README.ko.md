@@ -8,7 +8,7 @@
 
 [English](README.md) | **한국어**
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#다운로드)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64%20%7C%20Linux%20x64-1f2937?style=flat-square)](#다운로드)
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-1f2937?style=flat-square)](#소스에서-빌드)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
@@ -18,10 +18,10 @@
 
 <br />
 
-https://github.com/user-attachments/assets/f5925671-2ba3-40e2-8a96-eed639c6bb58
-
 <p align="center">
-  <sub>전체 데모: 제로 트래픽 크로미움 캡처 -> 실시간 MCP 분석 및 Read-Only 정책 차단 -> Repeater · 실시간 Intercept -> Target 마인드맵 -> 암호화 TCP 자동 복호화 및 TCP Repeater.</sub>
+  <a href="docs/assets/demo.webp"><img src="docs/assets/demo.webp" alt="Rust Suite 워크벤치 실제 UI 데모" width="100%" /></a>
+  <br />
+  <sub>실제 UI 워크스루: Attack Surface Overview -> Sitemap Board · Endpoint Dossier -> Auth 매트릭스 -> HTTP/2 프록시(다크/라이트) -> Repeater -> 암호화 TCP 자동 복호화 · gRPC 디섹션 -> 멀티스텝 Decoder -> MCP 호출 히스토리.</sub>
 </p>
 
 ---
@@ -34,6 +34,7 @@ https://github.com/user-attachments/assets/f5925671-2ba3-40e2-8a96-eed639c6bb58
 |---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
 | **Windows** | 64비트 (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
+| **Linux** | 64비트 (`x64`) | `Rust Suite_<version>_amd64.AppImage` / `.deb` |
 
 > **macOS 첫 실행 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증(Notarization) 없이 ad-hoc 번들 서명만 적용되어 있어, 브라우저로 다운로드 시 Apple Silicon macOS Gatekeeper가 *"Rust Suite.app은(는) 손상되었기 때문에 열 수 없습니다"* 경고를 띄울 수 있습니다. `/Applications`에 복사한 뒤 터미널에서 아래 명령어를 한 번만 실행하면 정상 실행됩니다:
 > ```sh
@@ -54,8 +55,17 @@ https://github.com/user-attachments/assets/f5925671-2ba3-40e2-8a96-eed639c6bb58
 
 ## 사용 예시
 
+### Attack Surface 인텔리전스 및 Sitemap Board
+HTTP, WebSocket, GraphQL, MQTT, gRPC 트래픽을 정규화 엔드포인트, 파라미터 스키마, 기술 스택, 권한별 응답 매트릭스, 크로스 엔드포인트 데이터 플로우로 자동 구조화해 사람의 시각 탐색과 AI(MCP) 참조를 동시에 지원합니다.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/attack-surface.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/attack-surface-light.png" />
+  <img src="docs/assets/attack-surface.png" alt="Rust Suite Attack Surface Overview" width="100%" />
+</picture>
+
 ### HTTP/2 프록시 히스토리 및 Inspector
-라이트/다크 테마를 지원하는 네이티브 워크벤치에서 HTTP/1.1, HTTP/2 및 WebSocket 트래픽을 캡처하고 Pretty/Raw/Hex/Render 뷰어와 구조화된 Inspector로 즉시 분석합니다.
+통합 타이틀바와 무채색 중심의 라이트/다크 워크벤치에서 HTTP/1.1, HTTP/2 및 WebSocket 트래픽을 캡처하고 Pretty/Raw/Hex/Render 뷰어와 구조화된 Inspector로 즉시 분석합니다.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proxy.png" />
@@ -71,16 +81,16 @@ MQTT, gRPC 및 암호화된 바이너리 트래픽(`hts.finance.internal:9100`)�
 <table>
   <tr>
     <td width="50%" valign="top">
+      <a href="docs/assets/attack-surface-board.png"><img src="docs/assets/attack-surface-board.png" alt="Attack Surface Sitemap Board 및 Endpoint Dossier" width="100%" /></a>
+      <br />
+      <strong>Sitemap Board 및 Endpoint Dossier</strong><br />
+      <sub>도메인·경로 클러스터 단위로 줌 탐색하는 보드와 우측 슬라이드 Dossier에서 파라미터·응답 필드·주체별 응답을 확인하고 Repeater/Intruder로 즉시 전송합니다.</sub>
+    </td>
+    <td width="50%" valign="top">
       <a href="docs/assets/tcp-grpc.png"><img src="docs/assets/tcp-grpc.png" alt="gRPC and Protobuf Wire-Format Dissection" width="100%" /></a>
       <br />
       <strong>gRPC / Protobuf 와이어 디섹션</strong><br />
       <sub><code>.proto</code> 파일 없이 실시간 5바이트 gRPC 프레임(<code>grpc.openbank.test:443</code>)을 <code>length_delimited</code>, <code>varint</code>, <code>zigzag</code> 필드로 구조화해 파싱합니다.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/assets/target-mindmap.png"><img src="docs/assets/target-mindmap.png" alt="Target Interactive Mind Map" width="100%" /></a>
-      <br />
-      <strong>Target 인터랙티브 마인드맵</strong><br />
-      <sub>탐색된 호스트, 경로, HTTP 메서드, 파라미터 및 오류 상태를 그래프로 시각화하고 하단 Request/Response 및 Inspector와 실시간 연동합니다.</sub>
     </td>
   </tr>
   <tr>

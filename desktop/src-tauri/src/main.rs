@@ -11820,6 +11820,14 @@ fn main() {
             state.mcp.bind_app(handle.clone());
             state.tcp.bind_app(handle.clone());
             state.attack_surface.bind_app(handle);
+            if let Some(win) = app.get_webview_window("main") {
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = win.set_decorations(false);
+                    let _ = win.set_shadow(true);
+                }
+                let _ = win.show();
+            }
             if mcp_auto_start {
                 let _ = mcp::start_server(&state);
             }

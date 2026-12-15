@@ -8,7 +8,7 @@
 
 **English** | [한국어](README.ko.md)
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#download)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64%20%7C%20Linux%20x64-1f2937?style=flat-square)](#download)
 [![Rust](https://img.shields.io/badge/rust-1.80%2B-1f2937?style=flat-square)](#build-from-source)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
@@ -18,10 +18,10 @@
 
 <br />
 
-https://github.com/user-attachments/assets/f5925671-2ba3-40e2-8a96-eed639c6bb58
-
 <p align="center">
-  <sub>End-to-end walkthrough: zero-traffic Chromium capture -> live MCP triage & read-only guard -> Repeater & live Intercept -> Target Mind Map -> encrypted TCP auto-decrypt & TCP Repeater.</sub>
+  <a href="docs/assets/demo.webp"><img src="docs/assets/demo.webp" alt="Rust Suite Workbench Walkthrough" width="100%" /></a>
+  <br />
+  <sub>Workbench walkthrough: Attack Surface Overview -> Sitemap Board & Endpoint Dossier -> Auth Matrix -> HTTP/2 Proxy (Dark & Light) -> Repeater -> Encrypted TCP Auto-Decrypt & gRPC Dissection -> Multi-Step Decoder -> MCP Activity History.</sub>
 </p>
 
 ---
@@ -34,6 +34,7 @@ Prebuilt desktop installers are published on [GitHub Releases](../../releases):
 |---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
 | **Windows** | 64-bit (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
+| **Linux** | 64-bit (`x64`) | `Rust Suite_<version>_amd64.AppImage` / `.deb` |
 
 > **macOS first-launch note (unnotarized open-source build):** Early releases are ad-hoc signed without a paid Apple Developer ID notarization ticket, so macOS Gatekeeper on Apple Silicon may show *"Rust Suite.app is damaged and can't be opened"* when downloaded via a browser. After dragging `Rust Suite.app` to `/Applications`, clear the quarantine attribute once:
 > ```sh
@@ -54,8 +55,17 @@ Prebuilt desktop installers are published on [GitHub Releases](../../releases):
 
 ## In Action
 
+### Attack Surface Intelligence & Sitemap Board
+Dual-projection attack surface engine that normalizes HTTP, WebSocket, GraphQL, MQTT, and gRPC traffic into canonical endpoints, parameter schemas, tech stack fingerprints, principal auth matrices, and cross-endpoint data flows — structured for both visual review and token-efficient MCP AI queries.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/attack-surface.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/attack-surface-light.png" />
+  <img src="docs/assets/attack-surface.png" alt="Rust Suite Attack Surface Overview" width="100%" />
+</picture>
+
 ### HTTP/2 Proxy History & Inspector
-Native dark/light workbench capturing live HTTP/1.1, HTTP/2, and WebSocket traffic with inline Pretty/Raw/Hex/Render viewers and structured Inspector panes.
+Monochrome-first dark/light workbench with integrated native window chrome capturing live HTTP/1.1, HTTP/2, and WebSocket traffic alongside Pretty/Raw/Hex/Render viewers and structured Inspector panes.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/proxy.png" />
@@ -71,16 +81,16 @@ MQTT, gRPC, and encrypted binary traffic (`hts.finance.internal:9100`) captured 
 <table>
   <tr>
     <td width="50%" valign="top">
+      <a href="docs/assets/attack-surface-board.png"><img src="docs/assets/attack-surface-board.png" alt="Attack Surface Sitemap Board and Endpoint Dossier" width="100%" /></a>
+      <br />
+      <strong>Sitemap Board & Endpoint Dossier</strong><br />
+      <sub>Zoomable multi-domain path-cluster board paired with a slide-over Endpoint Dossier detailing observed parameters, response fields, principal responses, and Repeater/Intruder handoff.</sub>
+    </td>
+    <td width="50%" valign="top">
       <a href="docs/assets/tcp-grpc.png"><img src="docs/assets/tcp-grpc.png" alt="gRPC and Protobuf Wire-Format Dissection" width="100%" /></a>
       <br />
       <strong>gRPC / Protobuf Wire Dissection</strong><br />
       <sub>Live 5-byte gRPC frame (<code>grpc.openbank.test:443</code>) parsed into structured Protobuf fields (<code>length_delimited</code>, <code>varint</code>, <code>zigzag</code>) without requiring <code>.proto</code> files.</sub>
-    </td>
-    <td width="50%" valign="top">
-      <a href="docs/assets/target-mindmap.png"><img src="docs/assets/target-mindmap.png" alt="Target Interactive Mind Map" width="100%" /></a>
-      <br />
-      <strong>Target Interactive Mind Map</strong><br />
-      <sub>Visual graph of discovered hosts, paths, HTTP methods, parameters, and status codes synchronized with Request/Response and Inspector panes.</sub>
     </td>
   </tr>
   <tr>

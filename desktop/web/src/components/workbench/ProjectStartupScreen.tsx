@@ -22,6 +22,8 @@ import { usePreferences } from "@/lib/preferences";
 import { THEME_PRESETS } from "@/lib/themes";
 import { formatShortcut } from "@/lib/platform";
 import { BrandMark } from "@/components/workbench/BrandMark";
+import { WindowControls } from "@/components/workbench/WindowControls";
+import { isTauri } from "@/bridge/client";
 import { backend } from "@/bridge/client";
 import type {
   ProjectOpenResultDto,
@@ -917,9 +919,27 @@ export function ProjectStartupScreen({
     );
   }
 
+  const inDesktop = isTauri();
+
   return (
-    <div className="flex h-full w-full items-center justify-center bg-sidebar p-4 sm:p-6 overflow-auto">
-      {cardBody}
+    <div className="flex h-full w-full flex-col bg-sidebar overflow-hidden">
+      {inDesktop && (
+        <div
+          data-tauri-drag-region
+          className="flex h-10 w-full shrink-0 items-center justify-end select-none"
+        >
+          <WindowControls />
+        </div>
+      )}
+      <div
+        data-tauri-drag-region={inDesktop ? "" : undefined}
+        className={cn(
+          "flex flex-1 min-h-0 w-full items-center justify-center overflow-auto px-4 sm:px-6",
+          inDesktop ? "pb-6 pt-1" : "py-4 sm:py-6",
+        )}
+      >
+        {cardBody}
+      </div>
     </div>
   );
 }

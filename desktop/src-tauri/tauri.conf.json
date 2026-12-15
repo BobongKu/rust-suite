@@ -12,13 +12,18 @@
   "app": {
     "windows": [
       {
+        "label": "main",
         "title": "Rust Suite",
         "width": 1520,
         "height": 920,
         "minWidth": 960,
         "minHeight": 640,
         "resizable": true,
-        "decorations": true
+        "decorations": true,
+        "shadow": true,
+        "visible": false,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {

@@ -46,6 +46,10 @@ export const ko: Record<TranslationKey, string> = {
   "shell.issue": "이슈",
   "shell.location": "위치",
   "shell.openConsole": "콘솔 열기",
+  "window.minimize": "최소화",
+  "window.maximize": "최대화",
+  "window.restore": "이전 크기로 복원",
+  "window.close": "닫기",
 
   // Common actions and states
   "common.add": "추가",
