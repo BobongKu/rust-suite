@@ -1096,3 +1096,236 @@ export interface TcpRepeaterResponseDto {
   recvPacketId?: number | null;
   error?: string | null;
 }
+
+// ---- Attack Surface Intelligence (Dual Human Visual + AI MCP Model) ----
+
+export type SurfaceCoverageStatus =
+  | "untested"
+  | "in_progress"
+  | "needs_review"
+  | "vulnerable"
+  | "safe"
+  | "ignored";
+
+export type SurfaceRiskLevel = "high" | "medium" | "low" | "info";
+export type SurfaceProtocol = "http" | "ws" | "grpc" | "mqtt" | "tcp";
+export type SurfaceCategory =
+  | "core_api"
+  | "auth"
+  | "admin"
+  | "page"
+  | "realtime"
+  | "static"
+  | "third_party";
+
+export interface SurfaceHypothesisDto {
+  id: string;
+  author: "human" | "ai" | string;
+  title: string;
+  category: string;
+  severity: SurfaceRiskLevel;
+  status: "open" | "confirmed" | "rejected";
+  detail: string;
+  updatedAt: string;
+}
+
+export interface SurfaceAnnotationDto {
+  endpointId: string;
+  coverageStatus: SurfaceCoverageStatus;
+  humanPriority: boolean;
+  notes: string;
+  customTags: string[];
+  hypotheses: SurfaceHypothesisDto[];
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface SurfaceRiskSignalDto {
+  tag: string;
+  severity: SurfaceRiskLevel;
+  reason: string;
+  evidence: string;
+}
+
+export interface SurfaceParamSchemaDto {
+  name: string;
+  location: string;
+  inferredType: string;
+  samples: string[];
+  sensitive: boolean;
+  riskHints: string[];
+}
+
+export interface SurfacePrincipalCellDto {
+  principalId: string;
+  principalLabel: string;
+  statuses: number[];
+  requestCount: number;
+  avgLength: number;
+  sampleEntryId?: number | null;
+  has2xx: boolean;
+  hasAuthError: boolean;
+}
+
+export interface SurfaceEndpointDto {
+  id: string;
+  protocol: SurfaceProtocol;
+  host: string;
+  port: number;
+  secure: boolean;
+  inScope: boolean;
+  method: string;
+  canonicalPath: string;
+  rawPathsSample: string[];
+  pathParamSamples: string[];
+  category: SurfaceCategory;
+  isStatic: boolean;
+  isMutating: boolean;
+  observed: boolean;
+  discoveredFrom: string[];
+  requestCount: number;
+  statuses: number[];
+  mimeTypes: string[];
+  avgResponseBytes: number;
+  riskScore: number;
+  riskLevel: SurfaceRiskLevel;
+  riskSignals: SurfaceRiskSignalDto[];
+  params: SurfaceParamSchemaDto[];
+  responseFields: string[];
+  principalIds: string[];
+  authCells: SurfacePrincipalCellDto[];
+  authAnomaly?: string | null;
+  sampleEntryIds: number[];
+  sampleTcpPacketIds: number[];
+  sampleWsFrameIds: number[];
+  codecAlgorithm?: string | null;
+  annotation: SurfaceAnnotationDto;
+  lastSeen: string;
+}
+
+export interface SurfacePrincipalDto {
+  id: string;
+  label: string;
+  autoLabel: string;
+  authKind: string;
+  claimsSummary?: string | null;
+  endpointCount: number;
+  requestCount: number;
+  hosts: string[];
+}
+
+export interface SurfaceDataFlowDto {
+  id: string;
+  fromEndpointId: string;
+  fromLabel: string;
+  toEndpointId: string;
+  toLabel: string;
+  fieldName: string;
+  sourceLocation: string;
+  sinkLocation: string;
+  valueKind: "jwt" | "cookie" | "csrf" | "entity_id" | "token" | string;
+  sampleRedacted: string;
+  count: number;
+}
+
+export interface SurfaceAuthAnomalyDto {
+  endpointId: string;
+  host: string;
+  method: string;
+  canonicalPath: string;
+  reason: string;
+  principals: string[];
+  sampleEntryId?: number | null;
+}
+
+export interface SurfaceHostSummaryDto {
+  host: string;
+  secure: boolean;
+  inScope: boolean;
+  protocols: string[];
+  technologies: string[];
+  endpointCount: number;
+  unvisitedCount: number;
+  highRiskCount: number;
+  requestCount: number;
+}
+
+export interface SurfaceCoverageSummaryDto {
+  total: number;
+  untested: number;
+  inProgress: number;
+  needsReview: number;
+  vulnerable: number;
+  safe: number;
+  ignored: number;
+  focused: number;
+}
+
+export interface AttackSurfaceSnapshotDto {
+  generatedAt: string;
+  version: number;
+  totalHttpEntries: number;
+  totalWsFrames: number;
+  totalTcpPackets: number;
+  hosts: SurfaceHostSummaryDto[];
+  principals: SurfacePrincipalDto[];
+  endpoints: SurfaceEndpointDto[];
+  dataFlows: SurfaceDataFlowDto[];
+  authAnomalies: SurfaceAuthAnomalyDto[];
+  riskTagCounts: Record<string, number>;
+  protocolCounts: Record<string, number>;
+  coverage: SurfaceCoverageSummaryDto;
+  pinnedPaths: string[];
+}
+
+export interface SurfaceRelatedEndpointDto {
+  id: string;
+  method: string;
+  canonicalPath: string;
+  riskLevel: SurfaceRiskLevel;
+  observed: boolean;
+  coverageStatus: SurfaceCoverageStatus;
+}
+
+export interface SurfaceSamplePreviewDto {
+  kind: "http" | "ws" | "tcp" | string;
+  id: number;
+  time: string;
+  summary: string;
+  statusCode?: number | null;
+  principalLabel?: string | null;
+  requestExcerpt: string;
+  responseExcerpt: string;
+}
+
+export interface SurfaceEndpointDossierDto {
+  endpoint: SurfaceEndpointDto;
+  incomingFlows: SurfaceDataFlowDto[];
+  outgoingFlows: SurfaceDataFlowDto[];
+  relatedEndpoints: SurfaceRelatedEndpointDto[];
+  samplePreviews: SurfaceSamplePreviewDto[];
+  suggestedTests: string[];
+}
+
+export interface SurfaceAnnotationPatchDto {
+  endpointId: string;
+  coverageStatus?: SurfaceCoverageStatus;
+  humanPriority?: boolean;
+  notes?: string;
+  addTags?: string[];
+  removeTags?: string[];
+  customTags?: string[];
+  addHypothesis?: {
+    title: string;
+    category?: string;
+    severity?: SurfaceRiskLevel;
+    status?: "open" | "confirmed" | "rejected";
+    detail?: string;
+  };
+  updateHypothesisStatus?: {
+    id: string;
+    status: "open" | "confirmed" | "rejected";
+  };
+  removeHypothesisId?: string;
+  author?: "human" | "ai";
+}

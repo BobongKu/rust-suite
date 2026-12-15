@@ -48,6 +48,7 @@ use rustsuite_core::proxy::proxy_rule::ProxyRule;
 use rustsuite_core::proxy::proxy_server::{Observer as ProxyObserver, ProxyServer};
 use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
 
+mod attack_surface;
 mod browser_cdp;
 mod browser_home;
 mod mcp;
@@ -92,6 +93,7 @@ struct AppState {
     workspace_state: RwLock<serde_json::Value>,
     mcp: Arc<mcp::McpManager>,
     tcp: Arc<tcp_proxy::TcpProxyManager>,
+    attack_surface: Arc<attack_surface::AttackSurfaceManager>,
 }
 
 fn default_true() -> bool {
@@ -11774,6 +11776,7 @@ fn main() {
             init_tcp_codec,
             init_tcp_profiles,
         )),
+        attack_surface: Arc::new(attack_surface::AttackSurfaceManager::new()),
     });
     sync_effective_tls_passthrough(&state);
 
@@ -11812,7 +11815,8 @@ fn main() {
                 .collaborator()
                 .add_listener(Arc::new(TauriOastListener { app: handle.clone() }));
             state.mcp.bind_app(handle.clone());
-            state.tcp.bind_app(handle);
+            state.tcp.bind_app(handle.clone());
+            state.attack_surface.bind_app(handle);
             if mcp_auto_start {
                 let _ = mcp::start_server(&state);
             }
@@ -11940,6 +11944,12 @@ fn main() {
             tcp_proxy::tcp_codec_profile_delete,
             tcp_proxy::tcp_connection_keys_get,
             tcp_proxy::tcp_connection_keys_set,
+            attack_surface::attack_surface_snapshot,
+            attack_surface::attack_surface_dossier,
+            attack_surface::attack_surface_annotate,
+            attack_surface::attack_surface_rename_principal,
+            attack_surface::attack_surface_toggle_pin,
+            attack_surface::attack_surface_ai_export,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Rust Suite desktop application")

@@ -91,6 +91,7 @@ import {
   TargetMindMap,
   type TargetMindMapLabels,
 } from "@/components/workbench/TargetMindMap";
+import { AttackSurfaceView } from "@/components/workbench/AttackSurfaceView";
 import { useI18n } from "@/lib/i18n";
 import type { MessageContextActions } from "@/components/workbench/MessageViewer";
 import type {
@@ -474,8 +475,8 @@ export function TargetView({
   onOpenSettings,
 }: TargetViewProps) {
   const { t, locale } = useI18n();
-  const [subTab, setSubTab] = React.useState<"sitemap" | "mindmap" | "scope" | "issues">(
-    "sitemap",
+  const [subTab, setSubTab] = React.useState<"surface" | "sitemap" | "mindmap" | "scope" | "issues">(
+    "surface",
   );
 
   const mindMapLabels = React.useMemo<Partial<TargetMindMapLabels>>(
@@ -1082,12 +1083,21 @@ export function TargetView({
         activeId={subTab}
         onSelect={(id) => setSubTab(id as typeof subTab)}
         tabs={[
+          { id: "surface", label: t("target.attackSurface") },
           { id: "sitemap", label: t("target.siteMap") },
           { id: "mindmap", label: t("target.mindMap") },
           { id: "scope", label: t("target.scope") },
           { id: "issues", label: t("shell.allIssues") },
         ]}
       />
+
+      {/* ATTACK SURFACE INTELLIGENCE WORKBENCH (DUAL HUMAN VISUAL + AI MCP) */}
+      {subTab === "surface" && (
+        <AttackSurfaceView
+          entries={activeEntries}
+          makeContextActions={makeContextActions}
+        />
+      )}
 
       {/* SITE MAP TAB */}
       {subTab === "sitemap" && (

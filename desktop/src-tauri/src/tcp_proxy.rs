@@ -2335,6 +2335,7 @@ mod tcp_proxy_tests {
             workspace_state: RwLock::new(serde_json::Value::Null),
             mcp: Arc::new(mcp::McpManager::new(mcp::McpConfigDto::default())),
             tcp: Arc::new(TcpProxyManager::new()),
+            attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
         })
     }
 

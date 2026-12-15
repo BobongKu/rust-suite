@@ -129,6 +129,8 @@ struct RustSuiteProjectFile {
     workspace_state: serde_json::Value,
     #[serde(default)]
     tcp_session: Option<crate::tcp_proxy::SavedTcpSessionDto>,
+    #[serde(default)]
+    attack_surface: Option<crate::attack_surface::SavedAttackSurfaceStateDto>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -549,6 +551,7 @@ fn clear_live_session_stores(state: &AppState) {
     *state.workspace_state.write().unwrap() = serde_json::Value::Null;
     state.next_id.store(100, Ordering::SeqCst);
     crate::tcp_proxy::clear_tcp_session(state);
+    state.attack_surface.clear();
 }
 
 fn build_project_file_snapshot(state: &AppState, name: &str, created_at: i64) -> RustSuiteProjectFile {
@@ -655,6 +658,7 @@ fn build_project_file_snapshot(state: &AppState, name: &str, created_at: i64) ->
         browser_start_url: state.browser_start_url.read().unwrap().clone(),
         workspace_state: state.workspace_state.read().unwrap().clone(),
         tcp_session: Some(crate::tcp_proxy::snapshot_tcp_session(state)),
+        attack_surface: Some(state.attack_surface.snapshot_saved()),
     }
 }
 
@@ -845,6 +849,9 @@ pub fn load_project_from_path(
     *state.workspace_state.write().unwrap() = parsed.workspace_state.clone();
     if let Some(ref tcp_saved) = parsed.tcp_session {
         crate::tcp_proxy::restore_tcp_session(state, tcp_saved);
+    }
+    if let Some(ref surface_saved) = parsed.attack_surface {
+        state.attack_surface.restore_saved(surface_saved);
     }
 
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -1193,6 +1200,7 @@ mod project_tests {
                 crate::mcp::McpConfigDto::default(),
             )),
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),
+            attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
         })
     }
 

@@ -792,6 +792,112 @@ fn tool_catalog() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "get_attack_surface_overview",
+            risk: "read",
+            description: "Return a compact, structured overview of the canonical attack surface across HTTP, WebSocket, gRPC, MQTT, and TCP: hosts, technologies, auth principals, risk signal counts, auth anomalies, top priority endpoints, unvisited passively discovered endpoints, and testing coverage. Start here before listing raw history.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "Optional host substring filter (case-insensitive)." },
+                    "in_scope_only": { "type": "boolean", "description": "Only include in-scope hosts and endpoints (default false)." },
+                    "include_static": { "type": "boolean", "description": "Include static assets such as JS/CSS/images (default false)." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "query_attack_surface",
+            risk: "read",
+            description: "Query normalized canonical endpoints with structured filters (host, protocol, category, risk_tag, min_risk, principal_id, unvisited_only, mutating_only, coverage_status, human_priority_only, search). Returns token-efficient endpoint cards with stable endpoint IDs for get_endpoint_dossier.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "Filter by host substring." },
+                    "protocol": { "type": "string", "enum": ["http", "ws", "grpc", "mqtt", "tcp"], "description": "Filter by protocol." },
+                    "category": { "type": "string", "enum": ["core_api", "auth", "admin", "page", "realtime", "static", "third_party"], "description": "Filter by surface category." },
+                    "risk_tag": { "type": "string", "description": "Filter by deterministic risk tag (e.g. IDOR_CANDIDATE, BROKEN_ACCESS_HINT, SSRF_REDIRECT, FILE_OP, MASS_ASSIGNMENT, RACE_CANDIDATE, INJECTION_SINK, ENCRYPTED_PAYLOAD, CSRF_CANDIDATE, UNVISITED_DISCOVERED, SENSITIVE_LEAK)." },
+                    "min_risk": { "type": "string", "enum": ["high", "medium", "low"], "description": "Minimum risk level." },
+                    "principal_id": { "type": "string", "description": "Filter to endpoints called by a specific auth principal ID." },
+                    "coverage_status": { "type": "string", "enum": ["untested", "in_progress", "needs_review", "vulnerable", "safe", "ignored"], "description": "Filter by test coverage status." },
+                    "in_scope_only": { "type": "boolean", "description": "Only return in-scope endpoints." },
+                    "include_static": { "type": "boolean", "description": "Include static asset endpoints (default false)." },
+                    "unvisited_only": { "type": "boolean", "description": "Only return passively discovered unvisited endpoints." },
+                    "mutating_only": { "type": "boolean", "description": "Only return state-changing endpoints (POST/PUT/PATCH/DELETE/mutations)." },
+                    "human_priority_only": { "type": "boolean", "description": "Only return endpoints starred/focused by the human analyst." },
+                    "search": { "type": "string", "description": "Case-insensitive search across host, canonical path, params, tags, and notes." },
+                    "limit": { "type": "integer", "description": "Max endpoints to return (default 40, max 200)." },
+                    "offset": { "type": "integer", "description": "Pagination offset (default 0)." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_endpoint_dossier",
+            risk: "read",
+            description: "Return the complete structured security dossier for a single canonical endpoint_id: inferred input/JSON/query/header schema with sample values, response fields, auth matrix across principals, incoming/outgoing token & entity-ID data flows, sibling endpoints, bounded request/response previews, collaborative annotations/hypotheses, and suggested security checks.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "required": ["endpoint_id"],
+                "properties": {
+                    "endpoint_id": { "type": "string", "description": "Stable canonical endpoint ID (e.g. ep_a1b2c3d4e5f6) from get_attack_surface_overview or query_attack_surface." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_auth_matrix",
+            risk: "read",
+            description: "Return the Principal x Canonical Endpoint authorization matrix and detected Broken Access Control / privilege boundary anomalies.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string", "description": "Optional host substring filter." },
+                    "in_scope_only": { "type": "boolean", "description": "Only include in-scope endpoints." },
+                    "anomalies_only": { "type": "boolean", "description": "Only return endpoints with detected auth anomalies." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "get_data_flows",
+            risk: "read",
+            description: "Return tracked Producer -> Consumer token, cookie, CSRF, and entity-ID data flow edges across canonical endpoints.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "endpoint_id": { "type": "string", "description": "Optional endpoint ID to filter incoming/outgoing edges." },
+                    "value_kind": { "type": "string", "enum": ["jwt", "cookie", "csrf", "entity_id", "token"], "description": "Filter by value kind." },
+                    "limit": { "type": "integer", "description": "Max flows to return (default 100, max 200)." }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "annotate_attack_surface",
+            risk: "write",
+            description: "Record AI or analyst testing coverage, structured vulnerability hypotheses, notes, tags, focus priority, or custom principal labels directly onto the shared Attack Surface model. Changes appear live on the human analyst's visual Attack Surface Map.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "endpoint_id": { "type": "string", "description": "Canonical endpoint ID to annotate." },
+                    "coverage_status": { "type": "string", "enum": ["untested", "in_progress", "needs_review", "vulnerable", "safe", "ignored"], "description": "Updated verification coverage status." },
+                    "human_priority": { "type": "boolean", "description": "Optional star/focus flag." },
+                    "notes": { "type": "string", "description": "Free-form analyst or AI notes." },
+                    "add_tags": { "type": "array", "items": { "type": "string" }, "description": "Custom tags to add." },
+                    "remove_tags": { "type": "array", "items": { "type": "string" }, "description": "Custom tags to remove." },
+                    "hypothesis": {
+                        "type": "object",
+                        "description": "Add or update a structured security hypothesis on this endpoint.",
+                        "required": ["title"],
+                        "properties": {
+                            "title": { "type": "string" },
+                            "category": { "type": "string", "description": "e.g. IDOR, AuthZ, SSRF, Race, Injection, Logic, Crypto" },
+                            "severity": { "type": "string", "enum": ["high", "medium", "low", "info"] },
+                            "status": { "type": "string", "enum": ["open", "confirmed", "rejected"] },
+                            "detail": { "type": "string" }
+                        }
+                    },
+                    "principal_id": { "type": "string", "description": "Optional principal ID to rename with principal_label." },
+                    "principal_label": { "type": "string", "description": "Human-friendly label for principal_id (e.g. 'Victim User', 'Admin')." }
+                }
+            }),
+        },
     ]
 }
 
@@ -1091,7 +1197,7 @@ fn active_proxy_listener_port(state: &AppState) -> Option<i32> {
     None
 }
 
-fn execute_tool(
+pub(crate) fn execute_tool(
     state: &Arc<AppState>,
     tool_name: &str,
     args: &serde_json::Value,
@@ -3007,6 +3113,236 @@ fn execute_tool(
             Ok((res, format!("evaluated JS on {}", tab.url)))
         }
 
+        "get_attack_surface_overview" => {
+            let host = args.get("host").and_then(|v| v.as_str());
+            let in_scope_only = args
+                .get("in_scope_only")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let include_static = args
+                .get("include_static")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let out = crate::attack_surface::build_ai_overview_json(
+                state,
+                host,
+                in_scope_only,
+                include_static,
+            );
+            let eps = out["totals"]["canonicalEndpoints"].as_u64().unwrap_or(0);
+            let unv = out["totals"]["unvisitedDiscovered"].as_u64().unwrap_or(0);
+            let prins = out["totals"]["principals"].as_u64().unwrap_or(0);
+            Ok((
+                out,
+                format!("{} endpoints ({} unvisited), {} principals", eps, unv, prins),
+            ))
+        }
+
+        "query_attack_surface" => {
+            let (out, count) = crate::attack_surface::query_attack_surface_json(state, args);
+            let total = out["total"].as_u64().unwrap_or(count as u64);
+            Ok((out, format!("{} of {} canonical endpoints", count, total)))
+        }
+
+        "get_endpoint_dossier" => {
+            let endpoint_id = args
+                .get("endpoint_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ("Missing required parameter 'endpoint_id'.".to_string(), false))?;
+            let dossier = crate::attack_surface::build_endpoint_dossier(state, endpoint_id)
+                .map_err(|e| (e, false))?;
+            let sum = format!(
+                "{} {}{} ({} params, {} signals)",
+                dossier.endpoint.method,
+                dossier.endpoint.host,
+                dossier.endpoint.canonical_path,
+                dossier.endpoint.params.len(),
+                dossier.endpoint.risk_signals.len()
+            );
+            Ok((serde_json::to_value(dossier).unwrap_or_default(), sum))
+        }
+
+        "get_auth_matrix" => {
+            let snap = crate::attack_surface::build_attack_surface_snapshot(state);
+            let host_q = args
+                .get("host")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase());
+            let in_scope_only = args
+                .get("in_scope_only")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let anomalies_only = args
+                .get("anomalies_only")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let rows: Vec<serde_json::Value> = snap
+                .endpoints
+                .iter()
+                .filter(|ep| {
+                    if ep.is_static || !ep.observed {
+                        return false;
+                    }
+                    if in_scope_only && !ep.in_scope {
+                        return false;
+                    }
+                    if anomalies_only && ep.auth_anomaly.is_none() {
+                        return false;
+                    }
+                    if let Some(ref h) = host_q {
+                        if !ep.host.to_ascii_lowercase().contains(h) {
+                            return false;
+                        }
+                    }
+                    !ep.auth_cells.is_empty()
+                })
+                .map(|ep| {
+                    serde_json::json!({
+                        "endpointId": ep.id,
+                        "host": ep.host,
+                        "method": ep.method,
+                        "canonicalPath": ep.canonical_path,
+                        "riskLevel": ep.risk_level,
+                        "authAnomaly": ep.auth_anomaly,
+                        "cells": ep.auth_cells,
+                    })
+                })
+                .collect();
+            let count = rows.len();
+            let anom_count = snap.auth_anomalies.len();
+            Ok((
+                serde_json::json!({
+                    "principals": snap.principals,
+                    "anomalyCount": anom_count,
+                    "anomalies": snap.auth_anomalies,
+                    "rowCount": count,
+                    "rows": rows,
+                }),
+                format!("{} endpoints x {} principals ({} anomalies)", count, snap.principals.len(), anom_count),
+            ))
+        }
+
+        "get_data_flows" => {
+            let snap = crate::attack_surface::build_attack_surface_snapshot(state);
+            let ep_q = args.get("endpoint_id").and_then(|v| v.as_str());
+            let kind_q = args
+                .get("value_kind")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_ascii_lowercase());
+            let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100).min(200) as usize;
+            let flows: Vec<_> = snap
+                .data_flows
+                .into_iter()
+                .filter(|f| {
+                    if let Some(eid) = ep_q {
+                        if f.from_endpoint_id != eid && f.to_endpoint_id != eid {
+                            return false;
+                        }
+                    }
+                    if let Some(ref k) = kind_q {
+                        if f.value_kind != *k {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .take(limit)
+                .collect();
+            let n = flows.len();
+            Ok((
+                serde_json::json!({ "count": n, "flows": flows }),
+                format!("{} data flow edges", n),
+            ))
+        }
+
+        "annotate_attack_surface" => {
+            let mut renamed_principal: Option<serde_json::Value> = None;
+            if let (Some(pid), Some(lbl)) = (
+                args.get("principal_id").and_then(|v| v.as_str()),
+                args.get("principal_label").and_then(|v| v.as_str()),
+            ) {
+                let saved = crate::attack_surface::set_principal_label(state, pid, lbl)
+                    .map_err(|e| (e, false))?;
+                renamed_principal = Some(serde_json::json!({
+                    "principalId": pid,
+                    "label": saved,
+                }));
+            }
+
+            let mut updated_ann: Option<crate::attack_surface::SurfaceAnnotationDto> = None;
+            if let Some(ep_id) = args
+                .get("endpoint_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let hypothesis = args.get("hypothesis").and_then(|h| {
+                    let title = h.get("title").and_then(|v| v.as_str())?.to_string();
+                    Some(crate::attack_surface::SurfaceHypothesisInputDto {
+                        title,
+                        category: h.get("category").and_then(|v| v.as_str()).map(str::to_string),
+                        severity: h.get("severity").and_then(|v| v.as_str()).map(str::to_string),
+                        status: h.get("status").and_then(|v| v.as_str()).map(str::to_string),
+                        detail: h.get("detail").and_then(|v| v.as_str()).map(str::to_string),
+                    })
+                });
+                let patch = crate::attack_surface::SurfaceAnnotationPatchDto {
+                    endpoint_id: ep_id.to_string(),
+                    coverage_status: args
+                        .get("coverage_status")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    human_priority: args.get("human_priority").and_then(|v| v.as_bool()),
+                    notes: args.get("notes").and_then(|v| v.as_str()).map(str::to_string),
+                    add_tags: args.get("add_tags").and_then(|v| v.as_array()).map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    }),
+                    remove_tags: args.get("remove_tags").and_then(|v| v.as_array()).map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    }),
+                    custom_tags: None,
+                    add_hypothesis: hypothesis,
+                    update_hypothesis_status: None,
+                    remove_hypothesis_id: None,
+                    author: Some("ai".to_string()),
+                };
+                updated_ann = Some(
+                    crate::attack_surface::apply_annotation_patch(state, patch)
+                        .map_err(|e| (e, false))?,
+                );
+            }
+
+            if updated_ann.is_none() && renamed_principal.is_none() {
+                return Err((
+                    "Specify 'endpoint_id' (with annotation fields) or 'principal_id' + 'principal_label'.".to_string(),
+                    false,
+                ));
+            }
+            let sum = if let Some(ref a) = updated_ann {
+                format!(
+                    "annotated {} [{}] ({} hypotheses)",
+                    a.endpoint_id,
+                    a.coverage_status,
+                    a.hypotheses.len()
+                )
+            } else {
+                "renamed principal".to_string()
+            };
+            Ok((
+                serde_json::json!({
+                    "annotation": updated_ann,
+                    "principal": renamed_principal,
+                }),
+                sum,
+            ))
+        }
+
         _ => Err((format!("Unhandled MCP tool '{}'", tool_name), false)),
     }
 }
@@ -3055,6 +3391,26 @@ fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Val
                     "tabs": [],
                 }))
             }
+        }
+        "rustsuite://surface/overview" => {
+            Ok(crate::attack_surface::build_ai_overview_json(state, None, false, false))
+        }
+        "rustsuite://surface/endpoints" => {
+            let (val, _) = crate::attack_surface::query_attack_surface_json(
+                state,
+                &serde_json::json!({ "limit": 200, "include_static": false }),
+            );
+            Ok(val)
+        }
+        "rustsuite://surface/auth-matrix" => {
+            let (val, _) = execute_tool(state, "get_auth_matrix", &serde_json::json!({}))
+                .map_err(|(e, _)| e)?;
+            Ok(val)
+        }
+        "rustsuite://surface/flows" => {
+            let (val, _) = execute_tool(state, "get_data_flows", &serde_json::json!({ "limit": 200 }))
+                .map_err(|(e, _)| e)?;
+            Ok(val)
         }
         _ => Err(format!("Unknown resource URI: {}", uri)),
     }
@@ -3121,7 +3477,7 @@ pub fn dispatch_jsonrpc(
                         "name": MCP_SERVER_NAME,
                         "version": MCP_SERVER_VERSION
                     },
-                    "instructions": "Rust Suite native security proxy MCP server. Use list_proxy_history, get_http_message, search_http_traffic, get_site_map, decoder_transform, send_to_repeater, send_http_request, and proxied Chromium browser controls (browser_launch, browser_navigate, browser_interact, browser_get_page_info, browser_screenshot, browser_get_storage) to inspect and test web traffic."
+                    "instructions": "Rust Suite native security proxy & Attack Surface Intelligence MCP server. Start by calling get_attack_surface_overview -> query_attack_surface -> get_endpoint_dossier to understand normalized endpoints, schemas, auth principals, data flows, and unvisited JS routes without wasting tokens on raw history. Record hypotheses and coverage via annotate_attack_surface so changes appear live on the human analyst's visual Attack Surface Map. Use get_http_message, decoder_transform, send_to_repeater, send_http_request, and proxied Chromium CDP controls (browser_launch, browser_navigate, browser_interact, browser_get_page_info, browser_screenshot, browser_get_storage) for deep verification."
                 }),
             );
             (res, None, "ok", format!("client={} protocol={}", client_name, proto))
@@ -3223,13 +3579,37 @@ pub fn dispatch_jsonrpc(
                     "name": "Proxied Browser Tabs",
                     "description": "Open tabs and active page state in Rust Suite's proxied Chromium browser.",
                     "mimeType": "application/json"
+                },
+                {
+                    "uri": "rustsuite://surface/overview",
+                    "name": "Attack Surface Overview",
+                    "description": "Structured summary of canonical endpoints, principals, risk signals, unvisited routes, and testing coverage.",
+                    "mimeType": "application/json"
+                },
+                {
+                    "uri": "rustsuite://surface/endpoints",
+                    "name": "Canonical Attack Surface Endpoints",
+                    "description": "Normalized non-static endpoints across HTTP, WebSocket, gRPC, MQTT, and TCP with risk tags and parameter names.",
+                    "mimeType": "application/json"
+                },
+                {
+                    "uri": "rustsuite://surface/auth-matrix",
+                    "name": "Attack Surface Auth Matrix",
+                    "description": "Principal x Endpoint authorization matrix and detected Broken Access Control anomalies.",
+                    "mimeType": "application/json"
+                },
+                {
+                    "uri": "rustsuite://surface/flows",
+                    "name": "Attack Surface Data Flows",
+                    "description": "Producer -> Consumer token, cookie, CSRF, and entity-ID data lineage edges.",
+                    "mimeType": "application/json"
                 }
             ]);
             (
                 rpc_ok(req_id, serde_json::json!({ "resources": resources })),
                 None,
                 "ok",
-                "listed 5 resources".to_string(),
+                "listed 9 resources".to_string(),
             )
         }
 
@@ -3833,6 +4213,7 @@ mod mcp_tests {
             workspace_state: RwLock::new(serde_json::Value::Null),
             mcp: Arc::new(McpManager::new(cfg)),
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),
+            attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
             browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
         })
     }
@@ -3888,7 +4269,7 @@ mod mcp_tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], MCP_SERVER_NAME);
 
-        // 2. tools/list (39 total tools, browser_eval_js disabled by default => 38 listed)
+        // 2. tools/list (46 total tools, browser_eval_js disabled by default => 45 listed)
         let (code, body) = http_post_json(
             &addr,
             "/mcp",
@@ -3898,7 +4279,10 @@ mod mcp_tests {
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let listed_tools = v["result"]["tools"].as_array().unwrap();
-        assert_eq!(listed_tools.len(), 39);
+        assert_eq!(listed_tools.len(), 45);
+        assert!(listed_tools.iter().any(|t| t["name"] == "get_attack_surface_overview"));
+        assert!(listed_tools.iter().any(|t| t["name"] == "get_endpoint_dossier"));
+        assert!(listed_tools.iter().any(|t| t["name"] == "annotate_attack_surface"));
         assert!(listed_tools.iter().any(|t| t["name"] == "delete_organizer_item"));
         assert!(listed_tools.iter().any(|t| t["name"] == "browser_launch"));
         assert!(listed_tools.iter().any(|t| t["name"] == "browser_navigate"));

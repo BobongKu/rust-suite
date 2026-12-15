@@ -1,6 +1,12 @@
 import type {
   AlertItem,
+  AttackSurfaceSnapshotDto,
   BrowserEngineInfoDto,
+  SurfaceAnnotationDto,
+  SurfaceAnnotationPatchDto,
+  SurfaceEndpointDossierDto,
+  SurfaceEndpointDto,
+  SurfacePrincipalDto,
   BrowserNoiseConfigDto,
   DecodedMessageDto,
   DecoderAnalysisDto,
@@ -4789,7 +4795,347 @@ export const backend = {
       packets: [...previewTcpPackets],
     };
   },
+
+  async attackSurfaceSnapshot(): Promise<AttackSurfaceSnapshotDto> {
+    if (isTauri()) return tauriInvoke("attack_surface_snapshot");
+    return buildPreviewAttackSurfaceSnapshot();
+  },
+
+  async attackSurfaceDossier(endpointId: string): Promise<SurfaceEndpointDossierDto> {
+    if (isTauri()) return tauriInvoke("attack_surface_dossier", { endpointId });
+    return buildPreviewAttackSurfaceDossier(endpointId);
+  },
+
+  async attackSurfaceAnnotate(
+    patch: SurfaceAnnotationPatchDto,
+  ): Promise<SurfaceAnnotationDto> {
+    if (isTauri()) return tauriInvoke("attack_surface_annotate", { patch });
+    const prev = previewSurfaceAnnotations[patch.endpointId] ?? {
+      endpointId: patch.endpointId,
+      coverageStatus: "untested",
+      humanPriority: false,
+      notes: "",
+      customTags: [],
+      hypotheses: [],
+      updatedBy: "human",
+      updatedAt: formatPreviewClock(Date.now()),
+    };
+    const next: SurfaceAnnotationDto = {
+      ...prev,
+      coverageStatus: patch.coverageStatus ?? prev.coverageStatus,
+      humanPriority: patch.humanPriority ?? prev.humanPriority,
+      notes: patch.notes ?? prev.notes,
+      customTags: patch.customTags
+        ? [...patch.customTags]
+        : [
+            ...prev.customTags.filter((t) => !(patch.removeTags ?? []).includes(t)),
+            ...(patch.addTags ?? []).filter((t) => !prev.customTags.includes(t)),
+          ],
+      hypotheses: [...prev.hypotheses],
+      updatedBy: patch.author ?? "human",
+      updatedAt: formatPreviewClock(Date.now()),
+    };
+    if (patch.addHypothesis) {
+      next.hypotheses.push({
+        id: `hyp_${Date.now().toString(16)}`,
+        author: patch.author ?? "human",
+        title: patch.addHypothesis.title,
+        category: patch.addHypothesis.category ?? "General",
+        severity: patch.addHypothesis.severity ?? "medium",
+        status: patch.addHypothesis.status ?? "open",
+        detail: patch.addHypothesis.detail ?? "",
+        updatedAt: formatPreviewClock(Date.now()),
+      });
+    }
+    if (patch.updateHypothesisStatus) {
+      next.hypotheses = next.hypotheses.map((h) =>
+        h.id === patch.updateHypothesisStatus?.id
+          ? { ...h, status: patch.updateHypothesisStatus.status }
+          : h,
+      );
+    }
+    if (patch.removeHypothesisId) {
+      next.hypotheses = next.hypotheses.filter((h) => h.id !== patch.removeHypothesisId);
+    }
+    previewSurfaceAnnotations[patch.endpointId] = next;
+    previewSurfaceVersion += 1;
+    emitLocal("attack-surface-updated", { version: previewSurfaceVersion, reason: "annotated" });
+    return structuredClone(next);
+  },
+
+  async attackSurfaceRenamePrincipal(
+    principalId: string,
+    label: string,
+  ): Promise<string> {
+    if (isTauri()) {
+      return tauriInvoke("attack_surface_rename_principal", { principalId, label });
+    }
+    if (label.trim()) {
+      previewPrincipalLabels[principalId] = label.trim();
+    } else {
+      delete previewPrincipalLabels[principalId];
+    }
+    previewSurfaceVersion += 1;
+    emitLocal("attack-surface-updated", { version: previewSurfaceVersion, reason: "principal_renamed" });
+    return label.trim();
+  },
+
+  async attackSurfaceTogglePin(pathKey: string, pinned: boolean): Promise<string[]> {
+    if (isTauri()) {
+      return tauriInvoke("attack_surface_toggle_pin", { pathKey, pinned });
+    }
+    if (pinned) previewPinnedPaths.add(pathKey);
+    else previewPinnedPaths.delete(pathKey);
+    previewSurfaceVersion += 1;
+    emitLocal("attack-surface-updated", { version: previewSurfaceVersion, reason: "pin_toggled" });
+    return [...previewPinnedPaths].sort();
+  },
+
+  async attackSurfaceAiExport(opts?: {
+    inScopeOnly?: boolean;
+    host?: string;
+  }): Promise<Record<string, unknown>> {
+    if (isTauri()) {
+      return tauriInvoke("attack_surface_ai_export", {
+        inScopeOnly: opts?.inScopeOnly ?? false,
+        host: opts?.host ?? null,
+      });
+    }
+    const snap = buildPreviewAttackSurfaceSnapshot();
+    return {
+      generatedAt: snap.generatedAt,
+      version: snap.version,
+      totals: {
+        httpEntries: snap.totalHttpEntries,
+        tcpPackets: snap.totalTcpPackets,
+        canonicalEndpoints: snap.endpoints.filter((e) => !e.isStatic).length,
+        principals: snap.principals.length,
+      },
+      hosts: snap.hosts,
+      principals: snap.principals,
+      topPriorityEndpoints: snap.endpoints.filter((e) => !e.isStatic).slice(0, 20),
+    };
+  },
 };
+
+const previewSurfaceAnnotations: Record<string, SurfaceAnnotationDto> = {};
+const previewPrincipalLabels: Record<string, string> = {};
+const previewPinnedPaths = new Set<string>();
+let previewSurfaceVersion = 1;
+
+function previewCanonicalizePath(rawPath: string): { canonical: string; samples: string[] } {
+  const base = rawPath.split("?")[0] || "/";
+  if (previewPinnedPaths.has(base)) return { canonical: base, samples: [] };
+  const samples: string[] = [];
+  const segs = base
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => {
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seg)) {
+        samples.push(seg);
+        return "{uuid}";
+      }
+      if (/^\d+$/.test(seg)) {
+        samples.push(seg);
+        return "{int}";
+      }
+      return seg;
+    });
+  return { canonical: `/${segs.join("/")}`, samples };
+}
+
+function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
+  const epMap = new Map<string, SurfaceEndpointDto>();
+  const principalsMap = new Map<string, SurfacePrincipalDto>();
+
+  for (const e of previewEntries) {
+    const host = e.host.replace(/^https?:\/\//i, "");
+    const { canonical, samples } = previewCanonicalizePath(e.path || "/");
+    const id = `ep_prev_${host}_${e.method}_${canonical}`.replace(/[^a-zA-Z0-9_]/g, "_");
+    const isMut = ["POST", "PUT", "PATCH", "DELETE"].includes(e.method.toUpperCase());
+    const hasAuth = /authorization:|cookie:.*(session|sid|token|auth)/i.test(e.requestRaw);
+    const pid = hasAuth ? "prin_preview_user" : "prin_anon";
+    const autoLbl = hasAuth ? "Cookie: session#a1b2" : "Anonymous";
+    const plbl = previewPrincipalLabels[pid] ?? autoLbl;
+    if (!principalsMap.has(pid)) {
+      principalsMap.set(pid, {
+        id: pid,
+        label: plbl,
+        autoLabel: autoLbl,
+        authKind: hasAuth ? "cookie" : "anonymous",
+        claimsSummary: null,
+        endpointCount: 0,
+        requestCount: 0,
+        hosts: [host],
+      });
+    }
+    const pRef = principalsMap.get(pid)!;
+    pRef.requestCount += 1;
+
+    let ep = epMap.get(id);
+    if (!ep) {
+      const isStatic = /\.(js|css|png|jpg|svg|ico|woff2?)$/i.test(canonical);
+      const signals: SurfaceEndpointDto["riskSignals"] = [];
+      if (canonical.includes("{int}") || canonical.includes("{uuid}")) {
+        signals.push({
+          tag: "IDOR_CANDIDATE",
+          severity: "high",
+          reason: "Object identifier in path is a BOLA/IDOR candidate",
+          evidence: samples.join(", ") || canonical,
+        });
+      }
+      if (/\/(login|auth|token|session)/i.test(canonical)) {
+        signals.push({
+          tag: "AUTH_SENSITIVE",
+          severity: "medium",
+          reason: "Authentication flow endpoint",
+          evidence: canonical,
+        });
+      }
+      const ann = previewSurfaceAnnotations[id] ?? {
+        endpointId: id,
+        coverageStatus: "untested",
+        humanPriority: false,
+        notes: "",
+        customTags: [],
+        hypotheses: [],
+        updatedBy: "",
+        updatedAt: "",
+      };
+      ep = {
+        id,
+        protocol: "http",
+        host,
+        port: e.port,
+        secure: e.secure,
+        inScope: e.inScope,
+        method: e.method,
+        canonicalPath: canonical,
+        rawPathsSample: [e.path || "/"],
+        pathParamSamples: [...samples],
+        category: isStatic ? "static" : isMut || canonical.includes("/api") ? "core_api" : "page",
+        isStatic,
+        isMutating: isMut,
+        observed: true,
+        discoveredFrom: [],
+        requestCount: 0,
+        statuses: [],
+        mimeTypes: [],
+        avgResponseBytes: e.length,
+        riskScore: signals.length > 0 ? 48 : 8,
+        riskLevel: signals.some((s) => s.severity === "high") ? "high" : signals.length > 0 ? "medium" : "info",
+        riskSignals: signals,
+        params: [],
+        responseFields: [],
+        principalIds: [],
+        authCells: [],
+        authAnomaly: null,
+        sampleEntryIds: [],
+        sampleTcpPacketIds: [],
+        sampleWsFrameIds: [],
+        codecAlgorithm: null,
+        annotation: ann,
+        lastSeen: e.time,
+      };
+      epMap.set(id, ep);
+    }
+    ep.requestCount += 1;
+    if (e.statusCode > 0 && !ep.statuses.includes(e.statusCode)) ep.statuses.push(e.statusCode);
+    if (e.mimeType && !ep.mimeTypes.includes(e.mimeType)) ep.mimeTypes.push(e.mimeType);
+    if (!ep.sampleEntryIds.includes(e.id) && ep.sampleEntryIds.length < 6) ep.sampleEntryIds.push(e.id);
+    if (!ep.principalIds.includes(pid)) {
+      ep.principalIds.push(pid);
+      ep.authCells.push({
+        principalId: pid,
+        principalLabel: plbl,
+        statuses: e.statusCode > 0 ? [e.statusCode] : [],
+        requestCount: 1,
+        avgLength: e.length,
+        sampleEntryId: e.id,
+        has2xx: e.statusCode >= 200 && e.statusCode < 300,
+        hasAuthError: e.statusCode === 401 || e.statusCode === 403,
+      });
+    }
+  }
+
+  const endpoints = [...epMap.values()];
+  const principals = [...principalsMap.values()];
+  const hostMap = new Map<string, AttackSurfaceSnapshotDto["hosts"][number]>();
+  const riskTagCounts: Record<string, number> = {};
+  for (const ep of endpoints) {
+    for (const s of ep.riskSignals) {
+      riskTagCounts[s.tag] = (riskTagCounts[s.tag] ?? 0) + 1;
+    }
+    const existing = hostMap.get(ep.host) ?? {
+      host: ep.host,
+      secure: ep.secure,
+      inScope: ep.inScope,
+      protocols: ["http"],
+      technologies: [],
+      endpointCount: 0,
+      unvisitedCount: 0,
+      highRiskCount: 0,
+      requestCount: 0,
+    };
+    if (!ep.isStatic) existing.endpointCount += 1;
+    if (!ep.observed) existing.unvisitedCount += 1;
+    if (ep.riskLevel === "high") existing.highRiskCount += 1;
+    existing.requestCount += ep.requestCount;
+    hostMap.set(ep.host, existing);
+  }
+  const nonStatic = endpoints.filter((e) => !e.isStatic);
+  return {
+    generatedAt: formatPreviewClock(Date.now()),
+    version: previewSurfaceVersion,
+    totalHttpEntries: previewEntries.length,
+    totalWsFrames: 0,
+    totalTcpPackets: previewTcpPackets.length,
+    hosts: [...hostMap.values()],
+    principals,
+    endpoints,
+    dataFlows: [],
+    authAnomalies: [],
+    riskTagCounts,
+    protocolCounts: { http: endpoints.length },
+    coverage: {
+      total: nonStatic.length,
+      untested: nonStatic.filter((e) => e.annotation.coverageStatus === "untested").length,
+      inProgress: nonStatic.filter((e) => e.annotation.coverageStatus === "in_progress").length,
+      needsReview: nonStatic.filter((e) => e.annotation.coverageStatus === "needs_review").length,
+      vulnerable: nonStatic.filter((e) => e.annotation.coverageStatus === "vulnerable").length,
+      safe: nonStatic.filter((e) => e.annotation.coverageStatus === "safe").length,
+      ignored: nonStatic.filter((e) => e.annotation.coverageStatus === "ignored").length,
+      focused: nonStatic.filter((e) => e.annotation.humanPriority).length,
+    },
+    pinnedPaths: [...previewPinnedPaths],
+  };
+}
+
+function buildPreviewAttackSurfaceDossier(endpointId: string): SurfaceEndpointDossierDto {
+  const snap = buildPreviewAttackSurfaceSnapshot();
+  const ep = snap.endpoints.find((e) => e.id === endpointId);
+  if (!ep) throw new Error(`Endpoint ${endpointId} not found`);
+  return {
+    endpoint: ep,
+    incomingFlows: [],
+    outgoingFlows: [],
+    relatedEndpoints: snap.endpoints
+      .filter((o) => o.id !== ep.id && o.host === ep.host && !o.isStatic)
+      .slice(0, 8)
+      .map((o) => ({
+        id: o.id,
+        method: o.method,
+        canonicalPath: o.canonicalPath,
+        riskLevel: o.riskLevel,
+        observed: o.observed,
+        coverageStatus: o.annotation.coverageStatus,
+      })),
+    samplePreviews: [],
+    suggestedTests: [
+      "Verify authorization boundary and input validation in Repeater.",
+    ],
+  };
+}
 
 const PREVIEW_RECENTS_KEY = "rustsuite.preview.recents.v1";
 const PREVIEW_PROJECTS_KEY = "rustsuite.preview.projects.v1";

@@ -95,6 +95,12 @@ const TOOL_RISK_MAP: Record<string, McpRiskLevel> = {
   browser_navigate: "active",
   browser_interact: "active",
   browser_eval_js: "active",
+  get_attack_surface_overview: "read",
+  query_attack_surface: "read",
+  get_endpoint_dossier: "read",
+  get_auth_matrix: "read",
+  get_data_flows: "read",
+  annotate_attack_surface: "write",
 };
 
 const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
@@ -138,6 +144,12 @@ const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
   browser_navigate: "mcp.action.browser_navigate",
   browser_interact: "mcp.action.browser_interact",
   browser_eval_js: "mcp.action.browser_eval_js",
+  get_attack_surface_overview: "mcp.action.get_attack_surface_overview",
+  query_attack_surface: "mcp.action.query_attack_surface",
+  get_endpoint_dossier: "mcp.action.get_endpoint_dossier",
+  get_auth_matrix: "mcp.action.get_auth_matrix",
+  get_data_flows: "mcp.action.get_data_flows",
+  annotate_attack_surface: "mcp.action.annotate_attack_surface",
 };
 
 const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = {
@@ -179,6 +191,12 @@ const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = 
   browser_navigate: { tool: "proxy", navKey: "nav.proxy" },
   browser_interact: { tool: "proxy", navKey: "nav.proxy" },
   browser_eval_js: { tool: "proxy", navKey: "nav.proxy" },
+  get_attack_surface_overview: { tool: "target", navKey: "nav.target" },
+  query_attack_surface: { tool: "target", navKey: "nav.target" },
+  get_endpoint_dossier: { tool: "target", navKey: "nav.target" },
+  get_auth_matrix: { tool: "target", navKey: "nav.target" },
+  get_data_flows: { tool: "target", navKey: "nav.target" },
+  annotate_attack_surface: { tool: "target", navKey: "nav.target" },
 };
 
 const SYSTEM_METHODS = new Set([
@@ -354,6 +372,34 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
       return args.query ? `"${String(args.query)}"${args.regex ? " (regex)" : ""}` : "-";
     case "get_site_map":
       return args.in_scope_only ? "in-scope hosts" : "all hosts";
+    case "get_attack_surface_overview": {
+      const parts: string[] = [];
+      if (args.host) parts.push(`host=${String(args.host)}`);
+      if (args.in_scope_only) parts.push("in-scope");
+      return parts.length ? parts.join(", ") : "full attack surface";
+    }
+    case "query_attack_surface": {
+      const parts: string[] = [];
+      if (args.risk_tag) parts.push(String(args.risk_tag));
+      if (args.protocol) parts.push(String(args.protocol).toUpperCase());
+      if (args.unvisited_only) parts.push("unvisited");
+      if (args.human_priority_only) parts.push("focused");
+      if (args.search) parts.push(`"${String(args.search)}"`);
+      return parts.length ? parts.join(", ") : "canonical endpoints";
+    }
+    case "get_endpoint_dossier":
+      return args.endpoint_id ? String(args.endpoint_id) : "-";
+    case "get_auth_matrix":
+      return args.anomalies_only ? "anomalies only" : args.host ? `host=${String(args.host)}` : "all principals";
+    case "get_data_flows":
+      return args.value_kind ? String(args.value_kind).toUpperCase() : args.endpoint_id ? String(args.endpoint_id) : "all flows";
+    case "annotate_attack_surface": {
+      const parts: string[] = [];
+      if (args.endpoint_id) parts.push(String(args.endpoint_id));
+      if (args.coverage_status) parts.push(`[${String(args.coverage_status)}]`);
+      if (args.principal_label) parts.push(`label="${String(args.principal_label)}"`);
+      return parts.join(" ") || "-";
+    }
     case "list_ws_history":
       return args.host ? `host=${String(args.host)}` : "all frames";
     case "list_organizer_items":
