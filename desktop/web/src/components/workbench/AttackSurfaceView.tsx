@@ -7,20 +7,21 @@ import {
   CheckCircle2,
   Copy,
   Crosshair,
-  Download,
   EyeOff,
+  KeyRound,
+  LayoutGrid,
   Lock,
   LockOpen,
-  Maximize2,
-  Minus,
   Network,
   Pencil,
   Pin,
   PinOff,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Send,
+  Shield,
   ShieldAlert,
   Sparkles,
   Star,
@@ -242,772 +243,1122 @@ function makeSyntheticEntryForEndpoint(
   };
 }
 
-// ---- Visual Topology Canvas (Columnar Architectural Surface Map) ----
+// ---- Semantic Zone Grouping & Squarified Treemap Layout ----
 
-interface SurfaceTopologyMapProps {
+type MapVisualMode = "blueprint" | "heatmap";
+type MapColorMode = "risk" | "coverage";
+
+interface SemanticZone {
+  id: string;
+  host: string;
+  title: string;
+  kind: "admin" | "auth" | "realtime" | "api" | "pages";
+  endpoints: SurfaceEndpointDto[];
+  highRiskCount: number;
+  unvisitedCount: number;
+  anomalyCount: number;
+  maxRiskScore: number;
+  totalWeight: number;
+}
+
+function deriveResourceZone(ep: SurfaceEndpointDto): {
+  key: string;
+  title: string;
+  kind: SemanticZone["kind"];
+} {
+  if (ep.protocol !== "http") {
+    return { key: "realtime", title: "Realtime & Binary", kind: "realtime" };
+  }
+  if (ep.category === "admin") {
+    return { key: "admin", title: "Admin & Internal", kind: "admin" };
+  }
+  if (ep.category === "auth") {
+    return { key: "auth", title: "Auth & Session", kind: "auth" };
+  }
+  const basePath = ep.canonicalPath.split("#")[0] || "/";
+  if (basePath.toLowerCase().includes("graphql")) {
+    return { key: "api:/graphql", title: "/graphql", kind: "api" };
+  }
+  const segs = basePath.split("/").filter(Boolean);
+  if (segs.length === 0) {
+    return { key: "pages", title: "Pages & Misc", kind: "pages" };
+  }
+  // Skip prefix namespace segments like api, v1, v2, rest, rpc to find the domain resource
+  let idx = 0;
+  const prefixParts: string[] = [];
+  while (
+    idx < segs.length - 1 &&
+    /^(api|v\d+|rest|rpc|public|private|internal|app)$/i.test(segs[idx])
+  ) {
+    prefixParts.push(segs[idx]);
+    idx += 1;
+  }
+  const resource = segs[idx];
+  if (!resource || resource.startsWith("{")) {
+    return { key: "pages", title: "Pages & Misc", kind: "pages" };
+  }
+  if (ep.category === "page" && !ep.isMutating && ep.params.length === 0 && prefixParts.length === 0) {
+    return { key: "pages", title: "Pages & Misc", kind: "pages" };
+  }
+  const label = `/${[...prefixParts, resource].join("/")}`;
+  return { key: `api:${label.toLowerCase()}`, title: label, kind: "api" };
+}
+
+function endpointWeight(ep: SurfaceEndpointDto): number {
+  return Math.max(
+    14,
+    ep.riskScore +
+      ep.params.length * 4 +
+      Math.round(Math.log2(ep.requestCount + 1) * 7) +
+      (ep.annotation.humanPriority ? 26 : 0) +
+      (ep.authAnomaly ? 28 : 0) +
+      (!ep.observed ? 14 : 0),
+  );
+}
+
+function buildZonesForHost(host: string, eps: SurfaceEndpointDto[]): SemanticZone[] {
+  const map = new Map<string, SemanticZone>();
+  for (const ep of eps) {
+    const z = deriveResourceZone(ep);
+    const id = `${host}::${z.key}`;
+    let zone = map.get(id);
+    if (!zone) {
+      zone = {
+        id,
+        host,
+        title: z.title,
+        kind: z.kind,
+        endpoints: [],
+        highRiskCount: 0,
+        unvisitedCount: 0,
+        anomalyCount: 0,
+        maxRiskScore: 0,
+        totalWeight: 0,
+      };
+      map.set(id, zone);
+    }
+    zone.endpoints.push(ep);
+    if (ep.riskLevel === "high") zone.highRiskCount += 1;
+    if (!ep.observed) zone.unvisitedCount += 1;
+    if (ep.authAnomaly) zone.anomalyCount += 1;
+    zone.maxRiskScore = Math.max(zone.maxRiskScore, ep.riskScore);
+    zone.totalWeight += endpointWeight(ep);
+  }
+
+  // Roll tiny low-risk single-endpoint API zones into Pages & Misc only when there are many zones
+  const rawZones = [...map.values()];
+  if (rawZones.length > 9) {
+    const pagesId = `${host}::pages`;
+    let pagesZone = map.get(pagesId);
+    for (const z of rawZones) {
+      if (
+        z.kind === "api" &&
+        z.endpoints.length === 1 &&
+        z.highRiskCount === 0 &&
+        z.unvisitedCount === 0 &&
+        !z.endpoints[0].annotation.humanPriority
+      ) {
+        if (!pagesZone) {
+          pagesZone = {
+            id: pagesId,
+            host,
+            title: "Pages & Misc",
+            kind: "pages",
+            endpoints: [],
+            highRiskCount: 0,
+            unvisitedCount: 0,
+            anomalyCount: 0,
+            maxRiskScore: 0,
+            totalWeight: 0,
+          };
+          map.set(pagesId, pagesZone);
+        }
+        pagesZone.endpoints.push(z.endpoints[0]);
+        pagesZone.maxRiskScore = Math.max(pagesZone.maxRiskScore, z.maxRiskScore);
+        pagesZone.totalWeight += z.totalWeight;
+        map.delete(z.id);
+      }
+    }
+  }
+
+  const kindOrder: Record<SemanticZone["kind"], number> = {
+    admin: 0,
+    auth: 1,
+    api: 2,
+    realtime: 3,
+    pages: 4,
+  };
+  return [...map.values()].sort((a, b) => {
+    if (a.anomalyCount !== b.anomalyCount) return b.anomalyCount - a.anomalyCount;
+    if (a.highRiskCount !== b.highRiskCount) return b.highRiskCount - a.highRiskCount;
+    if (kindOrder[a.kind] !== kindOrder[b.kind]) return kindOrder[a.kind] - kindOrder[b.kind];
+    if (a.maxRiskScore !== b.maxRiskScore) return b.maxRiskScore - a.maxRiskScore;
+    return b.endpoints.length - a.endpoints.length;
+  });
+}
+
+// Bruls-Huizing-van Wijk Squarified Treemap layout (produces crisp near-square tiles)
+interface TreemapItem<T> {
+  weight: number;
+  data: T;
+}
+
+interface TreemapRect<T> {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  data: T;
+}
+
+function squarifyLayout<T>(
+  items: TreemapItem<T>[],
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+): TreemapRect<T>[] {
+  if (items.length === 0 || w <= 1 || h <= 1) return [];
+  const sorted = [...items].sort((a, b) => b.weight - a.weight);
+  const totalWeight = sorted.reduce((acc, it) => acc + Math.max(it.weight, 0.001), 0);
+  const totalArea = w * h;
+  const scaled = sorted.map((it) => ({
+    area: (Math.max(it.weight, 0.001) / totalWeight) * totalArea,
+    data: it.data,
+  }));
+
+  const results: TreemapRect<T>[] = [];
+  let rx = x;
+  let ry = y;
+  let rw = w;
+  let rh = h;
+  let idx = 0;
+
+  const worstAspect = (row: Array<{ area: number }>, side: number): number => {
+    if (row.length === 0 || side <= 0) return Infinity;
+    let sum = 0;
+    let minA = Infinity;
+    let maxA = 0;
+    for (const r of row) {
+      sum += r.area;
+      if (r.area < minA) minA = r.area;
+      if (r.area > maxA) maxA = r.area;
+    }
+    if (minA <= 0) return Infinity;
+    const s2 = side * side;
+    return Math.max((s2 * maxA) / (sum * sum), (sum * sum) / (s2 * minA));
+  };
+
+  while (idx < scaled.length && rw > 1 && rh > 1) {
+    const horizontal = rw >= rh;
+    const side = horizontal ? rh : rw;
+    const row: Array<{ area: number; data: T }> = [scaled[idx]];
+    idx += 1;
+    let currentWorst = worstAspect(row, side);
+    while (idx < scaled.length) {
+      const candidate = [...row, scaled[idx]];
+      const nextWorst = worstAspect(candidate, side);
+      if (nextWorst <= currentWorst) {
+        row.push(scaled[idx]);
+        currentWorst = nextWorst;
+        idx += 1;
+      } else {
+        break;
+      }
+    }
+
+    const rowArea = row.reduce((acc, r) => acc + r.area, 0);
+    const thickness = side > 0 ? rowArea / side : 0;
+    let cursor = horizontal ? ry : rx;
+    for (const r of row) {
+      const len = thickness > 0 ? r.area / thickness : 0;
+      if (horizontal) {
+        results.push({ x: rx, y: cursor, w: thickness, h: len, data: r.data });
+      } else {
+        results.push({ x: cursor, y: ry, w: len, h: thickness, data: r.data });
+      }
+      cursor += len;
+    }
+    if (horizontal) {
+      rx += thickness;
+      rw = Math.max(0, rw - thickness);
+    } else {
+      ry += thickness;
+      rh = Math.max(0, rh - thickness);
+    }
+  }
+  return results;
+}
+
+function tileVisualStyle(
+  ep: SurfaceEndpointDto,
+  colorMode: MapColorMode,
+): { bg: string; border: string; fg: string; bar: string } {
+  if (colorMode === "coverage") {
+    switch (ep.annotation.coverageStatus) {
+      case "vulnerable":
+        return { bg: "var(--err-bg)", border: "var(--err-border)", fg: "var(--err-fg)", bar: "var(--err-fg)" };
+      case "needs_review":
+        return { bg: "var(--warn-bg)", border: "var(--warn-border)", fg: "var(--warn-fg)", bar: "var(--warn-fg)" };
+      case "in_progress":
+        return { bg: "var(--info-bg)", border: "var(--info-border)", fg: "var(--info-fg)", bar: "var(--info-fg)" };
+      case "safe":
+        return { bg: "var(--ok-bg)", border: "var(--ok-border)", fg: "var(--ok-fg)", bar: "var(--ok-fg)" };
+      case "ignored":
+        return { bg: "var(--muted)", border: "var(--border)", fg: "var(--muted-foreground)", bar: "var(--muted-foreground)" };
+      default:
+        return { bg: "var(--card)", border: "var(--border)", fg: "var(--foreground)", bar: "var(--border)" };
+    }
+  }
+  if (!ep.observed) {
+    return {
+      bg: "var(--info-bg)",
+      border: "var(--info-border)",
+      fg: "var(--info-fg)",
+      bar: "var(--info-fg)",
+    };
+  }
+  if (ep.riskLevel === "high") {
+    return { bg: "var(--err-bg)", border: "var(--err-border)", fg: "var(--err-fg)", bar: "var(--err-fg)" };
+  }
+  if (ep.riskLevel === "medium") {
+    return { bg: "var(--warn-bg)", border: "var(--warn-border)", fg: "var(--warn-fg)", bar: "var(--warn-fg)" };
+  }
+  if (ep.riskLevel === "low") {
+    return { bg: "var(--info-bg)", border: "var(--info-border)", fg: "var(--info-fg)", bar: "var(--info-fg)" };
+  }
+  return { bg: "var(--card)", border: "var(--border)", fg: "var(--muted-foreground)", bar: "var(--border)" };
+}
+
+// ---- Proportional Squarified Risk / Coverage Heatmap ----
+
+interface SurfaceRiskHeatmapProps {
+  zones: SemanticZone[];
+  colorMode: MapColorMode;
+  selectedEndpointId: string | null;
+  activePrincipalId: string | null;
+  connectedFlowMap: Map<string, { dir: "in" | "out"; field: string }>;
+  onSelectEndpoint: (id: string) => void;
+  onToggleFocus: (ep: SurfaceEndpointDto) => void;
+}
+
+const SurfaceRiskHeatmap = React.memo(function SurfaceRiskHeatmap({
+  zones,
+  colorMode,
+  selectedEndpointId,
+  activePrincipalId,
+  connectedFlowMap,
+  onSelectEndpoint,
+  onToggleFocus,
+}: SurfaceRiskHeatmapProps) {
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const [box, setBox] = React.useState({ w: 960, h: 560 });
+  const [hovered, setHovered] = React.useState<{
+    ep: SurfaceEndpointDto;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width > 50 && r.height > 50) {
+        setBox({ w: Math.floor(r.width), h: Math.floor(r.height) });
+      }
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const layout = React.useMemo(() => {
+    const pad = 12;
+    const innerW = Math.max(200, box.w - pad * 2);
+    const innerH = Math.max(200, box.h - pad * 2);
+    const zoneRects = squarifyLayout(
+      zones.map((z) => ({ weight: z.totalWeight, data: z })),
+      pad,
+      pad,
+      innerW,
+      innerH,
+    );
+    return zoneRects.map((zr) => {
+      const headerH = zr.h >= 72 && zr.w >= 110 ? 22 : 0;
+      const gap = 3;
+      const tiles = squarifyLayout(
+        zr.data.endpoints.map((ep) => ({ weight: endpointWeight(ep), data: ep })),
+        zr.x + gap,
+        zr.y + headerH + gap,
+        Math.max(0, zr.w - gap * 2),
+        Math.max(0, zr.h - headerH - gap * 2),
+      );
+      return { zoneRect: zr, headerH, tiles };
+    });
+  }, [zones, box.w, box.h]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative flex-1 min-h-0 w-full overflow-hidden bg-[var(--background)] select-none"
+      onMouseLeave={() => setHovered(null)}
+    >
+      {layout.map(({ zoneRect, headerH, tiles }) => (
+        <div
+          key={zoneRect.data.id}
+          style={{
+            left: zoneRect.x,
+            top: zoneRect.y,
+            width: Math.max(0, zoneRect.w - 4),
+            height: Math.max(0, zoneRect.h - 4),
+          }}
+          className="absolute overflow-hidden rounded-md border border-border bg-[var(--chrome)]/50"
+        >
+          {headerH > 0 && (
+            <div className="flex h-[22px] items-center justify-between gap-1 border-b border-border/70 bg-[var(--chrome)] px-2 text-[10.5px]">
+              <span className="truncate font-semibold text-foreground">
+                {zoneRect.data.title}
+              </span>
+              <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
+                {zoneRect.data.host.split(":")[0]} · {zoneRect.data.endpoints.length}
+              </span>
+            </div>
+          )}
+          {tiles.map((tile) => {
+            const ep = tile.data;
+            const style = tileVisualStyle(ep, colorMode);
+            const isSel = selectedEndpointId === ep.id;
+            const flowLink = connectedFlowMap.get(ep.id);
+            const activeCell = activePrincipalId
+              ? ep.authCells.find((c) => c.principalId === activePrincipalId)
+              : null;
+            const dimmed = Boolean(activePrincipalId && !activeCell);
+            const showPath = tile.w >= 96 && tile.h >= 34;
+            const showMeta = tile.w >= 132 && tile.h >= 54;
+            const relX = tile.x - zoneRect.x;
+            const relY = tile.y - zoneRect.y;
+
+            return (
+              <button
+                key={ep.id}
+                type="button"
+                onClick={() => onSelectEndpoint(ep.id)}
+                onDoubleClick={() => onToggleFocus(ep)}
+                onMouseEnter={(e) => {
+                  const cr = containerRef.current?.getBoundingClientRect();
+                  if (cr) {
+                    setHovered({
+                      ep,
+                      x: Math.min(cr.width - 280, Math.max(12, e.clientX - cr.left + 14)),
+                      y: Math.min(cr.height - 140, Math.max(12, e.clientY - cr.top + 14)),
+                    });
+                  }
+                }}
+                style={{
+                  left: relX,
+                  top: relY,
+                  width: Math.max(4, tile.w - 3),
+                  height: Math.max(4, tile.h - 3),
+                  backgroundColor: isSel ? "var(--selection-bg)" : style.bg,
+                  borderColor: isSel
+                    ? "var(--brand-accent)"
+                    : flowLink
+                      ? "#d97706"
+                      : style.border,
+                  borderStyle: ep.observed ? "solid" : "dashed",
+                }}
+                className={cn(
+                  "absolute flex flex-col justify-between overflow-hidden rounded-[4px] border p-1.5 text-left transition-opacity cursor-pointer",
+                  isSel && "ring-1 ring-[var(--brand-accent)] z-10",
+                  dimmed && "opacity-25",
+                )}
+              >
+                {showPath ? (
+                  <>
+                    <div className="flex items-center gap-1 min-w-0">
+                      <span
+                        className="shrink-0 font-mono text-[10px] font-bold"
+                        style={{ color: methodColor(ep.method) }}
+                      >
+                        {ep.method === "DISCOVERED" ? "NEW" : ep.method.slice(0, 6)}
+                      </span>
+                      <span className="truncate font-mono text-[10.5px] font-medium text-foreground">
+                        {ep.canonicalPath}
+                      </span>
+                      {ep.annotation.humanPriority && (
+                        <span className="ml-auto shrink-0 text-[10px] text-[#d97706]">★</span>
+                      )}
+                    </div>
+                    {showMeta && (
+                      <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                        <span className="truncate font-semibold" style={{ color: style.fg }}>
+                          {ep.authAnomaly
+                            ? "AUTHZ!"
+                            : ep.riskSignals[0]
+                              ? shortRiskTag(ep.riskSignals[0].tag)
+                              : ep.observed
+                                ? `×${ep.requestCount}`
+                                : "UNVISITED"}
+                        </span>
+                        <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
+                          {activeCell
+                            ? activeCell.statuses.join("/")
+                            : flowLink
+                              ? flowLink.dir === "in"
+                                ? "← IN"
+                                : "OUT →"
+                              : ep.annotation.hypotheses.length > 0
+                                ? `AI:${ep.annotation.hypotheses.length}`
+                                : ep.statuses[0] ?? ""}
+                        </span>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <span
+                    className="h-full w-full block rounded-[2px]"
+                    style={{ backgroundColor: style.bar, opacity: 0.35 }}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ))}
+
+      {/* Crisp Hover Tooltip */}
+      {hovered && (
+        <div
+          style={{ left: hovered.x, top: hovered.y }}
+          className="pointer-events-none absolute z-30 w-[268px] rounded-md border border-border bg-[var(--popover)] p-2.5 text-xs shadow-md"
+        >
+          <div className="flex items-center gap-1.5">
+            <span
+              className="font-mono text-[11px] font-bold"
+              style={{ color: methodColor(hovered.ep.method) }}
+            >
+              {hovered.ep.method}
+            </span>
+            <span className="truncate font-mono text-[11px] font-semibold text-foreground">
+              {hovered.ep.canonicalPath}
+            </span>
+          </div>
+          <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+            {hovered.ep.host} · {hovered.ep.protocol.toUpperCase()} ·{" "}
+            {hovered.ep.observed ? `×${hovered.ep.requestCount}` : "Unvisited"}
+          </div>
+          {hovered.ep.riskSignals.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {hovered.ep.riskSignals.slice(0, 4).map((s) => (
+                <span
+                  key={s.tag}
+                  className="rounded-xs border px-1 py-0 text-[9.5px] font-semibold"
+                  style={{
+                    color: riskAccent(s.severity).fg,
+                    backgroundColor: riskAccent(s.severity).bg,
+                    borderColor: riskAccent(s.severity).border,
+                  }}
+                >
+                  {shortRiskTag(s.tag)}
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="mt-1.5 flex items-center justify-between text-[10px] text-muted-foreground">
+            <span>{hovered.ep.params.length} params · {hovered.ep.authCells.length} principals</span>
+            <span>score {hovered.ep.riskScore}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+// ---- Main Visual Atlas (Zone Blueprint + Risk/Coverage Heatmap + Identity Lens) ----
+
+interface SurfaceVisualAtlasProps {
   snapshot: AttackSurfaceSnapshotDto;
   endpoints: SurfaceEndpointDto[];
   selectedEndpointId: string | null;
   activePrincipalId: string | null;
-  showFlowOverlay: boolean;
+  visualMode: MapVisualMode;
+  colorMode: MapColorMode;
+  onVisualModeChange: (m: MapVisualMode) => void;
+  onColorModeChange: (m: MapColorMode) => void;
   onSelectEndpoint: (id: string) => void;
   onSelectPrincipal: (id: string | null) => void;
   onToggleFocus: (ep: SurfaceEndpointDto) => void;
 }
 
-const SurfaceTopologyMap = React.memo(function SurfaceTopologyMap({
+const SurfaceVisualAtlas = React.memo(function SurfaceVisualAtlas({
   snapshot,
   endpoints,
   selectedEndpointId,
   activePrincipalId,
-  showFlowOverlay,
+  visualMode,
+  colorMode,
+  onVisualModeChange,
+  onColorModeChange,
   onSelectEndpoint,
   onSelectPrincipal,
   onToggleFocus,
-}: SurfaceTopologyMapProps) {
+}: SurfaceVisualAtlasProps) {
   const { t } = useI18n();
-  const svgRef = React.useRef<SVGSVGElement | null>(null);
-  const gRef = React.useRef<SVGGElement | null>(null);
-  const containerRef = React.useRef<HTMLDivElement | null>(null);
-  const [zoom, setZoom] = React.useState(1);
-  const zoomRef = React.useRef(1);
-  const [pan, setPan] = React.useState({ x: 24, y: 20 });
-  const panRef = React.useRef({ x: 24, y: 20 });
-  const [dragging, setDragging] = React.useState(false);
-  const draggingRef = React.useRef(false);
-  const dragOrigin = React.useRef({ x: 0, y: 0, panX: 0, panY: 0 });
-  const rafRef = React.useRef<number | null>(null);
-  const hoverTimerRef = React.useRef<number | null>(null);
-  const didAutoFitRef = React.useRef(false);
-  const [hoveredEpId, setHoveredEpId] = React.useState<string | null>(null);
+  const [expandedZones, setExpandedZones] = React.useState<Record<string, boolean>>({});
 
-  const scheduleHover = React.useCallback((id: string | null) => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-      hoverTimerRef.current = null;
-    }
-    if (draggingRef.current) return;
-    hoverTimerRef.current = window.setTimeout(() => {
-      hoverTimerRef.current = null;
-      setHoveredEpId(id);
-    }, id ? 65 : 40);
-  }, []);
-
-  React.useEffect(() => {
-    zoomRef.current = zoom;
-  }, [zoom]);
-  React.useEffect(() => {
-    panRef.current = pan;
-  }, [pan]);
-
-  // Limit map nodes cleanly to keep visual clarity sharp
-  const visibleEndpoints = React.useMemo(() => endpoints.slice(0, 80), [endpoints]);
-  const visibleEpIds = React.useMemo(
-    () => new Set(visibleEndpoints.map((e) => e.id)),
-    [visibleEndpoints],
-  );
-
-  // Compute deterministic 3-tier architectural layout:
-  // Col 0 (Principals) -> Col 1 (Hosts) -> Col 2 (Canonical Endpoints grouped by host)
-  const layout = React.useMemo(() => {
-    const prinW = 196;
-    const prinH = 44;
-    const hostW = 224;
-    const hostH = 56;
-    const epW = 368;
-    const epH = 42;
-    const col0X = 24;
-    const col1X = col0X + prinW + 92;
-    const col2X = col1X + hostW + 96;
-
-    // Group visible endpoints by host
+  // Build host -> semantic capability zones cleanly
+  const hostSections = React.useMemo(() => {
     const byHost = new Map<string, SurfaceEndpointDto[]>();
-    for (const ep of visibleEndpoints) {
+    for (const ep of endpoints) {
       const list = byHost.get(ep.host) ?? [];
       list.push(ep);
       byHost.set(ep.host, list);
     }
-    const hostList = snapshot.hosts.filter((h) => byHost.has(h.host));
-
-    const epPos = new Map<string, { x: number; y: number; w: number; h: number; ep: SurfaceEndpointDto }>();
-    const hostPos = new Map<
-      string,
-      { x: number; y: number; w: number; h: number; host: AttackSurfaceSnapshotDto["hosts"][number] }
-    >();
-
-    let curY = 24;
-    for (const host of hostList) {
-      const eps = byHost.get(host.host) ?? [];
-      const groupStartY = curY;
-      for (const ep of eps) {
-        epPos.set(ep.id, { x: col2X, y: curY, w: epW, h: epH, ep });
-        curY += epH + 10;
-      }
-      const groupEndY = Math.max(groupStartY + epH, curY - 10);
-      const midY = (groupStartY + groupEndY) / 2 - hostH / 2;
-      hostPos.set(host.host, { x: col1X, y: midY, w: hostW, h: hostH, host });
-      curY += 22;
-    }
-
-    const totalH = Math.max(curY + 24, snapshot.principals.length * (prinH + 14) + 60, 360);
-    const prinTotalH = snapshot.principals.length * (prinH + 14);
-    let prinY = Math.max(24, (totalH - prinTotalH) / 2);
-    const prinPos = new Map<
-      string,
-      { x: number; y: number; w: number; h: number; principal: AttackSurfaceSnapshotDto["principals"][number] }
-    >();
-    for (const p of snapshot.principals) {
-      prinPos.set(p.id, { x: col0X, y: prinY, w: prinW, h: prinH, principal: p });
-      prinY += prinH + 14;
-    }
-
-    // Principal -> Host edges
-    const prinHostEdges: Array<{
-      key: string;
-      prinId: string;
-      host: string;
-      x1: number;
-      y1: number;
-      x2: number;
-      y2: number;
-    }> = [];
-    for (const p of snapshot.principals) {
-      const pp = prinPos.get(p.id);
-      if (!pp) continue;
-      for (const h of p.hosts) {
-        const hp = hostPos.get(h);
-        if (!hp) continue;
-        prinHostEdges.push({
-          key: `${p.id}->${h}`,
-          prinId: p.id,
-          host: h,
-          x1: pp.x + pp.w,
-          y1: pp.y + pp.h / 2,
-          x2: hp.x,
-          y2: hp.y + hp.h / 2,
-        });
-      }
-    }
-
-    // Host -> Endpoint edges
-    const hostEpEdges: Array<{
-      key: string;
-      host: string;
-      epId: string;
-      observed: boolean;
-      riskLevel: SurfaceRiskLevel;
-      x1: number;
-      y1: number;
-      x2: number;
-      y2: number;
-    }> = [];
-    for (const ep of visibleEndpoints) {
-      const hp = hostPos.get(ep.host);
-      const epRect = epPos.get(ep.id);
-      if (!hp || !epRect) continue;
-      hostEpEdges.push({
-        key: `${ep.host}->${ep.id}`,
-        host: ep.host,
-        epId: ep.id,
-        observed: ep.observed,
-        riskLevel: ep.riskLevel,
-        x1: hp.x + hp.w,
-        y1: hp.y + hp.h / 2,
-        x2: epRect.x,
-        y2: epRect.y + epRect.h / 2,
+    return snapshot.hosts
+      .filter((h) => byHost.has(h.host))
+      .map((host) => {
+        const eps = byHost.get(host.host) ?? [];
+        const zones = buildZonesForHost(host.host, eps);
+        const high = eps.filter((e) => e.riskLevel === "high").length;
+        const med = eps.filter((e) => e.riskLevel === "medium").length;
+        const unv = eps.filter((e) => !e.observed).length;
+        const other = Math.max(0, eps.length - high - med - unv);
+        return { host, eps, zones, high, med, unv, other };
       });
-    }
+  }, [snapshot.hosts, endpoints]);
 
-    // Data Flow arcs on right side of endpoints
-    const flowArcs: Array<{
-      flow: SurfaceDataFlowDto;
-      x1: number;
-      y1: number;
-      x2: number;
-      y2: number;
-      arcOffset: number;
-    }> = [];
-    if (showFlowOverlay) {
-      let arcIdx = 0;
+  const allZones = React.useMemo(
+    () => hostSections.flatMap((s) => s.zones),
+    [hostSections],
+  );
+
+  // Connected Data Flow lineage for the currently selected endpoint
+  const { connectedFlowMap, incomingFlows, outgoingFlows, selectedEp } = React.useMemo(() => {
+    const map = new Map<string, { dir: "in" | "out"; field: string }>();
+    const inc: SurfaceDataFlowDto[] = [];
+    const out: SurfaceDataFlowDto[] = [];
+    const sel = selectedEndpointId
+      ? snapshot.endpoints.find((e) => e.id === selectedEndpointId) ?? null
+      : null;
+    if (selectedEndpointId) {
       for (const f of snapshot.dataFlows) {
-        if (!visibleEpIds.has(f.fromEndpointId) || !visibleEpIds.has(f.toEndpointId)) continue;
-        const fromRect = epPos.get(f.fromEndpointId);
-        const toRect = epPos.get(f.toEndpointId);
-        if (!fromRect || !toRect) continue;
-        flowArcs.push({
-          flow: f,
-          x1: fromRect.x + fromRect.w,
-          y1: fromRect.y + fromRect.h / 2,
-          x2: toRect.x + toRect.w,
-          y2: toRect.y + toRect.h / 2,
-          arcOffset: 44 + (arcIdx % 5) * 24,
-        });
-        arcIdx += 1;
-        if (arcIdx >= 40) break;
-      }
-    }
-
-    const totalW = col2X + epW + (flowArcs.length > 0 ? 190 : 48);
-    return {
-      prinPos,
-      hostPos,
-      epPos,
-      prinHostEdges,
-      hostEpEdges,
-      flowArcs,
-      totalW,
-      totalH,
-      col0X,
-      col1X,
-      col2X,
-    };
-  }, [snapshot, visibleEndpoints, visibleEpIds, showFlowOverlay]);
-
-  const handleFitView = React.useCallback(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const scaleX = (rect.width - 32) / Math.max(layout.totalW, 1);
-    const scaleY = (rect.height - 32) / Math.max(layout.totalH, 1);
-    const nextZoom = Math.max(0.45, Math.min(1.05, Math.min(scaleX, scaleY)));
-    const nextPan = {
-      x: Math.max(16, (rect.width - layout.totalW * nextZoom) / 2),
-      y: Math.max(16, (rect.height - layout.totalH * nextZoom) / 2),
-    };
-    zoomRef.current = nextZoom;
-    panRef.current = nextPan;
-    setZoom(nextZoom);
-    setPan(nextPan);
-  }, [layout.totalW, layout.totalH]);
-
-  React.useEffect(() => {
-    if (!didAutoFitRef.current && endpoints.length > 0) {
-      didAutoFitRef.current = true;
-      handleFitView();
-    }
-  }, [endpoints.length, handleFitView]);
-
-  React.useEffect(() => {
-    return () => {
-      if (rafRef.current !== null) {
-        window.cancelAnimationFrame(rafRef.current);
-      }
-      if (hoverTimerRef.current !== null) {
-        window.clearTimeout(hoverTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setZoom((z) => {
-      const next = Math.max(0.35, Math.min(2.0, Number((z + delta).toFixed(2))));
-      zoomRef.current = next;
-      return next;
-    });
-  };
-
-  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("[data-node='true']")) return;
-    draggingRef.current = true;
-    setDragging(true);
-    dragOrigin.current = {
-      x: e.clientX,
-      y: e.clientY,
-      panX: panRef.current.x,
-      panY: panRef.current.y,
-    };
-  };
-
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
-    const nextX = dragOrigin.current.panX + (e.clientX - dragOrigin.current.x);
-    const nextY = dragOrigin.current.panY + (e.clientY - dragOrigin.current.y);
-    panRef.current = { x: nextX, y: nextY };
-    if (rafRef.current === null) {
-      rafRef.current = window.requestAnimationFrame(() => {
-        rafRef.current = null;
-        if (gRef.current) {
-          gRef.current.setAttribute(
-            "transform",
-            `translate(${panRef.current.x}, ${panRef.current.y}) scale(${zoomRef.current})`,
-          );
+        if (f.toEndpointId === selectedEndpointId) {
+          inc.push(f);
+          map.set(f.fromEndpointId, { dir: "in", field: f.fieldName });
         }
-      });
+        if (f.fromEndpointId === selectedEndpointId) {
+          out.push(f);
+          map.set(f.toEndpointId, { dir: "out", field: f.fieldName });
+        }
+      }
+    }
+    return {
+      connectedFlowMap: map,
+      incomingFlows: inc,
+      outgoingFlows: out,
+      selectedEp: sel,
+    };
+  }, [selectedEndpointId, snapshot.dataFlows, snapshot.endpoints]);
+
+  const zoneTitleLabel = (z: SemanticZone): string => {
+    if (z.kind === "admin") return t("surface.zoneAdmin");
+    if (z.kind === "auth") return t("surface.zoneAuth");
+    if (z.kind === "realtime") return t("surface.zoneRealtime");
+    if (z.kind === "pages") return t("surface.zonePages");
+    return z.title;
+  };
+
+  const zoneIcon = (kind: SemanticZone["kind"]) => {
+    switch (kind) {
+      case "admin":
+        return <ShieldAlert className="h-3.5 w-3.5 text-[var(--err-fg)]" />;
+      case "auth":
+        return <KeyRound className="h-3.5 w-3.5 text-[var(--warn-fg)]" />;
+      case "realtime":
+        return <Radio className="h-3.5 w-3.5 text-[var(--info-fg)]" />;
+      case "api":
+        return <Shield className="h-3.5 w-3.5 text-[var(--brand-accent)]" />;
+      default:
+        return <LayoutGrid className="h-3.5 w-3.5 text-muted-foreground" />;
     }
   };
-
-  const handleMouseUp = () => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    setDragging(false);
-    setPan({ ...panRef.current });
-  };
-
-  const handleExportSvg = () => {
-    const svg = svgRef.current;
-    if (!svg) return;
-    const blob = new Blob([svg.outerHTML], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `rust-suite-attack-surface-${Date.now()}.svg`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const highlightEpId = hoveredEpId ?? selectedEndpointId;
-  const connectedEpIds = React.useMemo(() => {
-    const set = new Set<string>();
-    if (!highlightEpId) return set;
-    set.add(highlightEpId);
-    for (const f of snapshot.dataFlows) {
-      if (f.fromEndpointId === highlightEpId) set.add(f.toEndpointId);
-      if (f.toEndpointId === highlightEpId) set.add(f.fromEndpointId);
-    }
-    return set;
-  }, [highlightEpId, snapshot.dataFlows]);
 
   return (
-    <div
-      ref={containerRef}
-      onWheel={handleWheel}
-      onMouseDown={handleMouseDown}
-      onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={handleMouseUp}
-      className={cn(
-        "relative h-full w-full overflow-hidden bg-[var(--background)] select-none",
-        dragging ? "cursor-grabbing" : "cursor-grab",
-      )}
-    >
-      {/* Subtle architectural dot grid background */}
-      <div
-        className="pointer-events-none absolute inset-0 opacity-40"
-        style={{
-          backgroundImage:
-            "radial-gradient(circle, var(--border) 1px, transparent 1px)",
-          backgroundSize: "20px 20px",
-        }}
-      />
-
-      {/* Floating zoom / view controls */}
-      <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-md border border-border bg-[var(--popover)] p-1 shadow-xs">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          title="Zoom out"
-          onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </Button>
-        <span className="min-w-10 text-center font-mono text-[11px] tabular-nums text-muted-foreground">
-          {Math.round(zoom * 100)}%
-        </span>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          title="Zoom in"
-          onClick={() => setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))))}
-        >
-          <Plus className="h-3.5 w-3.5" />
-        </Button>
-        <div className="mx-0.5 h-3.5 w-px bg-border" />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          title={t("mindmap.fitView")}
-          onClick={handleFitView}
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          title={t("mindmap.exportSvg")}
-          onClick={handleExportSvg}
-        >
-          <Download className="h-3.5 w-3.5" />
-        </Button>
-      </div>
-
-      {/* Bottom-left visual legend */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-md border border-border bg-[var(--popover)] px-2.5 py-1 text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-1 rounded-xs bg-[var(--err-fg)]" /> High risk
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-1 rounded-xs bg-[var(--warn-fg)]" /> Medium
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-4 rounded-xs border border-dashed border-muted-foreground" /> {t("surface.unvisitedBadge")}
-        </span>
-        {showFlowOverlay && (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-4 bg-[#d97706]" /> JWT/Token flow
+    <div className="flex flex-1 flex-col min-h-0 overflow-hidden bg-[var(--background)]">
+      {/* Sub-bar: Identity Lens Spotlight + Blueprint/Heatmap & Color Mode switches */}
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-[var(--chrome)]/45 px-3 py-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto">
+          <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+            {t("surface.principalSpotlight")}:
           </span>
-        )}
-        {endpoints.length > 80 && (
-          <span className="text-[var(--warn-fg)]">
-            Showing top 80 of {endpoints.length} endpoints (use filters or Table lens)
-          </span>
-        )}
-      </div>
-
-      <svg
-        ref={svgRef}
-        className="h-full w-full"
-        xmlns="http://www.w3.org/2000/svg"
-      >
-        <defs>
-          <marker
-            id="surface-flow-arrow"
-            viewBox="0 0 10 10"
-            refX="8"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            orient="auto-start-reverse"
+          <button
+            type="button"
+            onClick={() => onSelectPrincipal(null)}
+            className={cn(
+              "shrink-0 rounded-full border px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
+              activePrincipalId === null
+                ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                : "border-border bg-[var(--background)] text-muted-foreground hover:text-foreground",
+            )}
           >
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
-          </marker>
-        </defs>
-
-        <g ref={gRef} transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-          {/* Column headers */}
-          <text
-            x={layout.col0X}
-            y={12}
-            fontSize={10}
-            fontWeight={600}
-            fill="var(--muted-foreground)"
-          >
-            Principals ({snapshot.principals.length})
-          </text>
-          <text
-            x={layout.col1X}
-            y={12}
-            fontSize={10}
-            fontWeight={600}
-            fill="var(--muted-foreground)"
-          >
-            Hosts ({layout.hostPos.size})
-          </text>
-          <text
-            x={layout.col2X}
-            y={12}
-            fontSize={10}
-            fontWeight={600}
-            fill="var(--muted-foreground)"
-          >
-            Canonical Endpoints ({visibleEndpoints.length})
-          </text>
-
-          {/* Principal -> Host curves */}
-          {layout.prinHostEdges.map((edge) => {
-            const active = !activePrincipalId || activePrincipalId === edge.prinId;
-            const cx = (edge.x1 + edge.x2) / 2;
+            {t("surface.allIdentities")}
+          </button>
+          {snapshot.principals.map((p) => {
+            const active = activePrincipalId === p.id;
             return (
-              <path
-                key={edge.key}
-                d={`M ${edge.x1} ${edge.y1} C ${cx} ${edge.y1}, ${cx} ${edge.y2}, ${edge.x2} ${edge.y2}`}
-                fill="none"
-                stroke={
-                  activePrincipalId === edge.prinId
-                    ? "var(--brand-accent)"
-                    : "var(--border)"
-                }
-                strokeWidth={activePrincipalId === edge.prinId ? 2 : 1.25}
-                opacity={active ? 0.9 : 0.2}
-              />
-            );
-          })}
-
-          {/* Host -> Endpoint curves */}
-          {layout.hostEpEdges.map((edge) => {
-            const dimmed = Boolean(
-              highlightEpId && !connectedEpIds.has(edge.epId),
-            );
-            const isSelected = selectedEndpointId === edge.epId;
-            const cx = (edge.x1 + edge.x2) / 2;
-            return (
-              <path
-                key={edge.key}
-                d={`M ${edge.x1} ${edge.y1} C ${cx} ${edge.y1}, ${cx} ${edge.y2}, ${edge.x2} ${edge.y2}`}
-                fill="none"
-                stroke={
-                  isSelected
-                    ? "var(--brand-accent)"
-                    : edge.riskLevel === "high"
-                      ? "var(--err-border)"
-                      : "var(--border)"
-                }
-                strokeDasharray={edge.observed ? undefined : "4 3"}
-                strokeWidth={isSelected ? 2 : 1.25}
-                opacity={dimmed ? 0.16 : 0.85}
-              />
-            );
-          })}
-
-          {/* Data Flow Overlay Arcs (Producer -> Consumer) */}
-          {layout.flowArcs.map((arc) => {
-            const isHighlighted =
-              highlightEpId === arc.flow.fromEndpointId ||
-              highlightEpId === arc.flow.toEndpointId;
-            const dimmed = Boolean(highlightEpId && !isHighlighted);
-            const color = flowKindColor(arc.flow.valueKind);
-            const ctrlX = Math.max(arc.x1, arc.x2) + arc.arcOffset;
-            const midY = (arc.y1 + arc.y2) / 2;
-            return (
-              <g key={arc.flow.id} style={{ color }} opacity={dimmed ? 0.1 : isHighlighted ? 1 : 0.65}>
-                <path
-                  d={`M ${arc.x1} ${arc.y1} C ${ctrlX} ${arc.y1}, ${ctrlX} ${arc.y2}, ${arc.x2 + 2} ${arc.y2}`}
-                  fill="none"
-                  stroke={color}
-                  strokeWidth={isHighlighted ? 2.2 : 1.4}
-                  strokeDasharray="5 3"
-                  markerEnd="url(#surface-flow-arrow)"
-                />
-                {isHighlighted && (
-                  <g transform={`translate(${ctrlX + 4}, ${midY - 8})`}>
-                    <rect
-                      x={0}
-                      y={0}
-                      width={Math.min(130, arc.flow.fieldName.length * 6.5 + 16)}
-                      height={16}
-                      rx={3}
-                      fill="var(--popover)"
-                      stroke={color}
-                      strokeWidth={1}
-                    />
-                    <text
-                      x={6}
-                      y={11}
-                      fontSize={9.5}
-                      fontFamily="var(--editor-font-family)"
-                      fill={color}
-                    >
-                      {arc.flow.fieldName.slice(0, 18)}
-                    </text>
-                  </g>
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => onSelectPrincipal(active ? null : p.id)}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
+                  active
+                    ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                    : "border-border bg-[var(--background)] text-foreground hover:border-muted-foreground/50",
                 )}
-              </g>
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{
+                    backgroundColor:
+                      p.authKind === "anonymous"
+                        ? "var(--muted-foreground)"
+                        : "var(--brand-accent)",
+                  }}
+                />
+                <span className="max-w-[150px] truncate">{p.label}</span>
+                <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                  {p.endpointCount}
+                </span>
+              </button>
             );
           })}
+        </div>
 
-          {/* Column 0: Principal Nodes */}
-          {[...layout.prinPos.values()].map(({ x, y, w, h, principal }) => {
-            const isActive = activePrincipalId === principal.id;
-            const isAnon = principal.authKind === "anonymous";
-            return (
-              <g
-                key={principal.id}
-                data-node="true"
-                transform={`translate(${x}, ${y})`}
-                onClick={() => onSelectPrincipal(isActive ? null : principal.id)}
-                className="cursor-pointer"
-              >
-                <rect
-                  width={w}
-                  height={h}
-                  rx={6}
-                  fill={isActive ? "var(--selection-bg)" : "var(--card)"}
-                  stroke={isActive ? "var(--brand-accent)" : "var(--border)"}
-                  strokeWidth={isActive ? 1.8 : 1}
-                />
-                <rect
-                  x={0}
-                  y={6}
-                  width={3}
-                  height={h - 12}
-                  rx={1.5}
-                  fill={isAnon ? "var(--muted-foreground)" : "var(--brand-accent)"}
-                />
-                <text
-                  x={12}
-                  y={18}
-                  fontSize={11}
-                  fontWeight={600}
-                  fill={isActive ? "var(--selection-fg)" : "var(--foreground)"}
-                >
-                  {principal.label.length > 24
-                    ? `${principal.label.slice(0, 23)}…`
-                    : principal.label}
-                </text>
-                <text
-                  x={12}
-                  y={33}
-                  fontSize={9.5}
-                  fill="var(--muted-foreground)"
-                >
-                  {principal.authKind} · {principal.endpointCount} ep · {principal.requestCount} req
-                </text>
-              </g>
-            );
-          })}
+        {/* Right side: Blueprint / Heatmap switch + Color-by switch */}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <div className="inline-flex items-center rounded-md border border-border bg-[var(--background)] p-0.5">
+            <button
+              type="button"
+              onClick={() => onVisualModeChange("blueprint")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[11px] font-medium cursor-pointer",
+                visualMode === "blueprint"
+                  ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <LayoutGrid className="h-3 w-3" />
+              <span>{t("surface.viewBlueprint")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onVisualModeChange("heatmap")}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-[4px] px-2 py-0.5 text-[11px] font-medium cursor-pointer",
+                visualMode === "heatmap"
+                  ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <Crosshair className="h-3 w-3" />
+              <span>{t("surface.viewHeatmap")}</span>
+            </button>
+          </div>
 
-          {/* Column 1: Host Nodes */}
-          {[...layout.hostPos.values()].map(({ x, y, w, h, host }) => (
-            <g key={host.host} data-node="true" transform={`translate(${x}, ${y})`}>
-              <rect
-                width={w}
-                height={h}
-                rx={7}
-                fill="var(--chrome)"
-                stroke={host.inScope ? "var(--ok-border)" : "var(--border)"}
-                strokeWidth={1.2}
-              />
-              <circle
-                cx={14}
-                cy={20}
-                r={4}
-                fill={host.secure ? "var(--ok-fg)" : "var(--err-fg)"}
-              />
-              <text
-                x={24}
-                y={24}
-                fontSize={11.5}
-                fontWeight={600}
-                fontFamily="var(--editor-font-family)"
-                fill="var(--foreground)"
+          <button
+            type="button"
+            onClick={() =>
+              onColorModeChange(colorMode === "risk" ? "coverage" : "risk")
+            }
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-[var(--background)] px-2 text-[11px] font-medium text-foreground hover:bg-accent cursor-pointer"
+          >
+            <span
+              className="h-2 w-2 rounded-full"
+              style={{
+                backgroundColor:
+                  colorMode === "risk" ? "var(--err-fg)" : "var(--ok-fg)",
+              }}
+            />
+            <span>
+              {colorMode === "risk"
+                ? t("surface.colorByRisk")
+                : t("surface.colorByCoverage")}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Focused Data-Flow Lineage Banner (replaces spaghetti arcs with crisp chain!) */}
+      {selectedEp && (incomingFlows.length > 0 || outgoingFlows.length > 0) && (
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-[var(--selection-bg)]/50 px-3 py-1.5 text-[11px]">
+          <span className="font-semibold text-[var(--selection-fg)]">
+            {t("surface.connectedFlowTitle")}:
+          </span>
+          {incomingFlows.slice(0, 3).map((f) => (
+            <React.Fragment key={f.id}>
+              <button
+                type="button"
+                onClick={() => onSelectEndpoint(f.fromEndpointId)}
+                className="rounded-xs border border-border bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10.5px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
               >
-                {host.host.length > 24 ? `${host.host.slice(0, 23)}…` : host.host}
-              </text>
-              <text x={12} y={42} fontSize={9.5} fill="var(--muted-foreground)">
-                {host.protocols.join("/").toUpperCase()} · {host.endpointCount} ep
-                {host.unvisitedCount > 0 ? ` · ${host.unvisitedCount} hidden` : ""}
-                {host.highRiskCount > 0 ? ` · ${host.highRiskCount} high` : ""}
-              </text>
-            </g>
+                {f.fromLabel.replace(`${selectedEp.host}`, "")}
+              </button>
+              <span
+                className="rounded-xs px-1 py-0 font-mono text-[9.5px] font-bold text-white"
+                style={{ backgroundColor: flowKindColor(f.valueKind) }}
+              >
+                {f.fieldName}
+              </span>
+              <ArrowRight className="h-3 w-3 text-muted-foreground" />
+            </React.Fragment>
           ))}
-
-          {/* Column 2: Canonical Endpoint Nodes */}
-          {[...layout.epPos.values()].map(({ x, y, w, h, ep }) => {
-            const isSelected = selectedEndpointId === ep.id;
-            const dimmed = Boolean(highlightEpId && !connectedEpIds.has(ep.id));
-            const risk = riskAccent(ep.riskLevel);
-            const cov = coverageAccent(ep.annotation.coverageStatus);
-            const topTag = ep.riskSignals[0]?.tag;
-            const hasAiHyp = ep.annotation.hypotheses.some((hyp) => hyp.author === "ai");
-            const pathDisplay =
-              ep.canonicalPath.length > 34
-                ? `${ep.canonicalPath.slice(0, 33)}…`
-                : ep.canonicalPath;
-
-            return (
-              <g
-                key={ep.id}
-                data-node="true"
-                transform={`translate(${x}, ${y})`}
-                opacity={dimmed ? 0.25 : 1}
-                onMouseEnter={() => scheduleHover(ep.id)}
-                onMouseLeave={() => scheduleHover(null)}
-                onClick={() => onSelectEndpoint(ep.id)}
-                onDoubleClick={() => onToggleFocus(ep)}
-                className="cursor-pointer"
+          <span className="rounded-xs border border-[var(--brand-accent)] bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10.5px] font-bold text-[var(--selection-fg)]">
+            {selectedEp.method} {selectedEp.canonicalPath}
+          </span>
+          {outgoingFlows.slice(0, 3).map((f) => (
+            <React.Fragment key={f.id}>
+              <ArrowRight className="h-3 w-3 text-muted-foreground" />
+              <span
+                className="rounded-xs px-1 py-0 font-mono text-[9.5px] font-bold text-white"
+                style={{ backgroundColor: flowKindColor(f.valueKind) }}
               >
-                <rect
-                  width={w}
-                  height={h}
-                  rx={6}
-                  fill={isSelected ? "var(--selection-bg)" : "var(--card)"}
-                  stroke={
-                    isSelected
-                      ? "var(--brand-accent)"
-                      : ep.annotation.humanPriority
-                        ? "#d97706"
-                        : ep.observed
-                          ? "var(--border)"
-                          : "var(--muted-foreground)"
-                  }
-                  strokeWidth={isSelected ? 2 : ep.annotation.humanPriority ? 1.5 : 1}
-                  strokeDasharray={ep.observed ? undefined : "4 3"}
-                />
-                {/* Left severity rail */}
-                <rect
-                  x={0}
-                  y={4}
-                  width={3.5}
-                  height={h - 8}
-                  rx={1.5}
-                  fill={risk.fg}
-                />
-                {/* Coverage status dot */}
-                <circle cx={14} cy={15} r={3.5} fill={cov.dot} />
-                {/* Method label */}
-                <text
-                  x={23}
-                  y={18.5}
-                  fontSize={10}
-                  fontWeight={700}
-                  fontFamily="var(--editor-font-family)"
-                  fill={methodColor(ep.method)}
-                >
-                  {ep.method.slice(0, 10)}
-                </text>
-                {/* Canonical path */}
-                <text
-                  x={ep.method.length > 6 ? 94 : 68}
-                  y={18.5}
-                  fontSize={11}
-                  fontFamily="var(--editor-font-family)"
-                  fill={isSelected ? "var(--selection-fg)" : "var(--foreground)"}
-                >
-                  {pathDisplay}
-                </text>
-                {/* Bottom metadata strip */}
-                <text
-                  x={12}
-                  y={34}
-                  fontSize={9.5}
-                  fill="var(--muted-foreground)"
-                >
-                  {ep.observed ? `×${ep.requestCount}` : "unvisited"}
-                  {ep.statuses.length > 0 ? ` · ${ep.statuses.slice(0, 3).join(",")}` : ""}
-                  {ep.params.length > 0 ? ` · ${ep.params.length}p` : ""}
-                  {ep.authAnomaly ? " · AUTHZ!" : ""}
-                  {hasAiHyp ? " · AI" : ""}
-                </text>
-                {/* Right-aligned top risk badge */}
-                {topTag && (
-                  <g transform={`translate(${w - 78}, 22)`}>
-                    <rect
-                      width={70}
-                      height={15}
-                      rx={3}
-                      fill={risk.bg}
-                      stroke={risk.border}
-                      strokeWidth={0.8}
-                    />
-                    <text
-                      x={35}
-                      y={10.5}
-                      textAnchor="middle"
-                      fontSize={8.5}
-                      fontWeight={700}
-                      fill={risk.fg}
-                    >
-                      {shortRiskTag(topTag)}
-                    </text>
-                  </g>
-                )}
-                {/* Star indicator if human focused */}
-                {ep.annotation.humanPriority && (
-                  <text x={w - 16} y={15} fontSize={11} fill="#d97706">
-                    ★
-                  </text>
-                )}
-              </g>
+                {f.fieldName}
+              </span>
+              <button
+                type="button"
+                onClick={() => onSelectEndpoint(f.toEndpointId)}
+                className="rounded-xs border border-border bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10.5px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+              >
+                {f.toLabel.replace(`${selectedEp.host}`, "")}
+              </button>
+            </React.Fragment>
+          ))}
+        </div>
+      )}
+
+      {/* VIEW MODE B: PROPORTIONAL SQUARIFIED RISK / COVERAGE HEATMAP */}
+      {visualMode === "heatmap" ? (
+        <SurfaceRiskHeatmap
+          zones={allZones}
+          colorMode={colorMode}
+          selectedEndpointId={selectedEndpointId}
+          activePrincipalId={activePrincipalId}
+          connectedFlowMap={connectedFlowMap}
+          onSelectEndpoint={onSelectEndpoint}
+          onToggleFocus={onToggleFocus}
+        />
+      ) : (
+        /* VIEW MODE A: ARCHITECTURAL ZONE BLUEPRINT BOARD */
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-5">
+          {hostSections.map(({ host, eps, zones, high, med, unv, other }) => {
+            const total = Math.max(1, eps.length);
+            return (
+              <section key={host.host} className="space-y-2.5">
+                {/* Host Architectural Header + Visual Risk Proportion Bar */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-center gap-1.5">
+                      {host.secure ? (
+                        <Lock className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                      ) : (
+                        <LockOpen className="h-3.5 w-3.5 text-[var(--err-fg)]" />
+                      )}
+                      <h3 className="font-mono text-xs font-semibold text-foreground">
+                        {host.host}
+                      </h3>
+                    </div>
+                    {host.inScope && (
+                      <Badge
+                        variant="outline"
+                        className="h-4 border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 text-[10px] text-[var(--ok-fg)]"
+                      >
+                        In Scope
+                      </Badge>
+                    )}
+                    {host.protocols.map((proto) => (
+                      <Badge
+                        key={proto}
+                        variant="secondary"
+                        className="h-4 px-1.5 font-mono text-[10px] uppercase"
+                      >
+                        {proto}
+                      </Badge>
+                    ))}
+                    {host.technologies.slice(0, 4).map((tech) => (
+                      <span
+                        key={tech}
+                        className="rounded-xs border border-border bg-[var(--chrome)] px-1.5 py-0 text-[10px] text-muted-foreground"
+                      >
+                        {tech}
+                      </span>
+                    ))}
+                    <span className="ml-auto font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {eps.length} ep · {zones.length} zones
+                      {high > 0 && (
+                        <span className="ml-2 font-semibold text-[var(--err-fg)]">
+                          {high} high
+                        </span>
+                      )}
+                      {unv > 0 && (
+                        <span className="ml-2 text-[var(--info-fg)]">
+                          {unv} unvisited
+                        </span>
+                      )}
+                    </span>
+                  </div>
+
+                  {/* Proportional 4px Risk Strip */}
+                  <div className="flex h-1 w-full overflow-hidden rounded-full bg-muted">
+                    {high > 0 && (
+                      <div
+                        style={{
+                          width: `${(high / total) * 100}%`,
+                          backgroundColor: "var(--err-fg)",
+                        }}
+                      />
+                    )}
+                    {med > 0 && (
+                      <div
+                        style={{
+                          width: `${(med / total) * 100}%`,
+                          backgroundColor: "var(--warn-fg)",
+                        }}
+                      />
+                    )}
+                    {unv > 0 && (
+                      <div
+                        style={{
+                          width: `${(unv / total) * 100}%`,
+                          backgroundColor: "var(--info-fg)",
+                        }}
+                      />
+                    )}
+                    {other > 0 && (
+                      <div
+                        style={{
+                          width: `${(other / total) * 100}%`,
+                          backgroundColor: "var(--border)",
+                        }}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Semantic Capability Zones Grid */}
+                <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2 2xl:grid-cols-3">
+                  {zones.map((zone) => {
+                    const isExpanded = Boolean(expandedZones[zone.id]);
+                    const visibleList = isExpanded
+                      ? zone.endpoints
+                      : zone.endpoints.slice(0, 8);
+                    const hiddenCount = zone.endpoints.length - visibleList.length;
+
+                    return (
+                      <div
+                        key={zone.id}
+                        className="flex flex-col overflow-hidden rounded-lg border border-border bg-[var(--card)]"
+                      >
+                        {/* Zone Header */}
+                        <div className="flex items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/60 px-2.5 py-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            {zoneIcon(zone.kind)}
+                            <span className="truncate font-mono text-xs font-semibold text-foreground">
+                              {zoneTitleLabel(zone)}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1 text-[10px] tabular-nums">
+                            {zone.anomalyCount > 0 && (
+                              <span className="rounded-xs bg-[var(--err-bg)] px-1.5 py-0.5 font-semibold text-[var(--err-fg)]">
+                                AUTHZ!
+                              </span>
+                            )}
+                            {zone.highRiskCount > 0 && (
+                              <span className="rounded-xs bg-[var(--err-bg)] px-1.5 py-0.5 font-semibold text-[var(--err-fg)]">
+                                {zone.highRiskCount}H
+                              </span>
+                            )}
+                            {zone.unvisitedCount > 0 && (
+                              <span className="rounded-xs bg-[var(--info-bg)] px-1.5 py-0.5 font-medium text-[var(--info-fg)]">
+                                +{zone.unvisitedCount}
+                              </span>
+                            )}
+                            <span className="text-muted-foreground">
+                              {zone.endpoints.length}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Endpoint Rows Inside Zone */}
+                        <div className="divide-y divide-[var(--grid-line)]">
+                          {visibleList.map((ep) => {
+                            const isSel = selectedEndpointId === ep.id;
+                            const style = tileVisualStyle(ep, colorMode);
+                            const cov = coverageAccent(ep.annotation.coverageStatus);
+                            const flowLink = connectedFlowMap.get(ep.id);
+                            const activeCell = activePrincipalId
+                              ? ep.authCells.find((c) => c.principalId === activePrincipalId)
+                              : null;
+                            const dimmed = Boolean(activePrincipalId && !activeCell);
+                            const topTag = ep.riskSignals[0]?.tag;
+
+                            return (
+                              <div
+                                key={ep.id}
+                                role="button"
+                                tabIndex={0}
+                                onClick={() => onSelectEndpoint(ep.id)}
+                                onDoubleClick={() => onToggleFocus(ep)}
+                                onKeyDown={(ev) => {
+                                  if (ev.key === "Enter" || ev.key === " ") {
+                                    ev.preventDefault();
+                                    onSelectEndpoint(ep.id);
+                                  }
+                                }}
+                                className={cn(
+                                  "group relative flex items-center gap-2 px-2.5 py-1.5 text-xs transition-colors cursor-pointer",
+                                  isSel
+                                    ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                                    : "hover:bg-[var(--grid-hover)]",
+                                  !ep.observed && "border-l-2 border-dashed border-[var(--info-fg)]",
+                                  dimmed && "opacity-30",
+                                )}
+                              >
+                                {/* Left risk/coverage bar for observed routes */}
+                                {ep.observed && (
+                                  <span
+                                    className="h-4 w-[3px] shrink-0 rounded-full"
+                                    style={{ backgroundColor: style.bar }}
+                                  />
+                                )}
+
+                                {/* Coverage status dot */}
+                                <span
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                  style={{ backgroundColor: cov.dot }}
+                                  title={ep.annotation.coverageStatus}
+                                />
+
+                                {/* Method */}
+                                <span
+                                  className="w-12 shrink-0 font-mono text-[10.5px] font-bold"
+                                  style={{ color: methodColor(ep.method) }}
+                                >
+                                  {ep.method === "DISCOVERED"
+                                    ? "HIDDEN"
+                                    : ep.method.slice(0, 7)}
+                                </span>
+
+                                {/* Canonical path */}
+                                <span
+                                  className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-foreground"
+                                  title={ep.canonicalPath}
+                                >
+                                  {renderCanonicalPathTokens(ep.canonicalPath)}
+                                </span>
+
+                                {/* Inline relational / status / risk badges */}
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {flowLink && (
+                                    <span className="rounded-xs bg-[#d97706] px-1 py-0 font-mono text-[9.5px] font-bold text-white">
+                                      {flowLink.dir === "in" ? "← IN" : "OUT →"}
+                                    </span>
+                                  )}
+
+                                  {activeCell ? (
+                                    <span
+                                      className="rounded-xs px-1.5 py-0 font-mono text-[10px] font-semibold tabular-nums"
+                                      style={{
+                                        backgroundColor: activeCell.hasAuthError
+                                          ? "var(--warn-bg)"
+                                          : activeCell.has2xx
+                                            ? "var(--ok-bg)"
+                                            : "var(--muted)",
+                                        color: activeCell.hasAuthError
+                                          ? "var(--warn-fg)"
+                                          : activeCell.has2xx
+                                            ? "var(--ok-fg)"
+                                            : "var(--muted-foreground)",
+                                      }}
+                                    >
+                                      {activeCell.statuses.join("/") || "OK"}
+                                    </span>
+                                  ) : (
+                                    topTag && (
+                                      <span
+                                        className="rounded-xs border px-1 py-0 text-[9.5px] font-semibold"
+                                        style={{
+                                          color: riskAccent(ep.riskSignals[0].severity).fg,
+                                          backgroundColor: riskAccent(ep.riskSignals[0].severity).bg,
+                                          borderColor: riskAccent(ep.riskSignals[0].severity).border,
+                                        }}
+                                      >
+                                        {shortRiskTag(topTag)}
+                                      </span>
+                                    )
+                                  )}
+
+                                  {ep.annotation.hypotheses.length > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 rounded-xs bg-[var(--info-bg)] px-1 py-0 text-[9.5px] font-semibold text-[var(--info-fg)]">
+                                      <Bot className="h-2.5 w-2.5" />
+                                      {ep.annotation.hypotheses.length}
+                                    </span>
+                                  )}
+
+                                  {ep.annotation.humanPriority && (
+                                    <Star className="h-3 w-3 fill-[#d97706] text-[#d97706]" />
+                                  )}
+
+                                  {ep.observed && (
+                                    <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                                      ×{ep.requestCount}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {hiddenCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedZones((prev) => ({
+                                ...prev,
+                                [zone.id]: true,
+                              }))
+                            }
+                            className="border-t border-border bg-[var(--chrome)]/30 py-1 text-center text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                          >
+                            {t("surface.showMoreInZone", { count: hiddenCount })}
+                          </button>
+                        )}
+                        {isExpanded && zone.endpoints.length > 8 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedZones((prev) => ({
+                                ...prev,
+                                [zone.id]: false,
+                              }))
+                            }
+                            className="border-t border-border bg-[var(--chrome)]/30 py-1 text-center text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                          >
+                            {t("surface.collapseZone")}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
             );
           })}
-        </g>
-      </svg>
+        </div>
+      )}
     </div>
   );
 });
@@ -1032,7 +1383,8 @@ export function AttackSurfaceView({
   const [riskFilter, setRiskFilter] = React.useState<"all" | "high" | "medium">("all");
   const [protocolFilter, setProtocolFilter] = React.useState<"all" | SurfaceProtocol>("all");
   const [activePrincipalId, setActivePrincipalId] = React.useState<string | null>(null);
-  const [showFlowOverlay, setShowFlowOverlay] = React.useState(true);
+  const [visualMode, setVisualMode] = React.useState<MapVisualMode>("blueprint");
+  const [colorMode, setColorMode] = React.useState<MapColorMode>("risk");
   const [flowKindFilter, setFlowKindFilter] = React.useState<string>("all");
 
   // Selected endpoint & live dossier
@@ -1144,7 +1496,9 @@ export function AttackSurfaceView({
       if (riskFilter === "medium" && ep.riskLevel !== "high" && ep.riskLevel !== "medium") {
         return false;
       }
-      if (activePrincipalId && !ep.principalIds.includes(activePrincipalId)) return false;
+      if (lens !== "map" && activePrincipalId && !ep.principalIds.includes(activePrincipalId)) {
+        return false;
+      }
       if (q) {
         const hit =
           ep.host.toLowerCase().includes(q) ||
@@ -1168,6 +1522,7 @@ export function AttackSurfaceView({
     riskFilter,
     protocolFilter,
     activePrincipalId,
+    lens,
   ]);
 
   const handleToggleFocus = React.useCallback(async (ep: SurfaceEndpointDto) => {
@@ -1453,13 +1808,6 @@ export function AttackSurfaceView({
           <span>{t("surface.inScopeOnly")}</span>
         </label>
 
-        {lens === "map" && (
-          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-            <Switch checked={showFlowOverlay} onCheckedChange={setShowFlowOverlay} />
-            <span>{t("surface.showFlowOverlay")}</span>
-          </label>
-        )}
-
         {/* Right actions: Copy AI Brief + Refresh */}
         <div className="ml-auto flex items-center gap-1.5">
           <Button
@@ -1570,14 +1918,17 @@ export function AttackSurfaceView({
           {/* Left / Main Visual Lens Pane */}
           <ResizablePanel defaultSize={selectedEndpointId ? 66 : 100} minSize={42}>
             <div className="flex h-full flex-col min-h-0 overflow-hidden">
-              {/* LENS 1: INTERACTIVE VISUAL TOPOLOGY MAP */}
+              {/* LENS 1: ARCHITECTURAL ZONE BLUEPRINT & PROPORTIONAL RISK HEATMAP */}
               {lens === "map" && snapshot && (
-                <SurfaceTopologyMap
+                <SurfaceVisualAtlas
                   snapshot={snapshot}
                   endpoints={filteredEndpoints}
                   selectedEndpointId={selectedEndpointId}
                   activePrincipalId={activePrincipalId}
-                  showFlowOverlay={showFlowOverlay}
+                  visualMode={visualMode}
+                  colorMode={colorMode}
+                  onVisualModeChange={setVisualMode}
+                  onColorModeChange={setColorMode}
                   onSelectEndpoint={handleSelectEndpointCb}
                   onSelectPrincipal={handleSelectPrincipalCb}
                   onToggleFocus={handleToggleFocus}
