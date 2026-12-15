@@ -2257,7 +2257,7 @@ dependencies = [
 
 [[package]]
 name = "rustsuite_core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",

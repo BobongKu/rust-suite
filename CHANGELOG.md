@@ -4,6 +4,18 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-15
+
+### Added
+- **Integrated Native OS Titlebar (`WindowControls`, macOS Overlay + Windows/Linux Frameless)**:
+  - **macOS (`titleBarStyle: "Overlay"`, `hiddenTitle: true`)**: Seamlessly blends native macOS traffic-light buttons into Rust Suite's 40px top outer-shell header (`bg-sidebar`) with automatic fullscreen-aware left inset (`useMacTrafficLightInset`) and native window theme synchronization (`setTheme`).
+  - **Windows & Linux (Frameless Caption Controls)**: Disables the redundant OS titlebar before first paint (`visible: false` -> `set_decorations(false)` + `set_shadow(true)` -> `show()`) and renders theme-matched Minimize, Maximize/Restore, and Close controls flush to the top-right edge alongside full `data-tauri-drag-region` window dragging on both the main workbench and the Project Startup Launcher.
+
+### Changed
+- **Refreshed Documentation & Real-UI Showcase (`README.md`, `README.ko.md`, `docs/assets/`)**:
+  - Replaced all legacy screenshots with fresh `1440×900` monochrome Light/Dark captures featuring the new Attack Surface Overview, Sitemap Board & Endpoint Dossier, HTTP/2 Proxy History, TCP Auto-Decrypt (`XOR +2B`), gRPC/Protobuf wire dissection, Multi-Step Decoder, and MCP Activity History.
+  - Replaced the outdated top demo link with a clean, pure real-UI walkthrough animation (`docs/assets/demo.webp`) and added Linux (`AppImage` / `.deb`) entries to the download table.
+
 ## [0.2.0] - 2026-12-15
 
 ### Added
