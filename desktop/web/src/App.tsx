@@ -601,11 +601,33 @@ export default function App() {
     let stopTcpHistUpd = () => {};
     let stopTcpListenersUpd = () => {};
 
+    let trafficBatch: HttpEntry[] = [];
+    let trafficFlushTimer: number | null = null;
+    const flushTrafficBatch = () => {
+      trafficFlushTimer = null;
+      if (trafficBatch.length === 0) return;
+      const incoming = trafficBatch.reverse();
+      const addedCount = incoming.length;
+      trafficBatch = [];
+      setEntries((prev) => [...incoming, ...prev]);
+      setProjectSession((prev) =>
+        prev ? { ...prev, dirty: true, entryCount: prev.entryCount + addedCount } : prev,
+      );
+    };
+
     void listenEvent<HttpEntry>("traffic-added", (entry) => {
-      setEntries((prev) => [entry, ...prev]);
-      setProjectSession((prev) => (prev ? { ...prev, dirty: true, entryCount: prev.entryCount + 1 } : prev));
+      trafficBatch.push(entry);
+      if (trafficFlushTimer === null) {
+        trafficFlushTimer = window.setTimeout(flushTrafficBatch, 80);
+      }
     }).then((fn) => {
-      stopTraffic = fn;
+      stopTraffic = () => {
+        if (trafficFlushTimer !== null) {
+          window.clearTimeout(trafficFlushTimer);
+          trafficFlushTimer = null;
+        }
+        fn();
+      };
     });
 
     void listenEvent<WsFrameItem>("ws-added", (frame) => {

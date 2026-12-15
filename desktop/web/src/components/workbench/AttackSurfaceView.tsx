@@ -255,7 +255,7 @@ interface SurfaceTopologyMapProps {
   onToggleFocus: (ep: SurfaceEndpointDto) => void;
 }
 
-function SurfaceTopologyMap({
+const SurfaceTopologyMap = React.memo(function SurfaceTopologyMap({
   snapshot,
   endpoints,
   selectedEndpointId,
@@ -267,12 +267,38 @@ function SurfaceTopologyMap({
 }: SurfaceTopologyMapProps) {
   const { t } = useI18n();
   const svgRef = React.useRef<SVGSVGElement | null>(null);
+  const gRef = React.useRef<SVGGElement | null>(null);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = React.useState(1);
+  const zoomRef = React.useRef(1);
   const [pan, setPan] = React.useState({ x: 24, y: 20 });
+  const panRef = React.useRef({ x: 24, y: 20 });
   const [dragging, setDragging] = React.useState(false);
+  const draggingRef = React.useRef(false);
   const dragOrigin = React.useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+  const rafRef = React.useRef<number | null>(null);
+  const hoverTimerRef = React.useRef<number | null>(null);
+  const didAutoFitRef = React.useRef(false);
   const [hoveredEpId, setHoveredEpId] = React.useState<string | null>(null);
+
+  const scheduleHover = React.useCallback((id: string | null) => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (draggingRef.current) return;
+    hoverTimerRef.current = window.setTimeout(() => {
+      hoverTimerRef.current = null;
+      setHoveredEpId(id);
+    }, id ? 65 : 40);
+  }, []);
+
+  React.useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+  React.useEffect(() => {
+    panRef.current = pan;
+  }, [pan]);
 
   // Limit map nodes cleanly to keep visual clarity sharp
   const visibleEndpoints = React.useMemo(() => endpoints.slice(0, 80), [endpoints]);
@@ -445,38 +471,80 @@ function SurfaceTopologyMap({
     const scaleX = (rect.width - 32) / Math.max(layout.totalW, 1);
     const scaleY = (rect.height - 32) / Math.max(layout.totalH, 1);
     const nextZoom = Math.max(0.45, Math.min(1.05, Math.min(scaleX, scaleY)));
-    setZoom(nextZoom);
-    setPan({
+    const nextPan = {
       x: Math.max(16, (rect.width - layout.totalW * nextZoom) / 2),
       y: Math.max(16, (rect.height - layout.totalH * nextZoom) / 2),
-    });
+    };
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
   }, [layout.totalW, layout.totalH]);
 
   React.useEffect(() => {
-    handleFitView();
-  }, [snapshot.version, endpoints.length, handleFitView]);
+    if (!didAutoFitRef.current && endpoints.length > 0) {
+      didAutoFitRef.current = true;
+      handleFitView();
+    }
+  }, [endpoints.length, handleFitView]);
+
+  React.useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+      }
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     e.preventDefault();
     const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    setZoom((z) => Math.max(0.35, Math.min(2.0, Number((z + delta).toFixed(2)))));
+    setZoom((z) => {
+      const next = Math.max(0.35, Math.min(2.0, Number((z + delta).toFixed(2))));
+      zoomRef.current = next;
+      return next;
+    });
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest("[data-node='true']")) return;
+    draggingRef.current = true;
     setDragging(true);
-    dragOrigin.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
+    dragOrigin.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: panRef.current.x,
+      panY: panRef.current.y,
+    };
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!dragging) return;
-    setPan({
-      x: dragOrigin.current.panX + (e.clientX - dragOrigin.current.x),
-      y: dragOrigin.current.panY + (e.clientY - dragOrigin.current.y),
-    });
+    if (!draggingRef.current) return;
+    const nextX = dragOrigin.current.panX + (e.clientX - dragOrigin.current.x);
+    const nextY = dragOrigin.current.panY + (e.clientY - dragOrigin.current.y);
+    panRef.current = { x: nextX, y: nextY };
+    if (rafRef.current === null) {
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        if (gRef.current) {
+          gRef.current.setAttribute(
+            "transform",
+            `translate(${panRef.current.x}, ${panRef.current.y}) scale(${zoomRef.current})`,
+          );
+        }
+      });
+    }
   };
 
-  const handleMouseUp = () => setDragging(false);
+  const handleMouseUp = () => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    setDragging(false);
+    setPan({ ...panRef.current });
+  };
 
   const handleExportSvg = () => {
     const svg = svgRef.current;
@@ -526,7 +594,7 @@ function SurfaceTopologyMap({
       />
 
       {/* Floating zoom / view controls */}
-      <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-md border border-border bg-[var(--popover)]/95 p-1 shadow-xs backdrop-blur-xs">
+      <div className="absolute right-3 top-3 z-10 flex items-center gap-1 rounded-md border border-border bg-[var(--popover)] p-1 shadow-xs">
         <Button
           type="button"
           variant="ghost"
@@ -570,7 +638,7 @@ function SurfaceTopologyMap({
       </div>
 
       {/* Bottom-left visual legend */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-md border border-border bg-[var(--popover)]/90 px-2.5 py-1 text-[11px] text-muted-foreground backdrop-blur-xs">
+      <div className="pointer-events-none absolute bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-md border border-border bg-[var(--popover)] px-2.5 py-1 text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-1 rounded-xs bg-[var(--err-fg)]" /> High risk
         </span>
@@ -611,7 +679,7 @@ function SurfaceTopologyMap({
           </marker>
         </defs>
 
-        <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+        <g ref={gRef} transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
           {/* Column headers */}
           <text
             x={layout.col0X}
@@ -838,8 +906,8 @@ function SurfaceTopologyMap({
                 data-node="true"
                 transform={`translate(${x}, ${y})`}
                 opacity={dimmed ? 0.25 : 1}
-                onMouseEnter={() => setHoveredEpId(ep.id)}
-                onMouseLeave={() => setHoveredEpId(null)}
+                onMouseEnter={() => scheduleHover(ep.id)}
+                onMouseLeave={() => scheduleHover(null)}
                 onClick={() => onSelectEndpoint(ep.id)}
                 onDoubleClick={() => onToggleFocus(ep)}
                 className="cursor-pointer"
@@ -942,7 +1010,7 @@ function SurfaceTopologyMap({
       </svg>
     </div>
   );
-}
+});
 
 // ---- Main AttackSurfaceView Component ----
 
@@ -991,7 +1059,15 @@ export function AttackSurfaceView({
     return m;
   }, [entries]);
 
+  const inFlightRef = React.useRef(false);
+  const pendingReloadRef = React.useRef(false);
+
   const loadSnapshot = React.useCallback(async () => {
+    if (inFlightRef.current) {
+      pendingReloadRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
     setLoading(true);
     try {
       const snap = await backend.attackSurfaceSnapshot();
@@ -999,16 +1075,25 @@ export function AttackSurfaceView({
     } catch {
       // ignore transient startup errors
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
+      if (pendingReloadRef.current) {
+        pendingReloadRef.current = false;
+        window.setTimeout(() => {
+          void loadSnapshot();
+        }, 250);
+      }
     }
   }, []);
 
-  // Refresh snapshot when traffic count changes or live attack-surface-updated event arrives (e.g. from AI MCP!)
+  // Refresh snapshot when traffic count changes (450ms debounce to coalesce bursts)
   React.useEffect(() => {
+    const delay = snapshot === null ? 0 : 450;
     const timer = window.setTimeout(() => {
       void loadSnapshot();
-    }, 120);
+    }, delay);
     return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entries.length, loadSnapshot]);
 
   React.useEffect(() => {
@@ -1085,14 +1170,22 @@ export function AttackSurfaceView({
     activePrincipalId,
   ]);
 
-  const handleToggleFocus = async (ep: SurfaceEndpointDto) => {
+  const handleToggleFocus = React.useCallback(async (ep: SurfaceEndpointDto) => {
     await backend.attackSurfaceAnnotate({
       endpointId: ep.id,
       humanPriority: !ep.annotation.humanPriority,
       author: "human",
     });
     await loadSnapshot();
-  };
+  }, [loadSnapshot]);
+
+  const handleSelectEndpointCb = React.useCallback((id: string) => {
+    setSelectedEndpointId(id);
+  }, []);
+
+  const handleSelectPrincipalCb = React.useCallback((pid: string | null) => {
+    setActivePrincipalId(pid);
+  }, []);
 
   const handleChangeCoverage = async (
     endpointId: string,
@@ -1485,9 +1578,9 @@ export function AttackSurfaceView({
                   selectedEndpointId={selectedEndpointId}
                   activePrincipalId={activePrincipalId}
                   showFlowOverlay={showFlowOverlay}
-                  onSelectEndpoint={(id) => setSelectedEndpointId(id)}
-                  onSelectPrincipal={(pid) => setActivePrincipalId(pid)}
-                  onToggleFocus={(ep) => void handleToggleFocus(ep)}
+                  onSelectEndpoint={handleSelectEndpointCb}
+                  onSelectPrincipal={handleSelectPrincipalCb}
+                  onToggleFocus={handleToggleFocus}
                 />
               )}
 

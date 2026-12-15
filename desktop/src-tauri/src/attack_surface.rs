@@ -9,7 +9,10 @@ const MAX_PATH_SAMPLES: usize = 6;
 const MAX_PATH_PARAM_SAMPLES: usize = 8;
 const MAX_SAMPLE_VALUE_CHARS: usize = 96;
 const MAX_RESPONSE_FIELDS: usize = 36;
-const MAX_PASSIVE_SCAN_BYTES: usize = 512 * 1024;
+const MAX_REQ_BODY_INSPECT_BYTES: usize = 64 * 1024;
+const MAX_RESP_BODY_INSPECT_BYTES: usize = 128 * 1024;
+const MAX_PASSIVE_SCAN_BYTES: usize = 128 * 1024;
+const MAX_PASSIVE_CACHE_ENTRIES: usize = 2000;
 const MAX_FLOW_PRODUCERS: usize = 4000;
 
 // ---- Persistent Collaborative State ----
@@ -94,10 +97,23 @@ pub struct SavedAttackSurfaceStateDto {
     pub pinned_paths: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SnapshotCacheKey {
+    http_len: usize,
+    last_http_id: u64,
+    deleted_len: usize,
+    ws_len: usize,
+    tcp_len: usize,
+    scope_sig: u64,
+    surface_version: u64,
+}
+
 pub struct AttackSurfaceManager {
     annotations: RwLock<HashMap<String, SurfaceAnnotationDto>>,
     principal_labels: RwLock<HashMap<String, String>>,
     pinned_paths: RwLock<HashSet<String>>,
+    snapshot_cache: RwLock<Option<(SnapshotCacheKey, Arc<AttackSurfaceSnapshotDto>)>>,
+    passive_links_cache: RwLock<HashMap<u64, Vec<String>>>,
     version: AtomicU64,
     app_handle: RwLock<Option<AppHandle>>,
 }
@@ -114,6 +130,8 @@ impl AttackSurfaceManager {
             annotations: RwLock::new(HashMap::new()),
             principal_labels: RwLock::new(HashMap::new()),
             pinned_paths: RwLock::new(HashSet::new()),
+            snapshot_cache: RwLock::new(None),
+            passive_links_cache: RwLock::new(HashMap::new()),
             version: AtomicU64::new(1),
             app_handle: RwLock::new(None),
         }
@@ -125,6 +143,7 @@ impl AttackSurfaceManager {
 
     pub fn bump_and_emit(&self, reason: &str) {
         let ver = self.version.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.snapshot_cache.write().unwrap() = None;
         if let Some(app) = self.app_handle.read().unwrap().as_ref() {
             let _ = app.emit(
                 "attack-surface-updated",
@@ -141,6 +160,8 @@ impl AttackSurfaceManager {
         self.annotations.write().unwrap().clear();
         self.principal_labels.write().unwrap().clear();
         self.pinned_paths.write().unwrap().clear();
+        *self.snapshot_cache.write().unwrap() = None;
+        self.passive_links_cache.write().unwrap().clear();
         self.bump_and_emit("cleared");
     }
 
@@ -552,11 +573,12 @@ fn shannon_entropy(bytes: &[u8]) -> f64 {
     if bytes.is_empty() {
         return 0.0;
     }
+    let sample = &bytes[..bytes.len().min(4096)];
     let mut counts = [0usize; 256];
-    for &b in bytes {
+    for &b in sample {
         counts[b as usize] += 1;
     }
-    let len = bytes.len() as f64;
+    let len = sample.len() as f64;
     let mut entropy = 0.0;
     for &c in &counts {
         if c > 0 {
@@ -565,6 +587,52 @@ fn shannon_entropy(bytes: &[u8]) -> f64 {
         }
     }
     entropy
+}
+
+fn bounded_body_slice(msg: &HttpMessage, max_bytes: usize) -> (&[u8], usize) {
+    let raw = msg.raw();
+    let off = msg.body_offset().max(0) as usize;
+    if off >= raw.len() {
+        return (&[], 0);
+    }
+    let body = &raw[off..];
+    let total = body.len();
+    (&body[..total.min(max_bytes)], total)
+}
+
+fn is_skippable_binary_mime(mime: &str, ct: &str) -> bool {
+    let m = mime.to_ascii_lowercase();
+    if matches!(m.as_str(), "images" | "flash" | "other binary" | "css" | "font") {
+        return true;
+    }
+    ct.starts_with("image/")
+        || ct.starts_with("video/")
+        || ct.starts_with("audio/")
+        || ct.starts_with("font/")
+        || ct.starts_with("text/css")
+        || ct.contains("application/octet-stream")
+        || ct.contains("application/wasm")
+        || ct.contains("application/pdf")
+}
+
+fn compute_scope_sig(state: &AppState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let scope = state.ctx.scope();
+    let inc = scope.include().read().unwrap();
+    inc.len().hash(&mut h);
+    for r in inc.iter() {
+        r.enabled.hash(&mut h);
+        r.prefix.hash(&mut h);
+    }
+    drop(inc);
+    let exc = scope.exclude().read().unwrap();
+    exc.len().hash(&mut h);
+    for r in exc.iter() {
+        r.enabled.hash(&mut h);
+        r.prefix.hash(&mut h);
+    }
+    h.finish()
 }
 
 fn is_static_extension(path: &str) -> bool {
@@ -1954,16 +2022,52 @@ fn suggest_tests_for(ep: &SurfaceEndpointDto) -> Vec<String> {
 // ---- Core Snapshot Builder ----
 
 pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotDto {
+    (*build_attack_surface_snapshot_cached(state)).clone()
+}
+
+pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfaceSnapshotDto> {
     let deleted = state.deleted_ids.read().unwrap().clone();
-    let http_entries: Vec<(u64, LogEntry)> = {
+    let (http_entries, http_total_len, last_http_id): (Vec<(u64, LogEntry)>, usize, u64) = {
         let idx = state.entry_index.lock().unwrap();
-        idx.iter()
+        let total = idx.len();
+        let last_id = idx.last().map(|(id, _)| *id).unwrap_or(0);
+        // Fast check before cloning entries
+        let ws_len = state.ws_index.lock().unwrap().len();
+        let tcp_len = crate::tcp_proxy::current_tcp_status(state).packet_count;
+        let cache_key = SnapshotCacheKey {
+            http_len: total,
+            last_http_id: last_id,
+            deleted_len: deleted.len(),
+            ws_len,
+            tcp_len,
+            scope_sig: compute_scope_sig(state),
+            surface_version: state.attack_surface.version(),
+        };
+        if let Some((ref cached_key, ref cached_snap)) =
+            *state.attack_surface.snapshot_cache.read().unwrap()
+        {
+            if *cached_key == cache_key {
+                return Arc::clone(cached_snap);
+            }
+        }
+        let cloned = idx
+            .iter()
             .filter(|(id, _)| !deleted.contains(id))
             .cloned()
-            .collect()
+            .collect();
+        (cloned, total, last_id)
     };
     let ws_frames: Vec<(u64, WebSocketMessage)> = state.ws_index.lock().unwrap().clone();
     let tcp_packets = crate::tcp_proxy::list_tcp_history(state);
+    let cache_key = SnapshotCacheKey {
+        http_len: http_total_len,
+        last_http_id,
+        deleted_len: deleted.len(),
+        ws_len: ws_frames.len(),
+        tcp_len: tcp_packets.len(),
+        scope_sig: compute_scope_sig(state),
+        surface_version: state.attack_surface.version(),
+    };
 
     let annotations_map = state.attack_surface.annotations.read().unwrap().clone();
     let principal_labels = state.attack_surface.principal_labels.read().unwrap().clone();
@@ -2012,7 +2116,8 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
         let method = req.method().to_ascii_uppercase();
         let raw_path = req.path();
         let query_str = req.query();
-        let req_body = req.body_text();
+        let (req_body_bytes, _req_body_total) = bounded_body_slice(&req, MAX_REQ_BODY_INSPECT_BYTES);
+        let req_body = String::from_utf8_lossy(req_body_bytes);
 
         // Check if GraphQL endpoint with operation name
         let gql_op = if raw_path.to_ascii_lowercase().contains("graphql") && method == "POST" {
@@ -2151,6 +2256,9 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
             }
         }
 
+        let skip_static_get_params =
+            method == "GET" && query_str.is_empty() && req_body_bytes.is_empty() && is_static_extension(&raw_path);
+        if !skip_static_get_params {
         for p in req.parameters() {
             let loc = match p.r#type() {
                 CoreParamType::Url => "query",
@@ -2184,6 +2292,7 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
             if pval.len() >= 3 && pval.len() <= 512 {
                 consumer_values.push((pname.to_string(), loc.to_string(), pval.to_string()));
             }
+        }
         }
 
         // Deep recursive JSON request schema flattener
@@ -2344,13 +2453,23 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
                 }
             }
 
-            let resp_body = resp_msg.body_text();
             let resp_ct = resp_msg.content_type().to_ascii_lowercase();
+            let skip_body = is_skippable_binary_mime(&mime, &resp_ct);
+            let (resp_body_bytes, resp_body_total) = if skip_body {
+                (&[][..], 0)
+            } else {
+                bounded_body_slice(resp_msg, MAX_RESP_BODY_INSPECT_BYTES)
+            };
+            let resp_body = if resp_body_bytes.is_empty() {
+                std::borrow::Cow::Borrowed("")
+            } else {
+                String::from_utf8_lossy(resp_body_bytes)
+            };
 
             // Technology fingerprinting
             let tech_set = host_techs.entry(host.clone()).or_default();
-            let preview_slice = if resp_body.len() > 8192 {
-                let mut e = 8192;
+            let preview_slice = if resp_body.len() > 4096 {
+                let mut e = 4096;
                 while e > 0 && !resp_body.is_char_boundary(e) {
                     e -= 1;
                 }
@@ -2360,17 +2479,18 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
             };
             detect_technologies(resp_msg, &raw_path, preview_slice, tech_set);
 
-            // Sensitive leak check
-            if acc.sensitive_leak_evidence.is_none() {
+            // Sensitive leak check (bounded text only)
+            if !skip_body && acc.sensitive_leak_evidence.is_none() {
                 if let Some(leak) = detect_sensitive_leak(&resp_body) {
                     acc.sensitive_leak_evidence = Some(leak);
                 }
             }
 
-            // Response JSON schema + Producer extraction
+            // Response JSON schema + Producer extraction (only when full JSON fits within inspect cap)
             let resp_trim = resp_body.trim();
-            if (resp_ct.contains("json") || resp_trim.starts_with('{') || resp_trim.starts_with('['))
-                && resp_trim.len() <= 262_144
+            if !skip_body
+                && resp_body_total <= MAX_RESP_BODY_INSPECT_BYTES
+                && (resp_ct.contains("json") || resp_trim.starts_with('{') || resp_trim.starts_with('['))
             {
                 if let Ok(rjson) = serde_json::from_str::<serde_json::Value>(resp_trim) {
                     let mut flat = Vec::new();
@@ -2400,17 +2520,37 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
                 }
             }
 
-            // Passive Hidden Route Discovery (HTML via Core LinkFinder + JS/OpenAPI routes)
-            if !resp_body.is_empty() && resp_body.len() <= 1_500_000 {
+            // Passive Hidden Route Discovery (cached per response signature across rebuilds!)
+            if !skip_body && !resp_body.is_empty() && resp_body_total <= 1_500_000 {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
                 host.hash(&mut hasher);
                 raw_path.hash(&mut hasher);
-                resp_body.len().hash(&mut hasher);
+                resp_body_total.hash(&mut hasher);
+                resp_body_bytes[..resp_body_bytes.len().min(64)].hash(&mut hasher);
                 let sig = hasher.finish();
                 if scanned_response_hashes.insert(sig) {
-                    let base_url = format!("{}{}", svc.url(), raw_path);
-                    let links = extract_js_and_api_routes(&base_url, &resp_body, &mime, &raw_path);
+                    let cached_links = state
+                        .attack_surface
+                        .passive_links_cache
+                        .read()
+                        .unwrap()
+                        .get(&sig)
+                        .cloned();
+                    let links = match cached_links {
+                        Some(found) => found,
+                        None => {
+                            let base_url = format!("{}{}", svc.url(), raw_path);
+                            let found =
+                                extract_js_and_api_routes(&base_url, &resp_body, &mime, &raw_path);
+                            let mut cache = state.attack_surface.passive_links_cache.write().unwrap();
+                            if cache.len() >= MAX_PASSIVE_CACHE_ENTRIES {
+                                cache.clear();
+                            }
+                            cache.insert(sig, found.clone());
+                            found
+                        }
+                    };
                     for abs_link in links {
                         if let Ok(u) = tauri::Url::parse(&abs_link) {
                             let Some(lh) = u.host_str() else {
@@ -2424,7 +2564,6 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
                                 _ => lh.to_ascii_lowercase(),
                             };
                             let l_path = u.path().to_string();
-                            // Keep passive discoveries on hosts already observed or in scope (avoid polluting with external marketing links)
                             if l_host == host {
                                 passive_discovered.push((
                                     l_host,
@@ -2929,7 +3068,7 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
     let mut pinned_list: Vec<String> = pinned_paths.into_iter().collect();
     pinned_list.sort();
 
-    AttackSurfaceSnapshotDto {
+    let built = Arc::new(AttackSurfaceSnapshotDto {
         generated_at: now_hms_label(),
         version: state.attack_surface.version(),
         total_http_entries: http_entries.len(),
@@ -2944,7 +3083,9 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
         protocol_counts,
         coverage,
         pinned_paths: pinned_list,
-    }
+    });
+    *state.attack_surface.snapshot_cache.write().unwrap() = Some((cache_key, Arc::clone(&built)));
+    built
 }
 
 // ---- Endpoint Dossier Builder (Used by Visual Dossier Rail & AI MCP) ----
@@ -2953,7 +3094,7 @@ pub fn build_endpoint_dossier(
     state: &AppState,
     endpoint_id: &str,
 ) -> Result<SurfaceEndpointDossierDto, String> {
-    let snap = build_attack_surface_snapshot(state);
+    let snap = build_attack_surface_snapshot_cached(state);
     let ep = snap
         .endpoints
         .iter()
@@ -3280,7 +3421,7 @@ pub fn build_ai_overview_json(
     in_scope_only: bool,
     include_static: bool,
 ) -> serde_json::Value {
-    let snap = build_attack_surface_snapshot(state);
+    let snap = build_attack_surface_snapshot_cached(state);
     let hq = host_filter.map(|s| s.to_ascii_lowercase());
 
     let filtered_eps: Vec<&SurfaceEndpointDto> = snap
@@ -3389,7 +3530,7 @@ pub fn query_attack_surface_json(
     state: &AppState,
     args: &serde_json::Value,
 ) -> (serde_json::Value, usize) {
-    let snap = build_attack_surface_snapshot(state);
+    let snap = build_attack_surface_snapshot_cached(state);
     let host_q = args.get("host").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
     let proto_q = args.get("protocol").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
     let cat_q = args.get("category").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
@@ -3538,19 +3679,27 @@ pub fn query_attack_surface_json(
     )
 }
 
-// ---- Tauri Commands ----
+// ---- Tauri Commands (async off-main-thread for zero UI stutter) ----
 
 #[tauri::command]
-pub fn attack_surface_snapshot(state: State<'_, Arc<AppState>>) -> AttackSurfaceSnapshotDto {
-    build_attack_surface_snapshot(&state)
+pub async fn attack_surface_snapshot(
+    state: State<'_, Arc<AppState>>,
+) -> Result<AttackSurfaceSnapshotDto, String> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || build_attack_surface_snapshot(&state))
+        .await
+        .map_err(|e| format!("attack surface task failed: {}", e))
 }
 
 #[tauri::command]
-pub fn attack_surface_dossier(
+pub async fn attack_surface_dossier(
     state: State<'_, Arc<AppState>>,
     endpoint_id: String,
 ) -> Result<SurfaceEndpointDossierDto, String> {
-    build_endpoint_dossier(&state, &endpoint_id)
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || build_endpoint_dossier(&state, &endpoint_id))
+        .await
+        .map_err(|e| format!("attack surface dossier task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -3580,17 +3729,22 @@ pub fn attack_surface_toggle_pin(
 }
 
 #[tauri::command]
-pub fn attack_surface_ai_export(
+pub async fn attack_surface_ai_export(
     state: State<'_, Arc<AppState>>,
     in_scope_only: Option<bool>,
     host: Option<String>,
-) -> serde_json::Value {
-    build_ai_overview_json(
-        &state,
-        host.as_deref(),
-        in_scope_only.unwrap_or(false),
-        false,
-    )
+) -> Result<serde_json::Value, String> {
+    let state = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        build_ai_overview_json(
+            &state,
+            host.as_deref(),
+            in_scope_only.unwrap_or(false),
+            false,
+        )
+    })
+    .await
+    .map_err(|e| format!("attack surface export task failed: {}", e))
 }
 
 #[cfg(test)]

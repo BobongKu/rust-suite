@@ -3165,7 +3165,7 @@ pub(crate) fn execute_tool(
         }
 
         "get_auth_matrix" => {
-            let snap = crate::attack_surface::build_attack_surface_snapshot(state);
+            let snap = crate::attack_surface::build_attack_surface_snapshot_cached(state);
             let host_q = args
                 .get("host")
                 .and_then(|v| v.as_str())
@@ -3225,7 +3225,7 @@ pub(crate) fn execute_tool(
         }
 
         "get_data_flows" => {
-            let snap = crate::attack_surface::build_attack_surface_snapshot(state);
+            let snap = crate::attack_surface::build_attack_surface_snapshot_cached(state);
             let ep_q = args.get("endpoint_id").and_then(|v| v.as_str());
             let kind_q = args
                 .get("value_kind")
@@ -3234,7 +3234,7 @@ pub(crate) fn execute_tool(
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100).min(200) as usize;
             let flows: Vec<_> = snap
                 .data_flows
-                .into_iter()
+                .iter()
                 .filter(|f| {
                     if let Some(eid) = ep_q {
                         if f.from_endpoint_id != eid && f.to_endpoint_id != eid {
@@ -3249,6 +3249,7 @@ pub(crate) fn execute_tool(
                     true
                 })
                 .take(limit)
+                .cloned()
                 .collect();
             let n = flows.len();
             Ok((

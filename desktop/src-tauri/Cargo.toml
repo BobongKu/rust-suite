@@ -49,3 +49,25 @@ opt-level = 3
 
 [profile.dev.package.num-bigint-dig]
 opt-level = 3
+
+# Keep hot regex/JSON/crypto/compression crates fast in dev builds so proxy & Attack Surface stay snappy.
+[profile.dev.package.regex]
+opt-level = 2
+
+[profile.dev.package.regex-automata]
+opt-level = 2
+
+[profile.dev.package.serde_json]
+opt-level = 2
+
+[profile.dev.package.sha2]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.brotli]
+opt-level = 2
+
+[profile.dev.package.rustls]
+opt-level = 2

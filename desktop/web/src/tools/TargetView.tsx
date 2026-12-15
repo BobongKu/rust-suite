@@ -668,6 +668,7 @@ export function TargetView({
   );
 
   const filteredSiteEntries = React.useMemo(() => {
+    if (subTab !== "sitemap") return [];
     const base = filterOn
       ? applyHttpFilter(activeEntries, siteFilter)
       : activeEntries;
@@ -678,9 +679,10 @@ export function TargetView({
         .toLowerCase()
         .includes(q),
     );
-  }, [activeEntries, filterOn, siteFilter, siteSearch]);
+  }, [subTab, activeEntries, filterOn, siteFilter, siteSearch]);
 
   const hostTree = React.useMemo<HostTreeNode[]>(() => {
+    if (subTab !== "sitemap") return [];
     const grouped = new Map<
       string,
       { host: string; secure: boolean; inScope: boolean; items: HttpEntry[] }
