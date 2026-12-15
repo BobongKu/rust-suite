@@ -3460,26 +3460,56 @@ export const backend = {
     id: number,
     part: "request" | "response",
     charset: string,
+    maxBytes?: number | null,
   ): Promise<DecodedMessageDto> {
-    if (isTauri()) return tauriInvoke("decode_entry_bytes", { id, part, charset });
+    if (isTauri()) {
+      return tauriInvoke("decode_entry_bytes", {
+        id,
+        part,
+        charset,
+        maxBytes: maxBytes === undefined ? null : maxBytes,
+      });
+    }
     const found = DEMO_ENTRIES.find((e) => e.id === id);
-    const text = found ? (part === "request" ? found.requestRaw : found.responseRaw) : "";
-    return { text, charset: charset === "auto" ? "UTF-8" : charset };
+    const full = found ? (part === "request" ? found.requestRaw : found.responseRaw) : "";
+    const truncated = typeof maxBytes === "number" && maxBytes > 0 && full.length > maxBytes;
+    const text = truncated ? full.slice(0, maxBytes) : full;
+    return {
+      text,
+      charset: charset === "auto" ? "UTF-8" : charset,
+      totalBytes: full.length,
+      truncated,
+    };
   },
 
   async decodeBase64WithCharset(
     rawBase64: string,
     charset: string,
+    maxBytes?: number | null,
   ): Promise<DecodedMessageDto> {
-    if (isTauri()) return tauriInvoke("decode_base64_with_charset", { rawBase64, charset });
+    if (isTauri()) {
+      return tauriInvoke("decode_base64_with_charset", {
+        rawBase64,
+        charset,
+        maxBytes: maxBytes === undefined ? null : maxBytes,
+      });
+    }
     try {
       const bin = atob(rawBase64.trim());
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const totalBytes = bin.length;
+      const truncated = typeof maxBytes === "number" && maxBytes > 0 && totalBytes > maxBytes;
+      const len = truncated ? maxBytes : totalBytes;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
       const label = charset.toLowerCase() === "raw" ? "iso-8859-1" : charset.toLowerCase() === "auto" ? "utf-8" : charset.toLowerCase();
-      return { text: new TextDecoder(label).decode(bytes), charset: label.toUpperCase() };
+      return {
+        text: new TextDecoder(label).decode(bytes),
+        charset: label.toUpperCase(),
+        totalBytes,
+        truncated,
+      };
     } catch {
-      return { text: "", charset };
+      return { text: "", charset, totalBytes: 0, truncated: false };
     }
   },
 
@@ -5352,7 +5382,7 @@ let previewMcpLogs: McpLogEntryDto[] = [
         id: 1,
         result: {
           protocolVersion: "2025-03-26",
-          serverInfo: { name: "rust-suite-mcp", version: "0.1.1" },
+          serverInfo: { name: "rust-suite-mcp", version: "0.1.2" },
         },
       },
       null,
@@ -5680,7 +5710,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     sseUrl: `http://${addr}/sse`,
     protocolVersion: "2025-03-26",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.1.1",
+    serverVersion: "0.1.2",
     totalCalls: previewMcpTotalCalls,
     activeSseSessions: 0,
     lastError: previewMcpLastError,

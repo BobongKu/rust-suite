@@ -4,6 +4,17 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-15
+
+### Added
+- **Resizable & Horizontally Reorderable History/Packet DataGrids**: Added pointer-event column width resizing (with double-click width reset), horizontal drag-and-drop column reordering (compatible with macOS WKWebView and Windows WebView2 without conflicting with sort clicks), smooth horizontal overflow scrolling without squishing neighboring columns, per-table `localStorage` persistence, and right-click header reset menus across all 10 traffic/history tables (Proxy HTTP History, Intercept Queue, WebSockets History, TCP Stream History, Logger, Target Site Map Contents, Intruder Attack Results, Organizer, MCP Activity History, and Collaborator Interactions).
+- **Large-Payload Zero-Lag Virtualization (25MB+ JS / Bundles)**: Added a 256 KB UTF-8-safe backend preview cap on `HttpEntryDto` (preserving 100% of raw bytes in Rust `LogEntry`), zero-clone `decode_entry_bytes` chunked loading, a typed-array (`Int32Array`) + `@tanstack/react-virtual` large-text engine in `MessageViewer` (rendering 25.3 MB single-line minified JS and 330k-line bundles in ~26 ms even on "Show all"), progressive `+512 KB` / `Show all` / `Save full` banner controls, Render tab size guards, and O(1) header-only parsing in `InspectorPanel` and `HttpFilterDialog`.
+
+### Fixed
+- **Live Message Editor Settings Sync in Repeater & Editable Editors**: Enabled editable Pretty mode in `MessageViewer` via a pixel-aligned syntax-highlighted overlay editor so all `Settings > User interface > Message editor` preferences (Pretty-by-default, request/response syntax highlighting, font family/size/line-height, line numbers, global and per-view word wrap, zero-width `\r\n` non-printable markers, JSON/XML auto-beautify, tab width, search defaults, hover-decode toggle, hidden request/response headers with transparent restoration on edit, and global character set defaults) apply live across both Repeater Request and Response panes as well as `HexEditor`.
+- **Restored Missing Theme Syntax Highlight CSS Classes**: Defined `.syn-m`, `.syn-h`, `.syn-k`, `.syn-s`, `.syn-n`, and `.syn-d` bound to all 8 light/dark theme variables so HTTP/JSON syntax highlighting renders across every tool and settings preview.
+- **Sleek Cross-Platform Scrollbars (Windows WebView2 + macOS)**: Replaced clunky default Win32 classic scrollbars and bright corner squares on Windows with subtle theme-tinted 9px inset pill scrollbars (`::-webkit-scrollbar`, hidden arrows, transparent tracks/corners, `color-scheme: light/dark`) plus 4px slim horizontal scrollbars for single-row tab strips.
+
 ## [0.1.1] - 2026-12-14
 
 ### Added

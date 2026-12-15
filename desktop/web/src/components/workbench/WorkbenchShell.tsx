@@ -630,7 +630,7 @@ export function WorkbenchShell({
 
       {/* Optional Top Horizontal Tool Bar when toolTabsMode is text-icon, text, or icon */}
       {!isVerticalMode && (
-        <div className="flex h-9 shrink-0 items-center bg-sidebar px-2 overflow-x-auto">
+        <div className="rs-scrollbar-slim flex h-9 shrink-0 items-center bg-sidebar px-2 overflow-x-auto">
           <nav
             aria-label="Tools navigation"
             role="tablist"

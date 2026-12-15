@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
+import { SUPPORTED_CHARSETS, usePreferences } from "@/lib/preferences";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -185,7 +186,10 @@ interface NormalizedSendOptions {
   requestCharset: string;
 }
 
-function getTabSendOptions(tab: RepeaterTabModel): NormalizedSendOptions {
+function getTabSendOptions(
+  tab: RepeaterTabModel,
+  defaultCharset = "UTF-8",
+): NormalizedSendOptions {
   return {
     updateContentLength: tab.updateContentLength ?? true,
     unpackCompressed: tab.unpackGzip ?? true,
@@ -198,7 +202,7 @@ function getTabSendOptions(tab: RepeaterTabModel): NormalizedSendOptions {
     stripConnectionH2: tab.h2StripConnection ?? true,
     alpnOverride: tab.alpnOverride ?? false,
     timeoutMs: tab.streamingTimeoutMs ?? null,
-    requestCharset: tab.requestCharset ?? "UTF-8",
+    requestCharset: tab.requestCharset ?? defaultCharset,
   };
 }
 
@@ -774,6 +778,24 @@ export function RepeaterView({
   makeContextActions,
 }: RepeaterViewProps) {
   const { t } = useI18n();
+  const { prefs } = usePreferences();
+  const globalRequestCharset =
+    prefs.charsetMode === "specific" && prefs.charsetSpecific
+      ? prefs.charsetSpecific
+      : "UTF-8";
+  const requestCharsetOptions = React.useMemo(() => {
+    const hasGlobal = REQUEST_CHARSET_OPTIONS.some(
+      (o) => o.value.toUpperCase() === globalRequestCharset.toUpperCase(),
+    );
+    if (hasGlobal) return REQUEST_CHARSET_OPTIONS;
+    const match = SUPPORTED_CHARSETS.find(
+      (c) => c.value.toUpperCase() === globalRequestCharset.toUpperCase(),
+    );
+    return [
+      ...REQUEST_CHARSET_OPTIONS,
+      { value: globalRequestCharset, label: match?.label ?? globalRequestCharset },
+    ];
+  }, [globalRequestCharset]);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0];
   const [sending, setSending] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -1061,7 +1083,7 @@ export function RepeaterView({
       setBackHistoryOpen(false);
       setFwdHistoryOpen(false);
     },
-    [onUpdateTab],
+    [onUpdateTab, globalRequestCharset],
   );
 
   const sendSingleTab = React.useCallback(
@@ -1091,7 +1113,7 @@ export function RepeaterView({
         statusLine: "Sending...",
       });
 
-      const opts = getTabSendOptions(tab);
+      const opts = getTabSendOptions(tab, globalRequestCharset);
       const sniValue =
         tab.overrideSni && tab.sniOverride && tab.sniOverride.trim().length > 0
           ? tab.sniOverride.trim()
@@ -1170,7 +1192,7 @@ export function RepeaterView({
         onUpdateTab(tab.id, { statusLine: `Error: ${String(err)}` });
       }
     },
-    [onUpdateTab],
+    [onUpdateTab, globalRequestCharset],
   );
 
   const handleSend = React.useCallback(async () => {
@@ -1389,7 +1411,7 @@ export function RepeaterView({
 
   if (!active) return null;
 
-  const opts = getTabSendOptions(active);
+  const opts = getTabSendOptions(active, globalRequestCharset);
   const currentMethod = parseRequestLineParts(active.requestRaw).method;
   const isNonUtf8Charset = opts.requestCharset.toUpperCase() !== "UTF-8";
   const hasNonDefaultOptions =
@@ -1548,7 +1570,7 @@ export function RepeaterView({
     <div className="flex h-full flex-col overflow-hidden">
       {/* Unified 40px Repeater Tab Strip matching DynamicTabStrip */}
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
-        <div className="flex items-center gap-1 overflow-x-auto min-w-0">
+        <div className="rs-scrollbar-slim flex items-center gap-1 overflow-x-auto min-w-0">
           <div className="flex items-center gap-1 min-w-0" role="tablist" aria-label="Repeater tabs">
             {visibleTabs.map((tab) => {
               const isActive = tab.id === active.id;
@@ -2095,7 +2117,7 @@ export function RepeaterView({
                     aria-label="Request encoding charset"
                     className="grid gap-1"
                   >
-                    {REQUEST_CHARSET_OPTIONS.map((cs) => {
+                    {requestCharsetOptions.map((cs) => {
                       const selected =
                         opts.requestCharset.toUpperCase() === cs.value.toUpperCase();
                       return (
@@ -2120,8 +2142,19 @@ export function RepeaterView({
                   </div>
                 </div>
 
-                {/* Global Repeater settings link */}
-                <div className="p-1">
+                {/* Global Message editor & Repeater settings links */}
+                <div className="p-1 flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      onOpenSettings("ui.editor");
+                    }}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Settings className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>{t("settings.messageEditor")}...</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {

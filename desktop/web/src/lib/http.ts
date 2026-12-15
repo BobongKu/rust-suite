@@ -77,6 +77,32 @@ function joinHttpPreserveEol(parts: SplitPreserve): string {
   return head;
 }
 
+const INSPECTOR_HEAD_SCAN_LIMIT = 64 * 1024;
+const INSPECTOR_BODY_PARSE_LIMIT = 256 * 1024;
+
+export function extractHttpHead(raw: string): { head: string; bodyStart: number } {
+  if (!raw) return { head: "", bodyStart: -1 };
+  const sample = raw.length > INSPECTOR_HEAD_SCAN_LIMIT ? raw.slice(0, INSPECTOR_HEAD_SCAN_LIMIT) : raw;
+  const crlfIdx = sample.indexOf("\r\n\r\n");
+  const lfIdx = sample.indexOf("\n\n");
+  if (crlfIdx >= 0 && (lfIdx < 0 || crlfIdx < lfIdx)) {
+    return {
+      head: sample.slice(0, crlfIdx).replace(/\r\n/g, "\n"),
+      bodyStart: crlfIdx + 4,
+    };
+  }
+  if (lfIdx >= 0) {
+    return {
+      head: sample.slice(0, lfIdx).replace(/\r\n/g, "\n"),
+      bodyStart: lfIdx + 2,
+    };
+  }
+  return {
+    head: sample.replace(/\r\n/g, "\n"),
+    bodyStart: -1,
+  };
+}
+
 export function splitHttp(raw: string): { head: string; body: string; lines: string[] } {
   const norm = raw.replace(/\r\n/g, "\n");
   const idx = norm.indexOf("\n\n");
@@ -123,10 +149,10 @@ export function recalcContentLength(raw: string): string {
 }
 
 export function parseInspector(requestRaw: string, responseRaw: string): ParsedHttpInspector {
-  const req = splitHttp(requestRaw || "");
-  const resp = splitHttp(responseRaw || "");
+  const reqHeadInfo = extractHttpHead(requestRaw || "");
+  const respHeadInfo = extractHttpHead(responseRaw || "");
 
-  const reqLines = req.head.split("\n").filter((l) => l.length > 0);
+  const reqLines = reqHeadInfo.head.split("\n").filter((l) => l.length > 0);
   const startParts = (reqLines[0] ?? "").split(" ");
   const method = startParts[0] ?? "";
   const target = startParts[1] ?? "";
@@ -166,25 +192,29 @@ export function parseInspector(requestRaw: string, responseRaw: string): ParsedH
   }
 
   const bodyParams: [string, string][] = [];
-  const bodyTrim = req.body.trim();
-  if (bodyTrim.startsWith("{") && bodyTrim.endsWith("}")) {
-    try {
-      const obj = JSON.parse(bodyTrim) as Record<string, unknown>;
-      for (const [k, v] of Object.entries(obj)) {
-        bodyParams.push([k, typeof v === "string" ? v : JSON.stringify(v)]);
+  const rawBodyLen =
+    reqHeadInfo.bodyStart >= 0 ? (requestRaw || "").length - reqHeadInfo.bodyStart : 0;
+  if (reqHeadInfo.bodyStart >= 0 && rawBodyLen > 0 && rawBodyLen <= INSPECTOR_BODY_PARSE_LIMIT) {
+    const bodyTrim = (requestRaw || "").slice(reqHeadInfo.bodyStart).trim();
+    if (bodyTrim.startsWith("{") && bodyTrim.endsWith("}")) {
+      try {
+        const obj = JSON.parse(bodyTrim) as Record<string, unknown>;
+        for (const [k, v] of Object.entries(obj)) {
+          bodyParams.push([k, typeof v === "string" ? v : JSON.stringify(v)]);
+        }
+      } catch {
+        /* non-JSON body */
       }
-    } catch {
-      /* non-JSON body */
-    }
-  } else if (bodyTrim.includes("=") && !bodyTrim.includes("\n")) {
-    for (const pair of bodyTrim.split("&")) {
-      const eq = pair.indexOf("=");
-      if (eq > 0) bodyParams.push([pair.slice(0, eq), pair.slice(eq + 1)]);
+    } else if (bodyTrim.includes("=") && !bodyTrim.includes("\n")) {
+      for (const pair of bodyTrim.split("&")) {
+        const eq = pair.indexOf("=");
+        if (eq > 0) bodyParams.push([pair.slice(0, eq), pair.slice(eq + 1)]);
+      }
     }
   }
 
   const responseHeaders: [string, string][] = [];
-  const respLines = resp.head.split("\n").filter((l) => l.length > 0);
+  const respLines = respHeadInfo.head.split("\n").filter((l) => l.length > 0);
   for (let i = 1; i < respLines.length; i++) {
     const sep = respLines[i].indexOf(":");
     if (sep <= 0) continue;
@@ -966,21 +996,46 @@ function matchesHiddenHeaderPattern(headerNameLower: string, patternLower: strin
 export function filterHiddenHeaders(
   raw: string,
   hiddenNames: string[],
-): { visible: string; hiddenCount: number; hiddenNamesFound: string[] } {
+): {
+  visible: string;
+  hiddenCount: number;
+  hiddenNamesFound: string[];
+  hiddenLines: string[];
+  eol: "\r\n" | "\n";
+} {
   if (!raw || hiddenNames.length === 0) {
-    return { visible: raw, hiddenCount: 0, hiddenNamesFound: [] };
+    return {
+      visible: raw,
+      hiddenCount: 0,
+      hiddenNamesFound: [],
+      hiddenLines: [],
+      eol: raw.includes("\r\n") ? "\r\n" : "\n",
+    };
   }
   const patterns = hiddenNames.map((h) => h.trim().toLowerCase()).filter(Boolean);
   if (patterns.length === 0) {
-    return { visible: raw, hiddenCount: 0, hiddenNamesFound: [] };
+    return {
+      visible: raw,
+      hiddenCount: 0,
+      hiddenNamesFound: [],
+      hiddenLines: [],
+      eol: raw.includes("\r\n") ? "\r\n" : "\n",
+    };
   }
 
   const parts = splitHttpPreserveEol(raw);
   if (parts.headLines.length <= 1) {
-    return { visible: raw, hiddenCount: 0, hiddenNamesFound: [] };
+    return {
+      visible: raw,
+      hiddenCount: 0,
+      hiddenNamesFound: [],
+      hiddenLines: [],
+      eol: parts.eol,
+    };
   }
 
   const keptHead: string[] = [parts.headLines[0]];
+  const hiddenLines: string[] = [];
   let hiddenCount = 0;
   const foundSet = new Set<string>();
   const hiddenNamesFound: string[] = [];
@@ -993,6 +1048,7 @@ export function filterHiddenHeaders(
       const lower = name.toLowerCase();
       if (patterns.some((p) => matchesHiddenHeaderPattern(lower, p))) {
         hiddenCount += 1;
+        hiddenLines.push(line);
         if (!foundSet.has(name)) {
           foundSet.add(name);
           hiddenNamesFound.push(name);
@@ -1003,11 +1059,59 @@ export function filterHiddenHeaders(
     keptHead.push(line);
   }
 
+  if (hiddenCount === 0) {
+    return {
+      visible: raw,
+      hiddenCount: 0,
+      hiddenNamesFound: [],
+      hiddenLines: [],
+      eol: parts.eol,
+    };
+  }
+
   return {
     visible: joinHttpPreserveEol({ ...parts, headLines: keptHead }),
     hiddenCount,
     hiddenNamesFound,
+    hiddenLines,
+    eol: parts.eol,
   };
+}
+
+export function restoreHiddenHeaders(
+  editedVisible: string,
+  hiddenLines: string[],
+  preferredEol?: "\r\n" | "\n",
+): string {
+  const normalized = editedVisible.replace(/\r\n/g, "\n");
+  const eol = preferredEol ?? (editedVisible.includes("\r\n") ? "\r\n" : "\n");
+  if (hiddenLines.length === 0) {
+    return eol === "\r\n" ? normalized.replace(/\n/g, "\r\n") : normalized;
+  }
+
+  const parts = splitHttpPreserveEol(normalized);
+  parts.eol = eol;
+  if (parts.headLines.length === 0) {
+    return eol === "\r\n" ? normalized.replace(/\n/g, "\r\n") : normalized;
+  }
+
+  const existingNames = new Set<string>();
+  for (let i = 1; i < parts.headLines.length; i++) {
+    const sep = parts.headLines[i].indexOf(":");
+    if (sep > 0) {
+      existingNames.add(parts.headLines[i].slice(0, sep).trim().toLowerCase());
+    }
+  }
+
+  for (const hiddenLine of hiddenLines) {
+    const sep = hiddenLine.indexOf(":");
+    const lower = sep > 0 ? hiddenLine.slice(0, sep).trim().toLowerCase() : "";
+    if (!lower || !existingNames.has(lower)) {
+      parts.headLines.push(hiddenLine);
+    }
+  }
+
+  return joinHttpPreserveEol(parts);
 }
 
 export function formatHexDump(raw: string): string {
@@ -1075,7 +1179,7 @@ function highlightCookieHeaderValue(rawVal: string, isSetCookie: boolean): strin
         if (eq > 0) {
           const k = body.slice(0, eq);
           const v = body.slice(eq + 1);
-          return `${escHtml(leadSpace)}<span style="color:var(--syn-cookie-key);font-weight:500">${escHtml(k)}</span><span class="syn-d">=</span><span style="color:var(--syn-cookie-val)">${escHtml(v)}</span>`;
+          return `${escHtml(leadSpace)}<span style="color:var(--syn-cookie-key)">${escHtml(k)}</span><span class="syn-d">=</span><span style="color:var(--syn-cookie-val)">${escHtml(v)}</span>`;
         }
         return `${escHtml(leadSpace)}<span style="color:var(--syn-cookie-key)">${escHtml(body)}</span>`;
       }

@@ -44,6 +44,12 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { MessagePair } from "@/components/workbench/MessagePair";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 import { RightRailDock } from "@/components/workbench/RightRailDock";
 import { ToolHeader } from "@/components/workbench/SubTabStrip";
 import { InspectorPanel, NotesPanel } from "@/components/workbench/InspectorPanel";
@@ -162,6 +168,39 @@ export function OrganizerView({
   );
 
   const [selectedId, setSelectedId] = React.useState<number | null>(items[0]?.id ?? null);
+
+  const organizerGridCols = React.useMemo<
+    readonly DataGridColumnDef<
+      | "highlight"
+      | "status"
+      | "collection"
+      | "tool"
+      | "host"
+      | "method"
+      | "url"
+      | "statusCode"
+      | "notes"
+      | "actions"
+    >[]
+  >(
+    () => [
+      { id: "highlight", defaultWidth: 36, minWidth: 32, align: "center", resizable: false, reorderable: false },
+      { id: "status", defaultWidth: 140, minWidth: 100 },
+      { id: "collection", defaultWidth: 152, minWidth: 100 },
+      { id: "tool", defaultWidth: 92, minWidth: 60 },
+      { id: "host", defaultWidth: 196, minWidth: 80 },
+      { id: "method", defaultWidth: 80, minWidth: 54 },
+      { id: "url", defaultWidth: 270, minWidth: 100 },
+      { id: "statusCode", defaultWidth: 100, minWidth: 64 },
+      { id: "notes", defaultWidth: 200, minWidth: 80 },
+      { id: "actions", defaultWidth: 44, minWidth: 40, align: "right", resizable: false, reorderable: false },
+    ],
+    [],
+  );
+  const organizerGrid = useDataGridColumns(
+    "organizer.items",
+    organizerGridCols,
+  );
 
   React.useEffect(() => {
     let alive = true;
@@ -592,29 +631,40 @@ export function OrganizerView({
         <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
           <ResizablePanel defaultSize={40} minSize={18}>
             <div className="h-full overflow-auto">
-              <table className="rs-grid text-left text-xs">
+              <DataGridTable grid={organizerGrid}>
                 <thead>
                   <tr>
-                    <th className="px-2 py-1.5 whitespace-nowrap w-7">
-                      <span className="sr-only">{t("organizer.highlight")}</span>
-                    </th>
-                    <th className="px-3 py-1.5 whitespace-nowrap w-[136px]">
-                      {t("organizer.status")}
-                    </th>
-                    <th className="px-3 py-1.5 whitespace-nowrap w-[148px]">
-                      {t("organizer.collections")}
-                    </th>
-                    <th className="px-3 py-1.5 whitespace-nowrap">Tool</th>
-                    <th className="px-3 py-1.5 whitespace-nowrap">{t("target.host")}</th>
-                    <th className="px-3 py-1.5 whitespace-nowrap">{t("target.method")}</th>
-                    <th className="px-3 py-1.5 whitespace-nowrap">{t("target.url")}</th>
-                    <th className="px-3 py-1.5 whitespace-nowrap w-24">
-                      {t("target.statusCode")}
-                    </th>
-                    <th className="px-3 py-1.5 whitespace-nowrap">{t("target.notes")}</th>
-                    <th className="px-2 py-1.5 whitespace-nowrap w-10 text-right">
-                      <span className="sr-only">{t("common.actions")}</span>
-                    </th>
+                    {organizerGrid.visibleColumns.map((col, idx) => (
+                      <DataGridTh
+                        key={col.id}
+                        grid={organizerGrid}
+                        col={col}
+                        isLast={idx === organizerGrid.visibleColumns.length - 1}
+                        className={col.id === "highlight" || col.id === "actions" ? "px-2" : "px-3"}
+                      >
+                        {col.id === "highlight" ? (
+                          <span className="sr-only">{t("organizer.highlight")}</span>
+                        ) : col.id === "status" ? (
+                          t("organizer.status")
+                        ) : col.id === "collection" ? (
+                          t("organizer.collections")
+                        ) : col.id === "tool" ? (
+                          "Tool"
+                        ) : col.id === "host" ? (
+                          t("target.host")
+                        ) : col.id === "method" ? (
+                          t("target.method")
+                        ) : col.id === "url" ? (
+                          t("target.url")
+                        ) : col.id === "statusCode" ? (
+                          t("target.statusCode")
+                        ) : col.id === "notes" ? (
+                          t("target.notes")
+                        ) : (
+                          <span className="sr-only">{t("common.actions")}</span>
+                        )}
+                      </DataGridTh>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -639,102 +689,150 @@ export function OrganizerView({
                             }
                             className={cn("cursor-pointer", sel && "font-medium")}
                           >
-                            <td className="px-2 py-1.5 text-center">
-                              {hl && (
-                                <span
-                                  aria-label={`Highlighted ${hl}`}
-                                  title={`Highlight: ${hl}`}
-                                  className="inline-block h-2.5 w-2.5 rounded-full border border-border"
-                                  style={{ backgroundColor: `var(--hl-${hl})` }}
-                                />
-                              )}
-                            </td>
-
-                            <td
-                              className="px-3 py-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Select
-                                value={it.status}
-                                onValueChange={(v) =>
-                                  onUpdateItem(it.id, {
-                                    status: v as OrganizerItemDto["status"],
-                                  })
-                                }
-                              >
-                                <SelectTrigger
-                                  aria-label={`Status for item ${it.id}`}
-                                  className="h-6 text-xs"
-                                >
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {STATUS_OPTIONS.map((st) => (
-                                    <SelectItem key={st} value={st}>
-                                      {st}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </td>
-
-                            <td
-                              className="px-3 py-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Select
-                                value={it.collection || "Inbox"}
-                                onValueChange={(nextCol) =>
-                                  void moveItemToCollection(it.id, nextCol)
-                                }
-                              >
-                                <SelectTrigger
-                                  aria-label={`Move item ${it.id} to collection`}
-                                  className="h-6 text-xs"
-                                >
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {allCollections.map((col) => (
-                                    <SelectItem key={col} value={col}>
-                                      {displayCollectionName(col)}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </td>
-
-                            <td className="px-3 py-1.5">{it.tool}</td>
-                            <td className="px-3 py-1.5 font-mono">
-                              {it.host.replace(/^https?:\/\//, "")}
-                            </td>
-                            <td className="px-3 py-1.5 whitespace-nowrap">
-                              <span className={methodPillClass(it.method)}>{it.method}</span>
-                            </td>
-                            <td className="px-3 py-1.5 font-mono truncate max-w-[240px]">
-                              {it.url}
-                            </td>
-                            <td className="px-3 py-1.5 whitespace-nowrap">
-                              {renderStatusPill(it.statusCode)}
-                            </td>
-                            <td className="px-3 py-1.5 text-muted-foreground truncate max-w-[200px]">
-                              {it.notes}
-                            </td>
-                            <td
-                              className="px-2 py-1 text-right"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={`Delete item ${it.id}`}
-                                title="Delete item"
-                                disabled={!onDeleteItem}
-                                onClick={() => onDeleteItem?.(it.id)}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
-                            </td>
+                            {organizerGrid.visibleColumns.map((col) => {
+                              switch (col.id) {
+                                case "highlight":
+                                  return (
+                                    <td key={col.id} className="px-2 py-1.5 text-center">
+                                      {hl && (
+                                        <span
+                                          aria-label={`Highlighted ${hl}`}
+                                          title={`Highlight: ${hl}`}
+                                          className="inline-block h-2.5 w-2.5 rounded-full border border-border"
+                                          style={{ backgroundColor: `var(--hl-${hl})` }}
+                                        />
+                                      )}
+                                    </td>
+                                  );
+                                case "status":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-3 py-1"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <Select
+                                        value={it.status}
+                                        onValueChange={(v) =>
+                                          onUpdateItem(it.id, {
+                                            status: v as OrganizerItemDto["status"],
+                                          })
+                                        }
+                                      >
+                                        <SelectTrigger
+                                          aria-label={`Status for item ${it.id}`}
+                                          className="h-6 text-xs"
+                                        >
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          {STATUS_OPTIONS.map((st) => (
+                                            <SelectItem key={st} value={st}>
+                                              {st}
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </td>
+                                  );
+                                case "collection":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-3 py-1"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <Select
+                                        value={it.collection || "Inbox"}
+                                        onValueChange={(nextCol) =>
+                                          void moveItemToCollection(it.id, nextCol)
+                                        }
+                                      >
+                                        <SelectTrigger
+                                          aria-label={`Move item ${it.id} to collection`}
+                                          className="h-6 text-xs"
+                                        >
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          {allCollections.map((c) => (
+                                            <SelectItem key={c} value={c}>
+                                              {displayCollectionName(c)}
+                                            </SelectItem>
+                                          ))}
+                                        </SelectContent>
+                                      </Select>
+                                    </td>
+                                  );
+                                case "tool":
+                                  return (
+                                    <td key={col.id} className="px-3 py-1.5 truncate">
+                                      {it.tool}
+                                    </td>
+                                  );
+                                case "host":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-3 py-1.5 font-mono truncate"
+                                      title={it.host}
+                                    >
+                                      {it.host.replace(/^https?:\/\//, "")}
+                                    </td>
+                                  );
+                                case "method":
+                                  return (
+                                    <td key={col.id} className="px-3 py-1.5 whitespace-nowrap">
+                                      <span className={methodPillClass(it.method)}>{it.method}</span>
+                                    </td>
+                                  );
+                                case "url":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-3 py-1.5 font-mono truncate"
+                                      title={it.url}
+                                    >
+                                      {it.url}
+                                    </td>
+                                  );
+                                case "statusCode":
+                                  return (
+                                    <td key={col.id} className="px-3 py-1.5 whitespace-nowrap">
+                                      {renderStatusPill(it.statusCode)}
+                                    </td>
+                                  );
+                                case "notes":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-3 py-1.5 text-muted-foreground truncate"
+                                      title={it.notes}
+                                    >
+                                      {it.notes}
+                                    </td>
+                                  );
+                                case "actions":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2 py-1 text-right"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <Button
+                                        variant="ghost"
+                                        size="icon-xs"
+                                        aria-label={`Delete item ${it.id}`}
+                                        title="Delete item"
+                                        disabled={!onDeleteItem}
+                                        onClick={() => onDeleteItem?.(it.id)}
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </td>
+                                  );
+                              }
+                            })}
                           </tr>
                         </ContextMenuTrigger>
 
@@ -906,7 +1004,7 @@ export function OrganizerView({
                     );
                   })}
                 </tbody>
-              </table>
+              </DataGridTable>
             </div>
           </ResizablePanel>
 

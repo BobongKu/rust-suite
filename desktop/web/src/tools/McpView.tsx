@@ -32,6 +32,12 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 
 interface McpViewProps {
   status: McpStatusDto;
@@ -534,6 +540,33 @@ export function McpView({
   const [toolSearch, setToolSearch] = React.useState("");
   const [riskFilter, setRiskFilter] = React.useState<RiskFilter>("all");
 
+  const mcpActivityGridCols = React.useMemo<
+    readonly DataGridColumnDef<
+      | "id"
+      | "time"
+      | "category"
+      | "action"
+      | "target"
+      | "outcome"
+      | "duration"
+    >[]
+  >(
+    () => [
+      { id: "id", defaultWidth: 56, minWidth: 44, align: "right" },
+      { id: "time", defaultWidth: 96, minWidth: 68 },
+      { id: "category", defaultWidth: 104, minWidth: 72 },
+      { id: "action", defaultWidth: 280, minWidth: 120 },
+      { id: "target", defaultWidth: 340, minWidth: 120 },
+      { id: "outcome", defaultWidth: 250, minWidth: 100 },
+      { id: "duration", defaultWidth: 88, minWidth: 60, align: "right" },
+    ],
+    [],
+  );
+  const mcpActivityGrid = useDataGridColumns(
+    "mcp.activityHistory",
+    mcpActivityGridCols,
+  );
+
   const reportError = React.useCallback(
     (err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
@@ -935,16 +968,34 @@ export function McpView({
               <ResizablePanelGroup direction="vertical" className="h-full min-h-0">
                 <ResizablePanel defaultSize={55} minSize={26}>
                   <div className="h-full overflow-auto">
-                    <table className="rs-grid w-full text-left text-xs">
+                    <DataGridTable grid={mcpActivityGrid}>
                       <thead>
                         <tr>
-                          <th className="w-12 px-2.5 py-1.5 text-right">#</th>
-                          <th className="w-24 px-2.5 py-1.5">{t("mcp.colTime")}</th>
-                          <th className="w-24 px-2.5 py-1.5">{t("mcp.colCategory")}</th>
-                          <th className="w-72 px-2.5 py-1.5">{t("mcp.colAction")}</th>
-                          <th className="px-2.5 py-1.5">{t("mcp.colTarget")}</th>
-                          <th className="w-60 px-2.5 py-1.5">{t("mcp.colOutcome")}</th>
-                          <th className="w-20 px-2.5 py-1.5 text-right">{t("mcp.colDuration")}</th>
+                          {mcpActivityGrid.visibleColumns.map((col, idx) => (
+                            <DataGridTh
+                              key={col.id}
+                              grid={mcpActivityGrid}
+                              col={col}
+                              isLast={
+                                idx ===
+                                mcpActivityGrid.visibleColumns.length - 1
+                              }
+                            >
+                              {col.id === "id"
+                                ? "#"
+                                : col.id === "time"
+                                  ? t("mcp.colTime")
+                                  : col.id === "category"
+                                    ? t("mcp.colCategory")
+                                    : col.id === "action"
+                                      ? t("mcp.colAction")
+                                      : col.id === "target"
+                                        ? t("mcp.colTarget")
+                                        : col.id === "outcome"
+                                          ? t("mcp.colOutcome")
+                                          : t("mcp.colDuration")}
+                            </DataGridTh>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
@@ -957,44 +1008,90 @@ export function McpView({
                               onClick={() => setSelectedLogId(item.row.id)}
                               className="cursor-pointer"
                             >
-                              <td className="px-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                                {item.row.id}
-                              </td>
-                              <td className="px-2.5 font-mono tabular-nums text-muted-foreground">
-                                {item.row.time}
-                              </td>
-                              <td className="px-2.5">
-                                <CategoryPill category={item.category} />
-                              </td>
-                              <td className="px-2.5">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="truncate font-medium text-foreground">
-                                    {item.actionTitle}
-                                  </span>
-                                  {item.row.toolName && (
-                                    <span className="hidden shrink-0 font-mono text-xs text-muted-foreground xl:inline">
-                                      {item.row.toolName}
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="max-w-[340px] truncate px-2.5 font-mono text-foreground">
-                                {item.targetText}
-                              </td>
-                              <td className="max-w-[240px] px-2.5">
-                                <OutcomeCell
-                                  status={item.row.status}
-                                  summary={item.row.summary}
-                                />
-                              </td>
-                              <td className="px-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                                {item.row.durationMs} ms
-                              </td>
+                              {mcpActivityGrid.visibleColumns.map((col) => {
+                                switch (col.id) {
+                                  case "id":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 text-right font-mono tabular-nums text-muted-foreground"
+                                      >
+                                        {item.row.id}
+                                      </td>
+                                    );
+                                  case "time":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 font-mono tabular-nums text-muted-foreground whitespace-nowrap"
+                                      >
+                                        {item.row.time}
+                                      </td>
+                                    );
+                                  case "category":
+                                    return (
+                                      <td key={col.id} className="px-2.5">
+                                        <CategoryPill category={item.category} />
+                                      </td>
+                                    );
+                                  case "action":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5"
+                                        title={item.actionTitle}
+                                      >
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <span className="truncate font-medium text-foreground">
+                                            {item.actionTitle}
+                                          </span>
+                                          {item.row.toolName && (
+                                            <span className="hidden shrink-0 font-mono text-xs text-muted-foreground xl:inline">
+                                              {item.row.toolName}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                    );
+                                  case "target":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="truncate px-2.5 font-mono text-foreground"
+                                        title={item.targetText}
+                                      >
+                                        {item.targetText}
+                                      </td>
+                                    );
+                                  case "outcome":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5"
+                                        title={item.row.summary}
+                                      >
+                                        <OutcomeCell
+                                          status={item.row.status}
+                                          summary={item.row.summary}
+                                        />
+                                      </td>
+                                    );
+                                  case "duration":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 text-right font-mono tabular-nums text-muted-foreground whitespace-nowrap"
+                                      >
+                                        {item.row.durationMs} ms
+                                      </td>
+                                    );
+                                }
+                              })}
                             </tr>
                           );
                         })}
                       </tbody>
-                    </table>
+                    </DataGridTable>
                   </div>
                 </ResizablePanel>
 

@@ -56,6 +56,10 @@ export interface HttpEntry {
   cookies?: string;
   requestRaw: string;
   responseRaw: string;
+  requestTruncated?: boolean;
+  responseTruncated?: boolean;
+  requestTotalBytes?: number;
+  responseTotalBytes?: number;
 }
 
 export interface InterceptItem {
@@ -240,6 +244,8 @@ export interface SystemFontsDto {
 export interface DecodedMessageDto {
   text: string;
   charset: string;
+  totalBytes?: number;
+  truncated?: boolean;
 }
 
 export interface ScopeRuleDto {

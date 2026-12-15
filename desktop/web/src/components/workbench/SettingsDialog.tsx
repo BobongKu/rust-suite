@@ -5987,7 +5987,15 @@ export function SettingsDialog({
                             label="Word wrap by default"
                             checked={prefs.editorWordWrap}
                             onCheckedChange={(checked) =>
-                              updatePrefs({ editorWordWrap: checked })
+                              updatePrefs({
+                                editorWordWrap: checked,
+                                requestViews: prefs.requestViews.map((v) =>
+                                  v.id === "hex" ? v : { ...v, wrap: checked },
+                                ),
+                                responseViews: prefs.responseViews.map((v) =>
+                                  v.id === "hex" ? v : { ...v, wrap: checked },
+                                ),
+                              })
                             }
                           />
                           <SwitchRow

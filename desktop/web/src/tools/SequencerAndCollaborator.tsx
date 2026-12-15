@@ -43,6 +43,12 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { SubTabStrip, ToolHeader } from "@/components/workbench/SubTabStrip";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 import { RuleListSection } from "@/components/workbench/RuleListSection";
 import { MessagePair } from "@/components/workbench/MessagePair";
 import { backend, listenEvent } from "@/bridge/client";
@@ -1432,6 +1438,27 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
   const activeInteraction =
     interactions.find((it) => it.id === selectedId) ?? interactions[0] ?? null;
 
+  const collabGridCols = React.useMemo<
+    readonly DataGridColumnDef<
+      "id" | "time" | "protocol" | "type" | "nonce" | "remoteIp" | "fullId"
+    >[]
+  >(
+    () => [
+      { id: "id", defaultWidth: 56, minWidth: 44 },
+      { id: "time", defaultWidth: 112, minWidth: 72 },
+      { id: "protocol", defaultWidth: 96, minWidth: 64 },
+      { id: "type", defaultWidth: 96, minWidth: 64 },
+      { id: "nonce", defaultWidth: 168, minWidth: 80 },
+      { id: "remoteIp", defaultWidth: 156, minWidth: 90 },
+      { id: "fullId", defaultWidth: 320, minWidth: 120 },
+    ],
+    [],
+  );
+  const collabGrid = useDataGridColumns(
+    "collaborator.interactions",
+    collabGridCols,
+  );
+
   const handleStart = async () => {
     setBusy(true);
     setErrorMsg(null);
@@ -1627,16 +1654,31 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
         <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
           <ResizablePanel defaultSize={42} minSize={18}>
             <div className="h-full overflow-auto">
-              <table className="rs-grid text-left text-xs">
+              <DataGridTable grid={collabGrid}>
                 <thead>
                   <tr>
-                    <th className="px-2.5 py-1.5 w-12">#</th>
-                    <th className="px-2.5 py-1.5">{t("eventLog.time")}</th>
-                    <th className="px-2.5 py-1.5">{t("target.protocol")}</th>
-                    <th className="px-2.5 py-1.5">{t("common.type")}</th>
-                    <th className="px-2.5 py-1.5">Nonce</th>
-                    <th className="px-2.5 py-1.5">Remote IP</th>
-                    <th className="px-2.5 py-1.5">Full ID</th>
+                    {collabGrid.visibleColumns.map((col, idx) => (
+                      <DataGridTh
+                        key={col.id}
+                        grid={collabGrid}
+                        col={col}
+                        isLast={idx === collabGrid.visibleColumns.length - 1}
+                      >
+                        {col.id === "id"
+                          ? "#"
+                          : col.id === "time"
+                            ? t("eventLog.time")
+                            : col.id === "protocol"
+                              ? t("target.protocol")
+                              : col.id === "type"
+                                ? t("common.type")
+                                : col.id === "nonce"
+                                  ? "Nonce"
+                                  : col.id === "remoteIp"
+                                    ? "Remote IP"
+                                    : "Full ID"}
+                      </DataGridTh>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -1647,34 +1689,79 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
                       onClick={() => setSelectedId(it.id)}
                       className="cursor-pointer"
                     >
-                      <td className="px-2.5 py-1.5 tabular-nums text-muted-foreground">
-                        {it.id}
-                      </td>
-                      <td className="px-2.5 py-1.5 tabular-nums text-muted-foreground">
-                        {it.timestamp}
-                      </td>
-                      <td className="px-2.5 py-1.5">
-                        <Badge variant="secondary" className="uppercase">
-                          {it.protocol}
-                        </Badge>
-                      </td>
-                      <td className="px-2.5 py-1.5 font-mono text-muted-foreground">
-                        {it.queryType || "-"}
-                      </td>
-                      <td className="px-2.5 py-1.5 font-mono">{it.nonce || "-"}</td>
-                      <td className="px-2.5 py-1.5 font-mono tabular-nums">
-                        {it.remoteAddress}
-                      </td>
-                      <td
-                        className="px-2.5 py-1.5 font-mono text-muted-foreground truncate max-w-[240px]"
-                        title={it.fullId}
-                      >
-                        {it.fullId}
-                      </td>
+                      {collabGrid.visibleColumns.map((col) => {
+                        switch (col.id) {
+                          case "id":
+                            return (
+                              <td
+                                key={col.id}
+                                className="px-2.5 py-1.5 tabular-nums text-muted-foreground"
+                              >
+                                {it.id}
+                              </td>
+                            );
+                          case "time":
+                            return (
+                              <td
+                                key={col.id}
+                                className="px-2.5 py-1.5 tabular-nums text-muted-foreground whitespace-nowrap"
+                              >
+                                {it.timestamp}
+                              </td>
+                            );
+                          case "protocol":
+                            return (
+                              <td key={col.id} className="px-2.5 py-1.5">
+                                <Badge variant="secondary" className="uppercase">
+                                  {it.protocol}
+                                </Badge>
+                              </td>
+                            );
+                          case "type":
+                            return (
+                              <td
+                                key={col.id}
+                                className="px-2.5 py-1.5 font-mono text-muted-foreground truncate"
+                              >
+                                {it.queryType || "-"}
+                              </td>
+                            );
+                          case "nonce":
+                            return (
+                              <td
+                                key={col.id}
+                                className="px-2.5 py-1.5 font-mono truncate"
+                                title={it.nonce || "-"}
+                              >
+                                {it.nonce || "-"}
+                              </td>
+                            );
+                          case "remoteIp":
+                            return (
+                              <td
+                                key={col.id}
+                                className="px-2.5 py-1.5 font-mono tabular-nums truncate"
+                                title={it.remoteAddress}
+                              >
+                                {it.remoteAddress}
+                              </td>
+                            );
+                          case "fullId":
+                            return (
+                              <td
+                                key={col.id}
+                                className="px-2.5 py-1.5 font-mono text-muted-foreground truncate"
+                                title={it.fullId}
+                              >
+                                {it.fullId}
+                              </td>
+                            );
+                        }
+                      })}
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </DataGridTable>
             </div>
           </ResizablePanel>
 

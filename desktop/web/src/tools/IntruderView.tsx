@@ -30,6 +30,12 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { DynamicTabStrip } from "@/components/workbench/SubTabStrip";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 import { MessagePair } from "@/components/workbench/MessagePair";
 import type { MessageContextActions } from "@/components/workbench/MessageViewer";
 import { RightRailDock } from "@/components/workbench/RightRailDock";
@@ -467,8 +473,38 @@ export function IntruderView({
       ? Math.min(100, Math.round((attackState.completed / attackState.total) * 100))
       : 0;
   const anyAutoPaused = tabResults.some((r) => r.autoPaused);
-  const activeExtractColumns = (active.grepExtractEnabled ? active.grepExtractRules ?? [] : []).filter(
-    (r) => r.enabled,
+  const activeExtractColumns = React.useMemo(
+    () =>
+      (active.grepExtractEnabled ? active.grepExtractRules ?? [] : []).filter(
+        (r) => r.enabled,
+      ),
+    [active.grepExtractEnabled, active.grepExtractRules],
+  );
+
+  const intruderGridCols = React.useMemo<readonly DataGridColumnDef<string>[]>(
+    () => [
+      { id: "index", defaultWidth: 64, minWidth: 48 },
+      { id: "position", defaultWidth: 68, minWidth: 48 },
+      { id: "payload", defaultWidth: 260, minWidth: 100 },
+      { id: "statusCode", defaultWidth: 96, minWidth: 64 },
+      { id: "length", defaultWidth: 96, minWidth: 60, align: "right" },
+      { id: "elapsedMs", defaultWidth: 96, minWidth: 64, align: "right" },
+      { id: "grepMatched", defaultWidth: 136, minWidth: 72 },
+      ...(active.grepPayloads
+        ? [{ id: "reflected", defaultWidth: 104, minWidth: 72 }]
+        : []),
+      ...activeExtractColumns.map((col) => ({
+        id: `extract:${col.name}`,
+        defaultWidth: 168,
+        minWidth: 80,
+      })),
+      { id: "error", defaultWidth: 220, minWidth: 90 },
+    ],
+    [active.grepPayloads, activeExtractColumns],
+  );
+  const intruderGrid = useDataGridColumns(
+    "intruder.results",
+    intruderGridCols,
   );
 
   const setViewMode = (mode: "configure" | "results") => {
@@ -979,108 +1015,132 @@ export function IntruderView({
               <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
                 <ResizablePanel defaultSize={46} minSize={20}>
                   <div className="h-full overflow-auto bg-card">
-                    <table className="rs-grid text-left text-xs">
+                    <DataGridTable grid={intruderGrid}>
                       <thead>
                         <tr>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-14">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("index")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              #{sortIndicator("index")}
-                            </Button>
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-16">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("position")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              Pos{sortIndicator("position")}
-                            </Button>
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("payload")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              {t("intruder.payloads")}
-                              {sortIndicator("payload")}
-                            </Button>
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-20">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("statusCode")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              {t("common.status")}
-                              {sortIndicator("statusCode")}
-                            </Button>
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-24 text-right">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("length")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              {t("target.length")}
-                              {sortIndicator("length")}
-                            </Button>
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-24 text-right">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("elapsedMs")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              Time ms{sortIndicator("elapsedMs")}
-                            </Button>
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-28">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("grepMatched")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              Grep{sortIndicator("grepMatched")}
-                            </Button>
-                          </th>
-                          {active.grepPayloads && (
-                            <th className="px-2.5 py-1.5 whitespace-nowrap w-24">Reflected</th>
-                          )}
-                          {activeExtractColumns.map((col) => (
-                            <th key={col.name} className="px-2.5 py-1.5 whitespace-nowrap">
-                              {col.name}
-                            </th>
-                          ))}
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("error")}
-                              className="px-1 font-semibold text-inherit hover:text-foreground"
-                            >
-                              {t("eventLog.error")}
-                              {sortIndicator("error")}
-                            </Button>
-                          </th>
+                          {intruderGrid.visibleColumns.map((col, idx) => {
+                            const isLast =
+                              idx === intruderGrid.visibleColumns.length - 1;
+                            const renderHeader = () => {
+                              switch (col.id) {
+                                case "index":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("index")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      #{sortIndicator("index")}
+                                    </Button>
+                                  );
+                                case "position":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("position")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      Pos{sortIndicator("position")}
+                                    </Button>
+                                  );
+                                case "payload":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("payload")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      {t("intruder.payloads")}
+                                      {sortIndicator("payload")}
+                                    </Button>
+                                  );
+                                case "statusCode":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("statusCode")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      {t("common.status")}
+                                      {sortIndicator("statusCode")}
+                                    </Button>
+                                  );
+                                case "length":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("length")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      {t("target.length")}
+                                      {sortIndicator("length")}
+                                    </Button>
+                                  );
+                                case "elapsedMs":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("elapsedMs")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      Time ms{sortIndicator("elapsedMs")}
+                                    </Button>
+                                  );
+                                case "grepMatched":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("grepMatched")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      Grep{sortIndicator("grepMatched")}
+                                    </Button>
+                                  );
+                                case "reflected":
+                                  return "Reflected";
+                                case "error":
+                                  return (
+                                    <Button
+                                      variant="ghost"
+                                      size="xs"
+                                      onClick={() => handleSort("error")}
+                                      className="px-1 font-semibold text-inherit hover:text-foreground"
+                                    >
+                                      {t("eventLog.error")}
+                                      {sortIndicator("error")}
+                                    </Button>
+                                  );
+                                default:
+                                  return col.id.startsWith("extract:")
+                                    ? col.id.slice("extract:".length)
+                                    : col.id;
+                              }
+                            };
+                            return (
+                              <DataGridTh
+                                key={col.id}
+                                grid={intruderGrid}
+                                col={col}
+                                isLast={isLast}
+                              >
+                                {renderHeader()}
+                              </DataGridTh>
+                            );
+                          })}
                         </tr>
                       </thead>
                       <tbody>
                         {filteredAndSortedResults.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={8 + (active.grepPayloads ? 1 : 0) + activeExtractColumns.length}
+                              colSpan={intruderGrid.visibleColumns.length}
                               className="px-3 py-10 text-center text-xs text-muted-foreground"
                             >
                               {isRunning ? t("common.running") : t("common.noItems")}
@@ -1101,87 +1161,145 @@ export function IntruderView({
                                 data-selected={sel ? "true" : undefined}
                                 className={cn("cursor-pointer", sel && "font-medium")}
                               >
-                                <td className="px-2.5 py-1 tabular-nums text-muted-foreground">
-                                  {row.isBaseline ? (
-                                    <Badge variant="secondary">Base</Badge>
-                                  ) : (
-                                    row.index
-                                  )}
-                                </td>
-                                <td className="px-2.5 py-1 tabular-nums text-muted-foreground">
-                                  {row.isBaseline ? "-" : row.position > 0 ? row.position : "All"}
-                                </td>
-                                <td
-                                  className="px-2.5 py-1 font-mono truncate max-w-[240px]"
-                                  title={row.payload}
-                                >
-                                  {row.isBaseline ? "(unmodified)" : row.payload}
-                                </td>
-                                <td className="px-2.5 py-1 whitespace-nowrap">
-                                  {renderStatusPill(row.statusCode)}
-                                </td>
-                                <td className="px-2.5 py-1 text-right tabular-nums">
-                                  {row.length}
-                                </td>
-                                <td className="px-2.5 py-1 text-right tabular-nums text-muted-foreground">
-                                  {row.elapsedMs}
-                                </td>
-                                <td className="px-2.5 py-1">
-                                  {row.grepHits && row.grepHits.length > 0 ? (
-                                    <div className="flex flex-wrap gap-1">
-                                      {row.grepHits.slice(0, 3).map((hit, i) => (
-                                        <Badge
-                                          key={`${hit}-${i}`}
-                                          variant="outline"
-                                          className="border-[var(--ok-fg)]/35 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]"
+                                {intruderGrid.visibleColumns.map((col) => {
+                                  if (col.id.startsWith("extract:")) {
+                                    const extractName = col.id.slice("extract:".length);
+                                    const val = row.extracted?.[extractName] ?? "";
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 py-1 font-mono truncate"
+                                        title={val}
+                                      >
+                                        {val || "-"}
+                                      </td>
+                                    );
+                                  }
+                                  switch (col.id) {
+                                    case "index":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 py-1 tabular-nums text-muted-foreground"
                                         >
-                                          {hit}
-                                        </Badge>
-                                      ))}
-                                    </div>
-                                  ) : row.grepMatched ? (
-                                    <Badge
-                                      variant="outline"
-                                      className="border-[var(--ok-fg)]/35 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]"
-                                    >
-                                      Match
-                                    </Badge>
-                                  ) : (
-                                    <span className="text-muted-foreground">-</span>
-                                  )}
-                                </td>
-                                {active.grepPayloads && (
-                                  <td className="px-2.5 py-1">
-                                    {row.payloadReflected ? (
-                                      <Badge variant="outline" className="text-[var(--warn-fg)]">
-                                        Reflected
-                                      </Badge>
-                                    ) : (
-                                      <span className="text-muted-foreground">-</span>
-                                    )}
-                                  </td>
-                                )}
-                                {activeExtractColumns.map((col) => (
-                                  <td
-                                    key={col.name}
-                                    className="px-2.5 py-1 font-mono truncate max-w-[180px]"
-                                    title={row.extracted?.[col.name] ?? ""}
-                                  >
-                                    {row.extracted?.[col.name] ?? "-"}
-                                  </td>
-                                ))}
-                                <td
-                                  className="px-2.5 py-1 text-[var(--err-fg)] truncate max-w-[220px]"
-                                  title={row.error ?? ""}
-                                >
-                                  {row.error ?? ""}
-                                </td>
+                                          {row.isBaseline ? (
+                                            <Badge variant="secondary">Base</Badge>
+                                          ) : (
+                                            row.index
+                                          )}
+                                        </td>
+                                      );
+                                    case "position":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 py-1 tabular-nums text-muted-foreground"
+                                        >
+                                          {row.isBaseline
+                                            ? "-"
+                                            : row.position > 0
+                                              ? row.position
+                                              : "All"}
+                                        </td>
+                                      );
+                                    case "payload":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 py-1 font-mono truncate"
+                                          title={row.payload}
+                                        >
+                                          {row.isBaseline ? "(unmodified)" : row.payload}
+                                        </td>
+                                      );
+                                    case "statusCode":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 py-1 whitespace-nowrap"
+                                        >
+                                          {renderStatusPill(row.statusCode)}
+                                        </td>
+                                      );
+                                    case "length":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 py-1 text-right tabular-nums"
+                                        >
+                                          {row.length}
+                                        </td>
+                                      );
+                                    case "elapsedMs":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 py-1 text-right tabular-nums text-muted-foreground"
+                                        >
+                                          {row.elapsedMs}
+                                        </td>
+                                      );
+                                    case "grepMatched":
+                                      return (
+                                        <td key={col.id} className="px-2.5 py-1">
+                                          {row.grepHits && row.grepHits.length > 0 ? (
+                                            <div className="flex flex-wrap gap-1">
+                                              {row.grepHits.slice(0, 3).map((hit, i) => (
+                                                <Badge
+                                                  key={`${hit}-${i}`}
+                                                  variant="outline"
+                                                  className="border-[var(--ok-fg)]/35 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]"
+                                                >
+                                                  {hit}
+                                                </Badge>
+                                              ))}
+                                            </div>
+                                          ) : row.grepMatched ? (
+                                            <Badge
+                                              variant="outline"
+                                              className="border-[var(--ok-fg)]/35 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]"
+                                            >
+                                              Match
+                                            </Badge>
+                                          ) : (
+                                            <span className="text-muted-foreground">-</span>
+                                          )}
+                                        </td>
+                                      );
+                                    case "reflected":
+                                      return (
+                                        <td key={col.id} className="px-2.5 py-1">
+                                          {row.payloadReflected ? (
+                                            <Badge
+                                              variant="outline"
+                                              className="text-[var(--warn-fg)]"
+                                            >
+                                              Reflected
+                                            </Badge>
+                                          ) : (
+                                            <span className="text-muted-foreground">-</span>
+                                          )}
+                                        </td>
+                                      );
+                                    case "error":
+                                    default:
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 py-1 text-[var(--err-fg)] truncate"
+                                          title={row.error ?? ""}
+                                        >
+                                          {row.error ?? ""}
+                                        </td>
+                                      );
+                                  }
+                                })}
                               </tr>
                             );
                           })
                         )}
                       </tbody>
-                    </table>
+                    </DataGridTable>
                   </div>
                 </ResizablePanel>
 

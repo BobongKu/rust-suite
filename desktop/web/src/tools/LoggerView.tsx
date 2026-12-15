@@ -52,6 +52,12 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { MessagePair } from "@/components/workbench/MessagePair";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 import { RightRailDock } from "@/components/workbench/RightRailDock";
 import { ToolHeader } from "@/components/workbench/SubTabStrip";
 import {
@@ -237,6 +243,30 @@ export function LoggerView({
   const [visibleCols, setVisibleCols] = React.useState<
     Record<LoggerColumnKey, boolean>
   >(createDefaultLoggerColumns);
+  const loggerGridCols = React.useMemo<
+    readonly DataGridColumnDef<LoggerColumnKey>[]
+  >(
+    () => [
+      { id: "id", defaultWidth: 56, minWidth: 44 },
+      { id: "time", defaultWidth: 94, minWidth: 64 },
+      { id: "tool", defaultWidth: 92, minWidth: 60 },
+      { id: "method", defaultWidth: 78, minWidth: 54 },
+      { id: "host", defaultWidth: 192, minWidth: 80 },
+      { id: "path", defaultWidth: 250, minWidth: 90 },
+      { id: "query", defaultWidth: 170, minWidth: 80 },
+      { id: "paramCount", defaultWidth: 86, minWidth: 56, align: "right" },
+      { id: "statusCode", defaultWidth: 100, minWidth: 64 },
+      { id: "length", defaultWidth: 90, minWidth: 60, align: "right" },
+      { id: "startResponseMs", defaultWidth: 120, minWidth: 72, align: "right" },
+      { id: "comment", defaultWidth: 170, minWidth: 80 },
+    ],
+    [],
+  );
+  const loggerGrid = useDataGridColumns(
+    "logger.history",
+    loggerGridCols,
+    visibleCols,
+  );
   const [expandNonce, setExpandNonce] = React.useState(0);
   const [collapseNonce, setCollapseNonce] = React.useState(0);
   const [selectedText, setSelectedText] = React.useState("");
@@ -534,7 +564,10 @@ export function LoggerView({
                   type="button"
                   variant="ghost"
                   size="xs"
-                  onClick={() => setVisibleCols(createDefaultLoggerColumns())}
+                  onClick={() => {
+                    setVisibleCols(createDefaultLoggerColumns());
+                    loggerGrid.resetColumns();
+                  }}
                 >
                   {t("common.reset")}
                 </Button>
@@ -590,74 +623,48 @@ export function LoggerView({
       <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
         <ResizablePanel defaultSize={42} minSize={18}>
           <div className="h-full overflow-auto">
-            <table className="rs-grid text-left text-xs">
+            <DataGridTable grid={loggerGrid}>
               <thead>
                 <tr>
-                  {visibleCols.id && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap w-12">#</th>
-                  )}
-                  {visibleCols.time && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap">
-                      {t("eventLog.time")}
-                    </th>
-                  )}
-                  {visibleCols.tool && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap">
-                      {t("logger.tool")}
-                    </th>
-                  )}
-                  {visibleCols.method && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap w-16">
-                      {t("target.method")}
-                    </th>
-                  )}
-                  {visibleCols.host && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap">
-                      {t("target.host")}
-                    </th>
-                  )}
-                  {visibleCols.path && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap">
-                      {t("logger.path")}
-                    </th>
-                  )}
-                  {visibleCols.query && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap">
-                      {t("logger.query")}
-                    </th>
-                  )}
-                  {visibleCols.paramCount && (
-                    <th className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                      {t("logger.paramCount")}
-                    </th>
-                  )}
-                  {visibleCols.statusCode && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap w-24">
-                      {t("target.statusCode")}
-                    </th>
-                  )}
-                  {visibleCols.length && (
-                    <th className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                      {t("target.length")}
-                    </th>
-                  )}
-                  {visibleCols.startResponseMs && (
-                    <th className="px-2.5 py-1.5 text-right whitespace-nowrap">
-                      {t("logger.startResponseTimer")}
-                    </th>
-                  )}
-                  {visibleCols.comment && (
-                    <th className="px-2.5 py-1.5 whitespace-nowrap">
-                      {t("logger.comment")}
-                    </th>
-                  )}
+                  {loggerGrid.visibleColumns.map((col, idx) => (
+                    <DataGridTh
+                      key={col.id}
+                      grid={loggerGrid}
+                      col={col}
+                      isLast={idx === loggerGrid.visibleColumns.length - 1}
+                    >
+                      {col.id === "id"
+                        ? "#"
+                        : col.id === "time"
+                          ? t("eventLog.time")
+                          : col.id === "tool"
+                            ? t("logger.tool")
+                            : col.id === "method"
+                              ? t("target.method")
+                              : col.id === "host"
+                                ? t("target.host")
+                                : col.id === "path"
+                                  ? t("logger.path")
+                                  : col.id === "query"
+                                    ? t("logger.query")
+                                    : col.id === "paramCount"
+                                      ? t("logger.paramCount")
+                                      : col.id === "statusCode"
+                                        ? t("target.statusCode")
+                                        : col.id === "length"
+                                          ? t("target.length")
+                                          : col.id === "startResponseMs"
+                                            ? t("logger.startResponseTimer")
+                                            : t("logger.comment")}
+                    </DataGridTh>
+                  ))}
                 </tr>
               </thead>
               <tbody>
                 {filtered.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={visibleColCount}
+                      colSpan={loggerGrid.visibleColumns.length}
                       className="px-3 py-8 text-center text-muted-foreground"
                     >
                       <div className="flex flex-col items-center gap-2">
@@ -697,91 +704,135 @@ export function LoggerView({
                             style={getRowHighlightStyle(e.highlight, sel)}
                             className={cn("cursor-pointer", sel && "font-medium")}
                           >
-                            {visibleCols.id && (
-                              <td className="px-2.5 py-1 tabular-nums text-muted-foreground">
-                                {e.id}
-                              </td>
-                            )}
-                            {visibleCols.time && (
-                              <td className="px-2.5 py-1 tabular-nums text-muted-foreground whitespace-nowrap">
-                                {e.time}
-                              </td>
-                            )}
-                            {visibleCols.tool && (
-                              <td className="px-2.5 py-1 whitespace-nowrap">
-                                {e.tool}
-                              </td>
-                            )}
-                            {visibleCols.method && (
-                              <td className="px-2.5 py-1 whitespace-nowrap">
-                                <span className={methodPillClass(e.method)}>
-                                  {e.method}
-                                </span>
-                              </td>
-                            )}
-                            {visibleCols.host && (
-                              <td
-                                className="px-2.5 py-1 font-mono truncate max-w-[180px]"
-                                title={e.host}
-                              >
-                                {e.host.replace(/^https?:\/\//, "")}
-                              </td>
-                            )}
-                            {visibleCols.path && (
-                              <td
-                                className="px-2.5 py-1 font-mono truncate max-w-[200px]"
-                                title={e.path}
-                              >
-                                {e.path}
-                              </td>
-                            )}
-                            {visibleCols.query && (
-                              <td
-                                className="px-2.5 py-1 font-mono text-muted-foreground truncate max-w-[160px]"
-                                title={e.query}
-                              >
-                                {e.query}
-                              </td>
-                            )}
-                            {visibleCols.paramCount && (
-                              <td className="px-2.5 py-1 text-right tabular-nums whitespace-nowrap">
-                                {e.paramCount > 0 ? (
-                                  <span className="inline-flex items-center justify-end gap-1 font-semibold text-[var(--info-fg)]">
-                                    <Check className="h-3 w-3" />
-                                    {e.paramCount}
-                                  </span>
-                                ) : e.hasParams ? (
-                                  <span className="inline-flex items-center justify-end text-[var(--info-fg)]">
-                                    <Check className="h-3 w-3" />
-                                  </span>
-                                ) : (
-                                  <span className="text-muted-foreground">0</span>
-                                )}
-                              </td>
-                            )}
-                            {visibleCols.statusCode && (
-                              <td className="px-2.5 py-1 whitespace-nowrap">
-                                {renderStatusPill(e.statusCode)}
-                              </td>
-                            )}
-                            {visibleCols.length && (
-                              <td className="px-2.5 py-1 text-right tabular-nums">
-                                {e.length}
-                              </td>
-                            )}
-                            {visibleCols.startResponseMs && (
-                              <td className="px-2.5 py-1 text-right tabular-nums text-muted-foreground whitespace-nowrap">
-                                {startTimerMs} ms
-                              </td>
-                            )}
-                            {visibleCols.comment && (
-                              <td
-                                className="px-2.5 py-1 text-muted-foreground truncate max-w-[160px]"
-                                title={e.notes}
-                              >
-                                {e.notes}
-                              </td>
-                            )}
+                            {loggerGrid.visibleColumns.map((col) => {
+                              switch (col.id) {
+                                case "id":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 tabular-nums text-muted-foreground"
+                                    >
+                                      {e.id}
+                                    </td>
+                                  );
+                                case "time":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 tabular-nums text-muted-foreground whitespace-nowrap"
+                                    >
+                                      {e.time}
+                                    </td>
+                                  );
+                                case "tool":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 whitespace-nowrap truncate"
+                                    >
+                                      {e.tool}
+                                    </td>
+                                  );
+                                case "method":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 whitespace-nowrap"
+                                    >
+                                      <span className={methodPillClass(e.method)}>
+                                        {e.method}
+                                      </span>
+                                    </td>
+                                  );
+                                case "host":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 font-mono truncate"
+                                      title={e.host}
+                                    >
+                                      {e.host.replace(/^https?:\/\//, "")}
+                                    </td>
+                                  );
+                                case "path":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 font-mono truncate"
+                                      title={e.path}
+                                    >
+                                      {e.path}
+                                    </td>
+                                  );
+                                case "query":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 font-mono text-muted-foreground truncate"
+                                      title={e.query}
+                                    >
+                                      {e.query}
+                                    </td>
+                                  );
+                                case "paramCount":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 text-right tabular-nums whitespace-nowrap"
+                                    >
+                                      {e.paramCount > 0 ? (
+                                        <span className="inline-flex items-center justify-end gap-1 font-semibold text-[var(--info-fg)]">
+                                          <Check className="h-3 w-3" />
+                                          {e.paramCount}
+                                        </span>
+                                      ) : e.hasParams ? (
+                                        <span className="inline-flex items-center justify-end text-[var(--info-fg)]">
+                                          <Check className="h-3 w-3" />
+                                        </span>
+                                      ) : (
+                                        <span className="text-muted-foreground">0</span>
+                                      )}
+                                    </td>
+                                  );
+                                case "statusCode":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 whitespace-nowrap"
+                                    >
+                                      {renderStatusPill(e.statusCode)}
+                                    </td>
+                                  );
+                                case "length":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 text-right tabular-nums"
+                                    >
+                                      {e.length}
+                                    </td>
+                                  );
+                                case "startResponseMs":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 text-right tabular-nums text-muted-foreground whitespace-nowrap"
+                                    >
+                                      {startTimerMs} ms
+                                    </td>
+                                  );
+                                case "comment":
+                                  return (
+                                    <td
+                                      key={col.id}
+                                      className="px-2.5 py-1 text-muted-foreground truncate"
+                                      title={e.notes}
+                                    >
+                                      {e.notes}
+                                    </td>
+                                  );
+                              }
+                            })}
                           </tr>
                         </ContextMenuTrigger>
 
@@ -980,7 +1031,7 @@ export function LoggerView({
                   })
                 )}
               </tbody>
-            </table>
+            </DataGridTable>
           </div>
         </ResizablePanel>
 
@@ -995,6 +1046,10 @@ export function LoggerView({
                 requestRaw={active?.requestRaw ?? ""}
                 originalRequestRaw={active?.originalRequestRaw ?? undefined}
                 responseRaw={active?.responseRaw ?? ""}
+                requestTruncated={active?.requestTruncated}
+                responseTruncated={active?.responseTruncated}
+                requestTotalBytes={active?.requestTotalBytes}
+                responseTotalBytes={active?.responseTotalBytes ?? active?.length}
                 onSelectionChange={setSelectedText}
                 contextActions={active ? makeContextActions(active) : undefined}
               />

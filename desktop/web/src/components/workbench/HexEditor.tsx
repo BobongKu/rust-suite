@@ -48,8 +48,12 @@ export function HexEditor({
   onSelectBytes,
   title = "message",
 }: HexEditorProps) {
-  const { pushClipboardHistory } = usePreferences();
+  const { prefs, pushClipboardHistory } = usePreferences();
   const canEdit = Boolean(editable && onChange);
+  const rowHeightPx = Math.max(
+    ROW_HEIGHT_PX,
+    Math.round(prefs.editorFontSize * prefs.editorLineHeight) + 4,
+  );
 
   const bytes = React.useMemo(() => new TextEncoder().encode(value || ""), [value]);
 
@@ -385,7 +389,7 @@ export function HexEditor({
   const virtualizer = useVirtualizer({
     count: useVirtual ? rowCount : 0,
     getScrollElement: () => scrollerRef.current,
-    estimateSize: () => ROW_HEIGHT_PX,
+    estimateSize: () => rowHeightPx,
     overscan: 12,
     initialRect: { width: 640, height: 480 },
   });
@@ -399,15 +403,15 @@ export function HexEditor({
     return (
       <div
         key={rowIdx}
-        style={style}
-        className="http-editor-text flex h-6 items-center px-2 select-none hover:bg-accent/40"
+        style={{ height: `${rowHeightPx}px`, ...style }}
+        className="http-editor-text flex items-center px-2 select-none hover:bg-accent/40"
       >
         <button
           type="button"
           onClick={(e) => handleRowOffsetClick(rowStart, e)}
           title={`Select row 0x${formatOffset(rowStart)}`}
           className={cn(
-            "mr-3 w-[76px] shrink-0 rounded-xs px-1 text-left font-mono text-xs tabular-nums cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+            "mr-3 w-[9ch] shrink-0 rounded-xs px-1 text-left tabular-nums cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
             rowSelected
               ? "bg-primary/15 font-semibold text-foreground"
               : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -417,13 +421,13 @@ export function HexEditor({
         </button>
 
         {/* 16 hex bytes split 8 + gap + 8 */}
-        <div className="flex items-center font-mono text-xs tabular-nums">
+        <div className="flex items-center tabular-nums">
           {Array.from({ length: BYTES_PER_ROW }, (_, col) => {
             const byteIdx = rowStart + col;
             const gapClass = col === 7 ? "mr-3" : "mr-1";
             if (byteIdx >= displayedLength) {
               return (
-                <span key={col} className={cn("inline-block w-[22px] text-center", gapClass)}>
+                <span key={col} className={cn("inline-block w-[2.4ch] text-center", gapClass)}>
                   {"\u00A0"}
                 </span>
               );
@@ -456,7 +460,7 @@ export function HexEditor({
                     }
                   }}
                   className={cn(
-                    "w-[22px] rounded-xs border border-ring bg-background text-center font-mono text-xs text-foreground outline-none",
+                    "w-[2.4ch] rounded-xs border border-ring bg-background text-center text-foreground outline-none",
                     gapClass,
                   )}
                 />
@@ -471,7 +475,7 @@ export function HexEditor({
                 onMouseEnter={() => handleByteMouseEnter(byteIdx)}
                 onDoubleClick={() => openInlineEdit(byteIdx)}
                 className={cn(
-                  "inline-block w-[22px] rounded-xs text-center cursor-pointer transition-colors",
+                  "inline-block w-[2.4ch] rounded-xs text-center cursor-pointer transition-colors",
                   gapClass,
                   isSelected
                     ? "bg-primary text-primary-foreground"
@@ -486,12 +490,12 @@ export function HexEditor({
         </div>
 
         {/* ASCII column */}
-        <div className="ml-3 flex items-center border-l border-border/70 pl-3 font-mono text-xs">
+        <div className="ml-3 flex items-center border-l border-border/70 pl-3">
           {Array.from({ length: BYTES_PER_ROW }, (_, col) => {
             const byteIdx = rowStart + col;
             if (byteIdx >= displayedLength) {
               return (
-                <span key={col} className="inline-block w-[9px]">
+                <span key={col} className="inline-block w-[1.1ch]">
                   {"\u00A0"}
                 </span>
               );
@@ -507,7 +511,7 @@ export function HexEditor({
                 onMouseEnter={() => handleByteMouseEnter(byteIdx)}
                 onDoubleClick={() => openInlineEdit(byteIdx)}
                 className={cn(
-                  "inline-block w-[9px] text-center cursor-pointer",
+                  "inline-block w-[1.1ch] text-center cursor-pointer",
                   isSelected
                     ? "bg-primary text-primary-foreground"
                     : printable

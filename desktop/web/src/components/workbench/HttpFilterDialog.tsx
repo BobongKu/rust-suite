@@ -424,7 +424,7 @@ function classifyMimeKey(entry: HttpEntry): MimeKey | null {
     return "mimeOtherBinary";
   }
 
-  if (!mime && !entry.statusCode && !entry.responseRaw.trim()) {
+  if (!mime && !entry.statusCode && entry.length <= 0 && entry.responseRaw.length === 0) {
     return null;
   }
   return "mimeOtherText";
@@ -492,7 +492,7 @@ export function applyHttpFilter(
 
   return entries.filter((entry) => {
     const hasResponse =
-      entry.statusCode > 0 || entry.responseRaw.trim().length > 0;
+      entry.statusCode > 0 || entry.length > 0 || entry.responseRaw.length > 0;
 
     if (filter.inScopeOnly) {
       const inScope = scopeMatcher ? scopeMatcher(entry) : entry.inScope;
@@ -514,7 +514,7 @@ export function applyHttpFilter(
 
     if (
       filter.requestedOnly &&
-      !entry.requestRaw.trim() &&
+      entry.requestRaw.length === 0 &&
       !entry.statusCode
     ) {
       return false;

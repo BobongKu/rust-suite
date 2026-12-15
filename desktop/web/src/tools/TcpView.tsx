@@ -50,6 +50,12 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 
 interface TcpViewProps {
   status: TcpStatusDto;
@@ -620,6 +626,35 @@ export function TcpView({
   }, [currentHeld?.id]);
 
   // TCP Repeater state
+  const tcpHistoryGridCols = React.useMemo<
+    readonly DataGridColumnDef<
+      | "id"
+      | "time"
+      | "conn"
+      | "direction"
+      | "target"
+      | "protocol"
+      | "summary"
+      | "length"
+    >[]
+  >(
+    () => [
+      { id: "id", defaultWidth: 56, minWidth: 44, align: "right" },
+      { id: "time", defaultWidth: 92, minWidth: 64 },
+      { id: "conn", defaultWidth: 74, minWidth: 52, align: "right" },
+      { id: "direction", defaultWidth: 88, minWidth: 64 },
+      { id: "target", defaultWidth: 236, minWidth: 100 },
+      { id: "protocol", defaultWidth: 164, minWidth: 96 },
+      { id: "summary", defaultWidth: 420, minWidth: 120 },
+      { id: "length", defaultWidth: 90, minWidth: 60, align: "right" },
+    ],
+    [],
+  );
+  const tcpHistoryGrid = useDataGridColumns(
+    "tcp.streamHistory",
+    tcpHistoryGridCols,
+  );
+
   const [repHost, setRepHost] = React.useState("127.0.0.1");
   const [repPort, setRepPort] = React.useState("1883");
   const [repTls, setRepTls] = React.useState(false);
@@ -1302,22 +1337,42 @@ export function TcpView({
               <ResizablePanelGroup direction="vertical" className="h-full min-h-0">
                 <ResizablePanel defaultSize={52} minSize={24}>
                   <div className="h-full overflow-auto">
-                    <table className="rs-grid w-full text-left text-xs">
+                    <DataGridTable grid={tcpHistoryGrid}>
                       <thead>
                         <tr>
-                          <th className="w-12 px-2.5 py-1.5 text-right">#</th>
-                          <th className="w-20 px-2.5 py-1.5">{t("tcp.colTime")}</th>
-                          <th className="w-16 px-2.5 py-1.5 text-right">{t("tcp.colConn")}</th>
-                          <th className="w-20 px-2.5 py-1.5">{t("tcp.colDirection")}</th>
-                          <th className="w-56 px-2.5 py-1.5">{t("tcp.colTarget")}</th>
-                          <th className="w-36 whitespace-nowrap px-2.5 py-1.5">{t("tcp.colProtocol")}</th>
-                          <th className="px-2.5 py-1.5">{t("tcp.colSummary")}</th>
-                          <th className="w-20 px-2.5 py-1.5 text-right">{t("tcp.colLength")}</th>
+                          {tcpHistoryGrid.visibleColumns.map((col, idx) => (
+                            <DataGridTh
+                              key={col.id}
+                              grid={tcpHistoryGrid}
+                              col={col}
+                              isLast={
+                                idx === tcpHistoryGrid.visibleColumns.length - 1
+                              }
+                            >
+                              {col.id === "id"
+                                ? "#"
+                                : col.id === "time"
+                                  ? t("tcp.colTime")
+                                  : col.id === "conn"
+                                    ? t("tcp.colConn")
+                                    : col.id === "direction"
+                                      ? t("tcp.colDirection")
+                                      : col.id === "target"
+                                        ? t("tcp.colTarget")
+                                        : col.id === "protocol"
+                                          ? t("tcp.colProtocol")
+                                          : col.id === "summary"
+                                            ? t("tcp.colSummary")
+                                            : t("tcp.colLength")}
+                            </DataGridTh>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
                         {filteredPackets.map((pkt) => {
                           const selected = selectedPacket?.id === pkt.id;
+                          const summaryText =
+                            pkt.decryptedParsed?.summary || pkt.summary;
                           return (
                             <tr
                               key={pkt.id}
@@ -1325,57 +1380,112 @@ export function TcpView({
                               onClick={() => setSelectedPacketId(pkt.id)}
                               className="cursor-pointer"
                             >
-                              <td className="px-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                                {pkt.id}
-                              </td>
-                              <td className="px-2.5 font-mono tabular-nums text-muted-foreground">
-                                {pkt.time}
-                              </td>
-                              <td className="px-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                                #{pkt.connectionId}
-                              </td>
-                              <td className="px-2.5">
-                                <DirectionBadge direction={pkt.direction} />
-                              </td>
-                              <td className="px-2.5 font-mono text-foreground">
-                                <span className="inline-flex items-center gap-1.5">
-                                  {pkt.tls && (
-                                    <Lock
-                                      className="h-3 w-3 shrink-0 text-[var(--ok-fg)]"
-                                      aria-label="TLS"
-                                    />
-                                  )}
-                                  <span className="truncate">{pkt.target}</span>
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap px-2.5">
-                                <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                                  <ProtocolBadge protocol={pkt.protocol} />
-                                  {pkt.decryptedBase64 && (
-                                    <span className="whitespace-nowrap rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 text-xs font-medium leading-none text-[var(--ok-fg)]">
-                                      {t("tcp.decryptedBadge")}
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
-                              <td className="max-w-[420px] truncate px-2.5 font-mono text-foreground">
-                                <span>
-                                  {pkt.decryptedParsed?.summary || pkt.summary}
-                                </span>
-                                {pkt.edited && (
-                                  <span className="ml-2 rounded-sm border border-[var(--warn-border)] bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs text-[var(--warn-fg)]">
-                                    {t("tcp.editedBadge")}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-2.5 text-right font-mono tabular-nums text-muted-foreground">
-                                {pkt.length} B
-                              </td>
+                              {tcpHistoryGrid.visibleColumns.map((col) => {
+                                switch (col.id) {
+                                  case "id":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 text-right font-mono tabular-nums text-muted-foreground"
+                                      >
+                                        {pkt.id}
+                                      </td>
+                                    );
+                                  case "time":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 font-mono tabular-nums text-muted-foreground whitespace-nowrap"
+                                      >
+                                        {pkt.time}
+                                      </td>
+                                    );
+                                  case "conn":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 text-right font-mono tabular-nums text-muted-foreground"
+                                      >
+                                        #{pkt.connectionId}
+                                      </td>
+                                    );
+                                  case "direction":
+                                    return (
+                                      <td key={col.id} className="px-2.5">
+                                        <DirectionBadge
+                                          direction={pkt.direction}
+                                        />
+                                      </td>
+                                    );
+                                  case "target":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 font-mono text-foreground"
+                                        title={pkt.target}
+                                      >
+                                        <span className="flex items-center gap-1.5 min-w-0">
+                                          {pkt.tls && (
+                                            <Lock
+                                              className="h-3 w-3 shrink-0 text-[var(--ok-fg)]"
+                                              aria-label="TLS"
+                                            />
+                                          )}
+                                          <span className="truncate">
+                                            {pkt.target}
+                                          </span>
+                                        </span>
+                                      </td>
+                                    );
+                                  case "protocol":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="whitespace-nowrap px-2.5"
+                                      >
+                                        <div className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                          <ProtocolBadge
+                                            protocol={pkt.protocol}
+                                          />
+                                          {pkt.decryptedBase64 && (
+                                            <span className="whitespace-nowrap rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 text-xs font-medium leading-none text-[var(--ok-fg)]">
+                                              {t("tcp.decryptedBadge")}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </td>
+                                    );
+                                  case "summary":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="truncate px-2.5 font-mono text-foreground"
+                                        title={summaryText}
+                                      >
+                                        <span>{summaryText}</span>
+                                        {pkt.edited && (
+                                          <span className="ml-2 rounded-sm border border-[var(--warn-border)] bg-[var(--warn-bg)] px-1.5 py-0.5 text-xs text-[var(--warn-fg)]">
+                                            {t("tcp.editedBadge")}
+                                          </span>
+                                        )}
+                                      </td>
+                                    );
+                                  case "length":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 text-right font-mono tabular-nums text-muted-foreground"
+                                      >
+                                        {pkt.length} B
+                                      </td>
+                                    );
+                                }
+                              })}
                             </tr>
                           );
                         })}
                       </tbody>
-                    </table>
+                    </DataGridTable>
                   </div>
                 </ResizablePanel>
 

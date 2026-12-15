@@ -195,6 +195,10 @@ struct HttpEntryDto {
     cookies: String,
     request_raw: String,
     response_raw: String,
+    request_truncated: bool,
+    response_truncated: bool,
+    request_total_bytes: usize,
+    response_total_bytes: usize,
 }
 
 #[derive(Clone, Serialize)]
@@ -571,6 +575,8 @@ struct SystemFontsDto {
 struct DecodedMessageDto {
     text: String,
     charset: String,
+    total_bytes: usize,
+    truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -1532,18 +1538,46 @@ fn active_listener_port(proxy: &ProxyServer) -> u16 {
     8080
 }
 
+const HTTP_DTO_PREVIEW_MAX_BYTES: usize = 256 * 1024;
+
+fn slice_bytes_for_preview(raw: &[u8], max_bytes: usize) -> (&[u8], bool) {
+    if raw.len() <= max_bytes {
+        return (raw, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && (raw[end] & 0b1100_0000) == 0b1000_0000 {
+        end -= 1;
+    }
+    if end == 0 {
+        end = max_bytes;
+    }
+    (&raw[..end], true)
+}
+
 fn entry_to_dto(id: u64, state: &AppState, e: &LogEntry) -> HttpEntryDto {
     let ctx = &state.ctx;
     let svc = e.service();
-    let (req_raw, req_cs) = e
-        .request()
-        .map(|m| decode_http_bytes_for_ctx(ctx, m.raw()))
-        .unwrap_or_else(|| (String::new(), "UTF-8".to_string()));
-    let (resp_raw, resp_cs) = e
-        .response()
-        .map(|m| decode_http_bytes_for_ctx(ctx, m.raw()))
-        .unwrap_or_else(|| (String::new(), req_cs.clone()));
-    let detected_charset = if e.response().is_some() { resp_cs } else { req_cs };
+    let req_msg = e.request();
+    let req_total_bytes = req_msg.as_ref().map(|m| m.raw().len()).unwrap_or(0);
+    let (req_raw, req_cs, request_truncated) = req_msg
+        .as_ref()
+        .map(|m| {
+            let (slice, trunc) = slice_bytes_for_preview(m.raw(), HTTP_DTO_PREVIEW_MAX_BYTES);
+            let (text, cs) = decode_http_bytes_for_ctx(ctx, slice);
+            (text, cs, trunc)
+        })
+        .unwrap_or_else(|| (String::new(), "UTF-8".to_string(), false));
+    let resp_msg = e.response();
+    let resp_total_bytes = resp_msg.as_ref().map(|m| m.raw().len()).unwrap_or(0);
+    let (resp_raw, resp_cs, response_truncated) = resp_msg
+        .as_ref()
+        .map(|m| {
+            let (slice, trunc) = slice_bytes_for_preview(m.raw(), HTTP_DTO_PREVIEW_MAX_BYTES);
+            let (text, cs) = decode_http_bytes_for_ctx(ctx, slice);
+            (text, cs, trunc)
+        })
+        .unwrap_or_else(|| (String::new(), req_cs.clone(), false));
+    let detected_charset = if resp_msg.is_some() { resp_cs } else { req_cs };
     let proto = req_raw
         .lines()
         .next()
@@ -1586,9 +1620,10 @@ fn entry_to_dto(id: u64, state: &AppState, e: &LogEntry) -> HttpEntryDto {
         .cloned()
         .flatten()
         .or_else(|| normalize_highlight_color(Some(e.highlight())));
-    let original_request_raw = e
-        .original_request()
-        .map(|m| decode_http_bytes_for_ctx(ctx, m.raw()).0);
+    let original_request_raw = e.original_request().map(|m| {
+        let (slice, _) = slice_bytes_for_preview(m.raw(), HTTP_DTO_PREVIEW_MAX_BYTES);
+        decode_http_bytes_for_ctx(ctx, slice).0
+    });
     let edited = e.edited() || original_request_raw.is_some();
     let in_scope = ctx.scope().is_empty() || ctx.scope().is_in_scope_entry(Some(e));
     HttpEntryDto {
@@ -1628,6 +1663,10 @@ fn entry_to_dto(id: u64, state: &AppState, e: &LogEntry) -> HttpEntryDto {
         cookies: e.cookies(),
         request_raw: req_raw,
         response_raw: resp_raw,
+        request_truncated,
+        response_truncated,
+        request_total_bytes: req_total_bytes,
+        response_total_bytes: resp_total_bytes,
     }
 }
 
@@ -10933,34 +10972,61 @@ fn decode_entry_bytes(
     id: u64,
     part: String,
     charset: String,
+    max_bytes: Option<usize>,
 ) -> Result<DecodedMessageDto, String> {
     let idx = state.entry_index.lock().unwrap();
     let (_, entry) = idx
         .iter()
         .find(|(eid, _)| *eid == id)
         .ok_or_else(|| "Entry not found".to_string())?;
-    let bytes = if part == "request" {
-        entry
-            .request()
-            .map(|m| m.raw().to_vec())
-            .unwrap_or_default()
+    let msg_opt = if part == "request" {
+        entry.request()
     } else {
-        entry
-            .response()
-            .map(|m| m.raw().to_vec())
-            .unwrap_or_default()
+        entry.response()
     };
-    let (text, cs) = decode_http_bytes_explicit(&bytes, &charset);
-    Ok(DecodedMessageDto { text, charset: cs })
+    let (total_bytes, slice_vec, truncated) = match msg_opt {
+        Some(m) => {
+            let raw = m.raw();
+            let total = raw.len();
+            let (slice, trunc) = match max_bytes {
+                Some(limit) if limit > 0 => slice_bytes_for_preview(raw, limit),
+                _ => (raw, false),
+            };
+            (total, slice.to_vec(), trunc)
+        }
+        None => (0, Vec::new(), false),
+    };
+    drop(idx);
+    let (text, cs) = decode_http_bytes_explicit(&slice_vec, &charset);
+    Ok(DecodedMessageDto {
+        text,
+        charset: cs,
+        total_bytes,
+        truncated,
+    })
 }
 
 #[tauri::command]
-fn decode_base64_with_charset(raw_base64: String, charset: String) -> Result<DecodedMessageDto, String> {
+fn decode_base64_with_charset(
+    raw_base64: String,
+    charset: String,
+    max_bytes: Option<usize>,
+) -> Result<DecodedMessageDto, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(raw_base64.trim())
         .map_err(|e| e.to_string())?;
-    let (text, cs) = decode_http_bytes_explicit(&bytes, &charset);
-    Ok(DecodedMessageDto { text, charset: cs })
+    let total_bytes = bytes.len();
+    let (slice, truncated) = match max_bytes {
+        Some(limit) if limit > 0 => slice_bytes_for_preview(&bytes, limit),
+        _ => (bytes.as_slice(), false),
+    };
+    let (text, cs) = decode_http_bytes_explicit(slice, &charset);
+    Ok(DecodedMessageDto {
+        text,
+        charset: cs,
+        total_bytes,
+        truncated,
+    })
 }
 
 fn read_be_u16(buf: &[u8], off: usize) -> Option<u16> {
@@ -12647,5 +12713,35 @@ mod tests {
             vec![("Cascadia Mono".to_string(), true)]
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn large_25mb_js_preview_cap_is_fast_and_utf8_safe() {
+        let header = b"HTTP/2 200 OK\r\ncontent-type: application/javascript; charset=utf-8\r\ncontent-length: 25359100\r\n\r\n";
+        let chunk = b"var app=\"\xec\x87\xbc\xed\x95\x91\xeb\xb8\x94\xeb\xa1\x9d_bundle_chunk_0123456789\",n=42;";
+        let mut raw = Vec::with_capacity(header.len() + 25_359_100);
+        raw.extend_from_slice(header);
+        while raw.len() < header.len() + 25_359_100 {
+            let rem = header.len() + 25_359_100 - raw.len();
+            raw.extend_from_slice(&chunk[..rem.min(chunk.len())]);
+        }
+        assert_eq!(raw.len(), header.len() + 25_359_100);
+
+        let t0 = std::time::Instant::now();
+        let (slice, truncated) = slice_bytes_for_preview(&raw, HTTP_DTO_PREVIEW_MAX_BYTES);
+        let (decoded, charset) = decode_http_bytes_explicit(slice, "auto");
+        let elapsed = t0.elapsed();
+
+        assert!(truncated);
+        assert!(slice.len() <= HTTP_DTO_PREVIEW_MAX_BYTES);
+        assert!(std::str::from_utf8(slice).is_ok());
+        assert!(decoded.starts_with("HTTP/2 200 OK"));
+        assert!(decoded.contains("쇼핑블록"));
+        assert_eq!(charset.to_ascii_uppercase(), "UTF-8");
+        assert!(
+            elapsed.as_millis() < 200,
+            "25.3MB preview slice + decode took too long: {:?}",
+            elapsed
+        );
     }
 }

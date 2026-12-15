@@ -692,7 +692,7 @@ export function InspectorPanel({
   // Close drill-down only if the underlying message is swapped to an unrelated message (not our own Apply)
   const selfMutatedRef = React.useRef(false);
   React.useEffect(() => {
-    const identity = `${effectiveRequestRaw}:::${responseRaw}`;
+    const identity = `${effectiveRequestRaw.length}:${effectiveRequestRaw.slice(0, 256)}:::${responseRaw.length}:${responseRaw.slice(0, 256)}`;
     if (prevMsgIdentityRef.current && prevMsgIdentityRef.current !== identity) {
       if (selfMutatedRef.current) {
         selfMutatedRef.current = false;

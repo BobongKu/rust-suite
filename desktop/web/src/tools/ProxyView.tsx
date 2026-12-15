@@ -70,6 +70,12 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { SubTabStrip } from "@/components/workbench/SubTabStrip";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 import { MessagePair } from "@/components/workbench/MessagePair";
 import {
   MessageViewer,
@@ -430,6 +436,92 @@ export function ProxyView({
 
   // Transient clipboard feedback
   const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
+
+  const interceptGridCols = React.useMemo<
+    readonly DataGridColumnDef<
+      "time" | "type" | "direction" | "method" | "url" | "status" | "length"
+    >[]
+  >(
+    () => [
+      { id: "time", defaultWidth: 96, minWidth: 64 },
+      { id: "type", defaultWidth: 86, minWidth: 60 },
+      { id: "direction", defaultWidth: 100, minWidth: 72 },
+      { id: "method", defaultWidth: 82, minWidth: 56 },
+      { id: "url", defaultWidth: 480, minWidth: 120 },
+      { id: "status", defaultWidth: 96, minWidth: 64 },
+      { id: "length", defaultWidth: 96, minWidth: 64, align: "right" },
+    ],
+    [],
+  );
+  const interceptGrid = useDataGridColumns(
+    "proxy.interceptQueue",
+    interceptGridCols,
+  );
+
+  const httpHistoryGridCols = React.useMemo<
+    readonly DataGridColumnDef<HistoryColumnKey>[]
+  >(
+    () => [
+      { id: "id", defaultWidth: 58, minWidth: 44 },
+      { id: "host", defaultWidth: 196, minWidth: 80 },
+      { id: "method", defaultWidth: 78, minWidth: 54 },
+      { id: "params", defaultWidth: 68, minWidth: 48, align: "center" },
+      { id: "url", defaultWidth: 320, minWidth: 100 },
+      { id: "edited", defaultWidth: 68, minWidth: 48, align: "center" },
+      { id: "statusCode", defaultWidth: 100, minWidth: 64 },
+      { id: "length", defaultWidth: 90, minWidth: 60, align: "right" },
+      { id: "mimeType", defaultWidth: 100, minWidth: 64 },
+      { id: "extension", defaultWidth: 82, minWidth: 56 },
+      { id: "title", defaultWidth: 180, minWidth: 80 },
+      { id: "notes", defaultWidth: 160, minWidth: 80 },
+      { id: "tls", defaultWidth: 86, minWidth: 58 },
+      { id: "ip", defaultWidth: 128, minWidth: 84 },
+      { id: "cookies", defaultWidth: 180, minWidth: 80 },
+      { id: "time", defaultWidth: 98, minWidth: 68 },
+      { id: "listenerPort", defaultWidth: 78, minWidth: 54, align: "right" },
+      {
+        id: "responseTimeMs",
+        defaultWidth: 108,
+        minWidth: 72,
+        align: "right",
+      },
+    ],
+    [],
+  );
+  const httpHistoryGrid = useDataGridColumns(
+    "proxy.httpHistory",
+    httpHistoryGridCols,
+    visibleCols,
+  );
+
+  const wsHistoryGridCols = React.useMemo<
+    readonly DataGridColumnDef<
+      | "id"
+      | "conn"
+      | "direction"
+      | "opcode"
+      | "url"
+      | "length"
+      | "time"
+      | "preview"
+    >[]
+  >(
+    () => [
+      { id: "id", defaultWidth: 56, minWidth: 44 },
+      { id: "conn", defaultWidth: 72, minWidth: 52 },
+      { id: "direction", defaultWidth: 112, minWidth: 78 },
+      { id: "opcode", defaultWidth: 92, minWidth: 64 },
+      { id: "url", defaultWidth: 280, minWidth: 100 },
+      { id: "length", defaultWidth: 90, minWidth: 60, align: "right" },
+      { id: "time", defaultWidth: 98, minWidth: 68 },
+      { id: "preview", defaultWidth: 360, minWidth: 120 },
+    ],
+    [],
+  );
+  const wsHistoryGrid = useDataGridColumns(
+    "proxy.wsHistory",
+    wsHistoryGridCols,
+  );
 
   const proxyCurlCmd = `curl -x http://${proxyStatus.address} http://example.com`;
 
@@ -981,30 +1073,33 @@ export function ProxyView({
               >
                 <ResizablePanel defaultSize={28} minSize={14}>
                   <div className="h-full overflow-auto">
-                    <table className="rs-grid text-left text-xs">
+                    <DataGridTable grid={interceptGrid}>
                       <thead>
                         <tr>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("eventLog.time")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("common.type")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("proxy.direction")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("target.method")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("target.url")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("common.status")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap text-right">
-                            {t("target.length")}
-                          </th>
+                          {interceptGrid.visibleColumns.map((col, idx) => (
+                            <DataGridTh
+                              key={col.id}
+                              grid={interceptGrid}
+                              col={col}
+                              isLast={
+                                idx === interceptGrid.visibleColumns.length - 1
+                              }
+                            >
+                              {col.id === "time"
+                                ? t("eventLog.time")
+                                : col.id === "type"
+                                  ? t("common.type")
+                                  : col.id === "direction"
+                                    ? t("proxy.direction")
+                                    : col.id === "method"
+                                      ? t("target.method")
+                                      : col.id === "url"
+                                        ? t("target.url")
+                                        : col.id === "status"
+                                          ? t("common.status")
+                                          : t("target.length")}
+                            </DataGridTh>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
@@ -1017,40 +1112,93 @@ export function ProxyView({
                               data-selected={sel ? "true" : undefined}
                               className="cursor-pointer"
                             >
-                              <td className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap">
-                                {item.heldAt}
-                              </td>
-                              <td className="px-2.5 whitespace-nowrap">
-                                {item.kind}
-                              </td>
-                              <td className="px-2.5 whitespace-nowrap">
-                                {item.direction}
-                              </td>
-                              <td className="px-2.5 whitespace-nowrap">
-                                <span className={methodPillClass(item.method)}>
-                                  {item.method}
-                                </span>
-                              </td>
-                              <td className="px-2.5 font-mono truncate max-w-md">
-                                {item.url}
-                              </td>
-                              <td className="px-2.5 tabular-nums whitespace-nowrap">
-                                {item.statusCode > 0 ? (
-                                  <span
-                                    className={statusPillClass(item.statusCode)}
-                                  >
-                                    {item.statusCode}
-                                  </span>
-                                ) : null}
-                              </td>
-                              <td className="px-2.5 text-right tabular-nums">
-                                {item.length}
-                              </td>
+                              {interceptGrid.visibleColumns.map((col) => {
+                                switch (col.id) {
+                                  case "time":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap"
+                                      >
+                                        {item.heldAt}
+                                      </td>
+                                    );
+                                  case "type":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 whitespace-nowrap"
+                                      >
+                                        {item.kind}
+                                      </td>
+                                    );
+                                  case "direction":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 whitespace-nowrap"
+                                      >
+                                        {item.direction}
+                                      </td>
+                                    );
+                                  case "method":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 whitespace-nowrap"
+                                      >
+                                        <span
+                                          className={methodPillClass(
+                                            item.method,
+                                          )}
+                                        >
+                                          {item.method}
+                                        </span>
+                                      </td>
+                                    );
+                                  case "url":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 font-mono truncate"
+                                        title={item.url}
+                                      >
+                                        {item.url}
+                                      </td>
+                                    );
+                                  case "status":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 tabular-nums whitespace-nowrap"
+                                      >
+                                        {item.statusCode > 0 ? (
+                                          <span
+                                            className={statusPillClass(
+                                              item.statusCode,
+                                            )}
+                                          >
+                                            {item.statusCode}
+                                          </span>
+                                        ) : null}
+                                      </td>
+                                    );
+                                  case "length":
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 text-right tabular-nums"
+                                      >
+                                        {item.length}
+                                      </td>
+                                    );
+                                }
+                              })}
                             </tr>
                           );
                         })}
                       </tbody>
-                    </table>
+                    </DataGridTable>
                   </div>
                 </ResizablePanel>
                 <ResizableHandle />
@@ -1267,9 +1415,10 @@ export function ProxyView({
                         type="button"
                         variant="ghost"
                         size="xs"
-                        onClick={() =>
-                          setVisibleCols(createDefaultVisibleColumns())
-                        }
+                        onClick={() => {
+                          setVisibleCols(createDefaultVisibleColumns());
+                          httpHistoryGrid.resetColumns();
+                        }}
                       >
                         {t("common.reset")}
                       </Button>
@@ -1388,186 +1537,173 @@ export function ProxyView({
             >
               <ResizablePanel defaultSize={38} minSize={18}>
                 <div className="h-full overflow-auto">
-                  <table className="rs-grid text-left text-xs">
+                  <DataGridTable grid={httpHistoryGrid}>
                     <thead>
                       <tr>
-                        {visibleCols.id && (
-                          <th className="px-2 py-1.5 whitespace-nowrap w-14">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("id")}
-                              className={sortButtonClass("id")}
+                        {httpHistoryGrid.visibleColumns.map((col, idx) => {
+                          const isLast =
+                            idx === httpHistoryGrid.visibleColumns.length - 1;
+                          const renderHeaderContent = () => {
+                            switch (col.id) {
+                              case "id":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("id")}
+                                    className={sortButtonClass("id")}
+                                  >
+                                    #{renderSortIndicator("id")}
+                                  </Button>
+                                );
+                              case "host":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("host")}
+                                    className={sortButtonClass("host")}
+                                  >
+                                    {t("target.host")}
+                                    {renderSortIndicator("host")}
+                                  </Button>
+                                );
+                              case "method":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("method")}
+                                    className={sortButtonClass("method")}
+                                  >
+                                    {t("target.method")}
+                                    {renderSortIndicator("method")}
+                                  </Button>
+                                );
+                              case "params":
+                                return t("target.params");
+                              case "url":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("url")}
+                                    className={sortButtonClass("url")}
+                                  >
+                                    {t("target.url")}
+                                    {renderSortIndicator("url")}
+                                  </Button>
+                                );
+                              case "edited":
+                                return t("editor.edited");
+                              case "statusCode":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("statusCode")}
+                                    className={sortButtonClass("statusCode")}
+                                  >
+                                    {t("target.statusCode")}
+                                    {renderSortIndicator("statusCode")}
+                                  </Button>
+                                );
+                              case "length":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("length")}
+                                    className={sortButtonClass("length")}
+                                  >
+                                    {t("target.length")}
+                                    {renderSortIndicator("length")}
+                                  </Button>
+                                );
+                              case "mimeType":
+                                return t("target.mimeType");
+                              case "extension":
+                                return t("proxy.extension");
+                              case "title":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("title")}
+                                    className={sortButtonClass("title")}
+                                  >
+                                    {t("target.title")}
+                                    {renderSortIndicator("title")}
+                                  </Button>
+                                );
+                              case "notes":
+                                return t("target.notes");
+                              case "tls":
+                                return t("proxy.tls");
+                              case "ip":
+                                return t("proxy.ip");
+                              case "cookies":
+                                return t("editor.cookies");
+                              case "time":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("time")}
+                                    className={sortButtonClass("time")}
+                                  >
+                                    {t("eventLog.time")}
+                                    {renderSortIndicator("time")}
+                                  </Button>
+                                );
+                              case "listenerPort":
+                                return t("filter.port");
+                              case "responseTimeMs":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() =>
+                                      handleSort("responseTimeMs")
+                                    }
+                                    className={sortButtonClass(
+                                      "responseTimeMs",
+                                    )}
+                                  >
+                                    {t("proxy.responseTime")}
+                                    {renderSortIndicator("responseTimeMs")}
+                                  </Button>
+                                );
+                            }
+                          };
+                          return (
+                            <DataGridTh
+                              key={col.id}
+                              grid={httpHistoryGrid}
+                              col={col}
+                              isLast={isLast}
+                              className="px-2"
                             >
-                              #{renderSortIndicator("id")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.host && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("host")}
-                              className={sortButtonClass("host")}
-                            >
-                              {t("target.host")}
-                              {renderSortIndicator("host")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.method && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("method")}
-                              className={sortButtonClass("method")}
-                            >
-                              {t("target.method")}
-                              {renderSortIndicator("method")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.params && (
-                          <th className="px-2 py-1.5 whitespace-nowrap text-center">
-                            {t("target.params")}
-                          </th>
-                        )}
-                        {visibleCols.url && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("url")}
-                              className={sortButtonClass("url")}
-                            >
-                              {t("target.url")}
-                              {renderSortIndicator("url")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.edited && (
-                          <th className="px-2 py-1.5 whitespace-nowrap text-center">
-                            {t("editor.edited")}
-                          </th>
-                        )}
-                        {visibleCols.statusCode && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("statusCode")}
-                              className={sortButtonClass("statusCode")}
-                            >
-                              {t("target.statusCode")}
-                              {renderSortIndicator("statusCode")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.length && (
-                          <th className="px-2 py-1.5 whitespace-nowrap text-right">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("length")}
-                              className={sortButtonClass("length")}
-                            >
-                              {t("target.length")}
-                              {renderSortIndicator("length")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.mimeType && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            {t("target.mimeType")}
-                          </th>
-                        )}
-                        {visibleCols.extension && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            {t("proxy.extension")}
-                          </th>
-                        )}
-                        {visibleCols.title && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("title")}
-                              className={sortButtonClass("title")}
-                            >
-                              {t("target.title")}
-                              {renderSortIndicator("title")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.notes && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            {t("target.notes")}
-                          </th>
-                        )}
-                        {visibleCols.tls && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            {t("proxy.tls")}
-                          </th>
-                        )}
-                        {visibleCols.ip && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            {t("proxy.ip")}
-                          </th>
-                        )}
-                        {visibleCols.cookies && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            {t("editor.cookies")}
-                          </th>
-                        )}
-                        {visibleCols.time && (
-                          <th className="px-2 py-1.5 whitespace-nowrap">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("time")}
-                              className={sortButtonClass("time")}
-                            >
-                              {t("eventLog.time")}
-                              {renderSortIndicator("time")}
-                            </Button>
-                          </th>
-                        )}
-                        {visibleCols.listenerPort && (
-                          <th className="px-2 py-1.5 whitespace-nowrap text-right">
-                            {t("filter.port")}
-                          </th>
-                        )}
-                        {visibleCols.responseTimeMs && (
-                          <th className="px-2 py-1.5 whitespace-nowrap text-right">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => handleSort("responseTimeMs")}
-                              className={sortButtonClass("responseTimeMs")}
-                            >
-                              {t("proxy.responseTime")}
-                              {renderSortIndicator("responseTimeMs")}
-                            </Button>
-                          </th>
-                        )}
+                              {renderHeaderContent()}
+                            </DataGridTh>
+                          );
+                        })}
                       </tr>
                     </thead>
                     <tbody>
                       {filteredEntries.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={visibleColCount}
+                            colSpan={httpHistoryGrid.visibleColumns.length}
                             className="px-4 py-8 text-center text-muted-foreground"
                           >
                             <div className="flex flex-col items-center gap-2">
@@ -1617,137 +1753,209 @@ export function ProxyView({
                                   }
                                   className="cursor-pointer"
                                 >
-                                  {visibleCols.id && (
-                                    <td className="px-2.5 tabular-nums text-muted-foreground">
-                                      {e.id}
-                                    </td>
-                                  )}
-                                  {visibleCols.host && (
-                                    <td
-                                      className="px-2.5 font-mono truncate max-w-[200px]"
-                                      title={e.host}
-                                    >
-                                      {e.host}
-                                    </td>
-                                  )}
-                                  {visibleCols.method && (
-                                    <td className="px-2.5 whitespace-nowrap">
-                                      <span
-                                        className={methodPillClass(e.method)}
-                                      >
-                                        {e.method}
-                                      </span>
-                                    </td>
-                                  )}
-                                  {visibleCols.params && (
-                                    <td className="px-2.5 text-center">
-                                      {e.hasParams || e.paramCount > 0 ? (
-                                        <Check
-                                          className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
-                                          aria-label="Has parameters"
-                                        />
-                                      ) : null}
-                                    </td>
-                                  )}
-                                  {visibleCols.url && (
-                                    <td
-                                      className="px-2.5 font-mono truncate max-w-[280px]"
-                                      title={e.url}
-                                    >
-                                      {e.url}
-                                    </td>
-                                  )}
-                                  {visibleCols.edited && (
-                                    <td className="px-2.5 text-center">
-                                      {isEdited ? (
-                                        <Check
-                                          className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
-                                          aria-label="Edited"
-                                        />
-                                      ) : null}
-                                    </td>
-                                  )}
-                                  {visibleCols.statusCode && (
-                                    <td className="px-2.5 tabular-nums whitespace-nowrap">
-                                      {e.statusCode > 0 ? (
-                                        <span
-                                          className={statusPillClass(
-                                            e.statusCode,
-                                          )}
-                                        >
-                                          {e.statusCode}
-                                        </span>
-                                      ) : (
-                                        <span className="text-muted-foreground">
-                                          -
-                                        </span>
-                                      )}
-                                    </td>
-                                  )}
-                                  {visibleCols.length && (
-                                    <td className="px-2.5 text-right tabular-nums">
-                                      {e.length}
-                                    </td>
-                                  )}
-                                  {visibleCols.mimeType && (
-                                    <td className="px-2.5 text-muted-foreground whitespace-nowrap">
-                                      {e.mimeType}
-                                    </td>
-                                  )}
-                                  {visibleCols.extension && (
-                                    <td className="px-2.5 font-mono text-muted-foreground">
-                                      {e.extension}
-                                    </td>
-                                  )}
-                                  {visibleCols.title && (
-                                    <td
-                                      className="px-2.5 truncate max-w-[180px]"
-                                      title={e.title}
-                                    >
-                                      {e.title}
-                                    </td>
-                                  )}
-                                  {visibleCols.notes && (
-                                    <td
-                                      className="px-2.5 truncate max-w-[140px] text-muted-foreground"
-                                      title={e.notes}
-                                    >
-                                      {e.notes}
-                                    </td>
-                                  )}
-                                  {visibleCols.tls && (
-                                    <td className="px-2.5 text-muted-foreground whitespace-nowrap">
-                                      {e.tls}
-                                    </td>
-                                  )}
-                                  {visibleCols.ip && (
-                                    <td className="px-2.5 font-mono tabular-nums text-muted-foreground whitespace-nowrap">
-                                      {e.ip}
-                                    </td>
-                                  )}
-                                  {visibleCols.cookies && (
-                                    <td
-                                      className="px-2.5 font-mono truncate max-w-[180px] text-muted-foreground"
-                                      title={cookiesPreview}
-                                    >
-                                      {cookiesPreview}
-                                    </td>
-                                  )}
-                                  {visibleCols.time && (
-                                    <td className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap">
-                                      {e.time}
-                                    </td>
-                                  )}
-                                  {visibleCols.listenerPort && (
-                                    <td className="px-2.5 text-right tabular-nums text-muted-foreground">
-                                      {e.listenerPort}
-                                    </td>
-                                  )}
-                                  {visibleCols.responseTimeMs && (
-                                    <td className="px-2.5 text-right tabular-nums text-muted-foreground whitespace-nowrap">
-                                      {e.responseTimeMs} ms
-                                    </td>
-                                  )}
+                                  {httpHistoryGrid.visibleColumns.map((col) => {
+                                    switch (col.id) {
+                                      case "id":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 tabular-nums text-muted-foreground"
+                                          >
+                                            {e.id}
+                                          </td>
+                                        );
+                                      case "host":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 font-mono truncate"
+                                            title={e.host}
+                                          >
+                                            {e.host}
+                                          </td>
+                                        );
+                                      case "method":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 whitespace-nowrap"
+                                          >
+                                            <span
+                                              className={methodPillClass(
+                                                e.method,
+                                              )}
+                                            >
+                                              {e.method}
+                                            </span>
+                                          </td>
+                                        );
+                                      case "params":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 text-center"
+                                          >
+                                            {e.hasParams || e.paramCount > 0 ? (
+                                              <Check
+                                                className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
+                                                aria-label="Has parameters"
+                                              />
+                                            ) : null}
+                                          </td>
+                                        );
+                                      case "url":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 font-mono truncate"
+                                            title={e.url}
+                                          >
+                                            {e.url}
+                                          </td>
+                                        );
+                                      case "edited":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 text-center"
+                                          >
+                                            {isEdited ? (
+                                              <Check
+                                                className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
+                                                aria-label="Edited"
+                                              />
+                                            ) : null}
+                                          </td>
+                                        );
+                                      case "statusCode":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 tabular-nums whitespace-nowrap"
+                                          >
+                                            {e.statusCode > 0 ? (
+                                              <span
+                                                className={statusPillClass(
+                                                  e.statusCode,
+                                                )}
+                                              >
+                                                {e.statusCode}
+                                              </span>
+                                            ) : (
+                                              <span className="text-muted-foreground">
+                                                -
+                                              </span>
+                                            )}
+                                          </td>
+                                        );
+                                      case "length":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 text-right tabular-nums"
+                                          >
+                                            {e.length}
+                                          </td>
+                                        );
+                                      case "mimeType":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 text-muted-foreground truncate whitespace-nowrap"
+                                            title={e.mimeType}
+                                          >
+                                            {e.mimeType}
+                                          </td>
+                                        );
+                                      case "extension":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 font-mono text-muted-foreground truncate"
+                                            title={e.extension}
+                                          >
+                                            {e.extension}
+                                          </td>
+                                        );
+                                      case "title":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 truncate"
+                                            title={e.title}
+                                          >
+                                            {e.title}
+                                          </td>
+                                        );
+                                      case "notes":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 truncate text-muted-foreground"
+                                            title={e.notes}
+                                          >
+                                            {e.notes}
+                                          </td>
+                                        );
+                                      case "tls":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 text-muted-foreground whitespace-nowrap truncate"
+                                            title={e.tls}
+                                          >
+                                            {e.tls}
+                                          </td>
+                                        );
+                                      case "ip":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 font-mono tabular-nums text-muted-foreground whitespace-nowrap truncate"
+                                            title={e.ip}
+                                          >
+                                            {e.ip}
+                                          </td>
+                                        );
+                                      case "cookies":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 font-mono truncate text-muted-foreground"
+                                            title={cookiesPreview}
+                                          >
+                                            {cookiesPreview}
+                                          </td>
+                                        );
+                                      case "time":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap"
+                                          >
+                                            {e.time}
+                                          </td>
+                                        );
+                                      case "listenerPort":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 text-right tabular-nums text-muted-foreground"
+                                          >
+                                            {e.listenerPort}
+                                          </td>
+                                        );
+                                      case "responseTimeMs":
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 text-right tabular-nums text-muted-foreground whitespace-nowrap"
+                                          >
+                                            {e.responseTimeMs} ms
+                                          </td>
+                                        );
+                                    }
+                                  })}
                                 </tr>
                               </ContextMenuTrigger>
 
@@ -1947,15 +2155,15 @@ export function ProxyView({
                                 >
                                   <Download /> {t("common.save")}
                                 </ContextMenuItem>
-                              </ContextMenuContent>
-                            </ContextMenu>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </ResizablePanel>
+                                </ContextMenuContent>
+                              </ContextMenu>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </DataGridTable>
+                  </div>
+                </ResizablePanel>
 
               <ResizableHandle />
 
@@ -1970,6 +2178,10 @@ export function ProxyView({
                         selectedEntry?.originalRequestRaw ?? undefined
                       }
                       responseRaw={selectedEntry?.responseRaw ?? ""}
+                      requestTruncated={selectedEntry?.requestTruncated}
+                      responseTruncated={selectedEntry?.responseTruncated}
+                      requestTotalBytes={selectedEntry?.requestTotalBytes}
+                      responseTotalBytes={selectedEntry?.responseTotalBytes ?? selectedEntry?.length}
                       onSelectionChange={setSelectedText}
                       contextActions={
                         selectedEntry
@@ -2070,40 +2282,42 @@ export function ProxyView({
               >
                 <ResizablePanel defaultSize={42} minSize={18}>
                   <div className="h-full overflow-auto">
-                    <table className="rs-grid text-left text-xs">
+                    <DataGridTable grid={wsHistoryGrid}>
                       <thead>
                         <tr>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-12">
-                            #
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap w-16">
-                            Conn
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("proxy.direction")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            Opcode
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("target.url")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap text-right">
-                            {t("target.length")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            {t("eventLog.time")}
-                          </th>
-                          <th className="px-2.5 py-1.5 whitespace-nowrap">
-                            Preview
-                          </th>
+                          {wsHistoryGrid.visibleColumns.map((col, idx) => (
+                            <DataGridTh
+                              key={col.id}
+                              grid={wsHistoryGrid}
+                              col={col}
+                              isLast={
+                                idx === wsHistoryGrid.visibleColumns.length - 1
+                              }
+                            >
+                              {col.id === "id"
+                                ? "#"
+                                : col.id === "conn"
+                                  ? "Conn"
+                                  : col.id === "direction"
+                                    ? t("proxy.direction")
+                                    : col.id === "opcode"
+                                      ? "Opcode"
+                                      : col.id === "url"
+                                        ? t("target.url")
+                                        : col.id === "length"
+                                          ? t("target.length")
+                                          : col.id === "time"
+                                            ? t("eventLog.time")
+                                            : "Preview"}
+                            </DataGridTh>
+                          ))}
                         </tr>
                       </thead>
                       <tbody>
                         {filteredWsFrames.length === 0 ? (
                           <tr>
                             <td
-                              colSpan={8}
+                              colSpan={wsHistoryGrid.visibleColumns.length}
                               className="px-4 py-8 text-center text-muted-foreground"
                             >
                               No WebSocket frames match your search.
@@ -2119,48 +2333,102 @@ export function ProxyView({
                                 data-selected={sel ? "true" : undefined}
                                 className="cursor-pointer"
                               >
-                                <td className="px-2.5 tabular-nums text-muted-foreground">
-                                  {f.id}
-                                </td>
-                                <td className="px-2.5 font-mono tabular-nums">
-                                  {f.connectionId}
-                                </td>
-                                <td className="px-2.5 whitespace-nowrap">
-                                  <Badge
-                                    variant={
-                                      f.direction === "To server"
-                                        ? "outline"
-                                        : "secondary"
-                                    }
-                                  >
-                                    {f.direction === "To server"
-                                      ? t("proxy.toServer")
-                                      : f.direction === "To client"
-                                        ? t("proxy.toClient")
-                                        : f.direction}
-                                  </Badge>
-                                </td>
-                                <td className="px-2.5 font-mono whitespace-nowrap">
-                                  {f.opcode}
-                                </td>
-                                <td className="px-2.5 font-mono truncate max-w-[260px]">
-                                  {f.url}
-                                </td>
-                                <td className="px-2.5 text-right tabular-nums">
-                                  {f.length}
-                                </td>
-                                <td className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap">
-                                  {f.time}
-                                </td>
-                                <td className="px-2.5 font-mono truncate max-w-[300px] text-muted-foreground">
-                                  {f.preview}
-                                </td>
+                                {wsHistoryGrid.visibleColumns.map((col) => {
+                                  switch (col.id) {
+                                    case "id":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 tabular-nums text-muted-foreground"
+                                        >
+                                          {f.id}
+                                        </td>
+                                      );
+                                    case "conn":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 font-mono tabular-nums"
+                                        >
+                                          {f.connectionId}
+                                        </td>
+                                      );
+                                    case "direction":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 whitespace-nowrap"
+                                        >
+                                          <Badge
+                                            variant={
+                                              f.direction === "To server"
+                                                ? "outline"
+                                                : "secondary"
+                                            }
+                                          >
+                                            {f.direction === "To server"
+                                              ? t("proxy.toServer")
+                                              : f.direction === "To client"
+                                                ? t("proxy.toClient")
+                                                : f.direction}
+                                          </Badge>
+                                        </td>
+                                      );
+                                    case "opcode":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 font-mono whitespace-nowrap"
+                                        >
+                                          {f.opcode}
+                                        </td>
+                                      );
+                                    case "url":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 font-mono truncate"
+                                          title={f.url}
+                                        >
+                                          {f.url}
+                                        </td>
+                                      );
+                                    case "length":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 text-right tabular-nums"
+                                        >
+                                          {f.length}
+                                        </td>
+                                      );
+                                    case "time":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 tabular-nums text-muted-foreground whitespace-nowrap"
+                                        >
+                                          {f.time}
+                                        </td>
+                                      );
+                                    case "preview":
+                                      return (
+                                        <td
+                                          key={col.id}
+                                          className="px-2.5 font-mono truncate text-muted-foreground"
+                                          title={f.preview}
+                                        >
+                                          {f.preview}
+                                        </td>
+                                      );
+                                  }
+                                })}
                               </tr>
                             );
                           })
                         )}
                       </tbody>
-                    </table>
+                    </DataGridTable>
                   </div>
                 </ResizablePanel>
 

@@ -66,6 +66,12 @@ import {
   ResizablePanelGroup,
 } from "@/components/ui/resizable";
 import { SubTabStrip } from "@/components/workbench/SubTabStrip";
+import {
+  DataGridTable,
+  DataGridTh,
+  useDataGridColumns,
+  type DataGridColumnDef,
+} from "@/components/workbench/DataGrid";
 import { MessagePair } from "@/components/workbench/MessagePair";
 import { RightRailDock } from "@/components/workbench/RightRailDock";
 import {
@@ -519,6 +525,39 @@ export function TargetView({
   const [selectedPathPrefix, setSelectedPathPrefix] = React.useState<
     string | null
   >(null);
+
+  const siteMapGridCols = React.useMemo<
+    readonly DataGridColumnDef<
+      | "host"
+      | "method"
+      | "url"
+      | "params"
+      | "statusCode"
+      | "length"
+      | "mimeType"
+      | "title"
+      | "notes"
+      | "time"
+    >[]
+  >(
+    () => [
+      { id: "host", defaultWidth: 190, minWidth: 80 },
+      { id: "method", defaultWidth: 78, minWidth: 54 },
+      { id: "url", defaultWidth: 280, minWidth: 100 },
+      { id: "params", defaultWidth: 68, minWidth: 48, align: "center" },
+      { id: "statusCode", defaultWidth: 100, minWidth: 64 },
+      { id: "length", defaultWidth: 88, minWidth: 60, align: "right" },
+      { id: "mimeType", defaultWidth: 96, minWidth: 60 },
+      { id: "title", defaultWidth: 170, minWidth: 80 },
+      { id: "notes", defaultWidth: 150, minWidth: 80 },
+      { id: "time", defaultWidth: 112, minWidth: 72 },
+    ],
+    [],
+  );
+  const siteMapGrid = useDataGridColumns(
+    "target.siteMapContents",
+    siteMapGridCols,
+  );
   const [selectedEntryId, setSelectedEntryId] = React.useState<number | null>(
     null,
   );
@@ -1319,46 +1358,47 @@ export function TargetView({
                         aria-label="Site map contents"
                         className="flex-1 min-h-0 overflow-auto"
                       >
-                        <table className="rs-grid text-left text-xs">
+                        <DataGridTable grid={siteMapGrid}>
                           <thead>
                             <tr>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.host")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.method")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.url")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap text-center">
-                                {t("target.params")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.statusCode")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap text-right">
-                                {t("target.length")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.mimeType")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.title")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.notes")}
-                              </th>
-                              <th className="px-2.5 py-1.5 whitespace-nowrap">
-                                {t("target.timeRequested")}
-                              </th>
+                              {siteMapGrid.visibleColumns.map((col, idx) => (
+                                <DataGridTh
+                                  key={col.id}
+                                  grid={siteMapGrid}
+                                  col={col}
+                                  isLast={
+                                    idx ===
+                                    siteMapGrid.visibleColumns.length - 1
+                                  }
+                                >
+                                  {col.id === "host"
+                                    ? t("target.host")
+                                    : col.id === "method"
+                                      ? t("target.method")
+                                      : col.id === "url"
+                                        ? t("target.url")
+                                        : col.id === "params"
+                                          ? t("target.params")
+                                          : col.id === "statusCode"
+                                            ? t("target.statusCode")
+                                            : col.id === "length"
+                                              ? t("target.length")
+                                              : col.id === "mimeType"
+                                                ? t("target.mimeType")
+                                                : col.id === "title"
+                                                  ? t("target.title")
+                                                  : col.id === "notes"
+                                                    ? t("target.notes")
+                                                    : t("target.timeRequested")}
+                                </DataGridTh>
+                              ))}
                             </tr>
                           </thead>
                           <tbody>
                             {visibleEntries.length === 0 ? (
                               <tr>
                                 <td
-                                  colSpan={10}
+                                  colSpan={siteMapGrid.visibleColumns.length}
                                   className="px-4 py-8 text-center text-muted-foreground"
                                 >
                                   {t("target.noEndpointsMatch")}
@@ -1393,71 +1433,131 @@ export function TargetView({
                                         }
                                         className="cursor-pointer"
                                       >
-                                        <td
-                                          className="px-2.5 font-mono truncate max-w-[180px]"
-                                          title={e.host}
-                                        >
-                                          {e.host}
-                                        </td>
-                                        <td className="px-2.5 whitespace-nowrap">
-                                          <span
-                                            className={methodPillClass(
-                                              e.method,
-                                            )}
-                                          >
-                                            {e.method}
-                                          </span>
-                                        </td>
-                                        <td
-                                          className="px-2.5 font-mono truncate max-w-[260px]"
-                                          title={e.url}
-                                        >
-                                          {e.url}
-                                        </td>
-                                        <td className="px-2.5 text-center">
-                                          {e.hasParams || e.paramCount > 0 ? (
-                                            <Check
-                                              className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
-                                              aria-label="Has parameters"
-                                            />
-                                          ) : null}
-                                        </td>
-                                        <td className="px-2.5 tabular-nums whitespace-nowrap">
-                                          {e.statusCode > 0 ? (
-                                            <span
-                                              className={statusPillClass(
-                                                e.statusCode,
-                                              )}
-                                            >
-                                              {e.statusCode}
-                                            </span>
-                                          ) : (
-                                            <span className="text-muted-foreground">
-                                              -
-                                            </span>
-                                          )}
-                                        </td>
-                                        <td className="px-2.5 text-right tabular-nums">
-                                          {e.length}
-                                        </td>
-                                        <td className="px-2.5 text-muted-foreground whitespace-nowrap">
-                                          {e.mimeType}
-                                        </td>
-                                        <td
-                                          className="px-2.5 truncate max-w-[160px]"
-                                          title={e.title}
-                                        >
-                                          {e.title}
-                                        </td>
-                                        <td
-                                          className="px-2.5 truncate max-w-[140px] text-muted-foreground"
-                                          title={e.notes}
-                                        >
-                                          {e.notes}
-                                        </td>
-                                        <td className="px-2.5 text-muted-foreground tabular-nums whitespace-nowrap">
-                                          {e.time}
-                                        </td>
+                                        {siteMapGrid.visibleColumns.map(
+                                          (col) => {
+                                            switch (col.id) {
+                                              case "host":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 font-mono truncate"
+                                                    title={e.host}
+                                                  >
+                                                    {e.host}
+                                                  </td>
+                                                );
+                                              case "method":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 whitespace-nowrap"
+                                                  >
+                                                    <span
+                                                      className={methodPillClass(
+                                                        e.method,
+                                                      )}
+                                                    >
+                                                      {e.method}
+                                                    </span>
+                                                  </td>
+                                                );
+                                              case "url":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 font-mono truncate"
+                                                    title={e.url}
+                                                  >
+                                                    {e.url}
+                                                  </td>
+                                                );
+                                              case "params":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 text-center"
+                                                  >
+                                                    {e.hasParams ||
+                                                    e.paramCount > 0 ? (
+                                                      <Check
+                                                        className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
+                                                        aria-label="Has parameters"
+                                                      />
+                                                    ) : null}
+                                                  </td>
+                                                );
+                                              case "statusCode":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 tabular-nums whitespace-nowrap"
+                                                  >
+                                                    {e.statusCode > 0 ? (
+                                                      <span
+                                                        className={statusPillClass(
+                                                          e.statusCode,
+                                                        )}
+                                                      >
+                                                        {e.statusCode}
+                                                      </span>
+                                                    ) : (
+                                                      <span className="text-muted-foreground">
+                                                        -
+                                                      </span>
+                                                    )}
+                                                  </td>
+                                                );
+                                              case "length":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 text-right tabular-nums"
+                                                  >
+                                                    {e.length}
+                                                  </td>
+                                                );
+                                              case "mimeType":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 text-muted-foreground whitespace-nowrap truncate"
+                                                    title={e.mimeType}
+                                                  >
+                                                    {e.mimeType}
+                                                  </td>
+                                                );
+                                              case "title":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 truncate"
+                                                    title={e.title}
+                                                  >
+                                                    {e.title}
+                                                  </td>
+                                                );
+                                              case "notes":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 truncate text-muted-foreground"
+                                                    title={e.notes}
+                                                  >
+                                                    {e.notes}
+                                                  </td>
+                                                );
+                                              case "time":
+                                                return (
+                                                  <td
+                                                    key={col.id}
+                                                    className="px-2.5 text-muted-foreground tabular-nums whitespace-nowrap"
+                                                  >
+                                                    {e.time}
+                                                  </td>
+                                                );
+                                            }
+                                          },
+                                        )}
                                       </tr>
                                     </ContextMenuTrigger>
 
@@ -1679,7 +1779,7 @@ export function TargetView({
                               })
                             )}
                           </tbody>
-                        </table>
+                        </DataGridTable>
                       </div>
                     </div>
                   </ResizablePanel>
@@ -1698,6 +1798,10 @@ export function TargetView({
                             activeEntry?.originalRequestRaw ?? undefined
                           }
                           responseRaw={activeEntry?.responseRaw ?? ""}
+                          requestTruncated={activeEntry?.requestTruncated}
+                          responseTruncated={activeEntry?.responseTruncated}
+                          requestTotalBytes={activeEntry?.requestTotalBytes}
+                          responseTotalBytes={activeEntry?.responseTotalBytes ?? activeEntry?.length}
                           onSelectionChange={setSelectedText}
                           contextActions={
                             activeEntry
@@ -1793,6 +1897,10 @@ export function TargetView({
                       activeEntry?.originalRequestRaw ?? undefined
                     }
                     responseRaw={activeEntry?.responseRaw ?? ""}
+                    requestTruncated={activeEntry?.requestTruncated}
+                    responseTruncated={activeEntry?.responseTruncated}
+                    requestTotalBytes={activeEntry?.requestTotalBytes}
+                    responseTotalBytes={activeEntry?.responseTotalBytes ?? activeEntry?.length}
                     onSelectionChange={setSelectedText}
                     contextActions={
                       activeEntry

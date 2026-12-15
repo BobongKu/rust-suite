@@ -1,6 +1,7 @@
 import * as React from "react";
 import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   ArrowLeft,
   ArrowRight,
@@ -23,6 +24,7 @@ import {
   WrapText,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/lib/i18n";
 import {
   buildRequestFromUrl,
   changeBodyEncoding,
@@ -32,6 +34,7 @@ import {
   filterHiddenHeaders,
   highlightHttpLine,
   parseInspector,
+  restoreHiddenHeaders,
   splitHttp,
   toCurlCommand,
   tryAutoDecodeToken,
@@ -107,6 +110,124 @@ export interface MessageViewerProps {
   onSelectionBytesChange?: (bytes: Uint8Array | null, offset: number) => void;
   onSendToTool?: (tool: string, text: string) => void;
   onTargetExtracted?: (target: string) => void;
+  messageKey?: string | number;
+  totalBytes?: number;
+  backendTruncated?: boolean;
+  onRequestMoreBytes?: (nextMaxBytes: number | null) => Promise<void> | void;
+  onSaveFull?: () => Promise<void> | void;
+}
+
+const INITIAL_PREVIEW_CHARS = 128 * 1024;
+const PREVIEW_STEP_CHARS = 512 * 1024;
+const MAX_SYNTAX_HIGHLIGHT_LINE_CHARS = 8_000;
+const MAX_SYNTAX_HIGHLIGHT_TOTAL_CHARS = 256 * 1024;
+const MAX_BEAUTIFY_BODY_CHARS = 256 * 1024;
+const MAX_RENDER_PREVIEW_CHARS = 512 * 1024;
+const MAX_DOM_LINES_STEP = 2_500;
+const VIRTUAL_TEXT_THRESHOLD_CHARS = 96 * 1024;
+const VIRTUAL_MAX_SEARCH_MATCHES = 2_000;
+
+interface VirtualTextIndex {
+  source: string;
+  starts: Int32Array;
+  ends: Int32Array;
+  lineNums: Int32Array;
+  rowCount: number;
+  headerRowCount: number;
+}
+
+function buildVirtualTextIndex(source: string, maxCols: number): VirtualTextIndex {
+  const len = source.length;
+  let cap = Math.max(256, Math.min(1_048_576, Math.ceil(len / Math.max(40, maxCols / 2)) + 64));
+  let starts = new Int32Array(cap);
+  let ends = new Int32Array(cap);
+  let lineNums = new Int32Array(cap);
+  let rowCount = 0;
+
+  const ensureCap = (needed: number) => {
+    if (needed <= cap) return;
+    while (cap < needed) cap *= 2;
+    const ns = new Int32Array(cap);
+    const ne = new Int32Array(cap);
+    const nl = new Int32Array(cap);
+    ns.set(starts.subarray(0, rowCount));
+    ne.set(ends.subarray(0, rowCount));
+    nl.set(lineNums.subarray(0, rowCount));
+    starts = ns;
+    ends = ne;
+    lineNums = nl;
+  };
+
+  let headerRowCount = -1;
+  let lineNum = 1;
+  let pos = 0;
+
+  while (pos <= len) {
+    const nlIdx = source.indexOf("\n", pos);
+    const rawEnd = nlIdx === -1 ? len : nlIdx;
+    const lineEnd = rawEnd > pos && source.charCodeAt(rawEnd - 1) === 13 ? rawEnd - 1 : rawEnd;
+
+    if (headerRowCount < 0 && lineNum > 1 && lineEnd === pos) {
+      headerRowCount = rowCount;
+    }
+
+    const lineLen = lineEnd - pos;
+    if (lineLen > maxCols) {
+      const chunks = Math.ceil(lineLen / maxCols);
+      ensureCap(rowCount + chunks);
+      let first = true;
+      for (let p = pos; p < lineEnd; p += maxCols) {
+        starts[rowCount] = p;
+        ends[rowCount] = Math.min(lineEnd, p + maxCols);
+        lineNums[rowCount] = first ? lineNum : 0;
+        rowCount += 1;
+        first = false;
+      }
+    } else {
+      ensureCap(rowCount + 1);
+      starts[rowCount] = pos;
+      ends[rowCount] = lineEnd;
+      lineNums[rowCount] = lineNum;
+      rowCount += 1;
+    }
+
+    lineNum += 1;
+    if (nlIdx === -1) break;
+    pos = nlIdx + 1;
+  }
+
+  return {
+    source,
+    starts: starts.subarray(0, rowCount),
+    ends: ends.subarray(0, rowCount),
+    lineNums: lineNums.subarray(0, rowCount),
+    rowCount,
+    headerRowCount: headerRowCount < 0 ? 0 : headerRowCount,
+  };
+}
+
+function findVirtualRowForOffset(starts: Int32Array, rowCount: number, offset: number): number {
+  if (rowCount <= 0) return 0;
+  let lo = 0;
+  let hi = rowCount - 1;
+  let ans = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (starts[mid] <= offset) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 100 * 1024 ? 0 : 1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 interface SearchMatch {
@@ -227,6 +348,7 @@ function formatXml(input: string, tabSize: number): string | null {
 }
 
 function tryBeautifyBody(bodyText: string, contentType: string, tabSize: number): string {
+  if (bodyText.length > MAX_BEAUTIFY_BODY_CHARS) return bodyText;
   const trimmed = bodyText.trim();
   if (!trimmed) return bodyText;
 
@@ -358,7 +480,13 @@ export function MessageViewer({
   onSelectionBytesChange,
   onSendToTool,
   onTargetExtracted,
+  messageKey,
+  totalBytes,
+  backendTruncated = false,
+  onRequestMoreBytes,
+  onSaveFull,
 }: MessageViewerProps) {
+  const { t } = useI18n();
   const { prefs, updatePrefs, pushClipboardHistory } = usePreferences();
   const viewerId = React.useId();
   const isResponse = title.toLowerCase().includes("response");
@@ -372,10 +500,26 @@ export function MessageViewer({
   const displayedValue = effectiveVariant === "original" && originalValue !== undefined ? originalValue : value;
   const effectiveEditable = Boolean(editable && onChange && effectiveVariant === "edited");
 
-  const [mode, setMode] = React.useState<MessageMode>(() =>
-    editable ? "raw" : prefs.editorPrettyByDefault ? "pretty" : "raw",
-  );
-  const [wrap, setWrap] = React.useState(prefs.editorWordWrap);
+  const [mode, setMode] = React.useState<MessageMode>(() => {
+    const preferred: MessageMode = prefs.editorPrettyByDefault ? "pretty" : "raw";
+    const configured = isResponse ? prefs.responseViews : prefs.requestViews;
+    if (configured.some((v) => v.id === preferred && v.enabled)) {
+      return preferred;
+    }
+    const first = configured.find(
+      (v) => v.enabled && (v.id !== "render" || allowRender),
+    );
+    return (first?.id as MessageMode) ?? preferred;
+  });
+
+  const configuredWrap = React.useMemo(() => {
+    if (mode === "hex") return false;
+    const configured = isResponse ? prefs.responseViews : prefs.requestViews;
+    const match = configured.find((v) => v.id === mode);
+    return match ? match.wrap : prefs.editorWordWrap;
+  }, [isResponse, mode, prefs.responseViews, prefs.requestViews, prefs.editorWordWrap]);
+
+  const [wrap, setWrap] = React.useState(configuredWrap);
   const [showInvisibles, setShowInvisibles] = React.useState(prefs.editorShowInvisibles);
   const [hideHeadersActive, setHideHeadersActive] = React.useState(() =>
     isResponse ? prefs.hideResponseHeadersEnabled : prefs.hideRequestHeadersEnabled,
@@ -393,6 +537,25 @@ export function MessageViewer({
   const [selectedText, setSelectedText] = React.useState("");
   const [selectedHexBytes, setSelectedHexBytes] = React.useState<Uint8Array | null>(null);
   const [hoverTip, setHoverTip] = React.useState<HoverDecodeTip | null>(null);
+  const [displayLimit, setDisplayLimit] = React.useState<number>(INITIAL_PREVIEW_CHARS);
+  const [domLineLimit, setDomLineLimit] = React.useState<number>(MAX_DOM_LINES_STEP);
+  const [loadingMore, setLoadingMore] = React.useState(false);
+  const [forceRenderLarge, setForceRenderLarge] = React.useState(false);
+
+  const resetScopeKey = `${messageKey ?? ""}|${effectiveVariant}|${displayedValue.slice(0, 128)}`;
+  const [prevResetScope, setPrevResetScope] = React.useState(resetScopeKey);
+  if (prevResetScope !== resetScopeKey) {
+    setPrevResetScope(resetScopeKey);
+    if (displayLimit !== INITIAL_PREVIEW_CHARS) {
+      setDisplayLimit(INITIAL_PREVIEW_CHARS);
+    }
+    if (domLineLimit !== MAX_DOM_LINES_STEP) {
+      setDomLineLimit(MAX_DOM_LINES_STEP);
+    }
+    if (forceRenderLarge) {
+      setForceRenderLarge(false);
+    }
+  }
 
   const lineRefs = React.useRef<Record<number, HTMLElement | null>>({});
   const surfaceRef = React.useRef<HTMLDivElement | null>(null);
@@ -404,6 +567,9 @@ export function MessageViewer({
   const lastScrollNonceRef = React.useRef(0);
   const prevPrettyDefaultRef = React.useRef(prefs.editorPrettyByDefault);
   const hoverRafRef = React.useRef<number | null>(null);
+  const lastEmittedValueRef = React.useRef<string | null>(null);
+  const livePrettyDraftRef = React.useRef<string | null>(null);
+  const lastPrettyFormatKeyRef = React.useRef<string>("");
 
   const flashStatus = React.useCallback((label: string) => {
     setStatusNotice(label);
@@ -440,8 +606,8 @@ export function MessageViewer({
   }, [viewerId]);
 
   React.useEffect(() => {
-    setWrap(prefs.editorWordWrap);
-  }, [prefs.editorWordWrap]);
+    setWrap(configuredWrap);
+  }, [configuredWrap]);
 
   React.useEffect(() => {
     setShowInvisibles(prefs.editorShowInvisibles);
@@ -464,15 +630,6 @@ export function MessageViewer({
       isResponse ? prefs.hideResponseHeadersEnabled : prefs.hideRequestHeadersEnabled,
     );
   }, [isResponse, prefs.hideRequestHeadersEnabled, prefs.hideResponseHeadersEnabled]);
-
-  React.useEffect(() => {
-    if (prevPrettyDefaultRef.current !== prefs.editorPrettyByDefault) {
-      prevPrettyDefaultRef.current = prefs.editorPrettyByDefault;
-      if (!editable) {
-        setMode(prefs.editorPrettyByDefault ? "pretty" : "raw");
-      }
-    }
-  }, [prefs.editorPrettyByDefault, editable]);
 
   const modes = React.useMemo<{ id: MessageMode; label: string }[]>(() => {
     const configured = isResponse ? prefs.responseViews : prefs.requestViews;
@@ -507,10 +664,20 @@ export function MessageViewer({
   }, [isResponse, prefs.requestViews, prefs.responseViews, allowRender]);
 
   React.useEffect(() => {
-    if (!modes.some((m) => m.id === mode)) {
-      setMode(modes[0]?.id ?? (editable ? "raw" : "pretty"));
+    if (prevPrettyDefaultRef.current !== prefs.editorPrettyByDefault) {
+      prevPrettyDefaultRef.current = prefs.editorPrettyByDefault;
+      const targetMode: MessageMode = prefs.editorPrettyByDefault ? "pretty" : "raw";
+      if (modes.some((m) => m.id === targetMode)) {
+        setMode(targetMode);
+      }
     }
-  }, [modes, mode, editable]);
+  }, [prefs.editorPrettyByDefault, modes]);
+
+  React.useEffect(() => {
+    if (!modes.some((m) => m.id === mode)) {
+      setMode(modes[0]?.id ?? (prefs.editorPrettyByDefault ? "pretty" : "raw"));
+    }
+  }, [modes, mode, prefs.editorPrettyByDefault]);
 
   const updateSelection = React.useCallback(
     (next: string) => {
@@ -552,22 +719,62 @@ export function MessageViewer({
     [viewerId, onSelectionBytesChange, updateSelection],
   );
 
+  const isLocallyTruncated = !effectiveEditable && displayedValue.length > displayLimit;
+  const renderSource = isLocallyTruncated
+    ? displayedValue.slice(0, displayLimit)
+    : displayedValue;
+  const effectiveTotalBytes = Math.max(totalBytes ?? 0, displayedValue.length);
+  const isTruncatedView = isLocallyTruncated || backendTruncated;
+  const isVirtualLargeMode =
+    !effectiveEditable &&
+    (mode === "pretty" || mode === "raw") &&
+    renderSource.length > VIRTUAL_TEXT_THRESHOLD_CHARS;
+
   const configuredHiddenHeaders = isResponse
     ? prefs.hiddenResponseHeaders
     : prefs.hiddenRequestHeaders;
 
   const hiddenFilterResult = React.useMemo(
-    () => filterHiddenHeaders(displayedValue || "", configuredHiddenHeaders),
-    [displayedValue, configuredHiddenHeaders],
+    () =>
+      isVirtualLargeMode
+        ? { visible: renderSource, hiddenCount: 0, hiddenNamesFound: [], hiddenLines: [], eol: "\n" as const }
+        : filterHiddenHeaders(renderSource || "", configuredHiddenHeaders),
+    [isVirtualLargeMode, renderSource, configuredHiddenHeaders],
   );
 
   const hiddenHeaderCount = hiddenFilterResult.hiddenCount;
-  const visibleTextForPretty = hideHeadersActive ? hiddenFilterResult.visible : displayedValue;
+  const visibleTextForPretty = hideHeadersActive ? hiddenFilterResult.visible : renderSource;
 
-  const norm = React.useMemo(() => (displayedValue ?? "").replace(/\r\n/g, "\n"), [displayedValue]);
-  const rawLines = React.useMemo(() => norm.split("\n"), [norm]);
+  const norm = React.useMemo(
+    () => (isVirtualLargeMode ? "" : (renderSource ?? "").replace(/\r\n/g, "\n")),
+    [isVirtualLargeMode, renderSource],
+  );
+  const rawLines = React.useMemo(
+    () => (isVirtualLargeMode ? [] : norm.split("\n")),
+    [isVirtualLargeMode, norm],
+  );
+
+  const virtualTextIndex = React.useMemo<VirtualTextIndex | null>(() => {
+    if (!isVirtualLargeMode) return null;
+    const maxCols = wrap ? 96 : 512;
+    return buildVirtualTextIndex(renderSource, maxCols);
+  }, [isVirtualLargeMode, renderSource, wrap]);
+
+  const virtualRowHeightPx = Math.max(
+    18,
+    Math.ceil(prefs.editorFontSize * prefs.editorLineHeight),
+  );
+
+  const rowVirtualizer = useVirtualizer({
+    count: virtualTextIndex ? virtualTextIndex.rowCount : 0,
+    getScrollElement: () => surfaceRef.current,
+    estimateSize: () => virtualRowHeightPx,
+    overscan: 16,
+    initialRect: { width: 720, height: 480 },
+  });
 
   const prettyEntries = React.useMemo<PrettyLineEntry[]>(() => {
+    if (isVirtualLargeMode) return [];
     const sourceNorm = (visibleTextForPretty ?? "").replace(/\r\n/g, "\n");
     if (!sourceNorm) return [];
 
@@ -607,11 +814,92 @@ export function MessageViewer({
     }
 
     return entries;
-  }, [visibleTextForPretty, prefs.editorPrettyJsonXml, prefs.editorTabSize]);
+  }, [isVirtualLargeMode, visibleTextForPretty, prefs.editorPrettyJsonXml, prefs.editorTabSize]);
 
   const prettifiedString = React.useMemo(
     () => prettyEntries.map((e) => e.text).join("\n"),
     [prettyEntries],
+  );
+
+  const prettyFormatKey = `${mode}|${hideHeadersActive ? "1" : "0"}|${configuredHiddenHeaders.join(",")}|${prefs.editorPrettyJsonXml ? "1" : "0"}|${prefs.editorTabSize}|${effectiveVariant}`;
+
+  const isTextareaView = effectiveEditable && (mode === "raw" || mode === "pretty");
+
+  // Active string rendered in the editable overlay textarea (Pretty or Raw)
+  const editableText = React.useMemo(() => {
+    if (mode === "pretty") {
+      if (
+        lastPrettyFormatKeyRef.current === prettyFormatKey &&
+        lastEmittedValueRef.current !== null &&
+        lastEmittedValueRef.current === value &&
+        livePrettyDraftRef.current !== null
+      ) {
+        return livePrettyDraftRef.current;
+      }
+      lastPrettyFormatKeyRef.current = prettyFormatKey;
+      livePrettyDraftRef.current = null;
+      return prettifiedString;
+    }
+    return norm;
+  }, [mode, value, prettifiedString, norm, prettyFormatKey]);
+
+  const editableEntries = React.useMemo<PrettyLineEntry[]>(() => {
+    const lines = editableText.split("\n");
+    let seenBlank = false;
+    const firstTrim = (lines[0] ?? "").trim();
+    const standaloneBody =
+      lines.length > 0 &&
+      (firstTrim.startsWith("{") || firstTrim.startsWith("[") || firstTrim.startsWith("<")) &&
+      !editableText.includes("\n\n");
+    return lines.map((text, idx) => {
+      if (standaloneBody) {
+        return { text, inBody: true, isStartLine: false };
+      }
+      if (!seenBlank && idx > 0 && text === "") {
+        seenBlank = true;
+        return { text, inBody: true, isStartLine: false };
+      }
+      return {
+        text,
+        inBody: seenBlank,
+        isStartLine: !seenBlank && idx === 0,
+      };
+    });
+  }, [editableText]);
+
+  const handleEditorTextChange = React.useCallback(
+    (nextText: string) => {
+      if (!effectiveEditable || !onChange) return;
+      const preferredEol: "\r\n" | "\n" = value.includes("\r\n") ? "\r\n" : "\n";
+      let nextWireValue: string;
+      if (mode === "pretty") {
+        lastPrettyFormatKeyRef.current = prettyFormatKey;
+        livePrettyDraftRef.current = nextText;
+        nextWireValue =
+          hideHeadersActive && hiddenFilterResult.hiddenLines.length > 0
+            ? restoreHiddenHeaders(nextText, hiddenFilterResult.hiddenLines, preferredEol)
+            : preferredEol === "\r\n"
+              ? nextText.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
+              : nextText;
+      } else {
+        livePrettyDraftRef.current = null;
+        nextWireValue =
+          preferredEol === "\r\n"
+            ? nextText.replace(/\r\n/g, "\n").replace(/\n/g, "\r\n")
+            : nextText;
+      }
+      lastEmittedValueRef.current = nextWireValue;
+      onChange(nextWireValue);
+    },
+    [
+      effectiveEditable,
+      onChange,
+      value,
+      mode,
+      prettyFormatKey,
+      hideHeadersActive,
+      hiddenFilterResult.hiddenLines,
+    ],
   );
 
   const parsedStructured = React.useMemo(
@@ -624,8 +912,13 @@ export function MessageViewer({
   );
 
   const searchableLines = React.useMemo(
-    () => (mode === "pretty" ? prettyEntries.map((e) => e.text) : rawLines),
-    [mode, prettyEntries, rawLines],
+    () =>
+      isTextareaView
+        ? editableEntries.map((e) => e.text)
+        : mode === "pretty"
+          ? prettyEntries.map((e) => e.text)
+          : rawLines,
+    [isTextareaView, editableEntries, mode, prettyEntries, rawLines],
   );
 
   const { matches, matchedLines, regexError } = React.useMemo<{
@@ -634,7 +927,95 @@ export function MessageViewer({
     regexError: string | null;
   }>(() => {
     const q = search;
-    if (!q || !norm) {
+    if (!q) {
+      return { matches: [], matchedLines: new Set<number>(), regexError: null };
+    }
+
+    if (isVirtualLargeMode && virtualTextIndex) {
+      const src = virtualTextIndex.source;
+      const found: SearchMatch[] = [];
+      const hitLines = new Set<number>();
+
+      if (regexMode) {
+        let re: RegExp;
+        try {
+          re = new RegExp(q, caseSensitive ? "g" : "gi");
+        } catch (err) {
+          return {
+            matches: [],
+            matchedLines: new Set<number>(),
+            regexError: err instanceof Error ? err.message : "Invalid regular expression",
+          };
+        }
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(src)) !== null && found.length < VIRTUAL_MAX_SEARCH_MATCHES) {
+          const rowIdx = findVirtualRowForOffset(
+            virtualTextIndex.starts,
+            virtualTextIndex.rowCount,
+            m.index,
+          );
+          const rowStart = virtualTextIndex.starts[rowIdx];
+          found.push({
+            lineIdx: rowIdx,
+            start: m.index - rowStart,
+            end: m.index - rowStart + m[0].length,
+          });
+          hitLines.add(rowIdx);
+          if (m[0].length === 0) {
+            if (re.lastIndex >= src.length) break;
+            re.lastIndex += 1;
+          }
+        }
+        return { matches: found, matchedLines: hitLines, regexError: null };
+      }
+
+      if (caseSensitive) {
+        let pos = 0;
+        while (
+          (pos = src.indexOf(q, pos)) !== -1 &&
+          found.length < VIRTUAL_MAX_SEARCH_MATCHES
+        ) {
+          const rowIdx = findVirtualRowForOffset(
+            virtualTextIndex.starts,
+            virtualTextIndex.rowCount,
+            pos,
+          );
+          const rowStart = virtualTextIndex.starts[rowIdx];
+          found.push({
+            lineIdx: rowIdx,
+            start: pos - rowStart,
+            end: pos - rowStart + q.length,
+          });
+          hitLines.add(rowIdx);
+          pos += Math.max(1, q.length);
+        }
+        return { matches: found, matchedLines: hitLines, regexError: null };
+      }
+
+      // Case-insensitive fast literal scan across virtual rows without cloning 25MB lowercased string
+      const needleLower = q.toLowerCase();
+      for (
+        let r = 0;
+        r < virtualTextIndex.rowCount && found.length < VIRTUAL_MAX_SEARCH_MATCHES;
+        r++
+      ) {
+        const seg = src
+          .slice(virtualTextIndex.starts[r], virtualTextIndex.ends[r])
+          .toLowerCase();
+        let pos = 0;
+        while (
+          (pos = seg.indexOf(needleLower, pos)) !== -1 &&
+          found.length < VIRTUAL_MAX_SEARCH_MATCHES
+        ) {
+          found.push({ lineIdx: r, start: pos, end: pos + needleLower.length });
+          hitLines.add(r);
+          pos += Math.max(1, needleLower.length);
+        }
+      }
+      return { matches: found, matchedLines: hitLines, regexError: null };
+    }
+
+    if (!norm) {
       return { matches: [], matchedLines: new Set<number>(), regexError: null };
     }
 
@@ -679,7 +1060,7 @@ export function MessageViewer({
       }
     }
     return { matches: found, matchedLines: hitLines, regexError: null };
-  }, [searchableLines, norm, search, caseSensitive, regexMode]);
+  }, [isVirtualLargeMode, virtualTextIndex, searchableLines, norm, search, caseSensitive, regexMode]);
 
   React.useEffect(() => {
     setActiveMatchIdx(0);
@@ -693,11 +1074,15 @@ export function MessageViewer({
     lastScrollNonceRef.current = scrollNonce;
     if (activeLineIdx < 0) return;
     if (!manualJump && !autoScroll) return;
+    if (isVirtualLargeMode) {
+      rowVirtualizer.scrollToIndex(activeLineIdx, { align: "center" });
+      return;
+    }
     const el = lineRefs.current[activeLineIdx];
     if (el && typeof el.scrollIntoView === "function") {
       el.scrollIntoView({ block: "nearest" });
     }
-  }, [activeLineIdx, safeActiveIdx, scrollNonce, mode, autoScroll]);
+  }, [activeLineIdx, safeActiveIdx, scrollNonce, mode, autoScroll, isVirtualLargeMode, rowVirtualizer]);
 
   const jumpPrev = React.useCallback(() => {
     if (matches.length === 0) return;
@@ -782,11 +1167,11 @@ export function MessageViewer({
     (replacement: string, selectReplacement = false) => {
       if (!effectiveEditable || !onChange) return;
       const el = textareaRef.current;
-      if (el && mode === "raw") {
-        const start = el.selectionStart ?? value.length;
-        const end = el.selectionEnd ?? value.length;
-        const nextVal = value.slice(0, start) + replacement + value.slice(end);
-        onChange(nextVal);
+      if (el && isTextareaView) {
+        const start = el.selectionStart ?? editableText.length;
+        const end = el.selectionEnd ?? editableText.length;
+        const nextVal = editableText.slice(0, start) + replacement + editableText.slice(end);
+        handleEditorTextChange(nextVal);
         const nextStart = selectReplacement ? start : start + replacement.length;
         const nextEnd = start + replacement.length;
         window.requestAnimationFrame(() => {
@@ -799,22 +1184,38 @@ export function MessageViewer({
         onChange(`${value}${replacement}`);
       }
     },
-    [effectiveEditable, onChange, mode, value, updateSelection],
+    [
+      effectiveEditable,
+      onChange,
+      isTextareaView,
+      editableText,
+      handleEditorTextChange,
+      value,
+      updateSelection,
+    ],
   );
 
   const handleCutSelection = React.useCallback(() => {
-    if (!effectiveEditable || !onChange || mode !== "raw") return;
+    if (!effectiveEditable || !onChange || !isTextareaView) return;
     const el = textareaRef.current;
     if (!el) return;
     const start = el.selectionStart ?? 0;
     const end = el.selectionEnd ?? 0;
     if (end <= start) return;
-    const cutText = value.slice(start, end);
+    const cutText = editableText.slice(start, end);
     void navigator.clipboard?.writeText(cutText);
     pushClipboardHistory(cutText);
     insertIntoTextarea("", false);
     flashStatus("Cut");
-  }, [effectiveEditable, onChange, mode, value, pushClipboardHistory, insertIntoTextarea, flashStatus]);
+  }, [
+    effectiveEditable,
+    onChange,
+    isTextareaView,
+    editableText,
+    pushClipboardHistory,
+    insertIntoTextarea,
+    flashStatus,
+  ]);
 
   const handlePasteFromClipboard = React.useCallback(async () => {
     if (!effectiveEditable) return;
@@ -866,14 +1267,14 @@ export function MessageViewer({
     (op: SelectionConvertOp) => {
       if (!selectedText) return;
       const converted = convertSelectionText(selectedText, op);
-      if (effectiveEditable && onChange && mode === "raw" && textareaRef.current) {
+      if (effectiveEditable && onChange && isTextareaView && textareaRef.current) {
         insertIntoTextarea(converted, true);
         flashStatus("Selection converted");
       } else {
         copyToClipboard(converted, "Converted result copied");
       }
     },
-    [selectedText, effectiveEditable, onChange, mode, insertIntoTextarea, copyToClipboard, flashStatus],
+    [selectedText, effectiveEditable, onChange, isTextareaView, insertIntoTextarea, copyToClipboard, flashStatus],
   );
 
   const handleFilePasteSelected = React.useCallback(
@@ -994,7 +1395,7 @@ export function MessageViewer({
 
       const applyReplacement = (replacement: string, selectReplacement: boolean) => {
         const nextVal = el.value.slice(0, start) + replacement + el.value.slice(end);
-        onChange?.(nextVal);
+        handleEditorTextChange(nextVal);
         const nextStart = selectReplacement ? start : start + replacement.length;
         const nextEnd = start + replacement.length;
         window.requestAnimationFrame(() => {
@@ -1050,12 +1451,12 @@ export function MessageViewer({
         );
       }
     },
-    [onChange, prefs.editorTabSize, urlEncodeAsYouType, captureTextareaSelection],
+    [handleEditorTextChange, prefs.editorTabSize, urlEncodeAsYouType, captureTextareaSelection],
   );
 
   const handlePrettyMouseMove = React.useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
-      if (mode !== "pretty" || prefs.hideDecodedOnHover) {
+      if (mode !== "pretty" || prefs.hideDecodedOnHover || e.buttons !== 0) {
         if (hoverTip) setHoverTip(null);
         return;
       }
@@ -1066,7 +1467,19 @@ export function MessageViewer({
       }
       hoverRafRef.current = window.requestAnimationFrame(() => {
         hoverRafRef.current = null;
-        const token = extractTokenAtPoint(x, y);
+        const ta = textareaRef.current;
+        let token: string | null = null;
+        if (ta && isTextareaView) {
+          const prevPe = ta.style.pointerEvents;
+          ta.style.pointerEvents = "none";
+          try {
+            token = extractTokenAtPoint(x, y);
+          } finally {
+            ta.style.pointerEvents = prevPe;
+          }
+        } else {
+          token = extractTokenAtPoint(x, y);
+        }
         if (!token) {
           setHoverTip(null);
           return;
@@ -1084,7 +1497,7 @@ export function MessageViewer({
         });
       });
     },
-    [mode, prefs.hideDecodedOnHover, hoverTip],
+    [mode, prefs.hideDecodedOnHover, hoverTip, isTextareaView],
   );
 
   const { charsetOptions, effectiveCharsetValue } = React.useMemo(() => {
@@ -1111,7 +1524,6 @@ export function MessageViewer({
   }, [selectedHexBytes, selectedText]);
 
   const isHexOrRender = mode === "hex" || mode === "render";
-  const isTextareaView = effectiveEditable && mode === "raw";
 
   const renderVariantToggle = () => {
     if (!hasOriginalDiff) return null;
@@ -1160,100 +1572,281 @@ export function MessageViewer({
     </span>
   );
 
-  const renderPrettyLines = () =>
-    prettyEntries.map((entry, i) => {
-      const html = shouldHighlight
-        ? highlightHttpLine(entry.text, entry.isStartLine ? 0 : i + 1, entry.inBody)
-        : null;
-      const isHit = matchedLines.has(i);
-      const isActive = i === activeLineIdx;
-      return (
-        <div
-          key={i}
-          ref={(el) => {
-            lineRefs.current[i] = el;
-          }}
-          className={cn(
-            "flex",
-            isHit && !isActive && "bg-primary/10",
-            isActive && "bg-primary/20 ring-1 ring-inset ring-primary/40",
-          )}
-        >
-          {prefs.editorShowLineNumbers && (
-            <span
-              className={cn(
-                "http-editor-text w-10 shrink-0 select-none border-r border-border bg-[var(--chrome)]/45 pr-2 text-right tabular-nums",
-                isActive
-                  ? "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
-                  : "text-muted-foreground",
-              )}
-            >
-              {i + 1}
-            </span>
-          )}
-          <span
-            className={cn(
-              "http-editor-text flex-1 pl-2 pr-2 text-foreground",
-              wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
-            )}
-          >
-            {shouldHighlight ? (
-              entry.text ? (
-                <span dangerouslySetInnerHTML={{ __html: html ?? "" }} />
-              ) : !showInvisibles ? (
-                "\u00A0"
-              ) : null
-            ) : entry.text ? (
-              entry.text
-            ) : !showInvisibles ? (
-              "\u00A0"
-            ) : null}
-            {showInvisibles && renderCrlfPill()}
-          </span>
-        </div>
-      );
-    });
+  // Zero-layout-width CRLF pill for editable overlay so wrapping & caret alignment stay pixel-exact
+  const renderOverlayCrlfPill = () => (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none inline-block w-0 overflow-visible whitespace-nowrap select-none align-baseline"
+    >
+      <span className="ml-1 inline-flex items-center rounded-xs border border-border/70 bg-secondary/80 px-1 font-mono text-[10px] leading-none text-muted-foreground">
+        {"\\r\\n"}
+      </span>
+    </span>
+  );
 
-  const renderReadonlyRawLines = () =>
-    rawLines.map((line, i) => {
-      const isHit = matchedLines.has(i);
-      const isActive = i === activeLineIdx;
-      return (
-        <div
-          key={i}
-          ref={(el) => {
-            lineRefs.current[i] = el;
-          }}
-          className={cn(
-            "flex",
-            isHit && !isActive && "bg-primary/10",
-            isActive && "bg-primary/20 ring-1 ring-inset ring-primary/40",
-          )}
-        >
-          {prefs.editorShowLineNumbers && (
-            <span
+  const handleLoadMoreChunk = React.useCallback(async () => {
+    const nextLimit =
+      displayLimit >= Number.MAX_SAFE_INTEGER / 2
+        ? displayedValue.length + PREVIEW_STEP_CHARS
+        : Math.max(displayLimit, Math.min(displayedValue.length, displayLimit)) +
+          PREVIEW_STEP_CHARS;
+    setDisplayLimit(nextLimit);
+    setDomLineLimit((prev) => prev + MAX_DOM_LINES_STEP);
+    if (backendTruncated && nextLimit > displayedValue.length && onRequestMoreBytes) {
+      setLoadingMore(true);
+      try {
+        await onRequestMoreBytes(nextLimit);
+      } finally {
+        setLoadingMore(false);
+      }
+    }
+  }, [displayLimit, displayedValue.length, backendTruncated, onRequestMoreBytes]);
+
+  const handleLoadAllContent = React.useCallback(async () => {
+    setDisplayLimit(Number.MAX_SAFE_INTEGER);
+    setDomLineLimit(MAX_DOM_LINES_STEP * 4);
+    if (backendTruncated && onRequestMoreBytes) {
+      setLoadingMore(true);
+      try {
+        await onRequestMoreBytes(null);
+      } finally {
+        setLoadingMore(false);
+      }
+    }
+  }, [backendTruncated, onRequestMoreBytes]);
+
+  const handleSaveFullMessage = React.useCallback(async () => {
+    if (onSaveFull) {
+      setLoadingMore(true);
+      try {
+        await onSaveFull();
+      } finally {
+        setLoadingMore(false);
+      }
+      return;
+    }
+    saveTextAsFile(displayedValue);
+  }, [onSaveFull, saveTextAsFile, displayedValue]);
+
+  const renderVirtualLargeLines = () => {
+    if (!virtualTextIndex) return null;
+    const vItems = rowVirtualizer.getVirtualItems();
+    const totalSize = rowVirtualizer.getTotalSize();
+    return (
+      <div
+        className="relative py-1"
+        style={{ height: `${totalSize + 8}px`, tabSize: prefs.editorTabSize }}
+      >
+        {vItems.map((vRow) => {
+          const r = vRow.index;
+          const text = virtualTextIndex.source.slice(
+            virtualTextIndex.starts[r],
+            virtualTextIndex.ends[r],
+          );
+          const lineNum = virtualTextIndex.lineNums[r];
+          const isHeaderRow = r < virtualTextIndex.headerRowCount;
+          const highlightHeader = mode === "pretty" && shouldHighlight && isHeaderRow;
+          const html = highlightHeader
+            ? highlightHttpLine(text, r === 0 ? 0 : r + 1, false)
+            : null;
+          const isHit = matchedLines.has(r);
+          const isActive = r === activeLineIdx;
+          return (
+            <div
+              key={vRow.key}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                height: `${virtualRowHeightPx}px`,
+                transform: `translateY(${vRow.start + 4}px)`,
+              }}
               className={cn(
-                "http-editor-text w-10 shrink-0 select-none border-r border-border bg-[var(--chrome)]/45 pr-2 text-right tabular-nums",
-                isActive
-                  ? "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
-                  : "text-muted-foreground",
+                "flex items-center",
+                isHit && !isActive && "bg-primary/10",
+                isActive && "bg-primary/20 ring-1 ring-inset ring-primary/40",
               )}
             >
-              {i + 1}
+              {prefs.editorShowLineNumbers && (
+                <span
+                  className={cn(
+                    "http-editor-text w-12 shrink-0 select-none border-r border-border bg-[var(--chrome)]/45 pr-2 text-right tabular-nums",
+                    isActive
+                      ? "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {lineNum > 0 ? lineNum : "·"}
+                </span>
+              )}
+              <span className="http-editor-text flex-1 whitespace-pre pl-2 pr-2 text-foreground">
+                {highlightHeader ? (
+                  text ? (
+                    <span dangerouslySetInnerHTML={{ __html: html ?? "" }} />
+                  ) : (
+                    "\u00A0"
+                  )
+                ) : text ? (
+                  text
+                ) : (
+                  "\u00A0"
+                )}
+                {showInvisibles && lineNum > 0 && renderOverlayCrlfPill()}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderPrettyLines = () => {
+    const totalCount = prettyEntries.length;
+    const shownEntries =
+      totalCount > domLineLimit ? prettyEntries.slice(0, domLineLimit) : prettyEntries;
+    const allowBodyHighlight =
+      shouldHighlight && renderSource.length <= MAX_SYNTAX_HIGHLIGHT_TOTAL_CHARS;
+
+    return (
+      <>
+        {shownEntries.map((entry, i) => {
+          const canHighlightLine =
+            shouldHighlight &&
+            (!entry.inBody ||
+              (allowBodyHighlight && entry.text.length <= MAX_SYNTAX_HIGHLIGHT_LINE_CHARS));
+          const html = canHighlightLine
+            ? highlightHttpLine(entry.text, entry.isStartLine ? 0 : i + 1, entry.inBody)
+            : null;
+          const isHit = matchedLines.has(i);
+          const isActive = i === activeLineIdx;
+          return (
+            <div
+              key={i}
+              ref={(el) => {
+                lineRefs.current[i] = el;
+              }}
+              className={cn(
+                "flex",
+                isHit && !isActive && "bg-primary/10",
+                isActive && "bg-primary/20 ring-1 ring-inset ring-primary/40",
+              )}
+            >
+              {prefs.editorShowLineNumbers && (
+                <span
+                  className={cn(
+                    "http-editor-text w-10 shrink-0 select-none border-r border-border bg-[var(--chrome)]/45 pr-2 text-right tabular-nums",
+                    isActive
+                      ? "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {i + 1}
+                </span>
+              )}
+              <span
+                className={cn(
+                  "http-editor-text flex-1 pl-2 pr-2 text-foreground",
+                  wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
+                )}
+              >
+                {canHighlightLine ? (
+                  entry.text ? (
+                    <span dangerouslySetInnerHTML={{ __html: html ?? "" }} />
+                  ) : !showInvisibles ? (
+                    "\u00A0"
+                  ) : null
+                ) : entry.text ? (
+                  entry.text
+                ) : !showInvisibles ? (
+                  "\u00A0"
+                ) : null}
+                {showInvisibles && renderCrlfPill()}
+              </span>
+            </div>
+          );
+        })}
+        {totalCount > domLineLimit && (
+          <div className="flex items-center justify-between gap-2 border-t border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+            <span className="tabular-nums">
+              Showing {domLineLimit.toLocaleString()} / {totalCount.toLocaleString()} lines
             </span>
-          )}
-          <span
-            className={cn(
-              "http-editor-text flex-1 pl-2 pr-2 text-foreground",
-              wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
-            )}
-          >
-            {line ? line : !showInvisibles ? "\u00A0" : null}
-            {showInvisibles && renderCrlfPill()}
-          </span>
-        </div>
-      );
-    });
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => setDomLineLimit((prev) => prev + MAX_DOM_LINES_STEP)}
+            >
+              +{MAX_DOM_LINES_STEP.toLocaleString()} lines
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  };
+
+  const renderReadonlyRawLines = () => {
+    const totalCount = rawLines.length;
+    const shownLines = totalCount > domLineLimit ? rawLines.slice(0, domLineLimit) : rawLines;
+    return (
+      <>
+        {shownLines.map((line, i) => {
+          const isHit = matchedLines.has(i);
+          const isActive = i === activeLineIdx;
+          return (
+            <div
+              key={i}
+              ref={(el) => {
+                lineRefs.current[i] = el;
+              }}
+              className={cn(
+                "flex",
+                isHit && !isActive && "bg-primary/10",
+                isActive && "bg-primary/20 ring-1 ring-inset ring-primary/40",
+              )}
+            >
+              {prefs.editorShowLineNumbers && (
+                <span
+                  className={cn(
+                    "http-editor-text w-10 shrink-0 select-none border-r border-border bg-[var(--chrome)]/45 pr-2 text-right tabular-nums",
+                    isActive
+                      ? "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                      : "text-muted-foreground",
+                  )}
+                >
+                  {i + 1}
+                </span>
+              )}
+              <span
+                className={cn(
+                  "http-editor-text flex-1 pl-2 pr-2 text-foreground",
+                  wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
+                )}
+              >
+                {line ? line : !showInvisibles ? "\u00A0" : null}
+                {showInvisibles && renderCrlfPill()}
+              </span>
+            </div>
+          );
+        })}
+        {totalCount > domLineLimit && (
+          <div className="flex items-center justify-between gap-2 border-t border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+            <span className="tabular-nums">
+              Showing {domLineLimit.toLocaleString()} / {totalCount.toLocaleString()} lines
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => setDomLineLimit((prev) => prev + MAX_DOM_LINES_STEP)}
+            >
+              +{MAX_DOM_LINES_STEP.toLocaleString()} lines
+            </Button>
+          </div>
+        )}
+      </>
+    );
+  };
 
   const renderStructuredTableTab = (tab: "headers" | "query" | "body" | "cookies" | "attributes") => {
     const rows: [string, string][] =
@@ -1327,6 +1920,34 @@ export function MessageViewer({
   };
 
   const renderPreviewTab = () => {
+    if (!forceRenderLarge && effectiveTotalBytes > MAX_RENDER_PREVIEW_CHARS) {
+      return (
+        <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
+          <p className="max-w-md">
+            {t("editor.largeRenderSkipped", { total: formatByteSize(effectiveTotalBytes) })}
+          </p>
+          <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => setForceRenderLarge(true)}
+            >
+              {t("editor.renderAnyway")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => void handleSaveFullMessage()}
+            >
+              <Download className="h-3.5 w-3.5" />
+              {t("editor.saveFull")}
+            </Button>
+          </div>
+        </div>
+      );
+    }
     const sepIdx = norm.indexOf("\n\n");
     const head = sepIdx >= 0 ? norm.slice(0, sepIdx) : "";
     const body = sepIdx >= 0 ? norm.slice(sepIdx + 2) : norm;
@@ -1438,33 +2059,84 @@ export function MessageViewer({
         mode === "attributes" ? (
         renderStructuredTableTab(mode)
       ) : isTextareaView ? (
-        <div className="flex min-h-full">
-          {prefs.editorShowLineNumbers && (
-            <div className="http-editor-text w-10 shrink-0 select-none border-r border-border/60 bg-background/40 py-2 pr-2 text-right text-muted-foreground tabular-nums">
-              {rawLines.map((_, idx) => {
-                const isHit = matchedLines.has(idx);
-                const isActive = idx === activeLineIdx;
-                return (
-                  <div
-                    key={idx}
-                    ref={(el) => {
-                      lineRefs.current[idx] = el;
-                    }}
+        <div
+          className={cn(
+            "relative grid min-h-full",
+            wrap ? "w-full" : "min-w-full w-fit",
+          )}
+          style={{ tabSize: prefs.editorTabSize }}
+        >
+          {/* Synchronized syntax-highlighted / CRLF / search backdrop */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none col-start-1 row-start-1 py-2 select-none"
+          >
+            {editableEntries.map((entry, idx) => {
+              const highlightLine =
+                mode === "pretty" &&
+                shouldHighlight &&
+                (!entry.inBody ||
+                  (editableText.length <= MAX_SYNTAX_HIGHLIGHT_TOTAL_CHARS &&
+                    entry.text.length <= MAX_SYNTAX_HIGHLIGHT_LINE_CHARS));
+              const html = highlightLine
+                ? highlightHttpLine(entry.text, entry.isStartLine ? 0 : idx + 1, entry.inBody)
+                : null;
+              const isHit = matchedLines.has(idx);
+              const isActive = idx === activeLineIdx;
+              return (
+                <div
+                  key={idx}
+                  ref={(el) => {
+                    lineRefs.current[idx] = el;
+                  }}
+                  className={cn(
+                    "flex",
+                    isHit && !isActive && "bg-primary/10",
+                    isActive && "bg-primary/20 ring-1 ring-inset ring-primary/40",
+                  )}
+                >
+                  {prefs.editorShowLineNumbers && (
+                    <span
+                      className={cn(
+                        "http-editor-text http-editor-overlay-sync w-10 shrink-0 select-none border-r border-border bg-[var(--chrome)]/45 pr-2 text-right tabular-nums",
+                        isActive
+                          ? "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {idx + 1}
+                    </span>
+                  )}
+                  <span
                     className={cn(
-                      isHit && !isActive && "bg-primary/10 text-foreground",
-                      isActive && "bg-primary/25 font-semibold text-foreground",
+                      "http-editor-text http-editor-overlay-sync flex-1 min-w-0 pl-2 text-foreground",
+                      showInvisibles ? "pr-12" : "pr-2",
+                      wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
                     )}
                   >
-                    {idx + 1}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                    {highlightLine ? (
+                      entry.text ? (
+                        <span dangerouslySetInnerHTML={{ __html: html ?? "" }} />
+                      ) : (
+                        "\u200B"
+                      )
+                    ) : entry.text ? (
+                      entry.text
+                    ) : (
+                      "\u200B"
+                    )}
+                    {showInvisibles && renderOverlayCrlfPill()}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Interactive transparent-text textarea aligned pixel-for-pixel over backdrop */}
           <textarea
             ref={textareaRef}
-            value={value}
-            onChange={(e) => onChange?.(e.target.value)}
+            value={editableText}
+            onChange={(e) => handleEditorTextChange(e.target.value)}
             onKeyDown={handleTextareaKeyDown}
             onMouseUp={(e) => captureTextareaSelection(e.currentTarget)}
             onKeyUp={(e) => captureTextareaSelection(e.currentTarget)}
@@ -1473,21 +2145,34 @@ export function MessageViewer({
               if (selectedText) pushClipboardHistory(selectedText);
             }}
             spellCheck={false}
+            wrap={wrap ? "soft" : "off"}
             aria-label={`${title} editor`}
+            style={{
+              WebkitTextFillColor: "transparent",
+              tabSize: prefs.editorTabSize,
+            }}
             className={cn(
-              "http-editor-text min-h-full flex-1 resize-none bg-card p-2 text-foreground focus:outline-none",
+              "http-editor-text http-editor-overlay-sync col-start-1 row-start-1 m-0 h-full resize-none overflow-hidden border-0 bg-transparent py-2 pl-2 text-transparent caret-[var(--foreground)] selection:bg-primary/30 focus:outline-none",
+              prefs.editorShowLineNumbers ? "ml-10 w-[calc(100%-2.5rem)]" : "w-full",
+              showInvisibles ? "pr-12" : "pr-2",
               wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
             )}
           />
         </div>
+      ) : isVirtualLargeMode ? (
+        renderVirtualLargeLines()
       ) : mode === "raw" ? (
-        <div className="py-1">{renderReadonlyRawLines()}</div>
+        <div className="py-1" style={{ tabSize: prefs.editorTabSize }}>
+          {renderReadonlyRawLines()}
+        </div>
       ) : !displayedValue ? (
         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-          Empty {title.toLowerCase()} (switch to Raw to edit)
+          Empty {title.toLowerCase()}
         </div>
       ) : (
-        <div className="py-1">{renderPrettyLines()}</div>
+        <div className="py-1" style={{ tabSize: prefs.editorTabSize }}>
+          {renderPrettyLines()}
+        </div>
       )}
     </div>
   );
@@ -1509,7 +2194,7 @@ export function MessageViewer({
 
       {/* Unified Single-Row Sleek Pane Header (Title + Segmented View Tabs + Tools) */}
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
-        <div className="flex min-w-0 items-center gap-2 overflow-x-auto">
+        <div className="rs-scrollbar-slim flex min-w-0 items-center gap-2 overflow-x-auto">
           {!hideTitleBar && (
             <>
               <span className="shrink-0 text-xs font-semibold tracking-tight text-foreground">
@@ -1712,6 +2397,56 @@ export function MessageViewer({
         </div>
       </div>
 
+      {/* Large message truncation & progressive loader banner */}
+      {isTruncatedView && !isHexOrRender && (
+        <div
+          role="status"
+          className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-1 text-xs text-[var(--warn-fg)]"
+        >
+          <span className="min-w-0 truncate tabular-nums">
+            {t("editor.largeMessageSummary", {
+              total: formatByteSize(effectiveTotalBytes),
+              shown: formatByteSize(renderSource.length),
+            })}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={loadingMore}
+              onClick={() => void handleLoadMoreChunk()}
+              className="h-5 bg-background/80 px-2 text-xs text-foreground"
+            >
+              {loadingMore
+                ? t("editor.loadingFull")
+                : t("editor.loadMore", { step: formatByteSize(PREVIEW_STEP_CHARS) })}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={loadingMore}
+              onClick={() => void handleLoadAllContent()}
+              className="h-5 bg-background/80 px-2 text-xs text-foreground"
+            >
+              {t("editor.showAll")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={loadingMore}
+              onClick={() => void handleSaveFullMessage()}
+              className="h-5 bg-background/80 px-2 text-xs text-foreground"
+            >
+              <Download className="h-3 w-3" />
+              {t("editor.saveFull")}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Hidden headers info bar in Pretty mode */}
       {mode === "pretty" && hideHeadersActive && hiddenHeaderCount > 0 && (
         <button
@@ -1789,7 +2524,7 @@ export function MessageViewer({
 
             {effectiveEditable && (
               <ContextMenuItem
-                disabled={!selectedText || mode !== "raw"}
+                disabled={!selectedText || !isTextareaView}
                 onClick={handleCutSelection}
               >
                 <Scissors /> Cut

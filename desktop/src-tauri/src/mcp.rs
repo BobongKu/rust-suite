@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 
 const MCP_CONFIG_KEY: &str = "mcp.config.json";
 const MCP_SERVER_NAME: &str = "rust-suite-mcp";
-const MCP_SERVER_VERSION: &str = "0.1.1";
+const MCP_SERVER_VERSION: &str = "0.1.2";
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_MCP_LOGS: usize = 500;
 

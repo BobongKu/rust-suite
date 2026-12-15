@@ -732,6 +732,15 @@
     font-size: calc(100% * var(--ui-scale) * var(--ui-font-ratio, 1));
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    color-scheme: light;
+    --scrollbar-size: 9px;
+    --scrollbar-thumb: color-mix(in srgb, var(--muted-foreground) 34%, transparent);
+    --scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 58%, transparent);
+    --scrollbar-thumb-active: color-mix(in srgb, var(--foreground) 72%, transparent);
+    --scrollbar-track: transparent;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
   }
   body,
   #root {
@@ -771,6 +780,31 @@
   font-family: var(--editor-font-family);
   font-size: var(--editor-font-size);
   line-height: var(--editor-line-height);
+}
+
+.http-editor-overlay-sync {
+  font-variant-ligatures: none;
+  font-kerning: none;
+  letter-spacing: normal;
+}
+
+.syn-m {
+  color: var(--syn-method);
+}
+.syn-h {
+  color: var(--syn-header);
+}
+.syn-k {
+  color: var(--syn-key);
+}
+.syn-s {
+  color: var(--syn-string);
+}
+.syn-n {
+  color: var(--syn-number);
+}
+.syn-d {
+  color: var(--syn-dim);
 }
 
 /* ==========================================================================
@@ -819,6 +853,101 @@ table.rs-grid tbody td {
 
 table.rs-grid tbody td:last-child {
   border-right: none;
+}
+
+/* Managed Resizable & Reorderable DataGrid Extensions */
+table.rs-grid-managed {
+  table-layout: fixed;
+}
+
+table.rs-grid-managed thead th {
+  position: relative;
+  overflow: visible;
+}
+
+table.rs-grid-managed thead th[data-reorderable="true"] {
+  cursor: grab;
+}
+
+table.rs-grid-managed thead th[data-dragging="true"] {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+table.rs-grid-managed thead th[data-drop-side="left"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -1px;
+  width: 2px;
+  background-color: var(--primary);
+  z-index: 25;
+  pointer-events: none;
+}
+
+table.rs-grid-managed thead th[data-drop-side="right"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -1px;
+  width: 2px;
+  background-color: var(--primary);
+  z-index: 25;
+  pointer-events: none;
+}
+
+table.rs-grid-managed tbody td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+table.rs-grid-managed thead th:last-child,
+table.rs-grid-managed tbody td:last-child {
+  border-right: 1px solid var(--grid-col-line);
+}
+
+.rs-grid-th-inner {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rs-col-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -4px;
+  width: 9px;
+  cursor: col-resize;
+  z-index: 15;
+  touch-action: none;
+}
+
+.rs-col-resizer[data-last="true"] {
+  right: 0;
+  width: 7px;
+}
+
+.rs-col-resizer::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 50%;
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background-color: transparent;
+  transition: background-color 120ms ease;
+}
+
+.rs-col-resizer:hover::after,
+.rs-col-resizer[data-resizing="true"]::after {
+  background-color: var(--primary);
 }
 
 :root[data-zebra="true"] table.rs-grid tbody tr:nth-child(even):not([data-selected="true"]):not([data-highlighted="true"]) {
@@ -907,6 +1036,74 @@ table:not(.rs-grid) tbody td {
 
 .rs-status-4xx {
   color: var(--warn-fg);
+}
+
+/* ==========================================================================
+   Cross-Platform Sleek Scrollbars (Windows WebView2 + macOS WKWebView)
+   Avoids setting scrollbar-width/scrollbar-color on WebKit/Chromium so full
+   ::-webkit-scrollbar pill styling & arrow/corner suppression stay active.
+   ========================================================================== */
+::-webkit-scrollbar {
+  width: var(--scrollbar-size);
+  height: var(--scrollbar-size);
+}
+
+::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: var(--scrollbar-thumb);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+  min-width: 28px;
+  min-height: 28px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--scrollbar-thumb-hover);
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--scrollbar-thumb-active);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+::-webkit-scrollbar-corner,
+::-webkit-resizer {
+  background: transparent;
+}
+
+.rs-scrollbar-slim::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.rs-scrollbar-slim::-webkit-scrollbar-thumb {
+  border: 0;
+  background-clip: padding-box;
+}
+
+.rs-scrollbar-slim::-webkit-scrollbar-thumb:hover,
+.rs-scrollbar-slim::-webkit-scrollbar-thumb:active {
+  border: 0;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
 }
 
 .rs-status-5xx {

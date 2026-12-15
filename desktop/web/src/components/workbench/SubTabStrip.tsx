@@ -83,7 +83,7 @@ export function SubTabStrip({ tabs, activeId, onSelect, rightSlot }: SubTabStrip
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3">
-      <div className="flex h-full min-w-0 items-center gap-1 overflow-x-auto" role="tablist">
+      <div className="rs-scrollbar-slim flex h-full min-w-0 items-center gap-1 overflow-x-auto" role="tablist">
         {mainTabs.map((tab) => {
           const active = tab.id === activeId;
           return (
@@ -215,7 +215,7 @@ export function DynamicTabStrip({
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
-      <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
+      <div className="rs-scrollbar-slim flex min-w-0 items-center gap-1 overflow-x-auto">
         <div className="flex min-w-0 items-center gap-1" role="tablist">
           {visibleTabs.map((t) => {
             const active = t.id === activeId;
