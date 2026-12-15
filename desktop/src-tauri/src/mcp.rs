@@ -795,7 +795,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "get_attack_surface_overview",
             risk: "read",
-            description: "Return a compact, structured overview of the canonical attack surface across HTTP, WebSocket, gRPC, MQTT, and TCP: hosts, technologies, auth principals, risk signal counts, auth anomalies, top priority endpoints, unvisited passively discovered endpoints, and testing coverage. Start here before listing raw history.",
+            description: "Return a compact, purely factual structural overview of the captured attack surface across HTTP, WebSocket, gRPC, MQTT, and TCP: hosts, detected tech stack, auth principals, normalized endpoints, parameter/trait summaries, cross-principal status diffs, passively discovered unvisited routes, and analyst/AI coverage.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -808,23 +808,23 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "query_attack_surface",
             risk: "read",
-            description: "Query normalized canonical endpoints with structured filters (host, protocol, category, risk_tag, min_risk, principal_id, unvisited_only, mutating_only, coverage_status, human_priority_only, search). Returns token-efficient endpoint cards with stable endpoint IDs for get_endpoint_dossier.",
+            description: "Query normalized canonical endpoints by structural attributes (host, protocol, category, trait, has_params_only, principal_id, unvisited_only, mutating_only, coverage_status, human_priority_only, search). Returns factual endpoint cards with parameter names/types and stable endpoint IDs for get_endpoint_dossier.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "host": { "type": "string", "description": "Filter by host substring." },
                     "protocol": { "type": "string", "enum": ["http", "ws", "grpc", "mqtt", "tcp"], "description": "Filter by protocol." },
-                    "category": { "type": "string", "enum": ["core_api", "auth", "admin", "page", "realtime", "static", "third_party"], "description": "Filter by surface category." },
-                    "risk_tag": { "type": "string", "description": "Filter by deterministic risk tag (e.g. IDOR_CANDIDATE, BROKEN_ACCESS_HINT, SSRF_REDIRECT, FILE_OP, MASS_ASSIGNMENT, RACE_CANDIDATE, INJECTION_SINK, ENCRYPTED_PAYLOAD, CSRF_CANDIDATE, UNVISITED_DISCOVERED, SENSITIVE_LEAK)." },
-                    "min_risk": { "type": "string", "enum": ["high", "medium", "low"], "description": "Minimum risk level." },
+                    "category": { "type": "string", "enum": ["core_api", "auth", "admin", "page", "realtime", "static", "third_party"], "description": "Filter by path/surface category." },
+                    "trait": { "type": "string", "description": "Filter by factual structural trait (path_param, mutating, json_body, form_body, file_upload, graphql, sets_session, status_diff, encrypted_payload, server_error, cors_header, unvisited, cleartext)." },
+                    "has_params_only": { "type": "boolean", "description": "Only return endpoints with observed parameters." },
                     "principal_id": { "type": "string", "description": "Filter to endpoints called by a specific auth principal ID." },
                     "coverage_status": { "type": "string", "enum": ["untested", "in_progress", "needs_review", "vulnerable", "safe", "ignored"], "description": "Filter by test coverage status." },
                     "in_scope_only": { "type": "boolean", "description": "Only return in-scope endpoints." },
                     "include_static": { "type": "boolean", "description": "Include static asset endpoints (default false)." },
                     "unvisited_only": { "type": "boolean", "description": "Only return passively discovered unvisited endpoints." },
-                    "mutating_only": { "type": "boolean", "description": "Only return state-changing endpoints (POST/PUT/PATCH/DELETE/mutations)." },
-                    "human_priority_only": { "type": "boolean", "description": "Only return endpoints starred/focused by the human analyst." },
-                    "search": { "type": "string", "description": "Case-insensitive search across host, canonical path, params, tags, and notes." },
+                    "mutating_only": { "type": "boolean", "description": "Only return write/mutating methods (POST/PUT/PATCH/DELETE/mutations)." },
+                    "human_priority_only": { "type": "boolean", "description": "Only return endpoints starred/focused by the analyst." },
+                    "search": { "type": "string", "description": "Case-insensitive search across host, canonical path, params, traits, and notes." },
                     "limit": { "type": "integer", "description": "Max endpoints to return (default 40, max 200)." },
                     "offset": { "type": "integer", "description": "Pagination offset (default 0)." }
                 }
@@ -833,7 +833,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "get_endpoint_dossier",
             risk: "read",
-            description: "Return the complete structured security dossier for a single canonical endpoint_id: inferred input/JSON/query/header schema with sample values, response fields, auth matrix across principals, incoming/outgoing token & entity-ID data flows, sibling endpoints, bounded request/response previews, collaborative annotations/hypotheses, and suggested security checks.",
+            description: "Return the complete factual structural dossier for one canonical endpoint_id: host tech stack, observed raw paths & path-param samples, inferred input parameters (path/query/json/body/header/cookie/multipart/graphql/mqtt/protobuf), response JSON fields, observed status codes per principal, incoming/outgoing token & ID data flows, sibling endpoints, bounded request/response previews, and shared human/AI annotations.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "required": ["endpoint_id"],
@@ -845,13 +845,13 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "get_auth_matrix",
             risk: "read",
-            description: "Return the Principal x Canonical Endpoint authorization matrix and detected Broken Access Control / privilege boundary anomalies.",
+            description: "Return the factual Principal x Canonical Endpoint status matrix and endpoints where different principals received different HTTP status classes.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "host": { "type": "string", "description": "Optional host substring filter." },
                     "in_scope_only": { "type": "boolean", "description": "Only include in-scope endpoints." },
-                    "anomalies_only": { "type": "boolean", "description": "Only return endpoints with detected auth anomalies." }
+                    "diffs_only": { "type": "boolean", "description": "Only return endpoints where principals received differing status classes." }
                 }
             }),
         },
@@ -3154,12 +3154,12 @@ pub(crate) fn execute_tool(
             let dossier = crate::attack_surface::build_endpoint_dossier(state, endpoint_id)
                 .map_err(|e| (e, false))?;
             let sum = format!(
-                "{} {}{} ({} params, {} signals)",
+                "{} {}{} ({} params, {} traits)",
                 dossier.endpoint.method,
                 dossier.endpoint.host,
                 dossier.endpoint.canonical_path,
                 dossier.endpoint.params.len(),
-                dossier.endpoint.risk_signals.len()
+                dossier.endpoint.traits.len()
             );
             Ok((serde_json::to_value(dossier).unwrap_or_default(), sum))
         }
@@ -3174,8 +3174,9 @@ pub(crate) fn execute_tool(
                 .get("in_scope_only")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let anomalies_only = args
-                .get("anomalies_only")
+            let diffs_only = args
+                .get("diffs_only")
+                .or_else(|| args.get("anomalies_only"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let rows: Vec<serde_json::Value> = snap
@@ -3188,7 +3189,7 @@ pub(crate) fn execute_tool(
                     if in_scope_only && !ep.in_scope {
                         return false;
                     }
-                    if anomalies_only && ep.auth_anomaly.is_none() {
+                    if diffs_only && ep.status_diff_summary.is_none() {
                         return false;
                     }
                     if let Some(ref h) = host_q {
@@ -3204,23 +3205,23 @@ pub(crate) fn execute_tool(
                         "host": ep.host,
                         "method": ep.method,
                         "canonicalPath": ep.canonical_path,
-                        "riskLevel": ep.risk_level,
-                        "authAnomaly": ep.auth_anomaly,
+                        "category": ep.category,
+                        "statusDiffSummary": ep.status_diff_summary,
                         "cells": ep.auth_cells,
                     })
                 })
                 .collect();
             let count = rows.len();
-            let anom_count = snap.auth_anomalies.len();
+            let diff_count = snap.status_diffs.len();
             Ok((
                 serde_json::json!({
                     "principals": snap.principals,
-                    "anomalyCount": anom_count,
-                    "anomalies": snap.auth_anomalies,
+                    "statusDiffCount": diff_count,
+                    "statusDiffs": snap.status_diffs,
                     "rowCount": count,
                     "rows": rows,
                 }),
-                format!("{} endpoints x {} principals ({} anomalies)", count, snap.principals.len(), anom_count),
+                format!("{} endpoints x {} principals ({} status diffs)", count, snap.principals.len(), diff_count),
             ))
         }
 

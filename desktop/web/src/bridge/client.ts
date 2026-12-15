@@ -4975,21 +4975,19 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
     let ep = epMap.get(id);
     if (!ep) {
       const isStatic = /\.(js|css|png|jpg|svg|ico|woff2?)$/i.test(canonical);
-      const signals: SurfaceEndpointDto["riskSignals"] = [];
+      const traits: SurfaceEndpointDto["traits"] = [];
       if (canonical.includes("{int}") || canonical.includes("{uuid}")) {
-        signals.push({
-          tag: "IDOR_CANDIDATE",
-          severity: "high",
-          reason: "Object identifier in path is a BOLA/IDOR candidate",
-          evidence: samples.join(", ") || canonical,
+        traits.push({
+          key: "path_param",
+          label: "path-param",
+          detail: samples.join(", ") || canonical,
         });
       }
-      if (/\/(login|auth|token|session)/i.test(canonical)) {
-        signals.push({
-          tag: "AUTH_SENSITIVE",
-          severity: "medium",
-          reason: "Authentication flow endpoint",
-          evidence: canonical,
+      if (isMut) {
+        traits.push({
+          key: "mutating",
+          label: "write",
+          detail: `${e.method} ${canonical}`,
         });
       }
       const ann = previewSurfaceAnnotations[id] ?? {
@@ -5022,14 +5020,12 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
         statuses: [],
         mimeTypes: [],
         avgResponseBytes: e.length,
-        riskScore: signals.length > 0 ? 48 : 8,
-        riskLevel: signals.some((s) => s.severity === "high") ? "high" : signals.length > 0 ? "medium" : "info",
-        riskSignals: signals,
+        traits,
         params: [],
         responseFields: [],
         principalIds: [],
         authCells: [],
-        authAnomaly: null,
+        statusDiffSummary: null,
         sampleEntryIds: [],
         sampleTcpPacketIds: [],
         sampleWsFrameIds: [],
@@ -5061,10 +5057,12 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
   const endpoints = [...epMap.values()];
   const principals = [...principalsMap.values()];
   const hostMap = new Map<string, AttackSurfaceSnapshotDto["hosts"][number]>();
-  const riskTagCounts: Record<string, number> = {};
+  const traitCounts: Record<string, number> = {};
+  const categoryCounts: Record<string, number> = {};
   for (const ep of endpoints) {
-    for (const s of ep.riskSignals) {
-      riskTagCounts[s.tag] = (riskTagCounts[s.tag] ?? 0) + 1;
+    categoryCounts[ep.category] = (categoryCounts[ep.category] ?? 0) + 1;
+    for (const tr of ep.traits) {
+      traitCounts[tr.key] = (traitCounts[tr.key] ?? 0) + 1;
     }
     const existing = hostMap.get(ep.host) ?? {
       host: ep.host,
@@ -5074,12 +5072,12 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
       technologies: [],
       endpointCount: 0,
       unvisitedCount: 0,
-      highRiskCount: 0,
+      paramEndpointCount: 0,
       requestCount: 0,
     };
     if (!ep.isStatic) existing.endpointCount += 1;
     if (!ep.observed) existing.unvisitedCount += 1;
-    if (ep.riskLevel === "high") existing.highRiskCount += 1;
+    if (ep.params.length > 0) existing.paramEndpointCount += 1;
     existing.requestCount += ep.requestCount;
     hostMap.set(ep.host, existing);
   }
@@ -5094,8 +5092,9 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
     principals,
     endpoints,
     dataFlows: [],
-    authAnomalies: [],
-    riskTagCounts,
+    statusDiffs: [],
+    traitCounts,
+    categoryCounts,
     protocolCounts: { http: endpoints.length },
     coverage: {
       total: nonStatic.length,
@@ -5117,6 +5116,7 @@ function buildPreviewAttackSurfaceDossier(endpointId: string): SurfaceEndpointDo
   if (!ep) throw new Error(`Endpoint ${endpointId} not found`);
   return {
     endpoint: ep,
+    hostTechnologies: [],
     incomingFlows: [],
     outgoingFlows: [],
     relatedEndpoints: snap.endpoints
@@ -5126,14 +5126,11 @@ function buildPreviewAttackSurfaceDossier(endpointId: string): SurfaceEndpointDo
         id: o.id,
         method: o.method,
         canonicalPath: o.canonicalPath,
-        riskLevel: o.riskLevel,
+        category: o.category,
         observed: o.observed,
         coverageStatus: o.annotation.coverageStatus,
       })),
     samplePreviews: [],
-    suggestedTests: [
-      "Verify authorization boundary and input validation in Repeater.",
-    ],
   };
 }
 

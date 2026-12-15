@@ -1140,11 +1140,10 @@ export interface SurfaceAnnotationDto {
   updatedAt: string;
 }
 
-export interface SurfaceRiskSignalDto {
-  tag: string;
-  severity: SurfaceRiskLevel;
-  reason: string;
-  evidence: string;
+export interface SurfaceTraitDto {
+  key: string;
+  label: string;
+  detail: string;
 }
 
 export interface SurfaceParamSchemaDto {
@@ -1153,7 +1152,6 @@ export interface SurfaceParamSchemaDto {
   inferredType: string;
   samples: string[];
   sensitive: boolean;
-  riskHints: string[];
 }
 
 export interface SurfacePrincipalCellDto {
@@ -1187,14 +1185,12 @@ export interface SurfaceEndpointDto {
   statuses: number[];
   mimeTypes: string[];
   avgResponseBytes: number;
-  riskScore: number;
-  riskLevel: SurfaceRiskLevel;
-  riskSignals: SurfaceRiskSignalDto[];
+  traits: SurfaceTraitDto[];
   params: SurfaceParamSchemaDto[];
   responseFields: string[];
   principalIds: string[];
   authCells: SurfacePrincipalCellDto[];
-  authAnomaly?: string | null;
+  statusDiffSummary?: string | null;
   sampleEntryIds: number[];
   sampleTcpPacketIds: number[];
   sampleWsFrameIds: number[];
@@ -1228,12 +1224,12 @@ export interface SurfaceDataFlowDto {
   count: number;
 }
 
-export interface SurfaceAuthAnomalyDto {
+export interface SurfaceStatusDiffDto {
   endpointId: string;
   host: string;
   method: string;
   canonicalPath: string;
-  reason: string;
+  summary: string;
   principals: string[];
   sampleEntryId?: number | null;
 }
@@ -1246,7 +1242,7 @@ export interface SurfaceHostSummaryDto {
   technologies: string[];
   endpointCount: number;
   unvisitedCount: number;
-  highRiskCount: number;
+  paramEndpointCount: number;
   requestCount: number;
 }
 
@@ -1271,8 +1267,9 @@ export interface AttackSurfaceSnapshotDto {
   principals: SurfacePrincipalDto[];
   endpoints: SurfaceEndpointDto[];
   dataFlows: SurfaceDataFlowDto[];
-  authAnomalies: SurfaceAuthAnomalyDto[];
-  riskTagCounts: Record<string, number>;
+  statusDiffs: SurfaceStatusDiffDto[];
+  traitCounts: Record<string, number>;
+  categoryCounts: Record<string, number>;
   protocolCounts: Record<string, number>;
   coverage: SurfaceCoverageSummaryDto;
   pinnedPaths: string[];
@@ -1282,7 +1279,7 @@ export interface SurfaceRelatedEndpointDto {
   id: string;
   method: string;
   canonicalPath: string;
-  riskLevel: SurfaceRiskLevel;
+  category: SurfaceCategory;
   observed: boolean;
   coverageStatus: SurfaceCoverageStatus;
 }
@@ -1300,11 +1297,11 @@ export interface SurfaceSamplePreviewDto {
 
 export interface SurfaceEndpointDossierDto {
   endpoint: SurfaceEndpointDto;
+  hostTechnologies: string[];
   incomingFlows: SurfaceDataFlowDto[];
   outgoingFlows: SurfaceDataFlowDto[];
   relatedEndpoints: SurfaceRelatedEndpointDto[];
   samplePreviews: SurfaceSamplePreviewDto[];
-  suggestedTests: string[];
 }
 
 export interface SurfaceAnnotationPatchDto {

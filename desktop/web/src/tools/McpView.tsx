@@ -380,17 +380,19 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
     }
     case "query_attack_surface": {
       const parts: string[] = [];
-      if (args.risk_tag) parts.push(String(args.risk_tag));
+      if (args.trait) parts.push(String(args.trait));
+      if (args.category) parts.push(String(args.category));
       if (args.protocol) parts.push(String(args.protocol).toUpperCase());
+      if (args.has_params_only) parts.push("has-params");
       if (args.unvisited_only) parts.push("unvisited");
-      if (args.human_priority_only) parts.push("focused");
+      if (args.human_priority_only) parts.push("starred");
       if (args.search) parts.push(`"${String(args.search)}"`);
       return parts.length ? parts.join(", ") : "canonical endpoints";
     }
     case "get_endpoint_dossier":
       return args.endpoint_id ? String(args.endpoint_id) : "-";
     case "get_auth_matrix":
-      return args.anomalies_only ? "anomalies only" : args.host ? `host=${String(args.host)}` : "all principals";
+      return args.diffs_only ? "status diffs only" : args.host ? `host=${String(args.host)}` : "all principals";
     case "get_data_flows":
       return args.value_kind ? String(args.value_kind).toUpperCase() : args.endpoint_id ? String(args.endpoint_id) : "all flows";
     case "annotate_attack_surface": {

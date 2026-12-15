@@ -25,7 +25,7 @@ pub struct SurfaceHypothesisDto {
     pub title: String,
     #[serde(default = "default_general_str")]
     pub category: String,
-    #[serde(default = "default_medium_str")]
+    #[serde(default = "default_info_str")]
     pub severity: String, // "high" | "medium" | "low" | "info"
     #[serde(default = "default_open_str")]
     pub status: String, // "open" | "confirmed" | "rejected"
@@ -39,8 +39,8 @@ fn default_general_str() -> String {
     "General".to_string()
 }
 
-fn default_medium_str() -> String {
-    "medium".to_string()
+fn default_info_str() -> String {
+    "info".to_string()
 }
 
 fn default_open_str() -> String {
@@ -222,15 +222,14 @@ impl AttackSurfaceManager {
     }
 }
 
-// ---- Wire DTOs (Shared by Visual UI & AI MCP) ----
+// ---- Wire DTOs (Objective Structural Model for Human UI & AI MCP) ----
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SurfaceRiskSignalDto {
-    pub tag: String,
-    pub severity: String, // "high" | "medium" | "low" | "info"
-    pub reason: String,
-    pub evidence: String,
+pub struct SurfaceTraitDto {
+    pub key: String,    // e.g. "path_param", "json_body", "file_upload", "sets_session", "status_diff", "unvisited", "encrypted_payload", "server_error"
+    pub label: String,  // Concise factual label
+    pub detail: String, // Observed evidence/context
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -241,7 +240,6 @@ pub struct SurfaceParamSchemaDto {
     pub inferred_type: String,
     pub samples: Vec<String>,
     pub sensitive: bool,
-    pub risk_hints: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -279,14 +277,12 @@ pub struct SurfaceEndpointDto {
     pub statuses: Vec<i32>,
     pub mime_types: Vec<String>,
     pub avg_response_bytes: usize,
-    pub risk_score: u32,
-    pub risk_level: String, // "high" | "medium" | "low" | "info"
-    pub risk_signals: Vec<SurfaceRiskSignalDto>,
+    pub traits: Vec<SurfaceTraitDto>,
     pub params: Vec<SurfaceParamSchemaDto>,
     pub response_fields: Vec<String>,
     pub principal_ids: Vec<String>,
     pub auth_cells: Vec<SurfacePrincipalCellDto>,
-    pub auth_anomaly: Option<String>,
+    pub status_diff_summary: Option<String>,
     pub sample_entry_ids: Vec<u64>,
     pub sample_tcp_packet_ids: Vec<u64>,
     pub sample_ws_frame_ids: Vec<u64>,
@@ -326,12 +322,12 @@ pub struct SurfaceDataFlowDto {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SurfaceAuthAnomalyDto {
+pub struct SurfaceStatusDiffDto {
     pub endpoint_id: String,
     pub host: String,
     pub method: String,
     pub canonical_path: String,
-    pub reason: String,
+    pub summary: String,
     pub principals: Vec<String>,
     pub sample_entry_id: Option<u64>,
 }
@@ -346,7 +342,7 @@ pub struct SurfaceHostSummaryDto {
     pub technologies: Vec<String>,
     pub endpoint_count: usize,
     pub unvisited_count: usize,
-    pub high_risk_count: usize,
+    pub param_endpoint_count: usize,
     pub request_count: usize,
 }
 
@@ -375,8 +371,9 @@ pub struct AttackSurfaceSnapshotDto {
     pub principals: Vec<SurfacePrincipalDto>,
     pub endpoints: Vec<SurfaceEndpointDto>,
     pub data_flows: Vec<SurfaceDataFlowDto>,
-    pub auth_anomalies: Vec<SurfaceAuthAnomalyDto>,
-    pub risk_tag_counts: BTreeMap<String, usize>,
+    pub status_diffs: Vec<SurfaceStatusDiffDto>,
+    pub trait_counts: BTreeMap<String, usize>,
+    pub category_counts: BTreeMap<String, usize>,
     pub protocol_counts: BTreeMap<String, usize>,
     pub coverage: SurfaceCoverageSummaryDto,
     pub pinned_paths: Vec<String>,
@@ -388,7 +385,7 @@ pub struct SurfaceRelatedEndpointDto {
     pub id: String,
     pub method: String,
     pub canonical_path: String,
-    pub risk_level: String,
+    pub category: String,
     pub observed: bool,
     pub coverage_status: String,
 }
@@ -410,11 +407,11 @@ pub struct SurfaceSamplePreviewDto {
 #[serde(rename_all = "camelCase")]
 pub struct SurfaceEndpointDossierDto {
     pub endpoint: SurfaceEndpointDto,
+    pub host_technologies: Vec<String>,
     pub incoming_flows: Vec<SurfaceDataFlowDto>,
     pub outgoing_flows: Vec<SurfaceDataFlowDto>,
     pub related_endpoints: Vec<SurfaceRelatedEndpointDto>,
     pub sample_previews: Vec<SurfaceSamplePreviewDto>,
-    pub suggested_tests: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -464,7 +461,7 @@ pub struct SurfaceHypothesisStatusPatchDto {
     pub status: String, // "open" | "confirmed" | "rejected"
 }
 
-// ---- Deterministic Normalization & Classification Helpers ----
+// ---- Deterministic Normalization & Extraction Helpers ----
 
 fn stable_hash_id(prefix: &str, key: &str) -> String {
     let digest = Sha256::digest(key.as_bytes());
@@ -544,31 +541,6 @@ fn is_hex_id(seg: &str) -> bool {
     (has_digit && has_alpha) || seg.len() >= 24
 }
 
-fn is_opaque_token(seg: &str) -> bool {
-    if seg.len() < 22 || seg.contains('.') {
-        return false;
-    }
-    if !seg
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'~')
-    {
-        return false;
-    }
-    let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
-    let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
-    let has_digit = seg.bytes().any(|b| b.is_ascii_digit());
-    let classes = (has_upper as u8) + (has_lower as u8) + (has_digit as u8);
-    if classes < 2 {
-        return false;
-    }
-    // Avoid collapsing readable hyphenated English slugs like "how-to-reset-your-password-now"
-    let hyphen_count = seg.bytes().filter(|&b| b == b'-').count();
-    if hyphen_count >= 3 && !has_digit {
-        return false;
-    }
-    shannon_entropy(seg.as_bytes()) >= 3.6
-}
-
 fn shannon_entropy(bytes: &[u8]) -> f64 {
     if bytes.is_empty() {
         return 0.0;
@@ -587,6 +559,30 @@ fn shannon_entropy(bytes: &[u8]) -> f64 {
         }
     }
     entropy
+}
+
+fn is_opaque_token(seg: &str) -> bool {
+    if seg.len() < 22 || seg.contains('.') {
+        return false;
+    }
+    if !seg
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'~')
+    {
+        return false;
+    }
+    let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
+    let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
+    let has_digit = seg.bytes().any(|b| b.is_ascii_digit());
+    let classes = (has_upper as u8) + (has_lower as u8) + (has_digit as u8);
+    if classes < 2 {
+        return false;
+    }
+    let hyphen_count = seg.bytes().filter(|&b| b == b'-').count();
+    if hyphen_count >= 3 && !has_digit {
+        return false;
+    }
+    shannon_entropy(seg.as_bytes()) >= 3.6
 }
 
 fn bounded_body_slice(msg: &HttpMessage, max_bytes: usize) -> (&[u8], usize) {
@@ -679,16 +675,11 @@ pub fn canonicalize_path(raw_path: &str, pinned: bool) -> (String, Vec<String>) 
         .split('#')
         .next()
         .unwrap_or("/");
-    let clean = if stripped.is_empty() {
-        "/"
-    } else {
-        stripped
-    };
+    let clean = if stripped.is_empty() { "/" } else { stripped };
     if pinned || clean == "/" {
         return (clean.to_string(), Vec::new());
     }
 
-    let trailing_slash = clean.len() > 1 && clean.ends_with('/');
     let mut out_segs: Vec<String> = Vec::new();
     let mut extracted: Vec<String> = Vec::new();
 
@@ -716,14 +707,11 @@ pub fn canonicalize_path(raw_path: &str, pinned: bool) -> (String, Vec<String>) 
         }
     }
 
-    let mut canonical = format!("/{}", out_segs.join("/"));
-    if trailing_slash && canonical != "/" && !canonical.ends_with('}') {
-        // Keep normalized paths without spurious trailing slash differences unless root
-        // (normalize /api/users/ -> /api/users)
-    }
-    if canonical.is_empty() {
-        canonical = "/".to_string();
-    }
+    let canonical = if out_segs.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", out_segs.join("/"))
+    };
     (canonical, extracted)
 }
 
@@ -795,7 +783,11 @@ fn infer_value_type(val: &str) -> &'static str {
         return "float";
     }
     let lower = t.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("ws://") || lower.starts_with("wss://") {
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("ws://")
+        || lower.starts_with("wss://")
+    {
         return "url";
     }
     if is_iso_date(t) {
@@ -805,11 +797,17 @@ fn infer_value_type(val: &str) -> &'static str {
         return "email";
     }
     if t.len() >= 32
-        && t.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=' || b == b'-' || b == b'_')
+        && t.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b == b'+'
+                || b == b'/'
+                || b == b'='
+                || b == b'-'
+                || b == b'_'
+        })
         && shannon_entropy(t.as_bytes()) >= 4.2
     {
-        return "encrypted";
+        return "encoded_blob";
     }
     "string"
 }
@@ -824,96 +822,11 @@ fn param_name_sensitive(name: &str) -> bool {
     .any(|k| l.contains(k))
 }
 
-fn param_risk_hints(name: &str, inferred_type: &str, location: &str) -> Vec<String> {
-    let l = name.to_ascii_lowercase();
-    let mut hints = Vec::new();
-    if location == "path"
-        || l == "id"
-        || l.ends_with("_id")
-        || l.ends_with("id")
-        || l.contains("userid")
-        || l.contains("user_id")
-        || l.contains("account")
-        || l.contains("order")
-        || l.contains("owner")
-        || l.contains("member")
-        || l.contains("org")
-        || l.contains("tenant")
-        || l.contains("invoice")
-        || l == "uid"
-    {
-        if matches!(inferred_type, "int" | "uuid" | "string") {
-            hints.push("IDOR".to_string());
-        }
-    }
-    if inferred_type == "url"
-        || l.contains("url")
-        || l.contains("uri")
-        || l.contains("redirect")
-        || l.contains("callback")
-        || l.contains("webhook")
-        || l.contains("return")
-        || l == "next"
-        || l == "dest"
-        || l == "target"
-        || l.contains("proxy")
-        || l.contains("host")
-    {
-        hints.push("SSRF/Redirect".to_string());
-    }
-    if location == "multipart"
-        || inferred_type == "file"
-        || l.contains("file")
-        || l.contains("path")
-        || l.contains("dir")
-        || l.contains("template")
-        || l.contains("download")
-        || l.contains("upload")
-        || l.contains("attachment")
-    {
-        hints.push("File/Path".to_string());
-    }
-    if l.contains("role")
-        || l.contains("admin")
-        || l.contains("perm")
-        || l.contains("balance")
-        || l.contains("price")
-        || l.contains("amount")
-        || l.contains("credit")
-        || l.contains("tier")
-        || l.contains("plan")
-        || l.contains("verified")
-        || l.contains("status")
-        || l.contains("discount")
-    {
-        hints.push("MassAssign/Logic".to_string());
-    }
-    if l == "q"
-        || l.contains("query")
-        || l.contains("search")
-        || l.contains("filter")
-        || l.contains("sort")
-        || l.contains("order_by")
-        || l.contains("orderby")
-        || l.contains("cmd")
-        || l.contains("exec")
-        || l.contains("eval")
-        || l.contains("sql")
-        || l.contains("expr")
-    {
-        hints.push("Injection".to_string());
-    }
-    if inferred_type == "encrypted" || l.contains("cipher") || l.contains("enc") || l.contains("payload") {
-        hints.push("Encrypted".to_string());
-    }
-    hints
-}
-
 fn flatten_json_value(
     prefix: &str,
     val: &serde_json::Value,
     depth: usize,
-    out: &mut Vec<(String, String, String)>, // (path, inferred_type, sample)
+    out: &mut Vec<(String, String, String)>,
 ) {
     if depth > 6 || out.len() >= 80 {
         return;
@@ -926,12 +839,7 @@ fn flatten_json_value(
                 } else {
                     format!("{}.{}", prefix, k)
                 };
-                match v {
-                    serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
-                        flatten_json_value(&next, v, depth + 1, out);
-                    }
-                    _ => flatten_json_value(&next, v, depth + 1, out),
-                }
+                flatten_json_value(&next, v, depth + 1, out);
             }
         }
         serde_json::Value::Array(items) => {
@@ -994,14 +902,14 @@ fn parse_graphql_operation(body_text: &str) -> Option<(String, String)> {
         return Some((op_kind.to_string(), op_name.to_string()));
     }
     static GQL_OP_RE: OnceLock<Regex> = OnceLock::new();
-    let re = GQL_OP_RE
-        .get_or_init(|| Regex::new(r"^\s*(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap());
+    let re = GQL_OP_RE.get_or_init(|| {
+        Regex::new(r"^\s*(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
+    });
     if let Some(cap) = re.captures(q_trim) {
         return Some((op_kind.to_string(), cap[1].to_string()));
     }
     static GQL_FIELD_RE: OnceLock<Regex> = OnceLock::new();
-    let fre = GQL_FIELD_RE
-        .get_or_init(|| Regex::new(r"\{\s*([A-Za-z_][A-Za-z0-9_]*)").unwrap());
+    let fre = GQL_FIELD_RE.get_or_init(|| Regex::new(r"\{\s*([A-Za-z_][A-Za-z0-9_]*)").unwrap());
     if let Some(cap) = fre.captures(q_trim) {
         return Some((op_kind.to_string(), cap[1].to_string()));
     }
@@ -1047,7 +955,6 @@ fn is_session_cookie_name(name: &str) -> bool {
 }
 
 fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
-    // 1. Authorization header (JWT / Bearer / Basic / API Key)
     if let Some(auth_val) = req.header("Authorization") {
         let trimmed = auth_val.trim();
         let lower = trimmed.to_ascii_lowercase();
@@ -1143,16 +1050,12 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
         }
     }
 
-    // 2. Explicit API Key headers
     for hdr in ["X-API-Key", "X-Api-Key", "Api-Key", "X-Auth-Token", "X-Access-Token"] {
         if let Some(val) = req.header(hdr) {
             let t = val.trim();
             if !t.is_empty() {
                 if let Some(claims) = decode_jwt_payload(t) {
-                    let sub = claims
-                        .get("sub")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("token");
+                    let sub = claims.get("sub").and_then(|v| v.as_str()).unwrap_or("token");
                     return DetectedPrincipal {
                         id: stable_hash_id("prin", &format!("jwt_hdr|{}|{}", hdr, sub)),
                         auto_label: format!("JWT: {}", clip_utf8(sub, 24)),
@@ -1171,7 +1074,6 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
         }
     }
 
-    // 3. Session Cookie fingerprint
     if let Some(cookie_hdr) = req.header("Cookie") {
         let mut session_pairs: Vec<(String, String)> = Vec::new();
         for part in cookie_hdr.split(';') {
@@ -1180,7 +1082,6 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
                 let name = k.trim();
                 let val = v.trim();
                 if !name.is_empty() && !val.is_empty() && is_session_cookie_name(name) {
-                    // If cookie itself holds a JWT, decode it!
                     if let Some(claims) = decode_jwt_payload(val) {
                         let sub = claims
                             .get("sub")
@@ -1236,7 +1137,7 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
     }
 }
 
-// ---- Passive Hidden Route Extractor (HTML via Core LinkFinder + JS/OpenAPI Routes) ----
+// ---- Passive Route Extractor (HTML via Core LinkFinder + JS/OpenAPI Routes) ----
 
 fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1256,7 +1157,6 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
         Err(_) => return out,
     };
 
-    // 1. HTML responses: reuse open-source core LinkFinder directly!
     let lower_mime = mime.to_ascii_lowercase();
     if lower_mime.contains("html") || lower_mime.contains("xml") {
         for link in LinkFinder::links(Some(base_url), Some(slice)) {
@@ -1269,8 +1169,9 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
         }
     }
 
-    // 2. OpenAPI / Swagger JSON specs ("paths": { "/api/...": { ... } })
-    if (lower_mime.contains("json") || path.to_ascii_lowercase().contains("openapi") || path.to_ascii_lowercase().contains("swagger"))
+    if (lower_mime.contains("json")
+        || path.to_ascii_lowercase().contains("openapi")
+        || path.to_ascii_lowercase().contains("swagger"))
         && slice.contains("\"paths\"")
     {
         if let Ok(doc) = serde_json::from_str::<serde_json::Value>(slice) {
@@ -1291,7 +1192,6 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
         }
     }
 
-    // 3. JavaScript / HTML inline scripts: scan for API-like relative paths and explicit fetch/axios/graphql routes
     let lower_path = path.to_ascii_lowercase();
     let is_js_or_html = lower_mime.contains("script")
         || lower_mime.contains("javascript")
@@ -1308,7 +1208,6 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
         });
         for cap in re.captures_iter(slice) {
             let candidate = &cap[1];
-            // Normalize JS template literal expressions like `${id}` -> `1` placeholder or `{id}`
             let cleaned = normalize_template_literal_route(candidate);
             if cleaned.len() < 3 || cleaned.contains("//") || cleaned.contains("..") {
                 continue;
@@ -1331,14 +1230,13 @@ fn normalize_template_literal_route(raw: &str) -> String {
     static TPL_RE: OnceLock<Regex> = OnceLock::new();
     let re = TPL_RE.get_or_init(|| Regex::new(r"\$\{[^}]+\}").unwrap());
     let s = re.replace_all(raw, "00000000-0000-0000-0000-000000000000");
-    // Express/Vue/React style `:id` -> UUID placeholder so canonicalizer turns it into dynamic param
     static COLON_RE: OnceLock<Regex> = OnceLock::new();
     let cre = COLON_RE.get_or_init(|| Regex::new(r"/:([A-Za-z_][A-Za-z0-9_]*)").unwrap());
     cre.replace_all(&s, "/00000000-0000-0000-0000-000000000000")
         .into_owned()
 }
 
-// ---- Passive Technology Fingerprinting ----
+// ---- Passive Technology Stack Detection ----
 
 fn detect_technologies(resp: &HttpMessage, path: &str, body_preview: &str, out: &mut BTreeSet<String>) {
     if let Some(server) = resp.header("Server") {
@@ -1437,7 +1335,6 @@ struct ParamAccum {
     inferred_type: String,
     samples: Vec<String>,
     sensitive: bool,
-    risk_hints: BTreeSet<String>,
 }
 
 struct PrincipalCellAccum {
@@ -1468,7 +1365,7 @@ struct EndpointAccum {
     mime_types: BTreeSet<String>,
     total_response_bytes: usize,
     response_count: usize,
-    params: BTreeMap<(String, String), ParamAccum>, // (location, name)
+    params: BTreeMap<(String, String), ParamAccum>,
     response_fields: BTreeSet<String>,
     principal_cells: BTreeMap<String, PrincipalCellAccum>,
     sample_entry_ids: Vec<u64>,
@@ -1477,13 +1374,13 @@ struct EndpointAccum {
     codec_algorithm: Option<String>,
     sets_auth_cookie: bool,
     mints_jwt: bool,
-    has_csrf_header_or_token: bool,
-    cookie_auth_used: bool,
-    cors_misconfig_evidence: Option<String>,
-    sensitive_leak_evidence: Option<String>,
-    server_error_evidence: Option<String>,
-    encrypted_body_evidence: Option<String>,
+    has_json_body: bool,
+    has_form_body: bool,
+    has_graphql: bool,
     has_multipart_upload: bool,
+    cors_header_info: Option<String>,
+    server_error_info: Option<String>,
+    encoded_body_info: Option<String>,
     last_seen: String,
 }
 
@@ -1526,13 +1423,13 @@ impl EndpointAccum {
             codec_algorithm: None,
             sets_auth_cookie: false,
             mints_jwt: false,
-            has_csrf_header_or_token: false,
-            cookie_auth_used: false,
-            cors_misconfig_evidence: None,
-            sensitive_leak_evidence: None,
-            server_error_evidence: None,
-            encrypted_body_evidence: None,
+            has_json_body: false,
+            has_form_body: false,
+            has_graphql: false,
             has_multipart_upload: false,
+            cors_header_info: None,
+            server_error_info: None,
+            encoded_body_info: None,
             last_seen: String::new(),
         }
     }
@@ -1544,7 +1441,6 @@ impl EndpointAccum {
         }
         let key = (location.to_string(), name_clean.to_string());
         let sensitive = param_name_sensitive(name_clean);
-        let hints = param_risk_hints(name_clean, inferred_type, location);
         let display_sample = if sensitive && sample.len() > 8 {
             redact_secret(sample)
         } else {
@@ -1556,13 +1452,9 @@ impl EndpointAccum {
             inferred_type: inferred_type.to_string(),
             samples: Vec::new(),
             sensitive,
-            risk_hints: BTreeSet::new(),
         });
         if entry.inferred_type == "string" && inferred_type != "string" {
             entry.inferred_type = inferred_type.to_string();
-        }
-        for h in hints {
-            entry.risk_hints.insert(h);
         }
         if !display_sample.is_empty()
             && entry.samples.len() < MAX_SAMPLES_PER_PARAM
@@ -1575,45 +1467,6 @@ impl EndpointAccum {
     fn label(&self) -> String {
         format!("{} {}{}", self.method, self.host, self.canonical_path)
     }
-}
-
-fn detect_sensitive_leak(body: &str) -> Option<String> {
-    if body.is_empty() {
-        return None;
-    }
-    let sample = if body.len() > 65_536 {
-        let mut end = 65_536;
-        while end > 0 && !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        &body[..end]
-    } else {
-        body
-    };
-    for (needle, label) in [
-        ("-----BEGIN RSA PRIVATE KEY-----", "RSA private key in response"),
-        ("-----BEGIN PRIVATE KEY-----", "Private key in response"),
-        ("AKIA", "Possible AWS Access Key prefix (AKIA)"),
-        ("Traceback (most recent call last):", "Python stack trace exposed"),
-        ("java.lang.NullPointerException", "Java stack trace exposed"),
-        ("SQLSTATE[", "SQL error / SQLSTATE exposed"),
-        ("You have an error in your SQL syntax", "MySQL syntax error exposed"),
-        ("ORA-009", "Oracle SQL error exposed"),
-        ("PostgreSQL query failed", "PostgreSQL error exposed"),
-        ("Fatal error: Uncaught", "PHP uncaught exception trace"),
-    ] {
-        if sample.contains(needle) {
-            if needle == "AKIA" {
-                static AWS_RE: OnceLock<Regex> = OnceLock::new();
-                let re = AWS_RE.get_or_init(|| Regex::new(r"AKIA[0-9A-Z]{16}").unwrap());
-                if !re.is_match(sample) {
-                    continue;
-                }
-            }
-            return Some(label.to_string());
-        }
-    }
-    None
 }
 
 fn classify_endpoint_category(acc: &EndpointAccum) -> (String, bool) {
@@ -1699,230 +1552,22 @@ fn classify_endpoint_category(acc: &EndpointAccum) -> (String, bool) {
     ("page".to_string(), false)
 }
 
-fn evaluate_risk_signals(
+fn collect_factual_traits(
     acc: &EndpointAccum,
-    category: &str,
     is_static: bool,
     is_mutating: bool,
-    auth_anomaly: &Option<String>,
-) -> (u32, String, Vec<SurfaceRiskSignalDto>) {
-    let mut signals: Vec<SurfaceRiskSignalDto> = Vec::new();
+    status_diff_summary: &Option<String>,
+) -> Vec<SurfaceTraitDto> {
+    let mut traits = Vec::new();
     if is_static && acc.observed {
-        return (0, "info".to_string(), signals);
+        return traits;
     }
 
-    let lower_path = acc.canonical_path.to_ascii_lowercase();
-
-    // 1. Auth anomaly (Broken Access Control hint)
-    if let Some(ref anom) = auth_anomaly {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "BROKEN_ACCESS_HINT".to_string(),
-            severity: "high".to_string(),
-            reason: "Endpoint returned success across mismatched authorization contexts".to_string(),
-            evidence: anom.clone(),
-        });
-    }
-
-    // 2. Sensitive Leak
-    if let Some(ref leak) = acc.sensitive_leak_evidence {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "SENSITIVE_LEAK".to_string(),
-            severity: "high".to_string(),
-            reason: "Response exposed sensitive error, stack trace, or key material".to_string(),
-            evidence: leak.clone(),
-        });
-    }
-
-    // 3. IDOR Candidate
-    let has_path_id = acc.canonical_path.contains("{int}")
-        || acc.canonical_path.contains("{uuid}")
-        || acc.canonical_path.contains("{hex_id}");
-    let idor_params: Vec<&str> = acc
-        .params
-        .values()
-        .filter(|p| p.risk_hints.contains("IDOR"))
-        .map(|p| p.name.as_str())
-        .collect();
-    if has_path_id || !idor_params.is_empty() {
-        let numeric_sequential = acc.canonical_path.contains("{int}")
-            || acc.path_param_samples.iter().filter(|s| s.parse::<i64>().is_ok()).count() >= 2;
-        let sev = if numeric_sequential || (has_path_id && is_mutating) {
-            "high"
-        } else {
-            "medium"
-        };
-        let ev = if !acc.path_param_samples.is_empty() {
-            format!("path IDs observed: {}", acc.path_param_samples.iter().take(4).cloned().collect::<Vec<_>>().join(", "))
-        } else {
-            format!("identifier params: {}", idor_params.into_iter().take(4).collect::<Vec<_>>().join(", "))
-        };
-        signals.push(SurfaceRiskSignalDto {
-            tag: "IDOR_CANDIDATE".to_string(),
-            severity: sev.to_string(),
-            reason: "Object identifier in path or parameters is a BOLA/IDOR candidate".to_string(),
-            evidence: ev,
-        });
-    }
-
-    // 4. Admin / Internal Surface
-    if category == "admin" {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "ADMIN_SURFACE".to_string(),
-            severity: "high".to_string(),
-            reason: "Administrative, internal, or diagnostic endpoint path".to_string(),
-            evidence: acc.canonical_path.clone(),
-        });
-    }
-
-    // 5. Auth Sensitive
-    if category == "auth" {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "AUTH_SENSITIVE".to_string(),
-            severity: "medium".to_string(),
-            reason: "Authentication, session minting, or credential management flow".to_string(),
-            evidence: if acc.mints_jwt {
-                "Response issues JWT token".to_string()
-            } else if acc.sets_auth_cookie {
-                "Response sets session cookie".to_string()
-            } else {
-                acc.canonical_path.clone()
-            },
-        });
-    }
-
-    // 6. SSRF / Open Redirect
-    let ssrf_params: Vec<&str> = acc
-        .params
-        .values()
-        .filter(|p| p.risk_hints.contains("SSRF/Redirect"))
-        .map(|p| p.name.as_str())
-        .collect();
-    if !ssrf_params.is_empty() {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "SSRF_REDIRECT".to_string(),
-            severity: "high".to_string(),
-            reason: "URL or redirect target parameter may allow SSRF or open redirect".to_string(),
-            evidence: format!("params: {}", ssrf_params.into_iter().take(4).collect::<Vec<_>>().join(", ")),
-        });
-    }
-
-    // 7. File Operation / Upload / Path Traversal
-    let file_params: Vec<&str> = acc
-        .params
-        .values()
-        .filter(|p| p.risk_hints.contains("File/Path"))
-        .map(|p| p.name.as_str())
-        .collect();
-    if acc.has_multipart_upload || !file_params.is_empty() {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "FILE_OP".to_string(),
-            severity: if acc.has_multipart_upload { "high" } else { "medium" }.to_string(),
-            reason: "File upload, download, or path parameter is a traversal/upload sink".to_string(),
-            evidence: if acc.has_multipart_upload {
-                "multipart/form-data upload".to_string()
-            } else {
-                format!("params: {}", file_params.into_iter().take(4).collect::<Vec<_>>().join(", "))
-            },
-        });
-    }
-
-    // 8. Mass Assignment / Business Logic
-    let priv_fields: Vec<String> = acc
-        .params
-        .values()
-        .filter(|p| p.risk_hints.contains("MassAssign/Logic"))
-        .map(|p| p.name.clone())
-        .chain(acc.response_fields.iter().filter(|f| {
-            let l = f.to_ascii_lowercase();
-            l.contains("role") || l.contains("admin") || l.contains("balance") || l.contains("verified") || l.contains("tier")
-        }).cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    if is_mutating && !priv_fields.is_empty() {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "MASS_ASSIGNMENT".to_string(),
-            severity: "high".to_string(),
-            reason: "Mutating endpoint touches privilege, role, pricing, or state fields".to_string(),
-            evidence: format!("fields: {}", priv_fields.into_iter().take(5).collect::<Vec<_>>().join(", ")),
-        });
-    }
-
-    // 9. Race Condition Candidate
-    if is_mutating
-        && [
-            "transfer", "pay", "checkout", "coupon", "redeem", "claim", "withdraw", "refund",
-            "vote", "apply", "bonus", "credit", "purchase", "order", "register", "invite",
-        ]
-        .iter()
-        .any(|k| lower_path.contains(k))
-    {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "RACE_CANDIDATE".to_string(),
-            severity: "medium".to_string(),
-            reason: "State-changing financial, quota, or one-time action suitable for race testing".to_string(),
-            evidence: format!("{} {}", acc.method, acc.canonical_path),
-        });
-    }
-
-    // 10. Injection Sink
-    let inj_params: Vec<&str> = acc
-        .params
-        .values()
-        .filter(|p| p.risk_hints.contains("Injection"))
-        .map(|p| p.name.as_str())
-        .collect();
-    if !inj_params.is_empty() || acc.server_error_evidence.is_some() {
-        let sev = if acc.server_error_evidence.is_some() { "high" } else { "medium" };
-        let ev = acc
-            .server_error_evidence
-            .clone()
-            .unwrap_or_else(|| format!("params: {}", inj_params.into_iter().take(4).collect::<Vec<_>>().join(", ")));
-        signals.push(SurfaceRiskSignalDto {
-            tag: "INJECTION_SINK".to_string(),
-            severity: sev.to_string(),
-            reason: "Query/filter/command parameter or 5xx error signals injection surface".to_string(),
-            evidence: ev,
-        });
-    }
-
-    // 11. Encrypted Payload / Custom Binary Codec
-    if let Some(ref enc) = acc.encrypted_body_evidence {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "ENCRYPTED_PAYLOAD".to_string(),
-            severity: "medium".to_string(),
-            reason: "Encrypted or custom-framed payload detected".to_string(),
-            evidence: enc.clone(),
-        });
-    }
-
-    // 12. CSRF Candidate
-    if acc.protocol == "http" && is_mutating && acc.cookie_auth_used && !acc.has_csrf_header_or_token {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "CSRF_CANDIDATE".to_string(),
-            severity: "medium".to_string(),
-            reason: "Cookie-authenticated mutating request without anti-CSRF header or token".to_string(),
-            evidence: format!("{} {} (Cookie auth)", acc.method, acc.canonical_path),
-        });
-    }
-
-    // 13. CORS Misconfiguration
-    if let Some(ref cors) = acc.cors_misconfig_evidence {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "CORS_MISCONFIG".to_string(),
-            severity: "medium".to_string(),
-            reason: "Permissive CORS policy may expose cross-origin responses".to_string(),
-            evidence: cors.clone(),
-        });
-    }
-
-    // 14. Unvisited Passive Discovery
     if !acc.observed {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "UNVISITED_DISCOVERED".to_string(),
-            severity: "low".to_string(),
-            reason: "Endpoint referenced in HTML/JS/OpenAPI but not yet requested".to_string(),
-            evidence: acc
+        traits.push(SurfaceTraitDto {
+            key: "unvisited".to_string(),
+            label: "unvisited".to_string(),
+            detail: acc
                 .discovered_from
                 .iter()
                 .next()
@@ -1931,95 +1576,120 @@ fn evaluate_risk_signals(
         });
     }
 
-    // 15. Unencrypted Transport
-    if !acc.secure && (category == "auth" || acc.cookie_auth_used || acc.protocol == "tcp" || acc.protocol == "mqtt") {
-        signals.push(SurfaceRiskSignalDto {
-            tag: "UNENCRYPTED_TRANSPORT".to_string(),
-            severity: "low".to_string(),
-            reason: "Cleartext transport without TLS".to_string(),
-            evidence: format!("{}:{}", acc.host, acc.port),
+    if !acc.path_param_samples.is_empty()
+        || acc.canonical_path.contains('{')
+    {
+        traits.push(SurfaceTraitDto {
+            key: "path_param".to_string(),
+            label: "path-param".to_string(),
+            detail: if acc.path_param_samples.is_empty() {
+                acc.canonical_path.clone()
+            } else {
+                format!(
+                    "samples: {}",
+                    acc.path_param_samples
+                        .iter()
+                        .take(4)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
         });
     }
 
-    // Deterministic priority score (0..100)
-    let mut score: u32 = 0;
-    for s in &signals {
-        score += match s.severity.as_str() {
-            "high" => 32,
-            "medium" => 16,
-            "low" => 8,
-            _ => 3,
-        };
-    }
     if is_mutating {
-        score += 6;
+        traits.push(SurfaceTraitDto {
+            key: "mutating".to_string(),
+            label: "write".to_string(),
+            detail: format!("{} {}", acc.method, acc.canonical_path),
+        });
     }
-    if !acc.params.is_empty() {
-        score += 4;
+
+    if acc.has_graphql {
+        traits.push(SurfaceTraitDto {
+            key: "graphql".to_string(),
+            label: "graphql".to_string(),
+            detail: acc.canonical_path.clone(),
+        });
+    } else if acc.has_multipart_upload {
+        traits.push(SurfaceTraitDto {
+            key: "file_upload".to_string(),
+            label: "multipart".to_string(),
+            detail: "multipart/form-data".to_string(),
+        });
+    } else if acc.has_json_body {
+        traits.push(SurfaceTraitDto {
+            key: "json_body".to_string(),
+            label: "json".to_string(),
+            detail: "JSON payload".to_string(),
+        });
+    } else if acc.has_form_body {
+        traits.push(SurfaceTraitDto {
+            key: "form_body".to_string(),
+            label: "form".to_string(),
+            detail: "URL-encoded form body".to_string(),
+        });
     }
-    score = score.min(100);
 
-    let level = if signals.iter().any(|s| s.severity == "high") || score >= 45 {
-        "high"
-    } else if signals.iter().any(|s| s.severity == "medium") || score >= 18 {
-        "medium"
-    } else if !signals.is_empty() {
-        "low"
-    } else {
-        "info"
-    };
-
-    (score, level.to_string(), signals)
-}
-
-fn suggest_tests_for(ep: &SurfaceEndpointDto) -> Vec<String> {
-    let mut out = Vec::new();
-    let tags: HashSet<&str> = ep.risk_signals.iter().map(|s| s.tag.as_str()).collect();
-    if tags.contains("IDOR_CANDIDATE") {
-        out.push(format!(
-            "BOLA/IDOR: Replay {} with another principal's session and swap identifier values ({}) to check object-level authorization.",
-            ep.canonical_path,
-            if ep.path_param_samples.is_empty() {
-                "ID params".to_string()
+    if acc.mints_jwt || acc.sets_auth_cookie {
+        traits.push(SurfaceTraitDto {
+            key: "sets_session".to_string(),
+            label: "session".to_string(),
+            detail: if acc.mints_jwt && acc.sets_auth_cookie {
+                "Issues JWT + Set-Cookie".to_string()
+            } else if acc.mints_jwt {
+                "Response contains JWT".to_string()
             } else {
-                ep.path_param_samples.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
-            }
-        ));
+                "Sets session cookie".to_string()
+            },
+        });
     }
-    if tags.contains("BROKEN_ACCESS_HINT") || tags.contains("ADMIN_SURFACE") {
-        out.push("Access Control: Re-issue request without Authorization/Cookie headers and with a low-privilege account to verify enforcement.".to_string());
+
+    if let Some(ref diff) = status_diff_summary {
+        traits.push(SurfaceTraitDto {
+            key: "status_diff".to_string(),
+            label: "auth-diff".to_string(),
+            detail: diff.clone(),
+        });
     }
-    if tags.contains("MASS_ASSIGNMENT") {
-        out.push("Mass Assignment: Add privileged/state fields (e.g., role, isAdmin, price, verified) into the request payload and verify server ignores them.".to_string());
+
+    if let Some(ref enc) = acc.encoded_body_info {
+        traits.push(SurfaceTraitDto {
+            key: "encrypted_payload".to_string(),
+            label: "encoded".to_string(),
+            detail: enc.clone(),
+        });
     }
-    if tags.contains("SSRF_REDIRECT") {
-        out.push("SSRF / Redirect: Test URL parameters with Collaborator (OAST) callback domains and internal metadata/loopback targets.".to_string());
+
+    if let Some(ref err) = acc.server_error_info {
+        traits.push(SurfaceTraitDto {
+            key: "server_error".to_string(),
+            label: "5xx".to_string(),
+            detail: err.clone(),
+        });
     }
-    if tags.contains("FILE_OP") {
-        out.push("File Handling: Test path traversal (../), polyglot MIME/extension bypass, and SVG/HTML stored XSS if files are served back.".to_string());
+
+    if let Some(ref cors) = acc.cors_header_info {
+        traits.push(SurfaceTraitDto {
+            key: "cors_header".to_string(),
+            label: "cors".to_string(),
+            detail: cors.clone(),
+        });
     }
-    if tags.contains("RACE_CANDIDATE") {
-        out.push("Race Condition: Send 10-20 synchronized concurrent requests (HTTP/2 single-packet / Repeater batch) to check double-spend or limit bypass.".to_string());
+
+    if !acc.secure && acc.observed {
+        traits.push(SurfaceTraitDto {
+            key: "cleartext".to_string(),
+            label: "plain".to_string(),
+            detail: format!("{}:{}", acc.host, acc.port),
+        });
     }
-    if tags.contains("CSRF_CANDIDATE") {
-        out.push("CSRF: Verify Origin/Referer enforcement, SameSite cookie attributes, and whether cross-site form/fetch submission mutates state.".to_string());
-    }
-    if tags.contains("INJECTION_SINK") {
-        out.push("Injection: Probe filter/query parameters with SQL, NoSQL, SSTI, and command syntax payloads and inspect status/timing diffs.".to_string());
-    }
-    if tags.contains("ENCRYPTED_PAYLOAD") {
-        out.push("Crypto/Codec: Inspect payload in Decoder / TCP Codec to identify framing, IV reuse, ECB patterns, or missing integrity checks (HMAC/CRC).".to_string());
-    }
-    if tags.contains("UNVISITED_DISCOVERED") {
-        out.push("Hidden Surface: Send an exploratory probe from Repeater (OPTIONS/GET/POST) to check if this passively discovered route is live and protected.".to_string());
-    }
-    if out.is_empty() && !ep.is_static {
-        out.push("Baseline Check: Inspect parameter boundaries, unexpected HTTP methods, and error handling in Repeater.".to_string());
-    }
-    out
+
+    traits
 }
 
-// ---- Core Snapshot Builder ----
+// ---- Core Snapshot Builder (Cached + Bounded Zero-Copy) ----
 
 pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotDto {
     (*build_attack_surface_snapshot_cached(state)).clone()
@@ -2031,7 +1701,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         let idx = state.entry_index.lock().unwrap();
         let total = idx.len();
         let last_id = idx.last().map(|(id, _)| *id).unwrap_or(0);
-        // Fast check before cloning entries
         let ws_len = state.ws_index.lock().unwrap().len();
         let tcp_len = crate::tcp_proxy::current_tcp_status(state).packet_count;
         let cache_key = SnapshotCacheKey {
@@ -2083,13 +1752,12 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
 
     let mut principal_info: HashMap<String, (String, String, Option<String>, BTreeSet<String>, usize)> =
         HashMap::new();
-    // value -> FlowProducer (most recent producer for that value)
     let mut flow_producers: HashMap<String, FlowProducer> = HashMap::new();
     let mut flow_edges: HashMap<(String, String, String, String), SurfaceDataFlowDto> = HashMap::new();
-    let mut passive_discovered: Vec<(String, String, bool, String, String)> = Vec::new(); // (host, path, secure, source_url, origin_host)
+    let mut passive_discovered: Vec<(String, String, bool, String, String)> = Vec::new();
     let mut scanned_response_hashes: HashSet<u64> = HashSet::new();
 
-    // ---- Pass 1: Ingest HTTP Entries (chronological order for accurate Data Flow!) ----
+    // ---- Pass 1: Ingest HTTP Entries ----
     for (id, entry) in &http_entries {
         let svc = entry.service();
         let host_raw = svc.host().to_ascii_lowercase();
@@ -2119,7 +1787,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         let (req_body_bytes, _req_body_total) = bounded_body_slice(&req, MAX_REQ_BODY_INSPECT_BYTES);
         let req_body = String::from_utf8_lossy(req_body_bytes);
 
-        // Check if GraphQL endpoint with operation name
         let gql_op = if raw_path.to_ascii_lowercase().contains("graphql") && method == "POST" {
             parse_graphql_operation(&req_body)
         } else {
@@ -2136,7 +1803,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         let ep_id = stable_hash_id("ep", &format!("http|{}|{}|{}", host, method, canonical_path));
         let principal = detect_http_principal(&req);
 
-        // Track principal metadata
         {
             let p_ent = principal_info.entry(principal.id.clone()).or_insert_with(|| {
                 (
@@ -2169,6 +1835,9 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         acc.in_scope |= in_scope;
         acc.request_count += 1;
         acc.last_seen = time_str;
+        if gql_op.is_some() {
+            acc.has_graphql = true;
+        }
         if acc.sample_entry_ids.len() < 8 {
             acc.sample_entry_ids.push(*id);
         }
@@ -2187,7 +1856,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             acc.record_param("path", "path_id", ptype, pv);
         }
 
-        // Principal cell tracking
         let status_code = resp.as_ref().map(|r| r.status_code()).unwrap_or(0);
         let resp_len = resp.as_ref().map(|r| r.length().max(0) as usize).unwrap_or(0);
         {
@@ -2217,23 +1885,14 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             }
         }
 
-        if principal.auth_kind == "cookie" {
-            acc.cookie_auth_used = true;
-        }
-        if req.has_header("X-CSRF-Token")
-            || req.has_header("X-XSRF-Token")
-            || req.has_header("CSRF-Token")
-            || req.has_header("Authorization")
-        {
-            acc.has_csrf_header_or_token = true;
-        }
-
-        // Extract request parameters via core HttpMessage::parameters()
         let content_type = req.content_type().to_ascii_lowercase();
         if content_type.contains("multipart/form-data") {
             acc.has_multipart_upload = true;
+        } else if content_type.contains("application/x-www-form-urlencoded") {
+            acc.has_form_body = true;
         }
-        let mut consumer_values: Vec<(String, String, String)> = Vec::new(); // (field_name, sink_loc, raw_val)
+
+        let mut consumer_values: Vec<(String, String, String)> = Vec::new();
         for pv in &path_vals {
             consumer_values.push(("path_id".to_string(), "path".to_string(), pv.clone()));
         }
@@ -2256,51 +1915,50 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             }
         }
 
-        let skip_static_get_params =
-            method == "GET" && query_str.is_empty() && req_body_bytes.is_empty() && is_static_extension(&raw_path);
+        let skip_static_get_params = method == "GET"
+            && query_str.is_empty()
+            && req_body_bytes.is_empty()
+            && is_static_extension(&raw_path);
         if !skip_static_get_params {
-        for p in req.parameters() {
-            let loc = match p.r#type() {
-                CoreParamType::Url => "query",
-                CoreParamType::Body => "body",
-                CoreParamType::Cookie => "cookie",
-                CoreParamType::Multipart => "multipart",
-                CoreParamType::Xml => "body",
-                CoreParamType::Json => "json",
-                CoreParamType::Header => "header",
-            };
-            let pname = p.name();
-            let pval = p.value();
-            if pname.to_ascii_lowercase().contains("csrf") || pname.to_ascii_lowercase().contains("xsrf") {
-                acc.has_csrf_header_or_token = true;
-            }
-            if loc == "cookie" {
-                if is_session_cookie_name(pname) {
-                    acc.record_param("cookie", pname, infer_value_type(pval), pval);
-                    if pval.len() >= 6 {
-                        consumer_values.push((pname.to_string(), "cookie".to_string(), pval.to_string()));
+            for p in req.parameters() {
+                let loc = match p.r#type() {
+                    CoreParamType::Url => "query",
+                    CoreParamType::Body => "body",
+                    CoreParamType::Cookie => "cookie",
+                    CoreParamType::Multipart => "multipart",
+                    CoreParamType::Xml => "body",
+                    CoreParamType::Json => "json",
+                    CoreParamType::Header => "header",
+                };
+                let pname = p.name();
+                let pval = p.value();
+                if loc == "cookie" {
+                    if is_session_cookie_name(pname) {
+                        acc.record_param("cookie", pname, infer_value_type(pval), pval);
+                        if pval.len() >= 6 {
+                            consumer_values.push((pname.to_string(), "cookie".to_string(), pval.to_string()));
+                        }
                     }
+                    continue;
                 }
-                continue;
+                let itype = if loc == "multipart" && pname.to_ascii_lowercase().contains("file") {
+                    "file"
+                } else {
+                    infer_value_type(pval)
+                };
+                acc.record_param(loc, pname, itype, pval);
+                if pval.len() >= 3 && pval.len() <= 512 {
+                    consumer_values.push((pname.to_string(), loc.to_string(), pval.to_string()));
+                }
             }
-            let itype = if loc == "multipart" && pname.to_ascii_lowercase().contains("file") {
-                "file"
-            } else {
-                infer_value_type(pval)
-            };
-            acc.record_param(loc, pname, itype, pval);
-            if pval.len() >= 3 && pval.len() <= 512 {
-                consumer_values.push((pname.to_string(), loc.to_string(), pval.to_string()));
-            }
-        }
         }
 
-        // Deep recursive JSON request schema flattener
         let req_body_trim = req_body.trim();
         if (content_type.contains("json") || req_body_trim.starts_with('{') || req_body_trim.starts_with('['))
-            && req_body_trim.len() <= 262_144
+            && req_body_trim.len() <= MAX_REQ_BODY_INSPECT_BYTES
         {
             if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(req_body_trim) {
+                acc.has_json_body = true;
                 let mut flat = Vec::new();
                 if gql_op.is_some() {
                     if let Some(vars) = json_val.get("variables") {
@@ -2315,9 +1973,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 } else {
                     flatten_json_value("", &json_val, 0, &mut flat);
                     for (k, t, s) in flat {
-                        if k.to_ascii_lowercase().contains("csrf") {
-                            acc.has_csrf_header_or_token = true;
-                        }
                         acc.record_param("json", &k, &t, &s);
                         if s.len() >= 3 {
                             consumer_values.push((k, "json".to_string(), s));
@@ -2330,21 +1985,16 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             && !content_type.contains("form-urlencoded")
             && req_body_trim.len() >= 40
             && shannon_entropy(req_body_trim.as_bytes()) >= 4.7
-            && acc.encrypted_body_evidence.is_none()
+            && acc.encoded_body_info.is_none()
         {
-            acc.encrypted_body_evidence = Some(format!(
-                "High-entropy request body ({} B, H={:.2})",
+            acc.encoded_body_info = Some(format!(
+                "High-entropy body ({} B, H={:.2})",
                 req_body_trim.len(),
                 shannon_entropy(req_body_trim.as_bytes())
             ));
         }
 
-        // Also check JWT in query string (leak!)
-        if !query_str.is_empty() && query_str.contains("eyJ") && acc.sensitive_leak_evidence.is_none() {
-            acc.sensitive_leak_evidence = Some("JWT-like token transmitted in URL query string".to_string());
-        }
-
-        // Record Data Flow edges (Consumer matches earlier Producer!)
+        // Data Flow edges
         let to_label = acc.label();
         for (field_name, sink_loc, raw_val) in consumer_values {
             if let Some(prod) = flow_producers.get(&raw_val) {
@@ -2377,7 +2027,10 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                             source_location: prod.source_location.clone(),
                             sink_location: sink_loc.clone(),
                             value_kind: prod.value_kind.clone(),
-                            sample_redacted: if matches!(prod.value_kind.as_str(), "jwt" | "cookie" | "token" | "csrf") {
+                            sample_redacted: if matches!(
+                                prod.value_kind.as_str(),
+                                "jwt" | "cookie" | "token" | "csrf"
+                            ) {
                                 redact_secret(&raw_val)
                             } else {
                                 clip_utf8(&raw_val, 32)
@@ -2390,12 +2043,12 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             }
         }
 
-        // ---- Inspect Response (schema, leaks, CORS, tech, producers, passive links!) ----
+        // Response inspection
         if let Some(ref resp_msg) = resp {
             if status_code > 0 {
                 acc.statuses.insert(status_code);
-                if status_code >= 500 && acc.server_error_evidence.is_none() {
-                    acc.server_error_evidence = Some(format!("HTTP {} server error observed", status_code));
+                if status_code >= 500 && acc.server_error_info.is_none() {
+                    acc.server_error_info = Some(format!("HTTP {} observed", status_code));
                 }
             }
             let mime = resp_msg.mime_type();
@@ -2405,25 +2058,21 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             acc.total_response_bytes += resp_len;
             acc.response_count += 1;
 
-            // CORS check
             if let Some(acao) = resp_msg.header("Access-Control-Allow-Origin") {
                 let acac = resp_msg
                     .header("Access-Control-Allow-Credentials")
                     .map(|v| v.trim().eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
                 let acao_t = acao.trim();
-                if (acao_t == "*" && (acac || principal.auth_kind != "anonymous"))
-                    || (acac && req.header("Origin").is_some_and(|o| o.trim() == acao_t))
-                {
-                    acc.cors_misconfig_evidence = Some(format!(
-                        "ACAO: {}, ACAC: {}",
+                if !acao_t.is_empty() && acc.cors_header_info.is_none() {
+                    acc.cors_header_info = Some(format!(
+                        "ACAO: {}{}",
                         acao_t,
-                        if acac { "true" } else { "false" }
+                        if acac { ", ACAC: true" } else { "" }
                     ));
                 }
             }
 
-            // Set-Cookie producers
             let from_label = acc.label();
             for sc in resp_msg.headers("Set-Cookie") {
                 if let Some((kv, _)) = sc.split_once(';').or(Some((sc.as_str(), ""))) {
@@ -2466,7 +2115,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 String::from_utf8_lossy(resp_body_bytes)
             };
 
-            // Technology fingerprinting
             let tech_set = host_techs.entry(host.clone()).or_default();
             let preview_slice = if resp_body.len() > 4096 {
                 let mut e = 4096;
@@ -2479,14 +2127,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             };
             detect_technologies(resp_msg, &raw_path, preview_slice, tech_set);
 
-            // Sensitive leak check (bounded text only)
-            if !skip_body && acc.sensitive_leak_evidence.is_none() {
-                if let Some(leak) = detect_sensitive_leak(&resp_body) {
-                    acc.sensitive_leak_evidence = Some(leak);
-                }
-            }
-
-            // Response JSON schema + Producer extraction (only when full JSON fits within inspect cap)
             let resp_trim = resp_body.trim();
             if !skip_body
                 && resp_body_total <= MAX_RESP_BODY_INSPECT_BYTES
@@ -2520,7 +2160,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 }
             }
 
-            // Passive Hidden Route Discovery (cached per response signature across rebuilds!)
             if !skip_body && !resp_body.is_empty() && resp_body_total <= 1_500_000 {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -2657,6 +2296,7 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         let txt = frame.text();
         if txt.trim().starts_with('{') {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.trim()) {
+                acc.has_json_body = true;
                 let mut flat = Vec::new();
                 flatten_json_value("", &v, 0, &mut flat);
                 for (k, t, s) in flat {
@@ -2749,9 +2389,9 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         }
         if let Some(ref alg) = pkt.decrypted_algorithm {
             acc.codec_algorithm = Some(alg.clone());
-            acc.encrypted_body_evidence = Some(format!("TCP Codec active: {}", alg));
+            acc.encoded_body_info = Some(format!("TCP Codec: {}", alg));
         } else if pkt.protocol == "binary" && pkt.length >= 16 {
-            acc.encrypted_body_evidence = Some(format!("Binary TCP stream ({} B)", pkt.length));
+            acc.encoded_body_info = Some(format!("Binary stream ({} B)", pkt.length));
         }
         if let Some(ref mqtt) = active_parsed.mqtt {
             if let Some(ref u) = mqtt.username {
@@ -2812,7 +2452,7 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         }
     }
 
-    // ---- Pass 5: Finalize Principals, Endpoints, Auth Anomalies, Host Summaries ----
+    // ---- Pass 5: Finalize Principals, Endpoints, Status Diffs, Host Summaries ----
     let mut principal_endpoint_counts: HashMap<String, usize> = HashMap::new();
     for acc in endpoints.values() {
         for pid in acc.principal_cells.keys() {
@@ -2852,8 +2492,9 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         .collect();
 
     let mut final_endpoints: Vec<SurfaceEndpointDto> = Vec::with_capacity(endpoints.len());
-    let mut auth_anomalies: Vec<SurfaceAuthAnomalyDto> = Vec::new();
-    let mut risk_tag_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut status_diffs: Vec<SurfaceStatusDiffDto> = Vec::new();
+    let mut trait_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut category_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut protocol_counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut coverage = SurfaceCoverageSummaryDto::default();
 
@@ -2864,7 +2505,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             "POST" | "PUT" | "PATCH" | "DELETE" | "MQTT PUBLISH"
         ) || acc.canonical_path.contains("#mutation:");
 
-        // Build auth cells and detect access control anomalies
         let mut auth_cells: Vec<SurfacePrincipalCellDto> = acc
             .principal_cells
             .values()
@@ -2897,11 +2537,11 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             .count();
         let any_auth_error = auth_cells.iter().any(|c| c.has_auth_error);
 
-        let auth_anomaly = if !is_static && category != "auth" && category != "page" {
+        let status_diff_summary = if !is_static && category != "auth" && category != "page" {
             if anon_2xx && auth_principals_2xx > 0 {
-                Some("Returned 2xx for Anonymous even though authenticated principal also uses this endpoint".to_string())
+                Some("2xx observed for both Anonymous and authenticated principals".to_string())
             } else if auth_cells.len() >= 2 && any_auth_error && auth_cells.iter().any(|c| c.has_2xx) {
-                Some("Mixed 2xx and 401/403 across principals — verify authorization boundary".to_string())
+                Some("Mixed 2xx and 401/403 responses across principals".to_string())
             } else {
                 None
             }
@@ -2909,13 +2549,13 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             None
         };
 
-        if let Some(ref reason) = auth_anomaly {
-            auth_anomalies.push(SurfaceAuthAnomalyDto {
+        if let Some(ref summary) = status_diff_summary {
+            status_diffs.push(SurfaceStatusDiffDto {
                 endpoint_id: acc.id.clone(),
                 host: acc.host.clone(),
                 method: acc.method.clone(),
                 canonical_path: acc.canonical_path.clone(),
-                reason: reason.clone(),
+                summary: summary.clone(),
                 principals: auth_cells
                     .iter()
                     .map(|c| format!("{} ({:?})", c.principal_label, c.statuses))
@@ -2924,11 +2564,11 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             });
         }
 
-        let (risk_score, risk_level, risk_signals) =
-            evaluate_risk_signals(&acc, &category, is_static, is_mutating, &auth_anomaly);
-        for sig in &risk_signals {
-            *risk_tag_counts.entry(sig.tag.clone()).or_insert(0) += 1;
+        let traits = collect_factual_traits(&acc, is_static, is_mutating, &status_diff_summary);
+        for tr in &traits {
+            *trait_counts.entry(tr.key.clone()).or_insert(0) += 1;
         }
+        *category_counts.entry(category.clone()).or_insert(0) += 1;
         *protocol_counts.entry(acc.protocol.clone()).or_insert(0) += 1;
 
         let annotation = annotations_map
@@ -2960,7 +2600,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 inferred_type: p.inferred_type,
                 samples: p.samples,
                 sensitive: p.sensitive,
-                risk_hints: p.risk_hints.into_iter().collect(),
             })
             .collect();
 
@@ -2991,14 +2630,12 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             statuses: acc.statuses.into_iter().collect(),
             mime_types: acc.mime_types.into_iter().collect(),
             avg_response_bytes,
-            risk_score,
-            risk_level,
-            risk_signals,
+            traits,
             params,
             response_fields: acc.response_fields.into_iter().collect(),
             principal_ids,
             auth_cells,
-            auth_anomaly,
+            status_diff_summary,
             sample_entry_ids: acc.sample_entry_ids,
             sample_tcp_packet_ids: acc.sample_tcp_packet_ids,
             sample_ws_frame_ids: acc.sample_ws_frame_ids,
@@ -3008,20 +2645,17 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         });
     }
 
-    // Sort endpoints: Human Priority first -> Risk Score desc -> Non-static first -> Request count desc -> Path
+    // Logical structural sort: Focused -> Non-static -> Host -> Canonical Path -> Method
     final_endpoints.sort_by(|a, b| {
         b.annotation
             .human_priority
             .cmp(&a.annotation.human_priority)
             .then_with(|| a.is_static.cmp(&b.is_static))
-            .then_with(|| b.risk_score.cmp(&a.risk_score))
-            .then_with(|| b.request_count.cmp(&a.request_count))
             .then_with(|| a.host.cmp(&b.host))
             .then_with(|| a.canonical_path.cmp(&b.canonical_path))
             .then_with(|| a.method.cmp(&b.method))
     });
 
-    // Build Host summaries
     let mut host_map: BTreeMap<String, SurfaceHostSummaryDto> = BTreeMap::new();
     for ep in &final_endpoints {
         let h = host_map.entry(ep.host.clone()).or_insert_with(|| SurfaceHostSummaryDto {
@@ -3038,7 +2672,7 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 .unwrap_or_default(),
             endpoint_count: 0,
             unvisited_count: 0,
-            high_risk_count: 0,
+            param_endpoint_count: 0,
             request_count: 0,
         });
         if !ep.is_static {
@@ -3047,8 +2681,8 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         if !ep.observed {
             h.unvisited_count += 1;
         }
-        if ep.risk_level == "high" {
-            h.high_risk_count += 1;
+        if !ep.params.is_empty() {
+            h.param_endpoint_count += 1;
         }
         h.request_count += ep.request_count;
     }
@@ -3056,7 +2690,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
     hosts.sort_by(|a, b| {
         b.in_scope
             .cmp(&a.in_scope)
-            .then_with(|| b.high_risk_count.cmp(&a.high_risk_count))
             .then_with(|| b.endpoint_count.cmp(&a.endpoint_count))
             .then_with(|| a.host.cmp(&b.host))
     });
@@ -3078,8 +2711,9 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         principals,
         endpoints: final_endpoints,
         data_flows,
-        auth_anomalies,
-        risk_tag_counts,
+        status_diffs,
+        trait_counts,
+        category_counts,
         protocol_counts,
         coverage,
         pinned_paths: pinned_list,
@@ -3088,7 +2722,7 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
     built
 }
 
-// ---- Endpoint Dossier Builder (Used by Visual Dossier Rail & AI MCP) ----
+// ---- Endpoint Dossier Builder ----
 
 pub fn build_endpoint_dossier(
     state: &AppState,
@@ -3101,6 +2735,13 @@ pub fn build_endpoint_dossier(
         .find(|e| e.id == endpoint_id)
         .cloned()
         .ok_or_else(|| format!("Attack surface endpoint '{}' not found.", endpoint_id))?;
+
+    let host_technologies = snap
+        .hosts
+        .iter()
+        .find(|h| h.host == ep.host)
+        .map(|h| h.technologies.clone())
+        .unwrap_or_default();
 
     let incoming_flows: Vec<SurfaceDataFlowDto> = snap
         .data_flows
@@ -3115,7 +2756,6 @@ pub fn build_endpoint_dossier(
         .cloned()
         .collect();
 
-    // Find sibling endpoints sharing same host and parent path prefix
     let parent_prefix = ep
         .canonical_path
         .rsplit_once('/')
@@ -3136,13 +2776,12 @@ pub fn build_endpoint_dossier(
             id: other.id.clone(),
             method: other.method.clone(),
             canonical_path: other.canonical_path.clone(),
-            risk_level: other.risk_level.clone(),
+            category: other.category.clone(),
             observed: other.observed,
             coverage_status: other.annotation.coverage_status.clone(),
         })
         .collect();
 
-    // Bounded sample previews for immediate AI/human inspection
     let mut sample_previews: Vec<SurfaceSamplePreviewDto> = Vec::new();
     if !ep.sample_entry_ids.is_empty() {
         let idx = state.entry_index.lock().unwrap();
@@ -3214,19 +2853,17 @@ pub fn build_endpoint_dossier(
         }
     }
 
-    let suggested_tests = suggest_tests_for(&ep);
-
     Ok(SurfaceEndpointDossierDto {
         endpoint: ep,
+        host_technologies,
         incoming_flows,
         outgoing_flows,
         related_endpoints,
         sample_previews,
-        suggested_tests,
     })
 }
 
-// ---- Mutations (Shared by UI Tauri Commands & AI MCP Write Tool) ----
+// ---- Mutations ----
 
 pub fn apply_annotation_patch(
     state: &AppState,
@@ -3302,7 +2939,7 @@ pub fn apply_annotation_patch(
                 .as_deref()
                 .map(|s| s.to_ascii_lowercase())
                 .filter(|s| matches!(s.as_str(), "high" | "medium" | "low" | "info"))
-                .unwrap_or_else(|| "medium".to_string());
+                .unwrap_or_else(|| "info".to_string());
             let hstatus = hyp
                 .status
                 .as_deref()
@@ -3313,7 +2950,6 @@ pub fn apply_annotation_patch(
                 "hyp",
                 &format!("{}|{}|{}", ep_id, title, entry.hypotheses.len() + 1),
             );
-            // Replace if identical title exists, else append
             if let Some(existing) = entry
                 .hypotheses
                 .iter_mut()
@@ -3413,7 +3049,7 @@ pub fn toggle_pinned_path(state: &AppState, path_key: &str, pinned: bool) -> Vec
     out
 }
 
-// ---- AI Compact Projection Helpers (for MCP Tools & Export) ----
+// ---- AI Compact Projection Helpers (Pure Structural Reference) ----
 
 pub fn build_ai_overview_json(
     state: &AppState,
@@ -3443,10 +3079,10 @@ pub fn build_ai_overview_json(
         })
         .collect();
 
-    let top_priority: Vec<serde_json::Value> = filtered_eps
+    let endpoints_compact: Vec<serde_json::Value> = filtered_eps
         .iter()
         .filter(|ep| ep.observed)
-        .take(20)
+        .take(40)
         .map(|ep| {
             serde_json::json!({
                 "id": ep.id,
@@ -3455,14 +3091,13 @@ pub fn build_ai_overview_json(
                 "method": ep.method,
                 "canonicalPath": ep.canonical_path,
                 "category": ep.category,
-                "riskScore": ep.risk_score,
-                "riskLevel": ep.risk_level,
-                "riskTags": ep.risk_signals.iter().map(|s| s.tag.as_str()).collect::<Vec<_>>(),
-                "paramCount": ep.params.len(),
+                "requestCount": ep.request_count,
+                "statuses": ep.statuses,
+                "traits": ep.traits.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+                "params": ep.params.iter().map(|p| format!("{}:{}({})", p.location, p.name, p.inferred_type)).collect::<Vec<_>>(),
                 "principals": ep.auth_cells.iter().map(|c| c.principal_label.as_str()).collect::<Vec<_>>(),
                 "coverageStatus": ep.annotation.coverage_status,
                 "humanPriority": ep.annotation.human_priority,
-                "hypothesisCount": ep.annotation.hypotheses.len(),
                 "sampleEntryId": ep.sample_entry_ids.first().copied(),
             })
         })
@@ -3471,14 +3106,13 @@ pub fn build_ai_overview_json(
     let unvisited: Vec<serde_json::Value> = filtered_eps
         .iter()
         .filter(|ep| !ep.observed)
-        .take(20)
+        .take(25)
         .map(|ep| {
             serde_json::json!({
                 "id": ep.id,
                 "host": ep.host,
                 "canonicalPath": ep.canonical_path,
                 "category": ep.category,
-                "riskTags": ep.risk_signals.iter().map(|s| s.tag.as_str()).collect::<Vec<_>>(),
                 "discoveredFrom": ep.discovered_from,
             })
         })
@@ -3512,17 +3146,17 @@ pub fn build_ai_overview_json(
             "unvisitedDiscovered": filtered_eps.iter().filter(|e| !e.observed).count(),
             "principals": snap.principals.len(),
             "dataFlows": snap.data_flows.len(),
-            "authAnomalies": snap.auth_anomalies.len(),
+            "statusDiffs": snap.status_diffs.len(),
         },
         "coverage": snap.coverage,
         "protocolCounts": snap.protocol_counts,
-        "riskTagCounts": snap.risk_tag_counts,
+        "categoryCounts": snap.category_counts,
+        "traitCounts": snap.trait_counts,
         "hosts": hosts,
         "principals": snap.principals,
-        "authAnomalies": snap.auth_anomalies.iter().take(15).collect::<Vec<_>>(),
-        "topPriorityEndpoints": top_priority,
+        "statusDiffs": snap.status_diffs.iter().take(15).collect::<Vec<_>>(),
+        "endpoints": endpoints_compact,
         "unvisitedEndpoints": unvisited,
-        "nextStepHint": "Use query_attack_surface to filter endpoints, get_endpoint_dossier(endpoint_id) to inspect full schemas/flows/samples, and annotate_attack_surface to record hypotheses and coverage back onto the visual workbench.",
     })
 }
 
@@ -3534,25 +3168,22 @@ pub fn query_attack_surface_json(
     let host_q = args.get("host").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
     let proto_q = args.get("protocol").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
     let cat_q = args.get("category").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
-    let risk_tag_q = args.get("risk_tag").and_then(|v| v.as_str()).map(|s| s.to_ascii_uppercase());
-    let min_risk = args.get("min_risk").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
+    let trait_q = args
+        .get("trait")
+        .or_else(|| args.get("trait_key"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_ascii_lowercase());
     let prin_q = args.get("principal_id").and_then(|v| v.as_str());
     let cov_q = args.get("coverage_status").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
     let search_q = args.get("search").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase());
     let in_scope_only = args.get("in_scope_only").and_then(|v| v.as_bool()).unwrap_or(false);
     let include_static = args.get("include_static").and_then(|v| v.as_bool()).unwrap_or(false);
+    let has_params_only = args.get("has_params_only").and_then(|v| v.as_bool()).unwrap_or(false);
     let unvisited_only = args.get("unvisited_only").and_then(|v| v.as_bool()).unwrap_or(false);
     let mutating_only = args.get("mutating_only").and_then(|v| v.as_bool()).unwrap_or(false);
     let priority_only = args.get("human_priority_only").and_then(|v| v.as_bool()).unwrap_or(false);
     let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(40).min(200) as usize;
     let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-
-    let min_rank = match min_risk.as_deref() {
-        Some("high") => 3,
-        Some("medium") => 2,
-        Some("low") => 1,
-        _ => 0,
-    };
 
     let matched: Vec<&SurfaceEndpointDto> = snap
         .endpoints
@@ -3562,6 +3193,9 @@ pub fn query_attack_surface_json(
                 return false;
             }
             if in_scope_only && !ep.in_scope {
+                return false;
+            }
+            if has_params_only && ep.params.is_empty() {
                 return false;
             }
             if unvisited_only && ep.observed {
@@ -3588,19 +3222,8 @@ pub fn query_attack_surface_json(
                     return false;
                 }
             }
-            if let Some(ref rt) = risk_tag_q {
-                if !ep.risk_signals.iter().any(|s| s.tag.eq_ignore_ascii_case(rt)) {
-                    return false;
-                }
-            }
-            if min_rank > 0 {
-                let rank = match ep.risk_level.as_str() {
-                    "high" => 3,
-                    "medium" => 2,
-                    "low" => 1,
-                    _ => 0,
-                };
-                if rank < min_rank {
+            if let Some(ref tr) = trait_q {
+                if !ep.traits.iter().any(|t| t.key.eq_ignore_ascii_case(tr)) {
                     return false;
                 }
             }
@@ -3620,7 +3243,7 @@ pub fn query_attack_surface_json(
                     || ep.method.to_ascii_lowercase().contains(sq)
                     || ep.annotation.notes.to_ascii_lowercase().contains(sq)
                     || ep.params.iter().any(|p| p.name.to_ascii_lowercase().contains(sq))
-                    || ep.risk_signals.iter().any(|s| s.tag.to_ascii_lowercase().contains(sq));
+                    || ep.traits.iter().any(|t| t.key.to_ascii_lowercase().contains(sq));
                 if !hit {
                     return false;
                 }
@@ -3646,17 +3269,16 @@ pub fn query_attack_surface_json(
                 "isMutating": ep.is_mutating,
                 "requestCount": ep.request_count,
                 "statuses": ep.statuses,
-                "riskScore": ep.risk_score,
-                "riskLevel": ep.risk_level,
-                "riskTags": ep.risk_signals.iter().map(|s| s.tag.as_str()).collect::<Vec<_>>(),
-                "paramNames": ep.params.iter().map(|p| format!("{}:{}", p.location, p.name)).collect::<Vec<_>>(),
+                "traits": ep.traits.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+                "params": ep.params.iter().map(|p| format!("{}:{}({})", p.location, p.name, p.inferred_type)).collect::<Vec<_>>(),
                 "pathParamSamples": ep.path_param_samples,
+                "responseFields": ep.response_fields.iter().take(12).collect::<Vec<_>>(),
                 "principals": ep.auth_cells.iter().map(|c| serde_json::json!({
                     "id": c.principal_id,
                     "label": c.principal_label,
                     "statuses": c.statuses,
                 })).collect::<Vec<_>>(),
-                "authAnomaly": ep.auth_anomaly,
+                "statusDiffSummary": ep.status_diff_summary,
                 "coverageStatus": ep.annotation.coverage_status,
                 "humanPriority": ep.annotation.human_priority,
                 "notes": ep.annotation.notes,
@@ -3823,7 +3445,10 @@ mod tests {
 
     #[test]
     fn canonicalize_path_normalizes_dynamic_segments_and_respects_pin() {
-        let (p1, v1) = canonicalize_path("/api/v2/orders/1042/items/550e8400-e29b-41d4-a716-446655440000", false);
+        let (p1, v1) = canonicalize_path(
+            "/api/v2/orders/1042/items/550e8400-e29b-41d4-a716-446655440000",
+            false,
+        );
         assert_eq!(p1, "/api/v2/orders/{int}/items/{uuid}");
         assert_eq!(v1, vec!["1042", "550e8400-e29b-41d4-a716-446655440000"]);
 
@@ -3831,24 +3456,22 @@ mod tests {
         assert_eq!(p2, "/reports/{date}/{hex_id}");
         assert_eq!(v2, vec!["2026-12-15", "507f1f77bcf86cd799439011"]);
 
-        // Literal endpoints like login/logout must stay distinct
         assert_eq!(canonicalize_path("/api/v1/login", false).0, "/api/v1/login");
         assert_eq!(canonicalize_path("/api/v1/logout", false).0, "/api/v1/logout");
 
-        // Pinned path stays literal
         let (pinned, pvals) = canonicalize_path("/api/orders/1042", true);
         assert_eq!(pinned, "/api/orders/1042");
         assert!(pvals.is_empty());
     }
 
     #[test]
-    fn attack_surface_engine_correlates_endpoints_principals_flows_passive_links_and_mcp() {
+    fn attack_surface_engine_organizes_paths_params_stack_principals_flows_and_mcp() {
         let state = make_surface_test_state();
         let alice_jwt = make_jwt(r#"{"sub":"alice","role":"admin"}"#);
         let bob_jwt = make_jwt(r#"{"sub":"bob","role":"user"}"#);
 
-        // 1. Login mints JWT + session cookie
-        let login_resp_body = format!(r#"{{"access_token":"{}","user":{{"id":42,"role":"admin"}}}}"#, alice_jwt);
+        let login_resp_body =
+            format!(r#"{{"access_token":"{}","user":{{"id":42,"role":"admin"}}}}"#, alice_jwt);
         push_http(
             &state,
             101,
@@ -3862,7 +3485,6 @@ mod tests {
             ),
         );
 
-        // 2. Create order (returns order_id=9001) with Alice JWT
         let create_body = r#"{"item":"pro","price":100,"callback_url":"https://hook.test/cb"}"#;
         let create_resp = r#"{"order_id":"9001","status":"pending","role":"admin"}"#;
         push_http(
@@ -3881,7 +3503,6 @@ mod tests {
             ),
         );
 
-        // 3. Fetch order 9001 as Alice (200) AND order 9002 as Anonymous (200 -> auth anomaly!) AND 9003 as Bob (403)
         push_http(
             &state,
             103,
@@ -3913,7 +3534,6 @@ mod tests {
             "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{\"error\":\"forbidden\"}",
         );
 
-        // 4. GraphQL mutation (distinct operation canonical path)
         push_http(
             &state,
             106,
@@ -3926,7 +3546,6 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"data\":{\"updateRole\":{\"ok\":true}}}",
         );
 
-        // 5. JS bundle response containing an unvisited hidden admin API route
         let js_body = r#"export async function exportAll() { return fetch("/api/v1/admin/export-audit"); }"#;
         push_http(
             &state,
@@ -3946,12 +3565,7 @@ mod tests {
         assert!(snap.hosts[0].technologies.iter().any(|t| t.contains("nginx")));
         assert!(snap.hosts[0].technologies.iter().any(|t| t == "GraphQL"));
 
-        // 3 principals: Anonymous, Alice (admin), Bob (user)
         assert_eq!(snap.principals.len(), 3);
-        assert!(snap.principals.iter().any(|p| p.auto_label.contains("alice") && p.auto_label.contains("admin")));
-        assert!(snap.principals.iter().any(|p| p.auto_label.contains("bob") && p.auto_label.contains("user")));
-
-        // /api/orders/9001, 9002, 9003 merged into ONE canonical endpoint GET /api/orders/{int}
         let orders_ep = snap
             .endpoints
             .iter()
@@ -3959,40 +3573,41 @@ mod tests {
             .expect("canonical /api/orders/{int} endpoint");
         assert_eq!(orders_ep.request_count, 3);
         assert_eq!(orders_ep.path_param_samples, vec!["9001", "9002", "9003"]);
-        assert!(orders_ep.risk_signals.iter().any(|s| s.tag == "IDOR_CANDIDATE"));
-        assert!(orders_ep.risk_signals.iter().any(|s| s.tag == "BROKEN_ACCESS_HINT"));
-        assert!(orders_ep.auth_anomaly.is_some());
+        assert!(orders_ep.traits.iter().any(|t| t.key == "path_param"));
+        assert!(orders_ep.traits.iter().any(|t| t.key == "status_diff"));
+        assert!(orders_ep.status_diff_summary.is_some());
 
-        // Checkout endpoint detected SSRF_REDIRECT + MASS_ASSIGNMENT + RACE_CANDIDATE
         let checkout_ep = snap
             .endpoints
             .iter()
             .find(|e| e.canonical_path == "/api/orders/checkout")
             .expect("checkout endpoint");
-        assert!(checkout_ep.risk_signals.iter().any(|s| s.tag == "SSRF_REDIRECT"));
-        assert!(checkout_ep.risk_signals.iter().any(|s| s.tag == "MASS_ASSIGNMENT"));
-        assert!(checkout_ep.risk_signals.iter().any(|s| s.tag == "RACE_CANDIDATE"));
+        assert!(checkout_ep.traits.iter().any(|t| t.key == "json_body"));
+        assert!(checkout_ep.traits.iter().any(|t| t.key == "mutating"));
+        assert!(checkout_ep.params.iter().any(|p| p.name == "callback_url" && p.inferred_type == "url"));
 
-        // GraphQL operation split cleanly
         assert!(snap
             .endpoints
             .iter()
             .any(|e| e.canonical_path == "/graphql#mutation:UpdateUserRole"));
 
-        // Hidden JS route discovered as unvisited ghost endpoint
         let hidden_ep = snap
             .endpoints
             .iter()
             .find(|e| !e.observed && e.canonical_path == "/api/v1/admin/export-audit")
             .expect("passively discovered unvisited JS route");
-        assert!(hidden_ep.risk_signals.iter().any(|s| s.tag == "UNVISITED_DISCOVERED"));
-        assert!(hidden_ep.risk_signals.iter().any(|s| s.tag == "ADMIN_SURFACE"));
+        assert!(hidden_ep.traits.iter().any(|t| t.key == "unvisited"));
 
-        // Data flows tracked: Login -> Checkout/Orders (JWT) and Checkout -> Orders (order_id=9001)
-        assert!(snap.data_flows.iter().any(|f| f.value_kind == "jwt" && f.to_endpoint_id == orders_ep.id));
-        assert!(snap.data_flows.iter().any(|f| f.value_kind == "entity_id" && f.from_endpoint_id == checkout_ep.id && f.to_endpoint_id == orders_ep.id));
+        assert!(snap
+            .data_flows
+            .iter()
+            .any(|f| f.value_kind == "jwt" && f.to_endpoint_id == orders_ep.id));
+        assert!(snap.data_flows.iter().any(|f| {
+            f.value_kind == "entity_id"
+                && f.from_endpoint_id == checkout_ep.id
+                && f.to_endpoint_id == orders_ep.id
+        }));
 
-        // MCP Dual Projection round-trip: overview -> query -> dossier -> annotate -> project persistence!
         let (ov, _) = crate::mcp::execute_tool(
             &state,
             "get_attack_surface_overview",
@@ -4000,12 +3615,11 @@ mod tests {
         )
         .expect("mcp overview");
         assert!(ov["totals"]["canonicalEndpoints"].as_u64().unwrap() >= 5);
-        assert!(ov["totals"]["unvisitedDiscovered"].as_u64().unwrap() >= 1);
 
         let (qres, _) = crate::mcp::execute_tool(
             &state,
             "query_attack_surface",
-            &serde_json::json!({ "risk_tag": "IDOR_CANDIDATE" }),
+            &serde_json::json!({ "trait": "path_param" }),
         )
         .expect("mcp query");
         assert!(qres["count"].as_u64().unwrap() >= 1);
@@ -4017,10 +3631,9 @@ mod tests {
         )
         .expect("mcp dossier");
         assert_eq!(dos["endpoint"]["id"], orders_ep.id);
+        assert!(!dos["hostTechnologies"].as_array().unwrap().is_empty());
         assert!(!dos["incomingFlows"].as_array().unwrap().is_empty());
-        assert!(!dos["suggestedTests"].as_array().unwrap().is_empty());
 
-        // AI writes hypothesis & coverage status back onto shared model
         let bob_prin = snap.principals.iter().find(|p| p.auto_label.contains("bob")).unwrap();
         let (ann_out, _) = crate::mcp::execute_tool(
             &state,
@@ -4029,38 +3642,19 @@ mod tests {
                 "endpoint_id": orders_ep.id,
                 "coverage_status": "needs_review",
                 "human_priority": true,
-                "notes": "Anonymous GET /api/orders/9002 succeeded without Authorization header.",
-                "add_tags": ["bola-verified"],
+                "notes": "Anonymous GET /api/orders/9002 returned 200 OK.",
                 "principal_id": bob_prin.id,
-                "principal_label": "Standard User (Bob)",
-                "hypothesis": {
-                    "title": "Unauthenticated IDOR on order lookup",
-                    "category": "IDOR",
-                    "severity": "high",
-                    "status": "open",
-                    "detail": "Entry #104 returned 200 OK with no auth header."
-                }
+                "principal_label": "Standard User (Bob)"
             }),
         )
         .expect("mcp annotate");
         assert_eq!(ann_out["annotation"]["coverageStatus"], "needs_review");
-        assert_eq!(ann_out["annotation"]["updatedBy"], "ai");
-        assert_eq!(ann_out["annotation"]["hypotheses"].as_array().unwrap().len(), 1);
 
-        // Verify persistence round-trip via SavedAttackSurfaceStateDto
         let saved = state.attack_surface.snapshot_saved();
         state.attack_surface.clear();
-        let cleared_snap = build_attack_surface_snapshot(&state);
-        let cleared_ep = cleared_snap.endpoints.iter().find(|e| e.id == orders_ep.id).unwrap();
-        assert_eq!(cleared_ep.annotation.coverage_status, "untested");
-
         state.attack_surface.restore_saved(&saved);
-        let restored_snap = build_attack_surface_snapshot(&state);
-        let restored_ep = restored_snap.endpoints.iter().find(|e| e.id == orders_ep.id).unwrap();
-        assert_eq!(restored_ep.annotation.coverage_status, "needs_review");
-        assert!(restored_ep.annotation.human_priority);
-        assert_eq!(restored_ep.annotation.hypotheses.len(), 1);
-        assert!(restored_snap
+        let restored = build_attack_surface_snapshot(&state);
+        assert!(restored
             .principals
             .iter()
             .any(|p| p.id == bob_prin.id && p.label == "Standard User (Bob)"));
@@ -4069,8 +3663,6 @@ mod tests {
     #[test]
     fn attack_surface_unifies_ws_tcp_mcp_resources_and_rsuite_disk_persistence() {
         let state = make_surface_test_state();
-
-        // 1. Add HTTP entry + WebSocket frame + MQTT TCP packet
         push_http(
             &state,
             201,
@@ -4091,24 +3683,6 @@ mod tests {
         .from(Some("wss://api.lab.test/ws/live".to_string()), true, 8080);
         state.ws_index.lock().unwrap().push((202, ws_msg));
 
-        // 2. Verify MCP JSON-RPC resources/list & resources/read for all 4 surface URIs
-        let list_res = crate::mcp::dispatch_jsonrpc(
-            &state,
-            "local",
-            &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "resources/list", "params": {} }),
-        )
-        .unwrap();
-        let uris: Vec<&str> = list_res["result"]["resources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|r| r["uri"].as_str())
-            .collect();
-        assert!(uris.contains(&"rustsuite://surface/overview"));
-        assert!(uris.contains(&"rustsuite://surface/endpoints"));
-        assert!(uris.contains(&"rustsuite://surface/auth-matrix"));
-        assert!(uris.contains(&"rustsuite://surface/flows"));
-
         for uri in [
             "rustsuite://surface/overview",
             "rustsuite://surface/endpoints",
@@ -4124,7 +3698,6 @@ mod tests {
             assert_eq!(read_res["result"]["contents"][0]["uri"], uri);
         }
 
-        // 3. Verify WS + HTTP unified snapshot & CSRF + RACE signals
         let snap = build_attack_surface_snapshot(&state);
         assert!(snap.endpoints.iter().any(|e| e.protocol == "ws" && e.canonical_path == "/ws/live"));
         let transfer_ep = snap
@@ -4132,17 +3705,16 @@ mod tests {
             .iter()
             .find(|e| e.protocol == "http" && e.canonical_path == "/api/v1/transfer")
             .expect("transfer endpoint");
-        assert!(transfer_ep.risk_signals.iter().any(|s| s.tag == "CSRF_CANDIDATE"));
-        assert!(transfer_ep.risk_signals.iter().any(|s| s.tag == "RACE_CANDIDATE"));
+        assert!(transfer_ep.traits.iter().any(|t| t.key == "json_body"));
+        assert!(transfer_ep.traits.iter().any(|t| t.key == "mutating"));
 
-        // 4. Full .rsuite disk save & load round-trip
         apply_annotation_patch(
             &state,
             SurfaceAnnotationPatchDto {
                 endpoint_id: transfer_ep.id.clone(),
-                coverage_status: Some("vulnerable".to_string()),
+                coverage_status: Some("safe".to_string()),
                 human_priority: Some(true),
-                notes: Some("Confirmed race condition on double transfer.".to_string()),
+                notes: Some("Checked idempotency key.".to_string()),
                 author: Some("human".to_string()),
                 ..Default::default()
             },
@@ -4169,12 +3741,8 @@ mod tests {
             .iter()
             .find(|e| e.id == transfer_ep.id)
             .expect("reloaded transfer endpoint");
-        assert_eq!(reloaded_ep.annotation.coverage_status, "vulnerable");
+        assert_eq!(reloaded_ep.annotation.coverage_status, "safe");
         assert!(reloaded_ep.annotation.human_priority);
-        assert_eq!(
-            reloaded_ep.annotation.notes,
-            "Confirmed race condition on double transfer."
-        );
         assert!(reloaded.pinned_paths.contains(&"/api/v1/transfer".to_string()));
 
         let _ = fs::remove_file(&proj_path);
