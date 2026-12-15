@@ -33,7 +33,7 @@
 | 플랫폼 | 아키텍처 | 설치 파일 |
 |---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
-| **Windows** | 64비트 (`x64`) | `Rust Suite_<version>_x64-setup.exe` (NSIS) / `.msi` |
+| **Windows** | 64비트 (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
 
 > **macOS 첫 실행 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증(Notarization) 없이 ad-hoc 번들 서명만 적용되어 있어, 브라우저로 다운로드 시 Apple Silicon macOS Gatekeeper가 *"Rust Suite.app은(는) 손상되었기 때문에 열 수 없습니다"* 경고를 띄울 수 있습니다. `/Applications`에 복사한 뒤 터미널에서 아래 명령어를 한 번만 실행하면 정상 실행됩니다:
 > ```sh

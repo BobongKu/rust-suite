@@ -33,7 +33,7 @@ Prebuilt desktop installers are published on [GitHub Releases](../../releases):
 | Platform | Architecture | Installer |
 |---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
-| **Windows** | 64-bit (`x64`) | `Rust Suite_<version>_x64-setup.exe` (NSIS) / `.msi` |
+| **Windows** | 64-bit (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
 
 > **macOS first-launch note (unnotarized open-source build):** Early releases are ad-hoc signed without a paid Apple Developer ID notarization ticket, so macOS Gatekeeper on Apple Silicon may show *"Rust Suite.app is damaged and can't be opened"* when downloaded via a browser. After dragging `Rust Suite.app` to `/Applications`, clear the quarantine attribute once:
 > ```sh
