@@ -2,13 +2,13 @@ import * as React from "react";
 import {
   ChevronsDownUp,
   ChevronsUpDown,
-  PanelLeft,
-  PanelRight,
   Settings,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { useI18n } from "@/lib/i18n";
+import { usePreferences } from "@/lib/preferences";
 
 export interface RailTab {
   id: string;
@@ -34,17 +34,25 @@ interface RightRailDockProps {
 export function RightRailDock({
   tabs,
   defaultOpenId,
-  widthClass = "w-[320px]",
+  widthClass = "w-[272px] xl:w-[320px] max-w-[32vw]",
   onOpenSettings,
   onExpandAll,
   onCollapseAll,
 }: RightRailDockProps) {
-  const [activeId, setActiveId] = React.useState<string | null>(
-    defaultOpenId === undefined ? (tabs[0]?.id ?? null) : defaultOpenId,
-  );
-  const [dockSide, setDockSide] = React.useState<"right" | "left">("right");
+  const { t } = useI18n();
+  const { prefs } = usePreferences();
+  const [activeId, setActiveId] = React.useState<string | null>(() => {
+    if (prefs.sidePanelDisplayMode === "always-collapsed") return null;
+    return defaultOpenId === undefined ? (tabs[0]?.id ?? null) : defaultOpenId;
+  });
 
-  const activeTab = tabs.find((t) => t.id === activeId) ?? null;
+  React.useEffect(() => {
+    if (prefs.sidePanelDisplayMode === "always-collapsed") {
+      setActiveId(null);
+    }
+  }, [prefs.sidePanelDisplayMode]);
+
+  const activeTab = tabs.find((tab) => tab.id === activeId) ?? null;
 
   return (
     <div className="flex h-full shrink-0 bg-[var(--chrome)]">
@@ -58,35 +66,17 @@ export function RightRailDock({
         >
           {/* Dock panel header: 36px height aligned pixel-for-pixel with MessageViewer */}
           <div className="flex h-9 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3">
-            <span className="text-xs font-semibold text-foreground">{activeTab.label}</span>
-            <div className="flex items-center gap-0.5">
-              <Button
-                variant={dockSide === "left" ? "secondary" : "ghost"}
-                size="icon-xs"
-                onClick={() => setDockSide("left")}
-                aria-label="Dock left"
-                title="Dock left"
-              >
-                <PanelLeft className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                variant={dockSide === "right" ? "secondary" : "ghost"}
-                size="icon-xs"
-                onClick={() => setDockSide("right")}
-                aria-label="Dock right"
-                title="Dock right"
-              >
-                <PanelRight className="h-3.5 w-3.5" />
-              </Button>
+            <span className="truncate text-xs font-semibold text-foreground">{activeTab.label}</span>
+            <div className="flex shrink-0 items-center gap-0.5">
               {onExpandAll && (
                 <Button
                   variant="ghost"
                   size="icon-xs"
                   onClick={onExpandAll}
-                  aria-label="Expand all sections"
-                  title="Expand all"
+                  aria-label={t("inspector.expandAll")}
+                  title={t("inspector.expandAll")}
                 >
-                  <ChevronsUpDown className="h-3.5 w-3.5" />
+                  <ChevronsUpDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               )}
               {onCollapseAll && (
@@ -94,25 +84,25 @@ export function RightRailDock({
                   variant="ghost"
                   size="icon-xs"
                   onClick={onCollapseAll}
-                  aria-label="Collapse all sections"
-                  title="Collapse all"
+                  aria-label={t("inspector.collapseAll")}
+                  title={t("inspector.collapseAll")}
                 >
-                  <ChevronsDownUp className="h-3.5 w-3.5" />
+                  <ChevronsDownUp className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               )}
               <Button
                 variant="ghost"
                 size="icon-xs"
                 onClick={() => setActiveId(null)}
-                aria-label={`Close ${activeTab.label}`}
-                title="Close panel"
+                aria-label={t("dock.closePanel", { name: activeTab.label })}
+                title={t("dock.closePanel", { name: activeTab.label })}
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto">{activeTab.content}</div>
+          <div className="flex-1 overflow-y-auto overscroll-contain">{activeTab.content}</div>
         </aside>
       )}
 
@@ -150,11 +140,11 @@ export function RightRailDock({
             variant="ghost"
             size="icon-xs"
             onClick={onOpenSettings}
-            aria-label="Side panel settings"
-            title="Side panel settings"
+            aria-label={t("dock.settings")}
+            title={t("dock.settings")}
             className="mb-1"
           >
-            <Settings className="h-3.5 w-3.5" />
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         )}
       </div>

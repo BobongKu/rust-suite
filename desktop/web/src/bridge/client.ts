@@ -5075,7 +5075,45 @@ function previewCanonicalizePath(
 function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
   const epMap = new Map<string, SurfaceEndpointDto>();
   const principalsMap = new Map<string, SurfacePrincipalDto>();
+  const hostTechMap = new Map<string, Set<string>>();
   const activeEntries = previewEntries.filter((e) => !localDeletedIds.has(e.id));
+
+  const inferPreviewType = (v: unknown): string => {
+    if (typeof v === "number") return Number.isInteger(v) ? "int" : "number";
+    if (typeof v === "boolean") return "bool";
+    const s = String(v ?? "").trim();
+    if (/^\d+$/.test(s)) return "int";
+    if (/^\d+\.\d+$/.test(s)) return "number";
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return "email";
+    if (/^https?:\/\//i.test(s)) return "url";
+    return "string";
+  };
+
+  const addPreviewParam = (
+    ep: SurfaceEndpointDto,
+    location: string,
+    name: string,
+    rawVal: unknown,
+  ) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const isSensitive = /(pass|secret|token|auth|key|mfa|otp|code|cookie|session)/i.test(clean);
+    const sample = isSensitive ? "[redacted]" : String(rawVal ?? "").slice(0, 48);
+    const existing = ep.params.find((p) => p.location === location && p.name === clean);
+    if (existing) {
+      if (sample && !existing.samples.includes(sample) && existing.samples.length < 3) {
+        existing.samples.push(sample);
+      }
+      return;
+    }
+    ep.params.push({
+      name: clean,
+      location,
+      inferredType: inferPreviewType(rawVal),
+      samples: sample ? [sample] : [],
+      sensitive: isSensitive,
+    });
+  };
 
   for (const e of activeEntries) {
     const host = e.host.replace(/^https?:\/\//i, "");
@@ -5180,6 +5218,64 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
     if (e.statusCode > 0 && !ep.statuses.includes(e.statusCode)) ep.statuses.push(e.statusCode);
     if (e.mimeType && !ep.mimeTypes.includes(e.mimeType)) ep.mimeTypes.push(e.mimeType);
     if (!ep.sampleEntryIds.includes(e.id) && ep.sampleEntryIds.length < 6) ep.sampleEntryIds.push(e.id);
+
+    // Extract query parameters factually from entry.query / path
+    const qStr = e.query || (rawPath.includes("?") ? rawPath.split("?").slice(1).join("?") : "");
+    if (qStr) {
+      for (const pair of qStr.split("&")) {
+        const eq = pair.indexOf("=");
+        if (eq > 0) {
+          addPreviewParam(ep, "query", pair.slice(0, eq), pair.slice(eq + 1));
+        }
+      }
+    }
+    // Extract top-level JSON request body parameters factually
+    const reqSplit = e.requestRaw.indexOf("\r\n\r\n");
+    if (reqSplit >= 0) {
+      const reqBody = e.requestRaw.slice(reqSplit + 4).trim();
+      if (reqBody.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(reqBody) as Record<string, unknown>;
+          for (const [k, v] of Object.entries(parsed)) {
+            addPreviewParam(ep, "json", k, typeof v === "object" ? JSON.stringify(v) : v);
+          }
+        } catch {
+          /* ignore non-JSON body */
+        }
+      }
+    }
+    // Extract response JSON fields and Server / X-Powered-By headers factually
+    if (e.responseRaw) {
+      const respSplit = e.responseRaw.indexOf("\r\n\r\n");
+      const respHeaders = respSplit >= 0 ? e.responseRaw.slice(0, respSplit) : e.responseRaw;
+      const techSet = hostTechMap.get(host) ?? new Set<string>();
+      for (const line of respHeaders.split(/\r?\n/)) {
+        const m = line.match(/^(server|x-powered-by|x-aspnet-version|x-runtime)\s*:\s*(.+)$/i);
+        if (m) {
+          const val = m[2].trim().split(/[;\s]/)[0];
+          if (val) techSet.add(val);
+        }
+      }
+      if (/content-type:\s*application\/json/i.test(respHeaders)) {
+        techSet.add("JSON API");
+      }
+      if (techSet.size > 0) hostTechMap.set(host, techSet);
+      if (respSplit >= 0) {
+        const respBody = e.responseRaw.slice(respSplit + 4).trim();
+        if (respBody.startsWith("{")) {
+          try {
+            const parsed = JSON.parse(respBody) as Record<string, unknown>;
+            for (const k of Object.keys(parsed)) {
+              if (!ep.responseFields.includes(k) && ep.responseFields.length < 24) {
+                ep.responseFields.push(k);
+              }
+            }
+          } catch {
+            /* ignore non-JSON response */
+          }
+        }
+      }
+    }
     const existingCell = ep.authCells.find((c) => c.principalId === pid);
     if (!existingCell) {
       ep.principalIds.push(pid);
@@ -5224,7 +5320,7 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
       secure: ep.secure,
       inScope: ep.inScope,
       protocols: ["http"],
-      technologies: [],
+      technologies: [...(hostTechMap.get(ep.host) ?? [])],
       endpointCount: 0,
       unvisitedCount: 0,
       paramEndpointCount: 0,

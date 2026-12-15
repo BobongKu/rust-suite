@@ -18,6 +18,7 @@ export type CharsetMode = "auto" | "utf8" | "raw" | "specific";
 export type SidebarMode = "text-icon" | "icon" | "text";
 export type ToolTabsMode = "vertical" | "text-icon" | "text" | "icon";
 export type TableDensity = "compact" | "standard" | "comfortable";
+export type SidePanelDisplayMode = "auto-expanded" | "always-collapsed";
 
 export interface EditorViewConfig {
   id: string;
@@ -46,6 +47,7 @@ export interface UiPreferences {
   sidebarMode: SidebarMode;
   toolTabsMode: ToolTabsMode;
   expandSidebarOnHover: boolean;
+  sidePanelDisplayMode: SidePanelDisplayMode;
   zebraStripe: boolean;
   tableDensity: TableDensity;
 
@@ -159,6 +161,7 @@ export const DEFAULT_PREFERENCES: UiPreferences = {
   sidebarMode: "text-icon",
   toolTabsMode: "vertical",
   expandSidebarOnHover: false,
+  sidePanelDisplayMode: "auto-expanded",
   zebraStripe: false,
   tableDensity: "compact",
 
@@ -280,6 +283,12 @@ function mergePreferences(base: UiPreferences, patch: Partial<UiPreferences>): U
   ) {
     merged.toolTabsMode = "vertical";
   }
+  if (
+    merged.sidePanelDisplayMode !== "auto-expanded" &&
+    merged.sidePanelDisplayMode !== "always-collapsed"
+  ) {
+    merged.sidePanelDisplayMode = "auto-expanded";
+  }
   if (typeof merged.hideDecodedOnHover !== "boolean") {
     merged.hideDecodedOnHover = false;
   }
@@ -306,6 +315,16 @@ function applyPreferencesToDom(p: UiPreferences) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   const dark = p.theme === "dark";
+  const prevTheme = root.getAttribute("data-theme");
+  const prevColorTheme = root.getAttribute("data-color-theme");
+  const themeChanged =
+    prevTheme !== null &&
+    (prevTheme !== (dark ? "dark" : "light") || prevColorTheme !== p.colorTheme);
+
+  if (themeChanged) {
+    root.setAttribute("data-theme-switching", "true");
+  }
+
   root.lang = p.language;
   root.dir = getLocaleDirection(p.language);
   root.setAttribute("data-lang", p.language);
@@ -330,6 +349,14 @@ function applyPreferencesToDom(p: UiPreferences) {
         ? "5px"
         : "3px";
   root.style.setProperty("--table-row-py", rowPy);
+
+  if (themeChanged) {
+    // Force style flush while transitions are disabled, then restore on next frame
+    void root.offsetHeight;
+    window.requestAnimationFrame(() => {
+      root.removeAttribute("data-theme-switching");
+    });
+  }
 }
 
 interface PreferencesContextValue {
@@ -352,8 +379,17 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
   const [prefs, setPrefs] = React.useState<UiPreferences>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<UiPreferences>;
+      const legacySidePanel = localStorage.getItem("rustsuite.ui.sidepanel.displayMode");
+      const parsed: Partial<UiPreferences> = raw
+        ? (JSON.parse(raw) as Partial<UiPreferences>)
+        : {};
+      if (
+        !parsed.sidePanelDisplayMode &&
+        (legacySidePanel === "auto-expanded" || legacySidePanel === "always-collapsed")
+      ) {
+        parsed.sidePanelDisplayMode = legacySidePanel;
+      }
+      if (Object.keys(parsed).length > 0) {
         return mergePreferences(DEFAULT_PREFERENCES, parsed);
       }
     } catch {
@@ -400,6 +436,7 @@ export function PreferencesProvider({ children }: { children: React.ReactNode })
     applyPreferencesToDom(prefs);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+      localStorage.setItem("rustsuite.ui.sidepanel.displayMode", prefs.sidePanelDisplayMode);
     } catch {
       /* ignore */
     }

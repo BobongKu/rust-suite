@@ -23,6 +23,7 @@ import { useI18n } from "@/lib/i18n";
 import { toCurlCommand } from "@/lib/http";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -73,16 +74,21 @@ const STATUS_OPTIONS: OrganizerItemDto["status"][] = [
   "Ignored",
 ];
 
-const HIGHLIGHT_OPTIONS: Array<{ id: HighlightColor; label: string; cssVar: string }> = [
-  { id: "red", label: "Red", cssVar: "var(--hl-red)" },
-  { id: "orange", label: "Orange", cssVar: "var(--hl-orange)" },
-  { id: "yellow", label: "Yellow", cssVar: "var(--hl-yellow)" },
-  { id: "green", label: "Green", cssVar: "var(--hl-green)" },
-  { id: "cyan", label: "Cyan", cssVar: "var(--hl-cyan)" },
-  { id: "blue", label: "Blue", cssVar: "var(--hl-blue)" },
-  { id: "pink", label: "Pink", cssVar: "var(--hl-pink)" },
-  { id: "magenta", label: "Magenta", cssVar: "var(--hl-magenta)" },
-  { id: "gray", label: "Gray", cssVar: "var(--hl-gray)" },
+const HIGHLIGHT_OPTIONS: Array<{
+  id: HighlightColor;
+  labelEn: string;
+  labelKo: string;
+  cssVar: string;
+}> = [
+  { id: "red", labelEn: "Red", labelKo: "빨강", cssVar: "var(--hl-red)" },
+  { id: "orange", labelEn: "Orange", labelKo: "주황", cssVar: "var(--hl-orange)" },
+  { id: "yellow", labelEn: "Yellow", labelKo: "노랑", cssVar: "var(--hl-yellow)" },
+  { id: "green", labelEn: "Green", labelKo: "초록", cssVar: "var(--hl-green)" },
+  { id: "cyan", labelEn: "Cyan", labelKo: "청록", cssVar: "var(--hl-cyan)" },
+  { id: "blue", labelEn: "Blue", labelKo: "파랑", cssVar: "var(--hl-blue)" },
+  { id: "pink", labelEn: "Pink", labelKo: "분홍", cssVar: "var(--hl-pink)" },
+  { id: "magenta", labelEn: "Magenta", labelKo: "자주", cssVar: "var(--hl-magenta)" },
+  { id: "gray", labelEn: "Gray", labelKo: "회색", cssVar: "var(--hl-gray)" },
 ];
 
 const HIGHLIGHTS_STORAGE_KEY = "rustsuite.organizer.highlights.v1";
@@ -149,15 +155,97 @@ export function OrganizerView({
   makeContextActions,
   onOpenSettings,
 }: OrganizerViewProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isKo = locale === "ko";
   const [collections, setCollections] = React.useState<string[]>(["Inbox"]);
   const displayCollectionName = (name: string) =>
     name.toLowerCase() === "inbox" ? t("organizer.inbox") : name;
+  const displayStatusLabel = (status: OrganizerItemDto["status"]): string => {
+    switch (status) {
+      case "New":
+        return isKo ? "신규" : "New";
+      case "In progress":
+        return t("surface.statusInProgress");
+      case "Postponed":
+        return isKo ? "보류" : "Postponed";
+      case "Done":
+        return isKo ? "완료" : "Done";
+      case "Ignored":
+        return t("surface.statusIgnored");
+      default:
+        return status;
+    }
+  };
+  const displayHighlightLabel = (hl: HighlightColor): string => {
+    const opt = HIGHLIGHT_OPTIONS.find((o) => o.id === hl);
+    if (!opt) return hl;
+    return isKo ? opt.labelKo : opt.labelEn;
+  };
   const [sidebarOpen, setSidebarOpen] = React.useState(true);
   const [activeCollection, setActiveCollection] = React.useState("Inbox");
   const [colSearch, setColSearch] = React.useState("");
   const [addingCol, setAddingCol] = React.useState(false);
   const [newColName, setNewColName] = React.useState("");
+  const [pendingDeleteCollection, setPendingDeleteCollection] = React.useState<string | null>(null);
+  const [pendingDeleteItem, setPendingDeleteItem] = React.useState<OrganizerItemDto | null>(null);
+  const pendingDeleteTimerRef = React.useRef<number | null>(null);
+  const pendingDeleteItemRef = React.useRef<OrganizerItemDto | null>(null);
+  pendingDeleteItemRef.current = pendingDeleteItem;
+  const onDeleteItemRef = React.useRef(onDeleteItem);
+  onDeleteItemRef.current = onDeleteItem;
+  const rowRefs = React.useRef<Map<number, HTMLTableRowElement>>(new Map());
+
+  React.useEffect(() => {
+    return () => {
+      if (pendingDeleteTimerRef.current !== null) {
+        window.clearTimeout(pendingDeleteTimerRef.current);
+        pendingDeleteTimerRef.current = null;
+      }
+      if (pendingDeleteItemRef.current && onDeleteItemRef.current) {
+        onDeleteItemRef.current(pendingDeleteItemRef.current.id);
+      }
+    };
+  }, []);
+
+  const scheduleDeleteItem = React.useCallback(
+    (item: OrganizerItemDto) => {
+      if (!onDeleteItem) return;
+      if (pendingDeleteTimerRef.current !== null) {
+        window.clearTimeout(pendingDeleteTimerRef.current);
+        pendingDeleteTimerRef.current = null;
+      }
+      if (pendingDeleteItemRef.current && pendingDeleteItemRef.current.id !== item.id) {
+        onDeleteItem(pendingDeleteItemRef.current.id);
+      }
+      setPendingDeleteItem(item);
+      pendingDeleteTimerRef.current = window.setTimeout(() => {
+        pendingDeleteTimerRef.current = null;
+        setPendingDeleteItem(null);
+        onDeleteItemRef.current?.(item.id);
+      }, 5000);
+    },
+    [onDeleteItem],
+  );
+
+  const undoDeleteItem = React.useCallback(() => {
+    if (pendingDeleteTimerRef.current !== null) {
+      window.clearTimeout(pendingDeleteTimerRef.current);
+      pendingDeleteTimerRef.current = null;
+    }
+    setPendingDeleteItem(null);
+  }, []);
+
+  const flushDeleteItemNow = React.useCallback(() => {
+    if (pendingDeleteTimerRef.current !== null) {
+      window.clearTimeout(pendingDeleteTimerRef.current);
+      pendingDeleteTimerRef.current = null;
+    }
+    const target = pendingDeleteItemRef.current;
+    setPendingDeleteItem(null);
+    if (target) {
+      onDeleteItemRef.current?.(target.id);
+    }
+  }, []);
 
   // Contents filters
   const [itemSearch, setItemSearch] = React.useState("");
@@ -231,12 +319,20 @@ export function OrganizerView({
     return allCollections.filter((c) => c.toLowerCase().includes(q));
   }, [allCollections, colSearch]);
 
+  const visibleItems = React.useMemo(
+    () =>
+      pendingDeleteItem
+        ? items.filter((i) => i.id !== pendingDeleteItem.id)
+        : items,
+    [items, pendingDeleteItem],
+  );
+
   const colItems = React.useMemo(
     () =>
-      items.filter(
+      visibleItems.filter(
         (i) => (i.collection?.trim() || "Inbox").toLowerCase() === activeCollection.toLowerCase(),
       ),
-    [items, activeCollection],
+    [visibleItems, activeCollection],
   );
 
   const filteredItems = React.useMemo(() => {
@@ -345,15 +441,6 @@ export function OrganizerView({
           >
             <Plus className="h-3 w-3" /> {t("common.add")}
           </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={t("shell.collapseSidebar")}
-            title={t("shell.collapseSidebar")}
-            onClick={() => setSidebarOpen(false)}
-          >
-            <PanelLeftClose className="h-3.5 w-3.5" />
-          </Button>
         </div>
       </div>
 
@@ -418,9 +505,9 @@ export function OrganizerView({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-2 pb-2 grid content-start gap-0.5">
+      <div className="flex-1 overflow-y-auto overscroll-contain px-2 pb-2 grid content-start gap-0.5">
         {visibleCols.map((c) => {
-          const count = items.filter(
+          const count = visibleItems.filter(
             (i) => (i.collection?.trim() || "Inbox").toLowerCase() === c.toLowerCase(),
           ).length;
           const isInbox = c.toLowerCase() === "inbox";
@@ -470,13 +557,9 @@ export function OrganizerView({
                 <Button
                   variant="ghost"
                   size="icon-xs"
-                  aria-label={`Delete collection ${c}`}
-                  title={
-                    count > 0
-                      ? `Delete ${c} (moves ${count} items to Inbox)`
-                      : `Delete collection ${c}`
-                  }
-                  onClick={() => void deleteCollection(c)}
+                  aria-label={`${t("common.delete")} ${c}`}
+                  title={t("confirm.deleteCollectionTitle", { name: c })}
+                  onClick={() => setPendingDeleteCollection(c)}
                   className="mr-1 shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-muted-foreground hover:text-[var(--err-fg)] transition-opacity"
                 >
                   <Trash2 className="h-3 w-3" />
@@ -494,11 +577,14 @@ export function OrganizerView({
               <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
               <ContextMenuContent>
                 <ContextMenuItem onClick={() => setActiveCollection(c)}>
-                  <Folder /> Open {c}
+                  <Folder /> {c}
                 </ContextMenuItem>
                 <ContextMenuSeparator />
-                <ContextMenuItem onClick={() => void deleteCollection(c)}>
-                  <Trash2 /> Delete collection (return items to Inbox)
+                <ContextMenuItem
+                  onClick={() => setPendingDeleteCollection(c)}
+                  className="text-[var(--err-fg)] focus:text-[var(--err-fg)]"
+                >
+                  <Trash2 /> {t("common.delete")} ({c})
                 </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenu>
@@ -510,7 +596,7 @@ export function OrganizerView({
 
   const rightContentsPanel = (
     <div className="flex h-full flex-col overflow-hidden bg-background">
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
         <div className="flex items-center gap-2 text-xs font-semibold text-foreground min-w-0">
           {activeCollection.toLowerCase() === "inbox" ? (
             <Inbox className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -525,7 +611,7 @@ export function OrganizerView({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative w-44">
+          <div className="relative min-w-[140px] max-w-[200px] flex-1">
             <Input
               type="search"
               value={itemSearch}
@@ -537,7 +623,7 @@ export function OrganizerView({
             <Search className="pointer-events-none absolute right-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
           </div>
 
-          <div className="w-[136px]">
+          <div className="w-auto min-w-[132px]">
             <Select value={statusFilter} onValueChange={setStatusFilter}>
               <SelectTrigger aria-label={t("organizer.status")} className="h-7 bg-background">
                 <SelectValue placeholder={`${t("organizer.status")}: ${t("common.all")}`} />
@@ -548,14 +634,14 @@ export function OrganizerView({
                 </SelectItem>
                 {STATUS_OPTIONS.map((st) => (
                   <SelectItem key={st} value={st}>
-                    {st}
+                    {displayStatusLabel(st)}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
 
-          <div className="w-[144px]">
+          <div className="w-auto min-w-[132px]">
             <Select value={highlightFilter} onValueChange={setHighlightFilter}>
               <SelectTrigger aria-label={t("organizer.highlight")} className="h-7 bg-background">
                 <SelectValue placeholder={`${t("organizer.highlight")}: ${t("common.all")}`} />
@@ -573,7 +659,7 @@ export function OrganizerView({
                         className="inline-block h-2.5 w-2.5 rounded-full border border-border"
                         style={{ backgroundColor: hl.cssVar }}
                       />
-                      {hl.label}
+                      {isKo ? hl.labelKo : hl.labelEn}
                     </span>
                   </SelectItem>
                 ))}
@@ -597,16 +683,42 @@ export function OrganizerView({
         </div>
       </div>
 
+      {pendingDeleteItem && (
+        <div
+          role="status"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-secondary/70 px-3 py-1.5 text-xs"
+        >
+          <span className="truncate text-foreground">
+            {isKo
+              ? `항목 삭제됨: ${pendingDeleteItem.method} ${pendingDeleteItem.url}`
+              : `Deleted item: ${pendingDeleteItem.method} ${pendingDeleteItem.url}`}
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button variant="outline" size="xs" onClick={undoDeleteItem}>
+              {t("common.undo")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("common.close")}
+              onClick={flushDeleteItemNow}
+            >
+              <X className="h-3 w-3" />
+            </Button>
+          </div>
+        </div>
+      )}
+
       {colItems.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
             <Inbox className="h-5 w-5" />
           </div>
           <h3 className="text-sm font-semibold text-foreground">
-            {displayCollectionName(activeCollection)} ({t("common.empty")})
+            {t("organizer.emptyTitle", { name: displayCollectionName(activeCollection) })}
           </h3>
           <p className="max-w-sm text-xs text-muted-foreground">
-            {t("common.noItems")}
+            {t("organizer.emptyDesc")}
           </p>
         </div>
       ) : filteredItems.length === 0 ? (
@@ -630,7 +742,7 @@ export function OrganizerView({
       ) : (
         <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
           <ResizablePanel defaultSize={40} minSize={18}>
-            <div className="h-full overflow-auto">
+            <div className="h-full overflow-auto overscroll-contain scroll-pt-8">
               <DataGridTable grid={organizerGrid}>
                 <thead>
                   <tr>
@@ -649,7 +761,7 @@ export function OrganizerView({
                         ) : col.id === "collection" ? (
                           t("organizer.collections")
                         ) : col.id === "tool" ? (
-                          "Tool"
+                          t("logger.tool")
                         ) : col.id === "host" ? (
                           t("target.host")
                         ) : col.id === "method" ? (
@@ -668,7 +780,7 @@ export function OrganizerView({
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredItems.map((it) => {
+                  {filteredItems.map((it, rowIdx) => {
                     const rowActions = makeContextActions ? makeContextActions(it) : undefined;
                     const fullUrl = `${it.host.replace(/\/$/, "")}${it.url}`;
                     const hl = highlights[it.id] ?? null;
@@ -678,8 +790,35 @@ export function OrganizerView({
                       <ContextMenu key={it.id}>
                         <ContextMenuTrigger asChild>
                           <tr
+                            ref={(el) => {
+                              if (el) rowRefs.current.set(it.id, el);
+                              else rowRefs.current.delete(it.id);
+                            }}
+                            tabIndex={0}
+                            aria-selected={sel}
                             onClick={() => setSelectedId(it.id)}
                             onContextMenu={() => setSelectedId(it.id)}
+                            onKeyDown={(e) => {
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                setSelectedId(it.id);
+                              } else if (e.key === "ArrowDown") {
+                                e.preventDefault();
+                                const next = filteredItems[rowIdx + 1];
+                                if (next) {
+                                  setSelectedId(next.id);
+                                  rowRefs.current.get(next.id)?.focus();
+                                }
+                              } else if (e.key === "ArrowUp") {
+                                e.preventDefault();
+                                const prev = filteredItems[rowIdx - 1];
+                                if (prev) {
+                                  setSelectedId(prev.id);
+                                  rowRefs.current.get(prev.id)?.focus();
+                                }
+                              }
+                            }}
                             data-selected={sel ? "true" : undefined}
                             data-highlighted={hl ? "true" : undefined}
                             style={
@@ -687,7 +826,10 @@ export function OrganizerView({
                                 ? { backgroundColor: `var(--hl-${hl})` }
                                 : undefined
                             }
-                            className={cn("cursor-pointer", sel && "font-medium")}
+                            className={cn(
+                              "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                              sel && "font-medium",
+                            )}
                           >
                             {organizerGrid.visibleColumns.map((col) => {
                               switch (col.id) {
@@ -696,8 +838,8 @@ export function OrganizerView({
                                     <td key={col.id} className="px-2 py-1.5 text-center">
                                       {hl && (
                                         <span
-                                          aria-label={`Highlighted ${hl}`}
-                                          title={`Highlight: ${hl}`}
+                                          aria-label={`${t("organizer.highlight")}: ${displayHighlightLabel(hl)}`}
+                                          title={`${t("organizer.highlight")}: ${displayHighlightLabel(hl)}`}
                                           className="inline-block h-2.5 w-2.5 rounded-full border border-border"
                                           style={{ backgroundColor: `var(--hl-${hl})` }}
                                         />
@@ -720,7 +862,7 @@ export function OrganizerView({
                                         }
                                       >
                                         <SelectTrigger
-                                          aria-label={`Status for item ${it.id}`}
+                                          aria-label={`${t("organizer.status")} #${it.id}`}
                                           className="h-6 text-xs"
                                         >
                                           <SelectValue />
@@ -728,7 +870,7 @@ export function OrganizerView({
                                         <SelectContent>
                                           {STATUS_OPTIONS.map((st) => (
                                             <SelectItem key={st} value={st}>
-                                              {st}
+                                              {displayStatusLabel(st)}
                                             </SelectItem>
                                           ))}
                                         </SelectContent>
@@ -749,7 +891,7 @@ export function OrganizerView({
                                         }
                                       >
                                         <SelectTrigger
-                                          aria-label={`Move item ${it.id} to collection`}
+                                          aria-label={`${t("organizer.moveToCollection")} #${it.id}`}
                                           className="h-6 text-xs"
                                         >
                                           <SelectValue />
@@ -822,10 +964,10 @@ export function OrganizerView({
                                       <Button
                                         variant="ghost"
                                         size="icon-xs"
-                                        aria-label={`Delete item ${it.id}`}
-                                        title="Delete item"
+                                        aria-label={`${t("proxy.deleteItem")} #${it.id}`}
+                                        title={t("proxy.deleteItem")}
                                         disabled={!onDeleteItem}
-                                        onClick={() => onDeleteItem?.(it.id)}
+                                        onClick={() => scheduleDeleteItem(it)}
                                       >
                                         <Trash2 className="h-3.5 w-3.5" />
                                       </Button>
@@ -888,7 +1030,7 @@ export function OrganizerView({
                                     ) : (
                                       <span className="inline-block w-3.5" />
                                     )}
-                                    {st}
+                                    {displayStatusLabel(st)}
                                   </ContextMenuItem>
                                 ))}
                               </ContextMenuPrimitive.SubContent>
@@ -915,7 +1057,7 @@ export function OrganizerView({
                                       className="inline-block h-3 w-3 rounded-full border border-border"
                                       style={{ backgroundColor: opt.cssVar }}
                                     />
-                                    <span>{opt.label}</span>
+                                    <span>{isKo ? opt.labelKo : opt.labelEn}</span>
                                     {hl === opt.id && <Check className="ml-auto h-3.5 w-3.5" />}
                                   </ContextMenuItem>
                                 ))}
@@ -975,7 +1117,7 @@ export function OrganizerView({
                               void navigator.clipboard?.writeText(it.requestRaw);
                             }}
                           >
-                            <Copy /> Copy raw request
+                            <Copy /> {t("common.copy")} ({t("editor.request")})
                           </ContextMenuItem>
                           <ContextMenuItem
                             onClick={() => {
@@ -984,7 +1126,7 @@ export function OrganizerView({
                               );
                             }}
                           >
-                            Copy as curl command
+                            <Copy /> {t("proxy.copyCurlBash")}
                           </ContextMenuItem>
                           {rowActions?.onAddToScope && (
                             <ContextMenuItem onClick={rowActions.onAddToScope}>
@@ -994,7 +1136,10 @@ export function OrganizerView({
                           {onDeleteItem && (
                             <>
                               <ContextMenuSeparator />
-                              <ContextMenuItem onClick={() => onDeleteItem(it.id)}>
+                              <ContextMenuItem
+                                onClick={() => scheduleDeleteItem(it)}
+                                className="text-[var(--err-fg)] focus:text-[var(--err-fg)]"
+                              >
                                 <Trash2 /> {t("proxy.deleteItem")}
                               </ContextMenuItem>
                             </>
@@ -1024,7 +1169,7 @@ export function OrganizerView({
                 />
               </div>
               <RightRailDock
-                onOpenSettings={() => onOpenSettings("ui.display")}
+                onOpenSettings={() => onOpenSettings("ui.sidepanel")}
                 tabs={[
                   {
                     id: "inspector",
@@ -1065,13 +1210,16 @@ export function OrganizerView({
         title={t("nav.organizer")}
         badge={
           <Badge variant="outline" className="rounded-full bg-background font-mono text-xs tabular-nums">
-            {items.length}
+            {visibleItems.length}
           </Badge>
         }
         rightSlot={
           <Button
             variant="ghost"
             size="xs"
+            aria-label={t("organizer.toggleCollections")}
+            aria-pressed={sidebarOpen}
+            title={t("organizer.toggleCollections")}
             onClick={() => setSidebarOpen((v) => !v)}
           >
             {sidebarOpen ? (
@@ -1101,6 +1249,23 @@ export function OrganizerView({
           </ResizablePanel>
         </ResizablePanelGroup>
       )}
+      <ConfirmDialog
+        open={pendingDeleteCollection !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingDeleteCollection(null);
+        }}
+        title={t("confirm.deleteCollectionTitle", {
+          name: pendingDeleteCollection ?? "",
+        })}
+        description={t("confirm.deleteCollectionDesc")}
+        confirmLabel={t("common.delete")}
+        destructive
+        onConfirm={() => {
+          if (pendingDeleteCollection) {
+            return deleteCollection(pendingDeleteCollection);
+          }
+        }}
+      />
     </div>
   );
 }

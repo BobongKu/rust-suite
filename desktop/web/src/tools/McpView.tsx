@@ -25,6 +25,7 @@ import type {
 } from "@/bridge/types";
 import { SubTabStrip } from "@/components/workbench/SubTabStrip";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -461,8 +462,8 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
     }
     case "add_organizer_item": {
       const col = String(args.collection ?? "Inbox");
-      if (args.entry_id != null) return `#${String(args.entry_id)} -> ${col}`;
-      return `${String(args.host ?? "item")} -> ${col}`;
+      if (args.entry_id != null) return `#${String(args.entry_id)} → ${col}`;
+      return `${String(args.host ?? "item")} → ${col}`;
     }
     case "delete_organizer_item": {
       if (args.id != null) return `#${String(args.id)}`;
@@ -668,13 +669,15 @@ function OutcomeCell({ status, summary }: { status: McpLogEntryDto["status"]; su
 function renderHttpStatusDot(code: number) {
   const tone =
     code >= 500
-      ? "text-[var(--err-fg)]"
+      ? "rs-status-5xx"
       : code >= 400
-        ? "text-[var(--warn-fg)]"
-        : code >= 200 && code < 300
-          ? "text-[var(--ok-fg)]"
-          : "text-muted-foreground";
-  return <span className={cn("font-mono font-semibold tabular-nums", tone)}>{code}</span>;
+        ? "rs-status-4xx"
+        : code >= 300
+          ? "rs-status-3xx"
+          : code >= 200
+            ? "rs-status-2xx"
+            : "text-muted-foreground";
+  return <span className={cn("rs-status-pill", tone)}>{code}</span>;
 }
 
 export function McpView({
@@ -727,6 +730,11 @@ export function McpView({
   const [toolSearch, setToolSearch] = React.useState("");
   const [riskFilter, setRiskFilter] = React.useState<RiskFilter>("all");
 
+  // Confirmation dialogs
+  const [confirmClearLogsOpen, setConfirmClearLogsOpen] = React.useState(false);
+  const [confirmRotateTokenOpen, setConfirmRotateTokenOpen] = React.useState(false);
+  const activityRowRefs = React.useRef<Map<number, HTMLTableRowElement>>(new Map());
+
   const mcpActivityGridCols = React.useMemo<
     readonly DataGridColumnDef<
       | "id"
@@ -739,13 +747,13 @@ export function McpView({
     >[]
   >(
     () => [
-      { id: "id", defaultWidth: 56, minWidth: 44, align: "right" },
-      { id: "time", defaultWidth: 96, minWidth: 68 },
-      { id: "category", defaultWidth: 104, minWidth: 72 },
-      { id: "action", defaultWidth: 280, minWidth: 120 },
-      { id: "target", defaultWidth: 340, minWidth: 120 },
-      { id: "outcome", defaultWidth: 250, minWidth: 100 },
-      { id: "duration", defaultWidth: 88, minWidth: 60, align: "right" },
+      { id: "id", defaultWidth: 48, minWidth: 40, align: "right" },
+      { id: "time", defaultWidth: 86, minWidth: 68 },
+      { id: "category", defaultWidth: 92, minWidth: 72 },
+      { id: "action", defaultWidth: 220, minWidth: 120 },
+      { id: "target", defaultWidth: 270, minWidth: 120 },
+      { id: "outcome", defaultWidth: 220, minWidth: 100 },
+      { id: "duration", defaultWidth: 78, minWidth: 60, align: "right" },
     ],
     [],
   );
@@ -980,6 +988,9 @@ export function McpView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
+      <span className="sr-only" role="status" aria-live="polite">
+        {copiedKey ? t("mcp.copied") : ""}
+      </span>
       <SubTabStrip
         tabs={subTabs}
         activeId={subTab}
@@ -1003,7 +1014,7 @@ export function McpView({
               />
               <span>{status.running ? t("mcp.statusRunning") : t("mcp.statusStopped")}</span>
               {status.running && (
-                <span className="ml-1 font-mono text-xs">{status.boundAddress}</span>
+                <span className="ml-1 font-mono text-xs tabular-nums">{status.boundAddress}</span>
               )}
             </span>
 
@@ -1062,18 +1073,24 @@ export function McpView({
       {subTab === "activity" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-64">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="relative min-w-[240px] flex-1 max-w-sm">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  type="search"
                   value={historySearch}
                   onChange={(e) => setHistorySearch(e.target.value)}
                   placeholder={t("mcp.historySearch")}
+                  aria-label={t("mcp.historySearch")}
                   className="h-7 pl-8 text-xs"
                 />
               </div>
 
-              <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+              <div
+                role="group"
+                aria-label={t("mcp.colCategory")}
+                className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+              >
                 {(
                   [
                     ["all", t("common.all")],
@@ -1086,9 +1103,10 @@ export function McpView({
                   <button
                     key={id}
                     type="button"
+                    aria-pressed={historyFilter === id}
                     onClick={() => setHistoryFilter(id)}
                     className={cn(
-                      "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                      "h-6 rounded-sm px-2 text-xs font-medium tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       historyFilter === id
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground",
@@ -1100,7 +1118,7 @@ export function McpView({
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex shrink-0 items-center gap-3">
               <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                 <Switch
                   checked={showSystemEvents}
@@ -1115,7 +1133,7 @@ export function McpView({
                 size="xs"
                 variant="ghost"
                 disabled={logs.length === 0}
-                onClick={() => void handleClearLogs()}
+                onClick={() => setConfirmClearLogsOpen(true)}
                 className="gap-1.5"
               >
                 <Trash2 className="h-3 w-3" />
@@ -1154,7 +1172,7 @@ export function McpView({
             ) : (
               <ResizablePanelGroup direction="vertical" className="h-full min-h-0">
                 <ResizablePanel defaultSize={55} minSize={26}>
-                  <div className="h-full overflow-auto">
+                  <div className="h-full overflow-auto overscroll-contain scroll-pt-8">
                     <DataGridTable grid={mcpActivityGrid}>
                       <thead>
                         <tr>
@@ -1186,14 +1204,41 @@ export function McpView({
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredActivity.map((item) => {
+                        {filteredActivity.map((item, rowIdx) => {
                           const selected = selectedItem?.row.id === item.row.id;
                           return (
                             <tr
                               key={item.row.id}
+                              ref={(el) => {
+                                if (el) activityRowRefs.current.set(item.row.id, el);
+                                else activityRowRefs.current.delete(item.row.id);
+                              }}
+                              tabIndex={0}
+                              aria-selected={selected}
                               data-selected={selected ? "true" : undefined}
                               onClick={() => setSelectedLogId(item.row.id)}
-                              className="cursor-pointer"
+                              onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedLogId(item.row.id);
+                                } else if (e.key === "ArrowDown") {
+                                  e.preventDefault();
+                                  const next = filteredActivity[rowIdx + 1];
+                                  if (next) {
+                                    setSelectedLogId(next.row.id);
+                                    activityRowRefs.current.get(next.row.id)?.focus();
+                                  }
+                                } else if (e.key === "ArrowUp") {
+                                  e.preventDefault();
+                                  const prev = filteredActivity[rowIdx - 1];
+                                  if (prev) {
+                                    setSelectedLogId(prev.row.id);
+                                    activityRowRefs.current.get(prev.row.id)?.focus();
+                                  }
+                                }
+                              }}
+                              className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                             >
                               {mcpActivityGrid.visibleColumns.map((col) => {
                                 switch (col.id) {
@@ -1327,7 +1372,11 @@ export function McpView({
                             </Button>
                           )}
 
-                          <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+                          <div
+                            role="group"
+                            aria-label={t("editor.messageViews")}
+                            className="inline-flex items-center rounded-md border border-border bg-background p-0.5"
+                          >
                             {(
                               [
                                 ["summary", t("mcp.viewSummary")],
@@ -1337,9 +1386,10 @@ export function McpView({
                               <button
                                 key={mode}
                                 type="button"
+                                aria-pressed={detailViewMode === mode}
                                 onClick={() => setDetailViewMode(mode)}
                                 className={cn(
-                                  "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                                  "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                   detailViewMode === mode
                                     ? "bg-secondary text-foreground"
                                     : "text-muted-foreground hover:text-foreground",
@@ -1406,7 +1456,7 @@ export function McpView({
                                         <div className="overflow-hidden rounded-md border border-border">
                                           <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
                                             <span className="font-mono text-xs text-muted-foreground">
-                                              HTTP Request
+                                              {t("editor.request")}
                                             </span>
                                             <Button
                                               type="button"
@@ -1577,7 +1627,7 @@ export function McpView({
                                           {scalarEntries.map(([k, v]) => (
                                             <span
                                               key={k}
-                                              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs"
+                                              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs tabular-nums"
                                             >
                                               <span className="text-muted-foreground">{k}</span>
                                               <span className="font-medium text-foreground">
@@ -1588,7 +1638,7 @@ export function McpView({
                                           {totalsScalars.map(([k, v]) => (
                                             <span
                                               key={`totals.${k}`}
-                                              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs"
+                                              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs tabular-nums"
                                             >
                                               <span className="text-muted-foreground">{k}</span>
                                               <span className="font-medium text-foreground">
@@ -1626,7 +1676,7 @@ export function McpView({
                                         <div className="overflow-hidden rounded-md border border-border">
                                           <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
                                             <span className="font-mono text-xs text-muted-foreground">
-                                              Output
+                                              {t("decoder.output")}
                                             </span>
                                             <Button
                                               type="button"
@@ -1711,7 +1761,7 @@ export function McpView({
                                       {reqRaw && (
                                         <div className="overflow-hidden rounded-md border border-border">
                                           <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 font-mono text-xs text-muted-foreground">
-                                            Request
+                                            {t("editor.request")}
                                           </div>
                                           <pre className="http-editor-text max-h-36 overflow-auto bg-background p-2.5 text-foreground">
                                             {reqRaw}
@@ -1722,7 +1772,7 @@ export function McpView({
                                       {respRaw && (
                                         <div className="overflow-hidden rounded-md border border-border">
                                           <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 font-mono text-xs text-muted-foreground">
-                                            Response
+                                            {t("editor.response")}
                                           </div>
                                           <pre className="http-editor-text max-h-36 overflow-auto bg-background p-2.5 text-foreground">
                                             {respRaw}
@@ -1937,46 +1987,48 @@ export function McpView({
                 </div>
 
                 <div className="space-y-4 p-4">
-                  <div className="grid grid-cols-12 items-end gap-2.5">
-                    <div className="col-span-5 space-y-1">
-                      <label
-                        htmlFor="mcp-bind-host"
-                        className="block text-xs font-medium text-muted-foreground"
-                      >
-                        {t("mcp.bindHost")}
-                      </label>
-                      <Input
-                        id="mcp-bind-host"
-                        value={hostDraft}
-                        onChange={(e) => setHostDraft(e.target.value)}
-                        className="h-8 font-mono text-xs"
-                      />
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-12 items-end gap-2.5">
+                      <div className="col-span-8 space-y-1">
+                        <label
+                          htmlFor="mcp-bind-host"
+                          className="block text-xs font-medium text-muted-foreground"
+                        >
+                          {t("mcp.bindHost")}
+                        </label>
+                        <Input
+                          id="mcp-bind-host"
+                          value={hostDraft}
+                          onChange={(e) => setHostDraft(e.target.value)}
+                          className="h-8 font-mono text-xs"
+                        />
+                      </div>
+                      <div className="col-span-4 space-y-1">
+                        <label
+                          htmlFor="mcp-bind-port"
+                          className="block text-xs font-medium text-muted-foreground"
+                        >
+                          {t("mcp.port")}
+                        </label>
+                        <Input
+                          id="mcp-bind-port"
+                          type="number"
+                          min={1024}
+                          max={65535}
+                          value={portDraft}
+                          onChange={(e) => setPortDraft(e.target.value)}
+                          className="h-8 font-mono text-xs tabular-nums"
+                        />
+                      </div>
                     </div>
-                    <div className="col-span-3 space-y-1">
-                      <label
-                        htmlFor="mcp-bind-port"
-                        className="block text-xs font-medium text-muted-foreground"
-                      >
-                        {t("mcp.port")}
-                      </label>
-                      <Input
-                        id="mcp-bind-port"
-                        type="number"
-                        min={1024}
-                        max={65535}
-                        value={portDraft}
-                        onChange={(e) => setPortDraft(e.target.value)}
-                        className="h-8 font-mono text-xs tabular-nums"
-                      />
-                    </div>
-                    <div className="col-span-4 space-y-1">
-                      <label
-                        htmlFor="mcp-max-body"
-                        className="block text-xs font-medium text-muted-foreground"
-                      >
-                        {t("mcp.maxBodyBytes")}
-                      </label>
-                      <div className="flex items-center gap-1.5">
+                    <div className="flex items-end gap-2.5">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <label
+                          htmlFor="mcp-max-body"
+                          className="block text-xs font-medium text-muted-foreground"
+                        >
+                          {t("mcp.maxBodyBytes")}
+                        </label>
                         <Input
                           id="mcp-max-body"
                           type="number"
@@ -1987,16 +2039,16 @@ export function McpView({
                           onChange={(e) => setMaxBodyDraft(e.target.value)}
                           className="h-8 font-mono text-xs tabular-nums"
                         />
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          onClick={() => void handleApplyNetworkConfig()}
-                          className="h-8 shrink-0 px-2.5 text-xs"
-                        >
-                          {t("mcp.applyRestart")}
-                        </Button>
                       </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void handleApplyNetworkConfig()}
+                        className="h-8 shrink-0 px-3 text-xs"
+                      >
+                        {t("mcp.applyRestart")}
+                      </Button>
                     </div>
                   </div>
 
@@ -2080,7 +2132,7 @@ export function McpView({
                           type="button"
                           size="xs"
                           variant="ghost"
-                          onClick={() => void handleRotateToken()}
+                          onClick={() => setConfirmRotateTokenOpen(true)}
                           className="h-6 gap-1 px-2 text-xs"
                         >
                           <RefreshCw className="h-3 w-3" />
@@ -2102,7 +2154,11 @@ export function McpView({
                     <h3 className="text-xs font-semibold text-foreground">
                       {t("mcp.clientSetup")}
                     </h3>
-                    <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+                    <div
+                      role="group"
+                      aria-label={t("mcp.clientSetup")}
+                      className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+                    >
                       {(
                         [
                           ["antigravity", t("mcp.clientAntigravity")],
@@ -2113,9 +2169,10 @@ export function McpView({
                         <button
                           key={id}
                           type="button"
+                          aria-pressed={snippetTab === id}
                           onClick={() => setSnippetTab(id)}
                           className={cn(
-                            "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                            "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             snippetTab === id
                               ? "bg-background text-foreground shadow-xs"
                               : "text-muted-foreground hover:text-foreground",
@@ -2167,18 +2224,24 @@ export function McpView({
       {subTab === "permissions" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-64">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="relative min-w-[240px] flex-1 max-w-sm">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
+                  type="search"
                   value={toolSearch}
                   onChange={(e) => setToolSearch(e.target.value)}
                   placeholder={t("mcp.searchTools")}
+                  aria-label={t("mcp.searchTools")}
                   className="h-7 pl-8 text-xs"
                 />
               </div>
 
-              <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+              <div
+                role="group"
+                aria-label={t("mcp.colRisk")}
+                className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+              >
                 {(
                   [
                     ["all", t("common.all")],
@@ -2190,9 +2253,10 @@ export function McpView({
                   <button
                     key={id}
                     type="button"
+                    aria-pressed={riskFilter === id}
                     onClick={() => setRiskFilter(id)}
                     className={cn(
-                      "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer",
+                      "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       riskFilter === id
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground",
@@ -2203,7 +2267,7 @@ export function McpView({
                 ))}
               </div>
 
-              <span className="text-xs text-muted-foreground">
+              <span className="text-xs text-muted-foreground tabular-nums">
                 {t("mcp.toolsSummary", {
                   enabled: enabledToolCount,
                   total: status.tools.length,
@@ -2245,7 +2309,7 @@ export function McpView({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="min-h-0 flex-1 overflow-auto overscroll-contain scroll-pt-8">
             <table className="rs-grid w-full text-left text-xs">
               <thead>
                 <tr>
@@ -2295,6 +2359,26 @@ export function McpView({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmClearLogsOpen}
+        onOpenChange={setConfirmClearLogsOpen}
+        title={t("confirm.clearHistoryTitle", { count: logs.length })}
+        description={t("confirm.clearHistoryDesc")}
+        confirmLabel={t("mcp.historyClear")}
+        destructive
+        onConfirm={handleClearLogs}
+      />
+
+      <ConfirmDialog
+        open={confirmRotateTokenOpen}
+        onOpenChange={setConfirmRotateTokenOpen}
+        title={t("confirm.rotateTokenTitle")}
+        description={t("confirm.rotateTokenDesc")}
+        confirmLabel={t("mcp.rotateToken")}
+        destructive
+        onConfirm={handleRotateToken}
+      />
     </div>
   );
 }

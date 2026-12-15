@@ -39,6 +39,7 @@ import {
 import { cn } from "@/lib/utils";
 import { highlightHttpLine } from "@/lib/http";
 import { useI18n } from "@/lib/i18n";
+import { formatShortcut } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -1408,8 +1409,8 @@ const BUILTIN_TEMPLATES: RecipeLibraryEntry[] = [
   },
   {
     id: "tpl-b64-gzip-decompress",
-    name: "Base64 -> Gzip Decompress",
-    nameKo: "Base64 -> Gzip 압축 해제",
+    name: "Base64 → Gzip Decompress",
+    nameKo: "Base64 → Gzip 압축 해제",
     description: "Decode Base64 envelope and inflate Gzip payload",
     descriptionKo: "Base64를 디코딩한 뒤 Gzip 압축 페이로드를 해제합니다.",
     kind: "template",
@@ -1420,8 +1421,8 @@ const BUILTIN_TEMPLATES: RecipeLibraryEntry[] = [
   },
   {
     id: "tpl-defang-extract-urls",
-    name: "Defang -> Extract URLs",
-    nameKo: "URL 복원(Refang) -> URL 추출",
+    name: "Defang → Extract URLs",
+    nameKo: "URL 복원(Refang) → URL 추출",
     description: "Refang obfuscated IOC URLs (hxxp, [.]) and extract unique links",
     descriptionKo: "무해화된 IOC URL을 복원한 뒤 고유 URL 목록을 추출합니다.",
     kind: "template",
@@ -1441,8 +1442,8 @@ const BUILTIN_TEMPLATES: RecipeLibraryEntry[] = [
   },
   {
     id: "tpl-euckr-utf8",
-    name: "EUC-KR -> UTF-8",
-    nameKo: "EUC-KR -> UTF-8 한글 변환",
+    name: "EUC-KR → UTF-8",
+    nameKo: "EUC-KR → UTF-8 한글 변환",
     description: "Transcode Korean EUC-KR byte streams into UTF-8",
     descriptionKo: "레거시 한국어 EUC-KR 바이트 스트림을 UTF-8로 변환합니다.",
     kind: "template",
@@ -1494,8 +1495,8 @@ const BUILTIN_TEMPLATES: RecipeLibraryEntry[] = [
   },
   {
     id: "tpl-b64url-json-pretty",
-    name: "Base64URL -> JSON Pretty",
-    nameKo: "Base64URL -> JSON 정렬",
+    name: "Base64URL → JSON Pretty",
+    nameKo: "Base64URL → JSON 정렬",
     description: "Decode URL-safe Base64 token segment and pretty-print JSON",
     descriptionKo: "URL-safe Base64 토큰 세그먼트를 디코딩하고 JSON으로 정렬합니다.",
     kind: "template",
@@ -2241,7 +2242,7 @@ function describeStepHeader(step: DecoderStep, isKo: boolean): { title: string; 
     case "json_path":
       return { title, summary: norm.path || "$" };
     case "convert_charset":
-      return { title, summary: `${norm.fromCharset || "UTF-8"} -> ${norm.toCharset || "UTF-8"}` };
+      return { title, summary: `${norm.fromCharset || "UTF-8"} → ${norm.toCharset || "UTF-8"}` };
     case "string_escape": {
       const m = norm.mode || "javascript";
       const ml = m === "unicode_all" ? "\\uXXXX" : m === "json" ? "JSON" : "JS";
@@ -2257,10 +2258,10 @@ function describeStepHeader(step: DecoderStep, isKo: boolean): { title: string; 
     case "find_replace":
       return {
         title,
-        summary: norm.find ? `"${norm.find.slice(0, 10)}" -> "${(norm.replace ?? "").slice(0, 10)}"` : isKo ? "대기" : "Idle",
+        summary: norm.find ? `"${norm.find.slice(0, 10)}" → "${(norm.replace ?? "").slice(0, 10)}"` : isKo ? "대기" : "Idle",
       };
     case "split_join":
-      return { title, summary: `"${norm.splitDelim ?? ","}" -> "${norm.joinDelim ?? "\\n"}"` };
+      return { title, summary: `"${norm.splitDelim ?? ","}" → "${norm.joinDelim ?? "\\n"}"` };
     case "sort_unique":
       return { title, summary: (norm.mode || "sort_asc").replace("_", " ") };
     case "slice":
@@ -2275,14 +2276,14 @@ function describeStepHeader(step: DecoderStep, isKo: boolean): { title: string; 
         title,
         summary: toUnix
           ? mode === "to_unix_ms"
-            ? "ISO -> ms"
-            : "ISO -> sec"
-          : "Unix -> ISO 8601",
+            ? "ISO → ms"
+            : "ISO → sec"
+          : "Unix → ISO 8601",
       };
     }
     case "number_base": {
       const { fromRadix, toRadix } = getNumberBasePair(norm);
-      return { title, summary: `${radixShort(fromRadix)} -> ${radixShort(toRadix)}` };
+      return { title, summary: `${radixShort(fromRadix)} → ${radixShort(toRadix)}` };
     }
     case "file_magic":
       return { title, summary: isKo ? "시그니처 식별" : "Signature" };
@@ -2523,6 +2524,11 @@ function DecoderEditorPane({
   const [wrap, setWrap] = React.useState(true);
   const [showCrlf, setShowCrlf] = React.useState(false);
   const [copied, setCopied] = React.useState(false);
+  const viewTabRefs = React.useRef<Record<PaneViewMode, HTMLButtonElement | null>>({
+    pretty: null,
+    raw: null,
+    hex: null,
+  });
 
   const byteCount = React.useMemo(() => new TextEncoder().encode(value).length, [value]);
   const pretty = React.useMemo(() => formatPrettyContent(value), [value]);
@@ -2632,11 +2638,14 @@ function DecoderEditorPane({
       )}
 
       {/* Pretty / Raw / Hex segmented switcher + Wrap / CRLF bar */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {copied ? t("common.copied") : ""}
+      </span>
       <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-2.5">
         <div
           className="inline-flex items-center rounded-md border border-border/70 bg-secondary/80 p-0.5"
           role="tablist"
-          aria-label={label}
+          aria-label={`${label}: ${t("editor.messageViews")}`}
         >
           {(
             [
@@ -2644,15 +2653,42 @@ function DecoderEditorPane({
               { id: "raw", text: t("editor.raw") },
               { id: "hex", text: t("editor.hex") },
             ] as const
-          ).map((tab) => {
+          ).map((tab, idx, list) => {
             const active = viewMode === tab.id;
             return (
               <button
                 key={tab.id}
+                ref={(el) => {
+                  viewTabRefs.current[tab.id] = el;
+                }}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 onClick={() => setViewMode(tab.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowRight") {
+                    e.preventDefault();
+                    const next = list[(idx + 1) % list.length].id;
+                    setViewMode(next);
+                    viewTabRefs.current[next]?.focus();
+                  } else if (e.key === "ArrowLeft") {
+                    e.preventDefault();
+                    const next = list[(idx - 1 + list.length) % list.length].id;
+                    setViewMode(next);
+                    viewTabRefs.current[next]?.focus();
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    const next = list[0].id;
+                    setViewMode(next);
+                    viewTabRefs.current[next]?.focus();
+                  } else if (e.key === "End") {
+                    e.preventDefault();
+                    const next = list[list.length - 1].id;
+                    setViewMode(next);
+                    viewTabRefs.current[next]?.focus();
+                  }
+                }}
                 className={cn(
                   "inline-flex h-5 items-center rounded-sm px-2 text-xs cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   active
@@ -2751,7 +2787,7 @@ function DecoderEditorPane({
                   : ""
               }
               className={cn(
-                "http-editor-text h-full w-full resize-none bg-card p-3 text-foreground placeholder:text-muted-foreground focus:outline-none",
+                "http-editor-text h-full w-full resize-none bg-card p-3 text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre overflow-x-auto",
               )}
             />
@@ -2899,6 +2935,8 @@ export function DecoderView({
   // Live pipeline & analysis state
   const [output, setOutput] = React.useState("");
   const [analysisDto, setAnalysisDto] = React.useState<DecoderAnalysisDto | null>(null);
+  const [pipelineError, setPipelineError] = React.useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = React.useState("");
   const [smartNote, setSmartNote] = React.useState<{
     tabId: string;
     note: string;
@@ -2911,6 +2949,23 @@ export function DecoderView({
   // Save recipe inline form state
   const [savingRecipe, setSavingRecipe] = React.useState(false);
   const [recipeNameDraft, setRecipeNameDraft] = React.useState("");
+  const [recipeSaveError, setRecipeSaveError] = React.useState<string | null>(null);
+  const recipeNameInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  // Non-blocking inline Undo state
+  const [clearedRecipeUndo, setClearedRecipeUndo] = React.useState<{
+    tabId: string;
+    steps: DecoderStep[];
+  } | null>(null);
+  const [deletedSavedRecipeUndo, setDeletedSavedRecipeUndo] = React.useState<{
+    entry: RecipeLibraryEntry;
+    index: number;
+  } | null>(null);
+
+  const combinedTabRefs = React.useRef<Record<"input" | "output", HTMLButtonElement | null>>({
+    input: null,
+    output: null,
+  });
 
   // Library state
   const [savedRecipes, setSavedRecipes] = React.useState<RecipeLibraryEntry[]>(() =>
@@ -2939,12 +2994,25 @@ export function DecoderView({
     const timer = window.setTimeout(() => {
       const prepared = prepareStepsForBackend(effectiveInput, active.steps);
       if (prepared.length === 0) {
-        if (alive) setOutput(effectiveInput);
+        if (alive) {
+          setOutput(effectiveInput);
+          setPipelineError(null);
+        }
         return;
       }
-      void backend.decoderPipeline(effectiveInput, prepared).then((res) => {
-        if (alive) setOutput(res);
-      });
+      void backend
+        .decoderPipeline(effectiveInput, prepared)
+        .then((res) => {
+          if (alive) {
+            setOutput(res);
+            setPipelineError(null);
+          }
+        })
+        .catch((err) => {
+          if (alive) {
+            setPipelineError(err instanceof Error ? err.message : String(err));
+          }
+        });
     }, 80);
     return () => {
       alive = false;
@@ -2957,9 +3025,16 @@ export function DecoderView({
     if (!active) return;
     let alive = true;
     const timer = window.setTimeout(() => {
-      void backend.decoderAnalyze(effectiveInput).then((res) => {
-        if (alive) setAnalysisDto(res);
-      });
+      void backend
+        .decoderAnalyze(effectiveInput)
+        .then((res) => {
+          if (alive) setAnalysisDto(res);
+        })
+        .catch((err) => {
+          if (alive) {
+            setPipelineError(err instanceof Error ? err.message : String(err));
+          }
+        });
     }, 100);
     return () => {
       alive = false;
@@ -2969,69 +3044,80 @@ export function DecoderView({
 
   const runSmartDecode = React.useCallback(async () => {
     if (!active) return;
-    const res = await backend.decoderSmartDecode(effectiveInput);
-    const fmt = (res.format || "").trim();
-    const lower = fmt.toLowerCase();
-    if (fmt && lower !== "none") {
+    try {
+      setPipelineError(null);
+      const res = await backend.decoderSmartDecode(effectiveInput);
+      const fmt = (res.format || "").trim();
+      const lower = fmt.toLowerCase();
+      if (fmt && lower !== "none") {
+        setOutput(res.output);
+        const opMap: Record<string, string> = {
+          jwt: "jwt_decode",
+          base64: "base64",
+          base64url: "base64",
+          base32: "base32",
+          base58: "base58",
+          base85: "base85",
+          url: "url",
+          html: "html",
+          "ascii hex": "ascii_hex",
+          hex: "ascii_hex",
+          binary: "binary",
+          octal: "octal",
+          decimal: "decimal",
+          morse: "morse_code",
+          punycode: "punycode",
+          gzip: "gzip",
+          zlib: "zlib",
+          deflate: "raw_deflate",
+          brotli: "brotli",
+          unicode: "string_escape",
+        };
+        const paletteId = opMap[lower] ?? "url";
+        const spec = PALETTE_ITEMS.find((p) => p.id === paletteId);
+        const step = spec ? spec.createStep() : PALETTE_ITEMS[0].createStep();
+        if (lower === "base64url") step.alphabet = "base64url";
+        const note = isKo ? `감지됨: ${fmt}` : `Detected: ${fmt}`;
+        setSmartNote({
+          tabId: active.id,
+          note,
+          suggestedSteps: [step],
+        });
+        setLiveStatus(note);
+        return;
+      }
+
+      const analysis = analysisDto ?? (await backend.decoderAnalyze(effectiveInput));
+      if (analysis.suggestedSteps.length > 0) {
+        const prepared = prepareStepsForBackend(effectiveInput, analysis.suggestedSteps);
+        const decoded = await backend.decoderPipeline(effectiveInput, prepared);
+        setOutput(decoded);
+        const labels = analysis.recognizedEncoding.join(" → ");
+        const note = isKo ? `감지됨: ${labels}` : `Detected: ${labels}`;
+        setSmartNote({
+          tabId: active.id,
+          note,
+          suggestedSteps: analysis.suggestedSteps.map((s) => ({
+            ...normalizeStepForUi(s),
+            id: makeStepId(),
+            enabled: true,
+          })),
+        });
+        setLiveStatus(note);
+        return;
+      }
+
       setOutput(res.output);
-      const opMap: Record<string, string> = {
-        jwt: "jwt_decode",
-        base64: "base64",
-        base64url: "base64",
-        base32: "base32",
-        base58: "base58",
-        base85: "base85",
-        url: "url",
-        html: "html",
-        "ascii hex": "ascii_hex",
-        hex: "ascii_hex",
-        binary: "binary",
-        octal: "octal",
-        decimal: "decimal",
-        morse: "morse_code",
-        punycode: "punycode",
-        gzip: "gzip",
-        zlib: "zlib",
-        deflate: "raw_deflate",
-        brotli: "brotli",
-        unicode: "string_escape",
-      };
-      const paletteId = opMap[lower] ?? "url";
-      const spec = PALETTE_ITEMS.find((p) => p.id === paletteId);
-      const step = spec ? spec.createStep() : PALETTE_ITEMS[0].createStep();
-      if (lower === "base64url") step.alphabet = "base64url";
+      const noneNote = isKo ? "자동 감지된 인코딩이 없습니다." : "No encoding detected automatically.";
       setSmartNote({
         tabId: active.id,
-        note: isKo ? `감지됨: ${fmt}` : `Detected: ${fmt}`,
-        suggestedSteps: [step],
+        note: noneNote,
+        suggestedSteps: [],
       });
-      return;
+      setLiveStatus(noneNote);
+    } catch (err) {
+      setPipelineError(err instanceof Error ? err.message : String(err));
     }
-
-    const analysis = analysisDto ?? (await backend.decoderAnalyze(effectiveInput));
-    if (analysis.suggestedSteps.length > 0) {
-      const prepared = prepareStepsForBackend(effectiveInput, analysis.suggestedSteps);
-      const decoded = await backend.decoderPipeline(effectiveInput, prepared);
-      setOutput(decoded);
-      const labels = analysis.recognizedEncoding.join(" -> ");
-      setSmartNote({
-        tabId: active.id,
-        note: isKo ? `감지됨: ${labels}` : `Detected: ${labels}`,
-        suggestedSteps: analysis.suggestedSteps.map((s) => ({
-          ...normalizeStepForUi(s),
-          id: makeStepId(),
-          enabled: true,
-        })),
-      });
-      return;
-    }
-
-    setOutput(res.output);
-    setSmartNote({
-      tabId: active.id,
-      note: isKo ? "자동 감지된 인코딩이 없습니다." : "No encoding detected automatically.",
-      suggestedSteps: [],
-    });
   }, [active, effectiveInput, analysisDto, isKo]);
 
   const runSmartDecodeRef = React.useRef(runSmartDecode);
@@ -3043,7 +3129,7 @@ export function DecoderView({
         (e.ctrlKey || e.metaKey) &&
         e.shiftKey &&
         !e.altKey &&
-        (e.key.toLowerCase() === "s" || e.code === "KeyS")
+        (e.key.toLowerCase() === "d" || e.code === "KeyD")
       ) {
         e.preventDefault();
         void runSmartDecodeRef.current();
@@ -3126,7 +3212,24 @@ export function DecoderView({
 
   const addPaletteItem = (item: PaletteItemSpec) => {
     const nextStep = item.createStep();
+    setClearedRecipeUndo(null);
     onUpdateTab(active.id, { steps: [...active.steps, nextStep] });
+  };
+
+  const clearRecipe = () => {
+    if (active.steps.length === 0) return;
+    setClearedRecipeUndo({
+      tabId: active.id,
+      steps: active.steps.map((s) => ({ ...s })),
+    });
+    onUpdateTab(active.id, { steps: [] });
+    setLiveStatus(t("decoder.recipeUndoCleared"));
+  };
+
+  const undoClearRecipe = () => {
+    if (!clearedRecipeUndo || clearedRecipeUndo.tabId !== active.id) return;
+    onUpdateTab(active.id, { steps: clearedRecipeUndo.steps });
+    setClearedRecipeUndo(null);
   };
 
   const reverseRecipe = () => {
@@ -3137,7 +3240,13 @@ export function DecoderView({
 
   const commitSaveRecipe = () => {
     const name = recipeNameDraft.trim();
-    if (!name || active.steps.length === 0) return;
+    if (!name) {
+      setRecipeSaveError(L("레시피 이름을 입력하세요.", "Enter a recipe name."));
+      recipeNameInputRef.current?.focus();
+      return;
+    }
+    if (active.steps.length === 0) return;
+    setRecipeSaveError(null);
     const nextEntry: RecipeLibraryEntry = {
       id: `saved-${Date.now()}`,
       name,
@@ -3146,7 +3255,7 @@ export function DecoderView({
           const d = describeStepHeader(s, isKo);
           return `${d.title} (${d.summary})`;
         })
-        .join(" -> "),
+        .join(" → "),
       kind: "saved",
       steps: active.steps
         .map(({ id: _ignored, ...rest }) => normalizeStepForUi({ id: "", ...rest }))
@@ -3157,6 +3266,7 @@ export function DecoderView({
     persistSavedRecipes(updated);
     setRecipeNameDraft("");
     setSavingRecipe(false);
+    setLiveStatus(L(`레시피 저장됨: ${name}`, `Saved recipe: ${name}`));
   };
 
   const useLibraryEntry = (entry: RecipeLibraryEntry) => {
@@ -3164,6 +3274,7 @@ export function DecoderView({
       ...s,
       id: makeStepId(),
     }));
+    setClearedRecipeUndo(null);
     onUpdateTab(active.id, { steps: nextSteps });
   };
 
@@ -3183,9 +3294,26 @@ export function DecoderView({
   };
 
   const deleteSavedRecipe = (id: string) => {
+    const idx = savedRecipes.findIndex((r) => r.id === id);
+    if (idx < 0) return;
+    const entry = savedRecipes[idx];
     const updated = savedRecipes.filter((r) => r.id !== id);
     setSavedRecipes(updated);
     persistSavedRecipes(updated);
+    setDeletedSavedRecipeUndo({ entry, index: idx });
+    setLiveStatus(
+      L(`레시피 삭제됨: ${entry.name}`, `Deleted recipe: ${entry.name}`),
+    );
+  };
+
+  const undoDeleteSavedRecipe = () => {
+    if (!deletedSavedRecipeUndo) return;
+    const next = [...savedRecipes];
+    const insertAt = Math.min(deletedSavedRecipeUndo.index, next.length);
+    next.splice(insertAt, 0, deletedSavedRecipeUndo.entry);
+    setSavedRecipes(next);
+    persistSavedRecipes(next);
+    setDeletedSavedRecipeUndo(null);
   };
 
   const applySuggestedSteps = () => {
@@ -3304,7 +3432,7 @@ export function DecoderView({
         return (
           <div className="flex flex-col gap-2">
             <div className="grid grid-cols-2 gap-2">
-              {renderDirectionSelect(step, "Base64 direction")}
+              {renderDirectionSelect(step, L("Base64 방향", "Base64 direction"))}
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("알파벳", "Alphabet")}</span>
                 <Select
@@ -3316,7 +3444,7 @@ export function DecoderView({
                     })
                   }
                 >
-                  <SelectTrigger aria-label="Base64 alphabet">
+                  <SelectTrigger aria-label={L("Base64 알파벳", "Base64 alphabet")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3342,7 +3470,7 @@ export function DecoderView({
       case "base32":
         return (
           <div className="flex flex-col gap-2">
-            {renderDirectionSelect(step, "Base32 direction")}
+            {renderDirectionSelect(step, L("Base32 방향", "Base32 direction"))}
             {step.kind === "encode" && (
               <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer select-none">
                 <span>{L("패딩 (=) 포함", "Include padding (=)")}</span>
@@ -3356,19 +3484,19 @@ export function DecoderView({
         );
 
       case "base58":
-        return renderDirectionSelect(step, "Base58 direction");
+        return renderDirectionSelect(step, L("Base58 방향", "Base58 direction"));
 
       case "base85":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Base85 direction")}
+            {renderDirectionSelect(step, L("Base85 방향", "Base85 direction"))}
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{L("알파벳", "Alphabet")}</span>
               <Select
                 value={(step.alphabet || "ascii85").toLowerCase().includes("1924") ? "rfc1924" : "ascii85"}
                 onValueChange={(v) => updateStep(step.id, { alphabet: v })}
               >
-                <SelectTrigger aria-label="Base85 alphabet">
+                <SelectTrigger aria-label={L("Base85 알파벳", "Base85 alphabet")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -3383,7 +3511,7 @@ export function DecoderView({
       case "ascii_hex":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "ASCII hex direction")}
+            {renderDirectionSelect(step, L("ASCII Hex 방향", "ASCII hex direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("구분자", "Delimiter")}</span>
@@ -3391,7 +3519,7 @@ export function DecoderView({
                   value={step.delimiter || "none"}
                   onValueChange={(v) => updateStep(step.id, { delimiter: v, mode: v })}
                 >
-                  <SelectTrigger aria-label="ASCII hex delimiter">
+                  <SelectTrigger aria-label={L("ASCII Hex 구분자", "ASCII hex delimiter")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3411,7 +3539,7 @@ export function DecoderView({
       case "binary":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Binary direction")}
+            {renderDirectionSelect(step, L("2진수 방향", "Binary direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("구분자", "Delimiter")}</span>
@@ -3419,7 +3547,7 @@ export function DecoderView({
                   value={step.delimiter || "space"}
                   onValueChange={(v) => updateStep(step.id, { delimiter: v })}
                 >
-                  <SelectTrigger aria-label="Binary delimiter">
+                  <SelectTrigger aria-label={L("2진수 구분자", "Binary delimiter")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3437,7 +3565,7 @@ export function DecoderView({
       case "octal":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Octal direction")}
+            {renderDirectionSelect(step, L("8진수 방향", "Octal direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("구분자", "Delimiter")}</span>
@@ -3445,7 +3573,7 @@ export function DecoderView({
                   value={step.delimiter || "space"}
                   onValueChange={(v) => updateStep(step.id, { delimiter: v })}
                 >
-                  <SelectTrigger aria-label="Octal delimiter">
+                  <SelectTrigger aria-label={L("8진수 구분자", "Octal delimiter")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3464,7 +3592,7 @@ export function DecoderView({
       case "decimal":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Decimal direction")}
+            {renderDirectionSelect(step, L("10진수 방향", "Decimal direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("구분자", "Delimiter")}</span>
@@ -3472,7 +3600,7 @@ export function DecoderView({
                   value={step.delimiter || "space"}
                   onValueChange={(v) => updateStep(step.id, { delimiter: v })}
                 >
-                  <SelectTrigger aria-label="Decimal delimiter">
+                  <SelectTrigger aria-label={L("10진수 구분자", "Decimal delimiter")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3491,7 +3619,7 @@ export function DecoderView({
         return (
           <div className="flex flex-col gap-2">
             <div className="grid grid-cols-2 gap-2">
-              {renderDirectionSelect(step, "URL direction")}
+              {renderDirectionSelect(step, L("URL 방향", "URL direction"))}
               {step.kind === "encode" && (
                 <div className="flex flex-col gap-1">
                   <span className="text-xs text-muted-foreground">{L("모드", "Mode")}</span>
@@ -3499,7 +3627,7 @@ export function DecoderView({
                     value={step.mode || "key"}
                     onValueChange={(v) => updateStep(step.id, { mode: v })}
                   >
-                    <SelectTrigger aria-label="URL encode mode">
+                    <SelectTrigger aria-label={L("URL 인코딩 모드", "URL encode mode")}>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -3524,7 +3652,7 @@ export function DecoderView({
       case "html":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "HTML direction")}
+            {renderDirectionSelect(step, L("HTML 방향", "HTML direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("모드", "Mode")}</span>
@@ -3532,7 +3660,7 @@ export function DecoderView({
                   value={step.mode || "key"}
                   onValueChange={(v) => updateStep(step.id, { mode: v })}
                 >
-                  <SelectTrigger aria-label="HTML encode mode">
+                  <SelectTrigger aria-label={L("HTML 인코딩 모드", "HTML encode mode")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3550,7 +3678,7 @@ export function DecoderView({
       case "unicode_escape":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Unicode escape direction")}
+            {renderDirectionSelect(step, L("유니코드 이스케이프 방향", "Unicode escape direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("형식", "Format")}</span>
@@ -3558,7 +3686,7 @@ export function DecoderView({
                   value={step.mode || "utf16"}
                   onValueChange={(v) => updateStep(step.id, { mode: v })}
                 >
-                  <SelectTrigger aria-label="Unicode escape format">
+                  <SelectTrigger aria-label={L("유니코드 이스케이프 형식", "Unicode escape format")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3577,14 +3705,14 @@ export function DecoderView({
       case "punycode":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Punycode direction")}
+            {renderDirectionSelect(step, L("Punycode 방향", "Punycode direction"))}
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{L("모드", "Mode")}</span>
               <Select
                 value={step.mode || "idna"}
                 onValueChange={(v) => updateStep(step.id, { mode: v })}
               >
-                <SelectTrigger aria-label="Punycode mode">
+                <SelectTrigger aria-label={L("Punycode 모드", "Punycode mode")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -3599,7 +3727,7 @@ export function DecoderView({
       case "invisible_unicode":
         return (
           <div className="flex flex-col gap-2">
-            {renderDirectionSelect(step, "Invisible Unicode direction")}
+            {renderDirectionSelect(step, L("보이지 않는 유니코드 방향", "Invisible Unicode direction"))}
             {step.kind === "encode" && (
               <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer select-none">
                 <span>{L("U+E0001 / U+E007F 태그 감싸기", "Wrap with U+E0001 / U+E007F")}</span>
@@ -3613,7 +3741,7 @@ export function DecoderView({
         );
 
       case "morse_code":
-        return renderDirectionSelect(step, "Morse code direction");
+        return renderDirectionSelect(step, L("모스 부호 방향", "Morse code direction"));
 
       case "xor":
         return (
@@ -3625,7 +3753,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { key: e.target.value })}
                 placeholder={L("문자열 또는 16진수 키 (예: 42 또는 secret)", "Key string or hex bytes (e.g. 42 or secret)")}
                 className="font-mono"
-                aria-label="XOR key"
+                aria-label={L("XOR 키", "XOR key")}
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -3635,7 +3763,7 @@ export function DecoderView({
                   value={(step.keyEncoding || "utf8").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { keyEncoding: v })}
                 >
-                  <SelectTrigger aria-label="XOR key encoding">
+                  <SelectTrigger aria-label={L("XOR 키 인코딩", "XOR key encoding")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3651,7 +3779,7 @@ export function DecoderView({
                   value={(step.outputEncoding || "raw").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { outputEncoding: v })}
                 >
-                  <SelectTrigger aria-label="XOR output encoding">
+                  <SelectTrigger aria-label={L("XOR 출력 형식", "XOR output encoding")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3674,7 +3802,7 @@ export function DecoderView({
                 value={(step.encoding || "hex").toLowerCase()}
                 onValueChange={(v) => updateStep(step.id, { encoding: v })}
               >
-                <SelectTrigger aria-label="XOR brute input encoding">
+                <SelectTrigger aria-label={L("XOR 브루트포스 입력 형식", "XOR brute input encoding")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -3691,7 +3819,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { crib: e.target.value })}
                 placeholder={L("선택 (예: flag{)", "Optional (e.g. flag{)")}
                 className="font-mono"
-                aria-label="XOR brute crib"
+                aria-label={L("XOR 브루트포스 예상 평문", "XOR brute crib")}
               />
             </div>
           </div>
@@ -3709,7 +3837,7 @@ export function DecoderView({
                 updateStep(step.id, { shift: Number.isNaN(n) ? 13 : n });
               }}
               className="font-mono tabular-nums"
-              aria-label="ROT13 shift"
+              aria-label={L("ROT13 회전 수", "ROT13 shift")}
             />
           </div>
         );
@@ -3727,7 +3855,7 @@ export function DecoderView({
       case "caesar":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Caesar direction")}
+            {renderDirectionSelect(step, L("시저 암호 방향", "Caesar direction"))}
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{L("이동량 (Shift)", "Shift")}</span>
               <Input
@@ -3738,7 +3866,7 @@ export function DecoderView({
                   updateStep(step.id, { shift: Number.isNaN(n) ? 0 : n });
                 }}
                 className="font-mono tabular-nums"
-                aria-label="Caesar shift"
+                aria-label={L("시저 이동량", "Caesar shift")}
               />
             </div>
           </div>
@@ -3748,7 +3876,7 @@ export function DecoderView({
         return (
           <p className="text-xs text-muted-foreground">
             {L(
-              "영문 알파벳을 역순(A <-> Z)으로 치환하는 대칭 암호입니다.",
+              "영문 알파벳을 역순(A ↔ Z)으로 치환하는 대칭 암호입니다.",
               "Mirrors Latin letters A..Z to Z..A. Self-inverse operation.",
             )}
           </p>
@@ -3757,7 +3885,7 @@ export function DecoderView({
       case "vigenere":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "Vigenere direction")}
+            {renderDirectionSelect(step, L("비즈네르 방향", "Vigenere direction"))}
             <div className="flex flex-col gap-1">
               <span className="text-xs text-muted-foreground">{L("키워드", "Key")}</span>
               <Input
@@ -3765,7 +3893,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { key: e.target.value })}
                 placeholder="KEY"
                 className="font-mono"
-                aria-label="Vigenere key"
+                aria-label={L("비즈네르 키", "Vigenere key")}
               />
             </div>
           </div>
@@ -3773,46 +3901,48 @@ export function DecoderView({
 
       case "rail_fence":
         return (
-          <div className="grid grid-cols-3 gap-1.5">
-            {renderDirectionSelect(step, "Rail fence direction")}
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{L("레일 수", "Rails")}</span>
-              <Input
-                type="number"
-                min={2}
-                value={step.rails ?? 3}
-                onChange={(e) => {
-                  const n = Number.parseInt(e.target.value, 10);
-                  updateStep(step.id, { rails: Number.isNaN(n) ? 2 : Math.max(2, n) });
-                }}
-                className="font-mono tabular-nums"
-                aria-label="Rail fence rails"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{L("오프셋", "Offset")}</span>
-              <Input
-                type="number"
-                min={0}
-                value={step.offset ?? 0}
-                onChange={(e) => {
-                  const n = Number.parseInt(e.target.value, 10);
-                  updateStep(step.id, { offset: Number.isNaN(n) ? 0 : Math.max(0, n) });
-                }}
-                className="font-mono tabular-nums"
-                aria-label="Rail fence offset"
-              />
+          <div className="@container">
+            <div className="grid grid-cols-1 gap-1.5 @[280px]:grid-cols-2 @[360px]:grid-cols-3">
+              {renderDirectionSelect(step, L("레일 펜스 방향", "Rail fence direction"))}
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">{L("레일 수", "Rails")}</span>
+                <Input
+                  type="number"
+                  min={2}
+                  value={step.rails ?? 3}
+                  onChange={(e) => {
+                    const n = Number.parseInt(e.target.value, 10);
+                    updateStep(step.id, { rails: Number.isNaN(n) ? 2 : Math.max(2, n) });
+                  }}
+                  className="font-mono tabular-nums"
+                  aria-label={L("레일 수", "Rail fence rails")}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">{L("오프셋", "Offset")}</span>
+                <Input
+                  type="number"
+                  min={0}
+                  value={step.offset ?? 0}
+                  onChange={(e) => {
+                    const n = Number.parseInt(e.target.value, 10);
+                    updateStep(step.id, { offset: Number.isNaN(n) ? 0 : Math.max(0, n) });
+                  }}
+                  className="font-mono tabular-nums"
+                  aria-label={L("레일 펜스 오프셋", "Rail fence offset")}
+                />
+              </div>
             </div>
           </div>
         );
 
       case "aes":
         return (
-          <div className="flex flex-col gap-2">
-            <div className="grid grid-cols-3 gap-1.5">
+          <div className="@container flex flex-col gap-2">
+            <div className="grid grid-cols-1 gap-1.5 @[280px]:grid-cols-2 @[360px]:grid-cols-3">
               {renderDirectionSelect(
                 step,
-                "AES direction",
+                L("AES 방향", "AES direction"),
                 L("복호화", "Decrypt"),
                 L("암호화", "Encrypt"),
               )}
@@ -3822,7 +3952,7 @@ export function DecoderView({
                   value={(step.mode || "cbc").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { mode: v })}
                 >
-                  <SelectTrigger aria-label="AES mode">
+                  <SelectTrigger aria-label={L("AES 모드", "AES mode")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3838,7 +3968,7 @@ export function DecoderView({
                   value={(step.encoding || step.alphabet || "base64").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { encoding: v, alphabet: v })}
                 >
-                  <SelectTrigger aria-label="AES ciphertext encoding">
+                  <SelectTrigger aria-label={L("AES 암호문 형식", "AES ciphertext encoding")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3856,7 +3986,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { key: e.target.value })}
                 placeholder={L("16 / 24 / 32 바이트 또는 hex:...", "16, 24, or 32 bytes (or hex:...)")}
                 className="font-mono"
-                aria-label="AES key"
+                aria-label={L("AES 키", "AES key")}
               />
             </div>
             {(step.mode || "cbc").toLowerCase() !== "ecb" && (
@@ -3867,7 +3997,7 @@ export function DecoderView({
                   onChange={(e) => updateStep(step.id, { iv: e.target.value })}
                   placeholder={L("32자리 Hex (16바이트)", "32 hex chars (16 bytes)")}
                   className="font-mono"
-                  aria-label="AES IV"
+                  aria-label={L("AES IV", "AES IV")}
                 />
               </div>
             )}
@@ -3876,11 +4006,11 @@ export function DecoderView({
 
       case "rc4":
         return (
-          <div className="flex flex-col gap-2">
-            <div className="grid grid-cols-3 gap-1.5">
+          <div className="@container flex flex-col gap-2">
+            <div className="grid grid-cols-1 gap-1.5 @[280px]:grid-cols-2 @[360px]:grid-cols-3">
               {renderDirectionSelect(
                 step,
-                "RC4 direction",
+                L("RC4 방향", "RC4 direction"),
                 L("복호화", "Decrypt"),
                 L("암호화", "Encrypt"),
               )}
@@ -3890,7 +4020,7 @@ export function DecoderView({
                   value={(step.keyEncoding || "utf8").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { keyEncoding: v })}
                 >
-                  <SelectTrigger aria-label="RC4 key encoding">
+                  <SelectTrigger aria-label={L("RC4 키 인코딩", "RC4 key encoding")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3906,7 +4036,7 @@ export function DecoderView({
                   value={(step.outputEncoding || "hex").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { outputEncoding: v })}
                 >
-                  <SelectTrigger aria-label="RC4 ciphertext encoding">
+                  <SelectTrigger aria-label={L("RC4 암호문 형식", "RC4 ciphertext encoding")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3924,7 +4054,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { key: e.target.value })}
                 placeholder={L("비밀 키 입력...", "Enter RC4 key...")}
                 className="font-mono"
-                aria-label="RC4 key"
+                aria-label={L("RC4 키", "RC4 key")}
               />
             </div>
           </div>
@@ -3938,7 +4068,7 @@ export function DecoderView({
               value={step.algorithm || "SHA-256"}
               onValueChange={(v) => updateStep(step.id, { kind: "hash", algorithm: v })}
             >
-              <SelectTrigger aria-label="Hash algorithm">
+              <SelectTrigger aria-label={L("해시 알고리즘", "Hash algorithm")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -3962,7 +4092,7 @@ export function DecoderView({
                   value={step.algorithm || "SHA-256"}
                   onValueChange={(v) => updateStep(step.id, { algorithm: v })}
                 >
-                  <SelectTrigger aria-label="HMAC algorithm">
+                  <SelectTrigger aria-label={L("HMAC 알고리즘", "HMAC algorithm")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3980,7 +4110,7 @@ export function DecoderView({
                   value={step.mode || "hex"}
                   onValueChange={(v) => updateStep(step.id, { mode: v })}
                 >
-                  <SelectTrigger aria-label="HMAC output encoding">
+                  <SelectTrigger aria-label={L("HMAC 출력 형식", "HMAC output encoding")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -3998,7 +4128,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { key: e.target.value })}
                 placeholder={L("공유 비밀키 또는 hex:...", "Shared secret or hex:...")}
                 className="font-mono"
-                aria-label="HMAC secret key"
+                aria-label={L("HMAC 비밀 키", "HMAC secret key")}
               />
             </div>
           </div>
@@ -4032,7 +4162,7 @@ export function DecoderView({
               value={String(step.bits ?? "32")}
               onValueChange={(v) => updateStep(step.id, { bits: v })}
             >
-              <SelectTrigger aria-label="FNV-1a bit width">
+              <SelectTrigger aria-label={L("FNV-1a 비트 폭", "FNV-1a bit width")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -4053,7 +4183,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { salt: e.target.value })}
                 placeholder="salt"
                 className="font-mono"
-                aria-label="PBKDF2 salt"
+                aria-label={L("PBKDF2 솔트", "PBKDF2 salt")}
               />
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -4068,7 +4198,7 @@ export function DecoderView({
                     updateStep(step.id, { iterations: Number.isNaN(n) ? 1000 : Math.max(1, n) });
                   }}
                   className="font-mono tabular-nums"
-                  aria-label="PBKDF2 iterations"
+                  aria-label={L("PBKDF2 반복 횟수", "PBKDF2 iterations")}
                 />
               </div>
               <div className="flex flex-col gap-1">
@@ -4083,7 +4213,7 @@ export function DecoderView({
                     updateStep(step.id, { keyLen: Number.isNaN(n) ? 32 : Math.max(1, Math.min(256, n)) });
                   }}
                   className="font-mono tabular-nums"
-                  aria-label="PBKDF2 key length"
+                  aria-label={L("PBKDF2 키 길이", "PBKDF2 key length")}
                 />
               </div>
             </div>
@@ -4096,7 +4226,7 @@ export function DecoderView({
             <div className="grid grid-cols-2 gap-2">
               {renderDirectionSelect(
                 step,
-                "Compression direction",
+                L("압축 방향", "Compression direction"),
                 L("압축 해제", "Decompress"),
                 L("압축", "Compress"),
               )}
@@ -4106,7 +4236,7 @@ export function DecoderView({
                   value={(step.algorithm || "gzip").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { algorithm: v })}
                 >
-                  <SelectTrigger aria-label="Compression format">
+                  <SelectTrigger aria-label={L("압축 포맷", "Compression format")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -4125,7 +4255,7 @@ export function DecoderView({
                   value={(step.outputEncoding || "raw").toLowerCase()}
                   onValueChange={(v) => updateStep(step.id, { outputEncoding: v })}
                 >
-                  <SelectTrigger aria-label="Compression output encoding">
+                  <SelectTrigger aria-label={L("압축 출력 인코딩", "Compression output encoding")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -4159,7 +4289,7 @@ export function DecoderView({
                 value={alg}
                 onValueChange={(v) => updateStep(step.id, { jwtAlg: v })}
               >
-                <SelectTrigger aria-label="JWT algorithm">
+                <SelectTrigger aria-label={L("JWT 알고리즘", "JWT algorithm")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -4178,7 +4308,7 @@ export function DecoderView({
                   onChange={(e) => updateStep(step.id, { jwtSecret: e.target.value })}
                   placeholder={L("서명 비밀키...", "Signing secret...")}
                   className="font-mono"
-                  aria-label="JWT signing secret"
+                  aria-label={L("JWT 서명 비밀키", "JWT signing secret")}
                 />
               </div>
             )}
@@ -4191,8 +4321,8 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { jwtPayload: e.target.value })}
                 spellCheck={false}
                 placeholder='{"role":"admin"}'
-                aria-label="JWT payload JSON patch"
-                className="h-16 w-full resize-y rounded-sm border border-input bg-background px-2 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                aria-label={L("JWT 페이로드 JSON 패치", "JWT payload JSON patch")}
+                className="h-16 w-full resize-y rounded-sm border border-input bg-background px-2 py-1.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
           </div>
@@ -4222,7 +4352,7 @@ export function DecoderView({
       case "defang_url":
         return renderDirectionSelect(
           step,
-          "Defang direction",
+          L("URL 무해화 방향", "Defang direction"),
           L("복원 (Refang)", "Refang (restore)"),
           L("무해화 (Defang)", "Defang (neutralize)"),
         );
@@ -4240,7 +4370,7 @@ export function DecoderView({
       case "basic_auth":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "HTTP Basic Auth direction")}
+            {renderDirectionSelect(step, L("HTTP Basic Auth 방향", "HTTP Basic Auth direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("출력 형식", "Format")}</span>
@@ -4248,7 +4378,7 @@ export function DecoderView({
                   value={step.mode || "header"}
                   onValueChange={(v) => updateStep(step.id, { mode: v })}
                 >
-                  <SelectTrigger aria-label="Basic auth encode mode">
+                  <SelectTrigger aria-label={L("Basic Auth 인코딩 형식", "Basic auth encode mode")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -4301,7 +4431,7 @@ export function DecoderView({
                 updateStep(step.id, { minLen: Number.isNaN(n) ? 1 : Math.max(1, n) });
               }}
               className="font-mono tabular-nums"
-              aria-label="Extract strings min length"
+              aria-label={L("최소 문자열 길이", "Extract strings min length")}
             />
           </div>
         );
@@ -4316,7 +4446,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { pattern: e.target.value })}
                 placeholder={L("예: token=([A-Za-z0-9_-]+)", "e.g. token=([A-Za-z0-9_-]+)")}
                 className="font-mono"
-                aria-label="Regex extract pattern"
+                aria-label={L("정규식 패턴", "Regex extract pattern")}
               />
             </div>
             <div className="flex flex-col gap-1.5">
@@ -4347,7 +4477,7 @@ export function DecoderView({
               value={step.mode || "pretty"}
               onValueChange={(v) => updateStep(step.id, { mode: v })}
             >
-              <SelectTrigger aria-label={`${op} mode`}>
+              <SelectTrigger aria-label={L("포맷 모드", `${op} mode`)}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -4367,7 +4497,7 @@ export function DecoderView({
               onChange={(e) => updateStep(step.id, { path: e.target.value })}
               placeholder="$.items[*].id"
               className="font-mono"
-              aria-label="JSON path expression"
+              aria-label={L("JSON Path 표현식", "JSON path expression")}
             />
           </div>
         );
@@ -4381,7 +4511,7 @@ export function DecoderView({
                 value={step.fromCharset || "UTF-8"}
                 onValueChange={(v) => updateStep(step.id, { fromCharset: v })}
               >
-                <SelectTrigger aria-label="Source charset">
+                <SelectTrigger aria-label={L("원본 문자셋", "Source charset")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -4399,7 +4529,7 @@ export function DecoderView({
                 value={step.toCharset || "UTF-8"}
                 onValueChange={(v) => updateStep(step.id, { toCharset: v })}
               >
-                <SelectTrigger aria-label="Target charset">
+                <SelectTrigger aria-label={L("대상 문자셋", "Target charset")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -4417,7 +4547,7 @@ export function DecoderView({
       case "string_escape":
         return (
           <div className="grid grid-cols-2 gap-2">
-            {renderDirectionSelect(step, "String escape direction")}
+            {renderDirectionSelect(step, L("문자열 이스케이프 방향", "String escape direction"))}
             {step.kind === "encode" && (
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-muted-foreground">{L("모드", "Mode")}</span>
@@ -4425,7 +4555,7 @@ export function DecoderView({
                   value={step.mode || "javascript"}
                   onValueChange={(v) => updateStep(step.id, { mode: v })}
                 >
-                  <SelectTrigger aria-label="String escape mode">
+                  <SelectTrigger aria-label={L("문자열 이스케이프 모드", "String escape mode")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -4447,7 +4577,7 @@ export function DecoderView({
               value={step.mode || "chars"}
               onValueChange={(v) => updateStep(step.id, { mode: v })}
             >
-              <SelectTrigger aria-label="Reverse mode">
+              <SelectTrigger aria-label={L("역순 단위", "Reverse mode")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -4467,7 +4597,7 @@ export function DecoderView({
               value={step.mode || "upper"}
               onValueChange={(v) => updateStep(step.id, { mode: v })}
             >
-              <SelectTrigger aria-label="Case transform style">
+              <SelectTrigger aria-label={L("대소문자 변환 방식", "Case transform style")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -4494,7 +4624,7 @@ export function DecoderView({
                   onChange={(e) => updateStep(step.id, { find: e.target.value })}
                   placeholder={L("검색어...", "Search...")}
                   className="font-mono"
-                  aria-label="Find text"
+                  aria-label={L("찾을 내용", "Find text")}
                 />
               </div>
               <div className="flex flex-col gap-1">
@@ -4504,7 +4634,7 @@ export function DecoderView({
                   onChange={(e) => updateStep(step.id, { replace: e.target.value })}
                   placeholder={L("치환 문자열...", "Replacement...")}
                   className="font-mono"
-                  aria-label="Replace text"
+                  aria-label={L("치환할 내용", "Replace text")}
                 />
               </div>
             </div>
@@ -4537,7 +4667,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { splitDelim: e.target.value })}
                 placeholder=", or \n"
                 className="font-mono"
-                aria-label="Split delimiter"
+                aria-label={L("분할 구분자", "Split delimiter")}
               />
             </div>
             <div className="flex flex-col gap-1">
@@ -4547,7 +4677,7 @@ export function DecoderView({
                 onChange={(e) => updateStep(step.id, { joinDelim: e.target.value })}
                 placeholder="\n or ,"
                 className="font-mono"
-                aria-label="Join delimiter"
+                aria-label={L("결합 구분자", "Join delimiter")}
               />
             </div>
           </div>
@@ -4561,12 +4691,12 @@ export function DecoderView({
               value={step.mode || "sort_asc"}
               onValueChange={(v) => updateStep(step.id, { mode: v })}
             >
-              <SelectTrigger aria-label="Sort unique mode">
+              <SelectTrigger aria-label={L("정렬 및 중복 제거 모드", "Sort unique mode")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="sort_asc">{L("오름차순 정렬 (A -> Z)", "Sort ascending")}</SelectItem>
-                <SelectItem value="sort_desc">{L("내림차순 정렬 (Z -> A)", "Sort descending")}</SelectItem>
+                <SelectItem value="sort_asc">{L("오름차순 정렬 (A → Z)", "Sort ascending")}</SelectItem>
+                <SelectItem value="sort_desc">{L("내림차순 정렬 (Z → A)", "Sort descending")}</SelectItem>
                 <SelectItem value="unique">{L("중복 줄 제거 (Unique)", "Deduplicate lines")}</SelectItem>
                 <SelectItem value="line_count">{L("줄 수 집계", "Line count")}</SelectItem>
                 <SelectItem value="word_count">{L("단어 수 집계", "Word count")}</SelectItem>
@@ -4578,55 +4708,57 @@ export function DecoderView({
 
       case "slice":
         return (
-          <div className="grid grid-cols-3 gap-1.5">
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{L("시작", "Start")}</span>
-              <Input
-                type="number"
-                value={step.start ?? 0}
-                onChange={(e) => {
-                  const n = Number.parseInt(e.target.value, 10);
-                  updateStep(step.id, { start: Number.isNaN(n) ? 0 : n });
-                }}
-                className="font-mono tabular-nums"
-                aria-label="Slice start"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{L("길이", "Length")}</span>
-              <Input
-                type="number"
-                min={0}
-                value={step.length ?? ""}
-                onChange={(e) => {
-                  const raw = e.target.value.trim();
-                  if (!raw) {
-                    updateStep(step.id, { length: undefined });
-                    return;
-                  }
-                  const n = Number.parseInt(raw, 10);
-                  updateStep(step.id, { length: Number.isNaN(n) ? undefined : Math.max(0, n) });
-                }}
-                placeholder={L("끝까지", "All")}
-                className="font-mono tabular-nums"
-                aria-label="Slice length"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-xs text-muted-foreground">{L("단위", "Unit")}</span>
-              <Select
-                value={step.unit || "chars"}
-                onValueChange={(v) => updateStep(step.id, { unit: v })}
-              >
-                <SelectTrigger aria-label="Slice unit">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="chars">{L("문자", "Chars")}</SelectItem>
-                  <SelectItem value="bytes">{L("바이트", "Bytes")}</SelectItem>
-                  <SelectItem value="lines">{L("줄", "Lines")}</SelectItem>
-                </SelectContent>
-              </Select>
+          <div className="@container">
+            <div className="grid grid-cols-1 gap-1.5 @[280px]:grid-cols-2 @[360px]:grid-cols-3">
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">{L("시작", "Start")}</span>
+                <Input
+                  type="number"
+                  value={step.start ?? 0}
+                  onChange={(e) => {
+                    const n = Number.parseInt(e.target.value, 10);
+                    updateStep(step.id, { start: Number.isNaN(n) ? 0 : n });
+                  }}
+                  className="font-mono tabular-nums"
+                  aria-label={L("슬라이스 시작", "Slice start")}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">{L("길이", "Length")}</span>
+                <Input
+                  type="number"
+                  min={0}
+                  value={step.length ?? ""}
+                  onChange={(e) => {
+                    const raw = e.target.value.trim();
+                    if (!raw) {
+                      updateStep(step.id, { length: undefined });
+                      return;
+                    }
+                    const n = Number.parseInt(raw, 10);
+                    updateStep(step.id, { length: Number.isNaN(n) ? undefined : Math.max(0, n) });
+                  }}
+                  placeholder={L("끝까지", "All")}
+                  className="font-mono tabular-nums"
+                  aria-label={L("슬라이스 길이", "Slice length")}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-xs text-muted-foreground">{L("단위", "Unit")}</span>
+                <Select
+                  value={step.unit || "chars"}
+                  onValueChange={(v) => updateStep(step.id, { unit: v })}
+                >
+                  <SelectTrigger aria-label={L("슬라이스 단위", "Slice unit")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="chars">{L("문자", "Chars")}</SelectItem>
+                    <SelectItem value="bytes">{L("바이트", "Bytes")}</SelectItem>
+                    <SelectItem value="lines">{L("줄", "Lines")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
           </div>
         );
@@ -4650,21 +4782,21 @@ export function DecoderView({
                 })
               }
             >
-              <SelectTrigger aria-label="Unix timestamp direction">
+              <SelectTrigger aria-label={L("Unix 타임스탬프 변환 방향", "Unix timestamp direction")}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="to_iso">
-                  {L("Unix -> ISO 8601 + 로컬 + 상대 시각", "Timestamp -> ISO + Local + Relative")}
+                  {L("Unix → ISO 8601 + 로컬 + 상대 시각", "Timestamp → ISO + Local + Relative")}
                 </SelectItem>
                 <SelectItem value="iso_only">
-                  {L("Unix -> ISO 8601 UTC만", "Timestamp -> ISO 8601 UTC only")}
+                  {L("Unix → ISO 8601 UTC만", "Timestamp → ISO 8601 UTC only")}
                 </SelectItem>
                 <SelectItem value="to_unix">
-                  {L("ISO 8601 -> Unix (초)", "ISO 8601 -> Unix seconds")}
+                  {L("ISO 8601 → Unix (초)", "ISO 8601 → Unix seconds")}
                 </SelectItem>
                 <SelectItem value="to_unix_ms">
-                  {L("ISO 8601 -> Unix (밀리초)", "ISO 8601 -> Unix milliseconds")}
+                  {L("ISO 8601 → Unix (밀리초)", "ISO 8601 → Unix milliseconds")}
                 </SelectItem>
               </SelectContent>
             </Select>
@@ -4690,7 +4822,7 @@ export function DecoderView({
                   });
                 }}
               >
-                <SelectTrigger aria-label="Number base from">
+                <SelectTrigger aria-label={L("입력 진법", "Number base from")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -4716,7 +4848,7 @@ export function DecoderView({
                   });
                 }}
               >
-                <SelectTrigger aria-label="Number base to">
+                <SelectTrigger aria-label={L("출력 진법", "Number base to")}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -4773,6 +4905,9 @@ export function DecoderView({
       />
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
+        <span className="sr-only" role="status" aria-live="polite">
+          {liveStatus}
+        </span>
         <div className="flex-1 min-w-0">
           <ResizablePanelGroup direction="horizontal" className="h-full min-h-0">
             {/* Pane 1: Categorized Decoder Operations Palette */}
@@ -4781,8 +4916,8 @@ export function DecoderView({
                 <ResizablePanel
                   id="decoder-palette"
                   order={1}
-                  defaultSize={22}
-                  minSize={16}
+                  defaultSize={24}
+                  minSize={18}
                   maxSize={34}
                 >
                   <aside
@@ -4848,7 +4983,7 @@ export function DecoderView({
                             type="button"
                             onClick={() => setPaletteQuery("")}
                             aria-label={t("common.clear")}
-                            className="absolute right-1.5 top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+                            className="absolute right-1.5 top-1.5 inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -4863,11 +4998,13 @@ export function DecoderView({
                         if (items.length === 0) return null;
                         const CatIcon = category.icon;
                         const expanded = isSearchingPalette || openCategories[category.id];
+                        const categoryLabel = isKo ? category.labelKo : category.labelEn;
                         return (
                           <div key={category.id} className="mb-1 last:mb-0">
                             <button
                               type="button"
                               aria-expanded={expanded}
+                              title={categoryLabel}
                               onClick={() =>
                                 setOpenCategories((prev) => ({
                                   ...prev,
@@ -4883,8 +5020,8 @@ export function DecoderView({
                                   <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                 )}
                                 <CatIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                <span className="truncate">
-                                  {isKo ? category.labelKo : category.labelEn}
+                                <span className="truncate" title={categoryLabel}>
+                                  {categoryLabel}
                                 </span>
                               </span>
                               <Badge variant="secondary" className="font-mono tabular-nums shrink-0">
@@ -4997,10 +5134,14 @@ export function DecoderView({
                     <Button
                       variant={savingRecipe ? "secondary" : "ghost"}
                       size="icon-xs"
+                      aria-pressed={savingRecipe}
                       aria-label={t("decoder.saveRecipe")}
                       title={t("decoder.saveRecipe")}
                       disabled={active.steps.length === 0}
-                      onClick={() => setSavingRecipe((v) => !v)}
+                      onClick={() => {
+                        setRecipeSaveError(null);
+                        setSavingRecipe((v) => !v);
+                      }}
                     >
                       <Save className="h-3.5 w-3.5" />
                     </Button>
@@ -5016,13 +5157,15 @@ export function DecoderView({
                       <ArrowUpDown className="h-3.5 w-3.5" />
                     </Button>
 
+                    <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
+
                     <Button
                       variant="ghost"
                       size="icon-xs"
                       aria-label={t("decoder.clearRecipe")}
                       title={t("decoder.clearRecipe")}
                       disabled={active.steps.length === 0}
-                      onClick={() => onUpdateTab(active.id, { steps: [] })}
+                      onClick={clearRecipe}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
@@ -5032,10 +5175,10 @@ export function DecoderView({
                 {/* Smart Decode / Auto-suggest action bar */}
                 <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border bg-muted/30 px-2.5 py-1.5">
                   <Button
-                    variant="secondary"
+                    variant="default"
                     size="xs"
                     onClick={runSmartDecode}
-                    title={`${t("decoder.smartDecode")} (Ctrl+Shift+S)`}
+                    title={`${t("decoder.smartDecode")} (${formatShortcut("Mod+Shift+D")})`}
                   >
                     <Sparkles className="h-3.5 w-3.5" /> {t("decoder.smartDecode")}
                   </Button>
@@ -5044,7 +5187,7 @@ export function DecoderView({
                       variant="outline"
                       size="xs"
                       onClick={applySuggestedSteps}
-                      title={analysisDto.recognizedEncoding.join(" -> ")}
+                      title={analysisDto.recognizedEncoding.join(" → ")}
                       className="border-[var(--info-border)] text-[var(--info-fg)]"
                     >
                       <Plus className="h-3 w-3" /> {analysisDto.recognizedEncoding[0]}
@@ -5054,8 +5197,60 @@ export function DecoderView({
 
                 {/* Recipe Pipeline Body */}
                 <div className="flex-1 overflow-y-auto p-2.5 flex flex-col gap-2">
+                  {pipelineError && (
+                    <div
+                      role="alert"
+                      className="flex items-start justify-between gap-2 rounded-sm border border-[var(--err-border)] bg-[var(--err-bg)] px-2.5 py-1.5 text-xs text-[var(--err-fg)]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium">{t("decoder.pipelineFailed")}</div>
+                        <div className="mt-0.5 break-words opacity-90">{pipelineError}</div>
+                      </div>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("common.close")}
+                        onClick={() => setPipelineError(null)}
+                        className="shrink-0 text-[var(--err-fg)] hover:bg-[var(--err-bg)]"
+                      >
+                        <X className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  )}
+
+                  {clearedRecipeUndo && clearedRecipeUndo.tabId === active.id && (
+                    <div
+                      role="status"
+                      className="flex items-center justify-between gap-2 rounded-sm border border-border bg-secondary/60 px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="truncate text-foreground">
+                        {t("decoder.recipeUndoCleared")}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={undoClearRecipe}
+                        >
+                          {t("common.undo")}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={t("common.close")}
+                          onClick={() => setClearedRecipeUndo(null)}
+                        >
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
                   {decodingSelection && (
-                    <div className="flex items-center justify-between gap-2 rounded-sm border border-[var(--info-border)] bg-secondary/60 px-2.5 py-1.5 text-xs">
+                    <div
+                      role="status"
+                      className="flex items-center justify-between gap-2 rounded-sm border border-[var(--info-border)] bg-secondary/60 px-2.5 py-1.5 text-xs"
+                    >
                       <span className="text-[var(--info-fg)] font-medium">
                         {t("decoder.decodeSelection")}
                       </span>
@@ -5073,40 +5268,55 @@ export function DecoderView({
                         e.preventDefault();
                         commitSaveRecipe();
                       }}
-                      className="flex items-center gap-1.5 rounded-md border border-border bg-muted/40 p-2"
+                      className="flex flex-col gap-1.5 rounded-md border border-border bg-muted/40 p-2"
                     >
-                      <Input
-                        autoFocus
-                        value={recipeNameDraft}
-                        onChange={(e) => setRecipeNameDraft(e.target.value)}
-                        placeholder={L("레시피 이름...", "Recipe name...")}
-                        aria-label={t("decoder.saveRecipe")}
-                      />
-                      <Button
-                        type="submit"
-                        variant="default"
-                        size="xs"
-                        disabled={!recipeNameDraft.trim()}
-                      >
-                        {t("common.save")}
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-xs"
-                        aria-label={t("common.cancel")}
-                        onClick={() => {
-                          setSavingRecipe(false);
-                          setRecipeNameDraft("");
-                        }}
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </Button>
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          ref={recipeNameInputRef}
+                          autoFocus
+                          value={recipeNameDraft}
+                          onChange={(e) => {
+                            setRecipeNameDraft(e.target.value);
+                            if (recipeSaveError) setRecipeSaveError(null);
+                          }}
+                          placeholder={L("레시피 이름...", "Recipe name...")}
+                          aria-label={t("decoder.saveRecipe")}
+                          aria-invalid={Boolean(recipeSaveError)}
+                        />
+                        <Button
+                          type="submit"
+                          variant="default"
+                          size="xs"
+                        >
+                          {t("common.save")}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={t("common.cancel")}
+                          onClick={() => {
+                            setSavingRecipe(false);
+                            setRecipeNameDraft("");
+                            setRecipeSaveError(null);
+                          }}
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                      {recipeSaveError && (
+                        <p role="alert" className="text-xs text-[var(--err-fg)]">
+                          {recipeSaveError}
+                        </p>
+                      )}
                     </form>
                   )}
 
                   {activeSmart && (
-                    <div className="flex items-center justify-between gap-2 rounded-sm border border-border bg-secondary/60 px-2.5 py-1.5 text-xs">
+                    <div
+                      role="status"
+                      className="flex items-center justify-between gap-2 rounded-sm border border-border bg-secondary/60 px-2.5 py-1.5 text-xs"
+                    >
                       <span className="truncate text-foreground">{activeSmart.note}</span>
                       <div className="flex shrink-0 items-center gap-1">
                         {activeSmart.suggestedSteps.length > 0 && (
@@ -5114,6 +5324,7 @@ export function DecoderView({
                             variant="outline"
                             size="xs"
                             onClick={() => {
+                              setClearedRecipeUndo(null);
                               onUpdateTab(active.id, {
                                 steps: [
                                   ...active.steps,
@@ -5162,88 +5373,98 @@ export function DecoderView({
                             !step.enabled && "opacity-55",
                           )}
                         >
-                          <div className="flex items-center justify-between gap-1 border-b border-border/60 bg-muted/40 px-2 py-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCollapsedSteps((prev) => ({
-                                  ...prev,
-                                  [step.id]: !prev[step.id],
-                                }))
-                              }
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring rounded-xs"
-                            >
-                              {collapsed ? (
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                              ) : (
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                              )}
-                              <span className="truncate font-semibold text-foreground tabular-nums">
-                                {idx + 1}. {meta.title}
-                              </span>
-                              <span className="truncate text-muted-foreground">
-                                {"\u00B7"} {meta.summary}
-                              </span>
-                            </button>
-
-                            <div className="flex shrink-0 items-center gap-0.5">
-                              <Button
-                                variant={step.enabled ? "secondary" : "ghost"}
-                                size="icon-xs"
-                                aria-label={
-                                  step.enabled ? t("decoder.stepEnabled") : t("decoder.stepDisabled")
-                                }
-                                title={
-                                  step.enabled
-                                    ? L("단계 비활성화 (통과)", "Disable step (pass through)")
-                                    : L("단계 활성화", "Enable step")
-                                }
-                                onClick={() => updateStep(step.id, { enabled: !step.enabled })}
-                              >
-                                {step.enabled ? (
-                                  <Eye className="h-3.5 w-3.5" />
-                                ) : (
-                                  <EyeOff className="h-3.5 w-3.5" />
-                                )}
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={t("common.up")}
-                                title={t("common.up")}
-                                disabled={idx === 0}
-                                onClick={() => moveStep(idx, -1)}
-                              >
-                                <ArrowUp className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={t("common.down")}
-                                title={t("common.down")}
-                                disabled={idx === active.steps.length - 1}
-                                onClick={() => moveStep(idx, 1)}
-                              >
-                                <ArrowDown className="h-3.5 w-3.5" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label={t("common.remove")}
-                                title={t("common.remove")}
+                          <div className="flex flex-col gap-0.5 border-b border-border/60 bg-muted/40 px-2 py-1.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                aria-expanded={!collapsed}
                                 onClick={() =>
-                                  onUpdateTab(active.id, {
-                                    steps: active.steps.filter((s) => s.id !== step.id),
-                                  })
+                                  setCollapsedSteps((prev) => ({
+                                    ...prev,
+                                    [step.id]: !prev[step.id],
+                                  }))
                                 }
+                                title={`${idx + 1}. ${meta.title}`}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
                               >
-                                <X className="h-3.5 w-3.5" />
-                              </Button>
+                                {collapsed ? (
+                                  <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                )}
+                                <span className="truncate font-semibold text-foreground tabular-nums">
+                                  {idx + 1}. {meta.title}
+                                </span>
+                              </button>
+
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <Button
+                                  variant={step.enabled ? "secondary" : "ghost"}
+                                  size="icon-xs"
+                                  aria-pressed={step.enabled}
+                                  aria-label={
+                                    step.enabled ? t("decoder.stepEnabled") : t("decoder.stepDisabled")
+                                  }
+                                  title={
+                                    step.enabled
+                                      ? L("단계 비활성화 (통과)", "Disable step (pass through)")
+                                      : L("단계 활성화", "Enable step")
+                                  }
+                                  onClick={() => updateStep(step.id, { enabled: !step.enabled })}
+                                >
+                                  {step.enabled ? (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  )}
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={t("common.up")}
+                                  title={t("common.up")}
+                                  disabled={idx === 0}
+                                  onClick={() => moveStep(idx, -1)}
+                                >
+                                  <ArrowUp className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={t("common.down")}
+                                  title={t("common.down")}
+                                  disabled={idx === active.steps.length - 1}
+                                  onClick={() => moveStep(idx, 1)}
+                                >
+                                  <ArrowDown className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={t("common.remove")}
+                                  title={t("common.remove")}
+                                  onClick={() =>
+                                    onUpdateTab(active.id, {
+                                      steps: active.steps.filter((s) => s.id !== step.id),
+                                    })
+                                  }
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </Button>
+                              </div>
                             </div>
+                            {meta.summary && (
+                              <div
+                                title={meta.summary}
+                                className="truncate pl-5 text-xs text-muted-foreground"
+                              >
+                                {meta.summary}
+                              </div>
+                            )}
                           </div>
 
                           {!collapsed && (
-                            <div className="p-2.5">{renderStepControls(step)}</div>
+                            <div className="@container p-2.5">{renderStepControls(step)}</div>
                           )}
                         </div>
                       );
@@ -5258,47 +5479,66 @@ export function DecoderView({
             <ResizablePanel
               id="decoder-io"
               order={3}
-              defaultSize={paletteOpen ? 50 : 68}
+              defaultSize={paletteOpen ? 48 : 68}
               minSize={30}
             >
               {layoutMode === "tabs" ? (
                 <div className="flex h-full min-h-0 flex-col bg-card">
                   <div className="flex h-9 shrink-0 items-center justify-between border-b border-border bg-background/60 px-2">
-                    <div className="flex h-full items-center gap-1" role="tablist">
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={combinedTab === "input"}
-                        onClick={() => setCombinedTab("input")}
-                        className={cn(
-                          "relative inline-flex h-full items-center px-3 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          combinedTab === "input"
-                            ? "text-foreground"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {t("decoder.input")}
-                        {combinedTab === "input" && (
-                          <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-primary" />
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={combinedTab === "output"}
-                        onClick={() => setCombinedTab("output")}
-                        className={cn(
-                          "relative inline-flex h-full items-center px-3 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          combinedTab === "output"
-                            ? "text-foreground"
-                            : "text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {t("decoder.output")}
-                        {combinedTab === "output" && (
-                          <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-primary" />
-                        )}
-                      </button>
+                    <div
+                      className="flex h-full items-center gap-1"
+                      role="tablist"
+                      aria-label={t("editor.messageViews")}
+                    >
+                      {(["input", "output"] as const).map((tabKey) => {
+                        const isSelected = combinedTab === tabKey;
+                        const labelText =
+                          tabKey === "input" ? t("decoder.input") : t("decoder.output");
+                        return (
+                          <button
+                            key={tabKey}
+                            ref={(el) => {
+                              combinedTabRefs.current[tabKey] = el;
+                            }}
+                            type="button"
+                            role="tab"
+                            aria-selected={isSelected}
+                            tabIndex={isSelected ? 0 : -1}
+                            onClick={() => setCombinedTab(tabKey)}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === "ArrowLeft" ||
+                                e.key === "ArrowRight" ||
+                                e.key === "Home" ||
+                                e.key === "End"
+                              ) {
+                                e.preventDefault();
+                                const next =
+                                  e.key === "Home"
+                                    ? "input"
+                                    : e.key === "End"
+                                      ? "output"
+                                      : tabKey === "input"
+                                        ? "output"
+                                        : "input";
+                                setCombinedTab(next);
+                                combinedTabRefs.current[next]?.focus();
+                              }
+                            }}
+                            className={cn(
+                              "relative inline-flex h-full items-center px-3 text-xs font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                              isSelected
+                                ? "text-foreground"
+                                : "text-muted-foreground hover:text-foreground",
+                            )}
+                          >
+                            {labelText}
+                            {isSelected && (
+                              <span className="absolute inset-x-1 bottom-0 h-0.5 rounded-full bg-primary" />
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                     <div className="flex items-center gap-1.5">
                       {promoteOutputButton}
@@ -5366,8 +5606,8 @@ export function DecoderView({
         {/* Far-right Dock Rail: Library | Analysis */}
         <RightRailDock
           defaultOpenId={null}
-          widthClass="w-[340px]"
-          onOpenSettings={() => onOpenSettings("ui.display")}
+          widthClass="w-[300px] xl:w-[340px] max-w-[34vw]"
+          onOpenSettings={() => onOpenSettings("ui.sidepanel")}
           tabs={[
             {
               id: "library",
@@ -5392,6 +5632,7 @@ export function DecoderView({
                         key={pill.id}
                         variant={libraryFilter === pill.id ? "default" : "outline"}
                         size="xs"
+                        aria-pressed={libraryFilter === pill.id}
                         onClick={() => setLibraryFilter(pill.id)}
                       >
                         {pill.label}
@@ -5410,6 +5651,37 @@ export function DecoderView({
                       className="pl-7"
                     />
                   </div>
+
+                  {deletedSavedRecipeUndo && (
+                    <div
+                      role="status"
+                      className="flex items-center justify-between gap-2 rounded-sm border border-border bg-secondary/60 px-2.5 py-1.5 text-xs"
+                    >
+                      <span className="truncate text-foreground">
+                        {L(
+                          `삭제됨: ${deletedSavedRecipeUndo.entry.name}`,
+                          `Deleted: ${deletedSavedRecipeUndo.entry.name}`,
+                        )}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="xs"
+                          onClick={undoDeleteSavedRecipe}
+                        >
+                          {t("common.undo")}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label={t("common.close")}
+                          onClick={() => setDeletedSavedRecipeUndo(null)}
+                        >
+                          <X className="h-3 w-3" />
+                        </Button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Recipe list */}
                   {combinedLibrary.length === 0 ? (
@@ -5453,7 +5725,7 @@ export function DecoderView({
                               </span>
                               <div className="flex items-center gap-1">
                                 <Button
-                                  variant="default"
+                                  variant="outline"
                                   size="xs"
                                   onClick={() => useLibraryEntry(entry)}
                                 >

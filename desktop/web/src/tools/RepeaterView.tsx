@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
+import { formatShortcut } from "@/lib/platform";
 import { SUPPORTED_CHARSETS, usePreferences } from "@/lib/preferences";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -705,20 +706,20 @@ function parseResponseStatusCode(responseRaw: string): number | null {
   return match ? Number.parseInt(match[1], 10) : null;
 }
 
-function statusBadgeTone(code: number): string {
+function statusPillClass(code: number): string {
   if (code >= 200 && code < 300) {
-    return "border-[var(--ok-fg)]/30 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]";
+    return "rs-status-pill rs-status-2xx";
   }
   if (code >= 300 && code < 400) {
-    return "border-[var(--info-fg)]/30 bg-[var(--info-fg)]/10 text-[var(--info-fg)]";
+    return "rs-status-pill rs-status-3xx";
   }
   if (code >= 400 && code < 500) {
-    return "border-[var(--warn-fg)]/30 bg-[var(--warn-fg)]/10 text-[var(--warn-fg)]";
+    return "rs-status-pill rs-status-4xx";
   }
   if (code >= 500) {
-    return "border-destructive/30 bg-destructive/10 text-[var(--err-fg)]";
+    return "rs-status-pill rs-status-5xx";
   }
-  return "";
+  return "rs-status-pill text-muted-foreground";
 }
 
 function CheckboxRow({
@@ -846,6 +847,7 @@ export function RepeaterView({
   tabsRef.current = tabs;
 
   const renameInputRef = React.useRef<HTMLInputElement | null>(null);
+  const tabRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
   const renameCancelledRef = React.useRef(false);
   const prevTabIdsRef = React.useRef<Set<string>>(new Set(tabs.map((t) => t.id)));
   const pendingNewTabPatchRef = React.useRef<Partial<RepeaterTabModel> | null>(null);
@@ -898,11 +900,14 @@ export function RepeaterView({
     setActionFeedback({ message, tone });
     if (feedbackTimerRef.current !== null) {
       window.clearTimeout(feedbackTimerRef.current);
-    }
-    feedbackTimerRef.current = window.setTimeout(() => {
-      setActionFeedback(null);
       feedbackTimerRef.current = null;
-    }, 3200);
+    }
+    if (tone !== "error") {
+      feedbackTimerRef.current = window.setTimeout(() => {
+        setActionFeedback(null);
+        feedbackTimerRef.current = null;
+      }, 3200);
+    }
   }, []);
 
   const startTabRename = React.useCallback((tab: RepeaterTabModel) => {
@@ -1545,12 +1550,7 @@ export function RepeaterView({
               ERR
             </Badge>
           ) : code ? (
-            <Badge
-              variant={code >= 500 ? "destructive" : "outline"}
-              className={cn("px-1.5 py-0 font-mono tabular-nums", statusBadgeTone(code))}
-            >
-              {code}
-            </Badge>
+            <span className={statusPillClass(code)}>{code}</span>
           ) : (
             <span className="text-muted-foreground">-</span>
           )}
@@ -1565,6 +1565,42 @@ export function RepeaterView({
 
   const historyIndicesDesc = active.history.map((_, i) => i).reverse();
   const historyIndicesAsc = active.history.map((_, i) => i);
+  const activeInVisible = visibleTabs.some((tab) => tab.id === active.id);
+
+  const handleTabKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>, tab: RepeaterTabModel) => {
+      if (editingTabId === tab.id) return;
+      const idx = visibleTabs.findIndex((item) => item.id === tab.id);
+      if (idx < 0) return;
+
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") {
+        nextIdx = (idx + 1) % visibleTabs.length;
+      } else if (e.key === "ArrowLeft") {
+        nextIdx = (idx - 1 + visibleTabs.length) % visibleTabs.length;
+      } else if (e.key === "Home") {
+        nextIdx = 0;
+      } else if (e.key === "End") {
+        nextIdx = visibleTabs.length - 1;
+      } else if (e.key === "F2") {
+        e.preventDefault();
+        startTabRename(tab);
+        return;
+      }
+
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        const nextTab = visibleTabs[nextIdx];
+        if (nextTab) {
+          onSelectTab(nextTab.id);
+          window.requestAnimationFrame(() => {
+            tabRefs.current[nextTab.id]?.focus();
+          });
+        }
+      }
+    },
+    [editingTabId, visibleTabs, onSelectTab, startTabRename],
+  );
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -1572,8 +1608,9 @@ export function RepeaterView({
       <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
         <div className="rs-scrollbar-slim flex items-center gap-1 overflow-x-auto min-w-0">
           <div className="flex items-center gap-1 min-w-0" role="tablist" aria-label="Repeater tabs">
-            {visibleTabs.map((tab) => {
+            {visibleTabs.map((tab, visibleIdx) => {
               const isActive = tab.id === active.id;
+              const isTabStop = isActive || (!activeInVisible && visibleIdx === 0);
               const isEditing = editingTabId === tab.id;
               const tabIdx = tabs.findIndex((item) => item.id === tab.id);
               const reqInfo = parseRequestLineParts(tab.requestRaw);
@@ -1581,85 +1618,94 @@ export function RepeaterView({
                 <ContextMenu key={tab.id}>
                   <ContextMenuTrigger asChild>
                     <div
-                      role="tab"
-                      tabIndex={isActive ? 0 : -1}
-                      aria-selected={isActive}
-                      onClick={() => onSelectTab(tab.id)}
-                      onKeyDown={(e) => {
-                        if (isEditing) return;
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          onSelectTab(tab.id);
-                        }
-                      }}
-                      title={
-                        tab.host
-                          ? `${tab.title}: ${reqInfo.method} ${tab.host}${reqInfo.path}`
-                          : tab.title
-                      }
                       className={cn(
-                        "group relative inline-flex h-7 items-center gap-1.5 rounded-md border pl-2.5 text-xs font-medium cursor-pointer select-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        tabs.length > 1 ? "pr-1" : "pr-2.5",
+                        "group relative inline-flex h-7 items-center gap-0.5 rounded-md border text-xs font-medium select-none whitespace-nowrap transition-colors",
                         isActive
                           ? "border-border bg-background font-semibold text-foreground shadow-2xs"
                           : "border-transparent bg-transparent text-muted-foreground hover:bg-accent/70 hover:text-foreground",
                       )}
                     >
-                      {isActive && (
-                        <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
-                          aria-hidden="true"
-                        />
-                      )}
-                      {tab.groupName && (
-                        <span
-                          className="inline-flex h-4 items-center rounded-xs border border-border/60 px-1.5 text-xs font-medium text-foreground"
-                          style={{ backgroundColor: groupBgToken(tab.groupColor) }}
-                        >
-                          {tab.groupName}
-                        </span>
-                      )}
                       {isEditing ? (
-                        <Input
-                          ref={renameInputRef}
-                          type="text"
-                          value={renameDraft}
-                          aria-label={`Rename tab ${tab.title}`}
-                          onClick={(e) => e.stopPropagation()}
-                          onDoubleClick={(e) => e.stopPropagation()}
-                          onChange={(e) => setRenameDraft(e.target.value)}
-                          onBlur={() => commitTabRename(tab.id)}
-                          onKeyDown={(e) => {
-                            e.stopPropagation();
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              commitTabRename(tab.id);
-                            } else if (e.key === "Escape") {
-                              e.preventDefault();
-                              cancelTabRename();
-                            }
-                          }}
-                          className="h-5 w-24 px-1 text-xs font-medium"
-                        />
+                        <div className="inline-flex h-full items-center gap-1.5 pl-2.5 pr-1">
+                          {isActive && (
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <Input
+                            ref={renameInputRef}
+                            type="text"
+                            value={renameDraft}
+                            aria-label={t("tabs.renameNamed", { name: tab.title })}
+                            onClick={(e) => e.stopPropagation()}
+                            onDoubleClick={(e) => e.stopPropagation()}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onBlur={() => commitTabRename(tab.id)}
+                            onKeyDown={(e) => {
+                              e.stopPropagation();
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                commitTabRename(tab.id);
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                cancelTabRename();
+                              }
+                            }}
+                            className="h-5 w-24 px-1 text-xs font-medium"
+                          />
+                        </div>
                       ) : (
-                        <span
+                        <button
+                          ref={(el) => {
+                            tabRefs.current[tab.id] = el;
+                          }}
+                          type="button"
+                          role="tab"
+                          tabIndex={isTabStop ? 0 : -1}
+                          aria-selected={isActive}
+                          onClick={() => onSelectTab(tab.id)}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
                             startTabRename(tab);
                           }}
+                          onKeyDown={(e) => handleTabKeyDown(e, tab)}
+                          title={
+                            tab.host
+                              ? `${tab.title}: ${reqInfo.method} ${tab.host}${reqInfo.path}`
+                              : tab.title
+                          }
+                          className={cn(
+                            "inline-flex h-full items-center gap-1.5 rounded-md pl-2.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            tabs.length > 1 ? "pr-1" : "pr-2.5",
+                          )}
                         >
-                          {tab.title}
-                        </span>
+                          {isActive && (
+                            <span
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                              aria-hidden="true"
+                            />
+                          )}
+                          {tab.groupName && (
+                            <span
+                              className="inline-flex h-4 items-center rounded-xs border border-border/60 px-1.5 text-xs font-medium text-foreground"
+                              style={{ backgroundColor: groupBgToken(tab.groupColor) }}
+                            >
+                              {tab.groupName}
+                            </span>
+                          )}
+                          <span>{tab.title}</span>
+                        </button>
                       )}
                       {tabs.length > 1 && (
                         <button
                           type="button"
-                          aria-label={`Close tab ${tab.title}`}
+                          aria-label={t("tabs.closeNamed", { name: tab.title })}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleCloseSingleTab(tab.id);
                           }}
-                          className="inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="mr-0.5 inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -1743,8 +1789,8 @@ export function RepeaterView({
                 type="search"
                 value={tabSearchQuery}
                 onChange={(e) => setTabSearchQuery(e.target.value)}
-                placeholder={t("common.search")}
-                aria-label={t("common.search")}
+                placeholder={t("tabs.filterPlaceholder")}
+                aria-label={t("tabs.searchTabs")}
                 className="h-6 w-40 px-2 text-xs"
                 autoFocus
               />
@@ -1753,7 +1799,7 @@ export function RepeaterView({
                   variant="ghost"
                   size="icon-xs"
                   onClick={() => setTabSearchQuery("")}
-                  aria-label="Clear tab search"
+                  aria-label={t("shell.clearFilter")}
                 >
                   <X className="h-3 w-3" />
                 </Button>
@@ -1770,8 +1816,8 @@ export function RepeaterView({
                 return !prev;
               });
             }}
-            aria-label="Search tabs"
-            title="Search tabs"
+            aria-label={t("tabs.searchTabs")}
+            title={t("tabs.searchTabs")}
           >
             <Search className="h-3.5 w-3.5" />
           </Button>
@@ -1787,7 +1833,7 @@ export function RepeaterView({
                 <ChevronDown className="h-3.5 w-3.5" />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-72 max-h-80 overflow-y-auto">
+            <DropdownMenuContent align="end" className="w-72 max-h-80 overflow-y-auto overscroll-contain">
               <div className="flex items-center justify-between px-2 py-1 text-xs font-semibold text-muted-foreground tabular-nums">
                 <span>
                   {t("common.all")} ({tabs.length})
@@ -1795,7 +1841,7 @@ export function RepeaterView({
                 <button
                   type="button"
                   onClick={onAddTab}
-                  className="text-xs font-medium text-foreground hover:underline cursor-pointer"
+                  className="rounded-xs px-1 text-xs font-medium text-foreground hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   + {t("repeater.newTab")}
                 </button>
@@ -1845,8 +1891,8 @@ export function RepeaterView({
       </div>
 
       {/* Repeater Action Toolbar */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 bg-background px-3">
-        <div className="flex items-center gap-1.5 min-w-0">
+      <div className="flex min-h-10 h-auto shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-1">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {/* Primary Send split button */}
           <div className="inline-flex shrink-0">
             <Button
@@ -1854,8 +1900,8 @@ export function RepeaterView({
               size="sm"
               disabled={sending}
               onClick={() => void handleSend()}
-              title="Send request (Ctrl+Space or Cmd/Ctrl+Enter)"
-              className="rounded-r-none px-3.5 bg-[var(--brand-accent)] text-[var(--brand-accent-fg)] hover:bg-[var(--brand-accent)]/90 active:bg-[var(--brand-accent)]/85 font-semibold"
+              title={`Send request (Ctrl+Space or ${formatShortcut("Mod+Enter")})`}
+              className="rounded-r-none px-3.5 font-semibold"
             >
               <Send className="h-3.5 w-3.5" />
               {sending ? t("repeater.sending") : t("repeater.send")}
@@ -1868,7 +1914,7 @@ export function RepeaterView({
                   disabled={sending}
                   aria-label="Send mode"
                   title="Send mode"
-                  className="rounded-l-none border-l border-[var(--brand-accent-fg)]/25 w-6 bg-[var(--brand-accent)] text-[var(--brand-accent-fg)] hover:bg-[var(--brand-accent)]/90 active:bg-[var(--brand-accent)]/85"
+                  className="rounded-l-none border-l border-[var(--brand-accent-fg)]/25 w-6"
                 >
                   <ChevronDown className="h-3 w-3" />
                 </Button>
@@ -1877,10 +1923,10 @@ export function RepeaterView({
                 <DropdownMenuItem onClick={() => void handleSend()}>
                   Send (current tab)
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void handleSendAllSequence()}>
+                <DropdownMenuItem onClick={() => void handleSendAllSequence()} className="tabular-nums">
                   Send all tabs in sequence ({tabs.length})
                 </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void handleSendAllParallel()}>
+                <DropdownMenuItem onClick={() => void handleSendAllParallel()} className="tabular-nums">
                   Send all tabs in parallel ({tabs.length})
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -1910,7 +1956,7 @@ export function RepeaterView({
               <PopoverPrimitive.Content
                 align="start"
                 sideOffset={4}
-                className="z-50 w-[372px] max-h-[84vh] overflow-y-auto rounded-md border border-border bg-popover text-popover-foreground shadow-md outline-none"
+                className="z-50 w-[372px] max-h-[84vh] overflow-y-auto overscroll-contain rounded-md border border-border bg-popover text-popover-foreground shadow-md outline-none"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
                   <span className="text-xs font-semibold text-foreground">
@@ -1933,6 +1979,7 @@ export function RepeaterView({
                     <span className="text-foreground">{t("repeater.updateContentLength")}</span>
                     <Switch
                       checked={opts.updateContentLength}
+                      aria-label={t("repeater.updateContentLength")}
                       onCheckedChange={(checked) =>
                         onUpdateTab(active.id, { updateContentLength: checked })
                       }
@@ -1942,6 +1989,7 @@ export function RepeaterView({
                     <span className="text-foreground">Unpack compressed responses</span>
                     <Switch
                       checked={opts.unpackCompressed}
+                      aria-label="Unpack compressed responses"
                       onCheckedChange={(checked) =>
                         onUpdateTab(active.id, { unpackGzip: checked })
                       }
@@ -1986,6 +2034,7 @@ export function RepeaterView({
                       <span className="text-foreground">Process cookies in redirections</span>
                       <Switch
                         checked={opts.processCookies}
+                        aria-label="Process cookies in redirections"
                         onCheckedChange={(checked) =>
                           onUpdateTab(active.id, { cookiesInRedirects: checked })
                         }
@@ -1997,6 +2046,7 @@ export function RepeaterView({
                       </span>
                       <Switch
                         checked={opts.enforceProtocol}
+                        aria-label="Enforce protocol choice on cross-domain redirections"
                         onCheckedChange={(checked) =>
                           onUpdateTab(active.id, { enforceProtocol: checked })
                         }
@@ -2011,6 +2061,7 @@ export function RepeaterView({
                     <span className="text-foreground">Normalize HTTP/1 line endings</span>
                     <Switch
                       checked={opts.normalizeCrlf}
+                      aria-label="Normalize HTTP/1 line endings"
                       onCheckedChange={(checked) =>
                         onUpdateTab(active.id, { normalizeLineEndings: checked })
                       }
@@ -2020,6 +2071,7 @@ export function RepeaterView({
                     <span className="text-foreground">Enable HTTP/1 connection reuse</span>
                     <Switch
                       checked={opts.reuseH1}
+                      aria-label="Enable HTTP/1 connection reuse"
                       onCheckedChange={(checked) =>
                         onUpdateTab(active.id, { keepAlive: checked })
                       }
@@ -2029,6 +2081,7 @@ export function RepeaterView({
                     <span className="text-foreground">Enable HTTP/2 connection reuse</span>
                     <Switch
                       checked={opts.reuseH2}
+                      aria-label="Enable HTTP/2 connection reuse"
                       onCheckedChange={(checked) =>
                         onUpdateTab(active.id, { reuseH2: checked })
                       }
@@ -2038,6 +2091,7 @@ export function RepeaterView({
                     <span className="text-foreground">Strip Connection header over HTTP/2</span>
                     <Switch
                       checked={opts.stripConnectionH2}
+                      aria-label="Strip Connection header over HTTP/2"
                       onCheckedChange={(checked) =>
                         onUpdateTab(active.id, { h2StripConnection: checked })
                       }
@@ -2047,6 +2101,7 @@ export function RepeaterView({
                     <span className="text-foreground">Allow HTTP/2 ALPN override</span>
                     <Switch
                       checked={opts.alpnOverride}
+                      aria-label="Allow HTTP/2 ALPN override"
                       onCheckedChange={(checked) =>
                         onUpdateTab(active.id, { alpnOverride: checked })
                       }
@@ -2159,7 +2214,7 @@ export function RepeaterView({
                     type="button"
                     onClick={() => {
                       setSettingsOpen(false);
-                      onOpenSettings("tools.repeater");
+                      onOpenSettings("ui.editor");
                     }}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
@@ -2213,7 +2268,7 @@ export function RepeaterView({
                   <PopoverPrimitive.Content
                     align="start"
                     sideOffset={4}
-                    className="z-50 w-[440px] max-h-72 overflow-y-auto rounded-md border border-border bg-popover p-1.5 text-popover-foreground shadow-md outline-none"
+                    className="z-50 w-[440px] max-h-72 overflow-y-auto overscroll-contain rounded-md border border-border bg-popover p-1.5 text-popover-foreground shadow-md outline-none"
                   >
                     <div className="flex items-center justify-between border-b border-border px-2 py-1 text-xs font-semibold text-muted-foreground tabular-nums">
                       <span className="inline-flex items-center gap-1.5">
@@ -2270,7 +2325,7 @@ export function RepeaterView({
                   <PopoverPrimitive.Content
                     align="start"
                     sideOffset={4}
-                    className="z-50 w-[440px] max-h-72 overflow-y-auto rounded-md border border-border bg-popover p-1.5 text-popover-foreground shadow-md outline-none"
+                    className="z-50 w-[440px] max-h-72 overflow-y-auto overscroll-contain rounded-md border border-border bg-popover p-1.5 text-popover-foreground shadow-md outline-none"
                   >
                     <div className="flex items-center justify-between border-b border-border px-2 py-1 text-xs font-semibold text-muted-foreground tabular-nums">
                       <span className="inline-flex items-center gap-1.5">
@@ -2338,44 +2393,48 @@ export function RepeaterView({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Active non-UTF-8 request encoding badge */}
+          {/* Active non-UTF-8 request encoding control */}
           {isNonUtf8Charset && (
-            <Badge
-              variant="secondary"
+            <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
-              className="shrink-0 cursor-pointer border border-primary/30 bg-primary/10 font-mono text-xs text-foreground hover:bg-primary/20"
+              className="inline-flex h-5 shrink-0 items-center rounded-sm border border-[var(--info-border)] bg-[var(--info-bg)] px-2 font-mono text-xs font-medium text-[var(--info-fg)] hover:opacity-90 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title={`Request encoding: ${opts.requestCharset} (click to change)`}
+              aria-label={`Request encoding: ${opts.requestCharset}`}
             >
               {opts.requestCharset}
-            </Badge>
+            </button>
           )}
 
-          {/* Active redirect mode badge */}
+          {/* Active redirect mode control */}
           {opts.followRedirects !== "never" && activeRedirectOption && (
-            <Badge
-              variant="outline"
+            <button
+              type="button"
               onClick={() => setSettingsOpen(true)}
-              className="hidden shrink-0 cursor-pointer font-mono text-xs text-muted-foreground hover:bg-accent hover:text-foreground lg:inline-flex"
+              className="hidden h-5 shrink-0 items-center rounded-sm border border-border bg-card px-2 font-mono text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:inline-flex"
               title={`Follow redirections: ${activeRedirectOption.label} (click to change)`}
+              aria-label={`Follow redirections: ${activeRedirectOption.label}`}
             >
               3xx: {activeRedirectOption.shortLabel}
-            </Badge>
+            </button>
           )}
         </div>
 
-        {/* Right: Target + SNI indicator + Protocol chip + Help */}
-        <div className="flex shrink-0 items-center gap-2">
+        {/* Right: Target + SNI indicator + Protocol toggle + Help */}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={openTargetEditor}
             className="inline-flex items-center gap-1.5 rounded-sm px-2 py-1 text-xs text-foreground hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span className="text-muted-foreground">{t("repeater.target")}:</span>
-            <span className="max-w-[220px] truncate font-semibold font-mono">{targetSummary}</span>
+            <span className="max-w-[140px] xl:max-w-[220px] truncate font-semibold font-mono tabular-nums">
+              {targetSummary}
+            </span>
             {activeSni && (
               <Badge
-                variant="outline"
-                className="font-mono text-xs border-[var(--info-border)] text-[var(--info-fg)]"
+                variant="info"
+                className="font-mono text-xs"
                 title={`Custom TLS SNI override: ${activeSni}`}
               >
                 SNI: {activeSni}
@@ -2383,14 +2442,16 @@ export function RepeaterView({
             )}
             <Pencil className="h-3 w-3 shrink-0 text-muted-foreground" />
           </button>
-          <Badge
-            variant="outline"
+          <button
+            type="button"
+            aria-pressed={active.http2}
+            aria-label={t("repeater.protocolToggle")}
             onClick={() => onUpdateTab(active.id, { http2: !active.http2 })}
-            className="cursor-pointer font-mono hover:bg-accent"
-            title="Click to toggle HTTP/1.1 vs HTTP/2"
+            className="inline-flex h-6 shrink-0 items-center rounded-sm border border-border bg-card px-2 font-mono text-xs font-medium text-foreground hover:bg-accent cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            title={t("repeater.protocolToggle")}
           >
             {active.http2 ? "HTTP/2" : "HTTP/1.1"}
-          </Badge>
+          </button>
           <Button
             variant="ghost"
             size="icon-xs"
@@ -2426,7 +2487,7 @@ export function RepeaterView({
         <RightRailDock
           onExpandAll={() => setExpandNonce((n) => n + 1)}
           onCollapseAll={() => setCollapseNonce((n) => n + 1)}
-          onOpenSettings={() => onOpenSettings("tools.repeater")}
+          onOpenSettings={() => onOpenSettings("ui.sidepanel")}
           tabs={[
             {
               id: "inspector",
@@ -2477,40 +2538,61 @@ export function RepeaterView({
         />
       </div>
 
-      {/* Status Footer: Left status | Right bytes & millis */}
-      <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-background/60 px-3 text-xs text-muted-foreground tabular-nums">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Status Footer: Left status & persistent error alerts | Right bytes & ms */}
+      <div className="flex min-h-7 h-auto shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-background/60 px-3 py-1 text-xs text-muted-foreground tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
           {isErrorStatus ? (
-            <Badge variant="destructive" className="text-xs">
-              {t("eventLog.error")}
-            </Badge>
-          ) : statusCode !== null ? (
-            <Badge
-              variant={statusCode >= 500 ? "destructive" : "outline"}
-              className={cn("font-mono text-xs tabular-nums", statusBadgeTone(statusCode))}
+            <div
+              role="alert"
+              className="flex items-center gap-2 rounded-sm border border-[var(--err-border)] bg-[var(--err-bg)] px-2 py-0.5 text-xs text-[var(--err-fg)]"
+              title={statusText}
             >
-              {statusCode}
-            </Badge>
-          ) : null}
-          <span className={cn("truncate", isErrorStatus && "text-[var(--err-fg)]")}>
-            {isErrorStatus ? statusText.replace(/^(Error|Failed):\s*/, "") : statusText}
-          </span>
-          {actionFeedback && (
-            <span
-              role="status"
-              className={cn(
-                "shrink-0 rounded-sm border px-1.5 py-0.5 text-xs font-medium",
-                actionFeedback.tone === "error"
-                  ? "border-destructive/30 bg-destructive/10 text-[var(--err-fg)]"
-                  : "border-[var(--ok-fg)]/30 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]",
+              <span className="font-semibold shrink-0">{t("eventLog.error")}</span>
+              <span className="break-words">
+                {statusText.replace(/^(Error|Failed):\s*/, "")}
+              </span>
+            </div>
+          ) : (
+            <div role="status" aria-live="polite" className="flex items-center gap-2 min-w-0">
+              {statusCode !== null && (
+                <span className={statusPillClass(statusCode)}>{statusCode}</span>
               )}
+              <span className="truncate" title={statusText}>
+                {statusText}
+              </span>
+            </div>
+          )}
+          {actionFeedback?.tone === "error" && (
+            <span
+              role="alert"
+              title={actionFeedback.message}
+              className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--err-border)] bg-[var(--err-bg)] px-2 py-0.5 text-xs font-medium text-[var(--err-fg)] break-words"
             >
-              {actionFeedback.message}
+              <span>{actionFeedback.message}</span>
+              <button
+                type="button"
+                onClick={() => setActionFeedback(null)}
+                aria-label={t("common.close")}
+                title={t("common.close")}
+                className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-xs hover:bg-background/30 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <X className="h-3 w-3" />
+              </button>
             </span>
           )}
+          <span role="status" aria-live="polite" className="inline-flex items-center">
+            {actionFeedback?.tone === "ok" && (
+              <span
+                title={actionFeedback.message}
+                className="shrink-0 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 text-xs font-medium text-[var(--ok-fg)]"
+              >
+                {actionFeedback.message}
+              </span>
+            )}
+          </span>
         </div>
-        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-          {responseBytes.toLocaleString()} bytes | {elapsedMillis.toLocaleString()} millis
+        <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+          {responseBytes.toLocaleString()} bytes | {elapsedMillis.toLocaleString()} ms
         </span>
       </div>
 
@@ -2598,7 +2680,7 @@ export function RepeaterView({
               {t("common.cancel")}
             </Button>
             <Button variant="default" size="sm" onClick={saveTargetDetails}>
-              {t("common.ok")}
+              {t("common.saveTarget")}
             </Button>
           </div>
         </DialogContent>
@@ -2764,7 +2846,9 @@ export function RepeaterView({
           <div className="grid gap-2 text-xs">
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">Send active request</span>
-              <span className="font-mono text-foreground">Ctrl+Space / Cmd+Enter</span>
+              <span className="font-mono text-foreground">
+                Ctrl+Space / {formatShortcut("Mod+Enter")}
+              </span>
             </div>
             <div className="flex items-center justify-between gap-2">
               <span className="text-muted-foreground">Toggle HTTP/1.1 or HTTP/2</span>

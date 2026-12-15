@@ -743,9 +743,9 @@ export function HttpFilterDialog({
       new RegExp(draft.searchTerm.trim());
       return null;
     } catch (err) {
-      return err instanceof Error ? err.message : "Invalid regular expression";
+      return err instanceof Error ? err.message : t("filter.invalidRegex");
     }
-  }, [draft.searchRegex, draft.searchTerm]);
+  }, [draft.searchRegex, draft.searchTerm, t]);
 
   const updateDraft = (patch: Partial<HttpFilterState>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -842,9 +842,9 @@ export function HttpFilterDialog({
       <DialogContent className="max-w-4xl p-0 overflow-hidden">
         <div className="flex max-h-[85vh] flex-col">
           {/* Header */}
-          <div className="border-b border-border bg-sidebar px-5 py-3.5 pr-10">
+          <div className="border-b border-border bg-[var(--chrome)] px-5 py-3 pr-10">
             <div className="flex items-center gap-2">
-              <Filter className="h-4 w-4 text-muted-foreground shrink-0" />
+              <Filter className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
               <DialogTitle>{t(getDialogTitleKey(variant))}</DialogTitle>
             </div>
             <DialogDescription className="mt-1">
@@ -853,7 +853,7 @@ export function HttpFilterDialog({
           </div>
 
           {/* Body */}
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+          <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-3">
             {/* Row 1: Request type | MIME type | Status code */}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <fieldset className="rounded-md border border-border bg-background/40 p-3">
@@ -907,22 +907,22 @@ export function HttpFilterDialog({
                   <CheckboxRow
                     checked={draft.status2xx}
                     onChange={(v) => updateDraft({ status2xx: v })}
-                    label="2xx [success]"
+                    label={t("filter.status2xx")}
                   />
                   <CheckboxRow
                     checked={draft.status3xx}
                     onChange={(v) => updateDraft({ status3xx: v })}
-                    label="3xx [redirection]"
+                    label={t("filter.status3xx")}
                   />
                   <CheckboxRow
                     checked={draft.status4xx}
                     onChange={(v) => updateDraft({ status4xx: v })}
-                    label="4xx [request error]"
+                    label={t("filter.status4xx")}
                   />
                   <CheckboxRow
                     checked={draft.status5xx}
                     onChange={(v) => updateDraft({ status5xx: v })}
-                    label="5xx [server error]"
+                    label={t("filter.status5xx")}
                   />
                 </div>
               </fieldset>
@@ -956,10 +956,18 @@ export function HttpFilterDialog({
                     onChange={(e) => updateDraft({ searchTerm: e.target.value })}
                     placeholder={t("common.search")}
                     aria-label={t("filter.searchTerm")}
+                    aria-invalid={Boolean(regexError)}
+                    aria-describedby={regexError ? "http-filter-regex-err" : undefined}
                     className="font-mono"
                   />
                   {regexError && (
-                    <p className="text-xs text-[var(--err-fg)]">{regexError}</p>
+                    <p
+                      id="http-filter-regex-err"
+                      role="alert"
+                      className="text-xs text-[var(--err-fg)]"
+                    >
+                      {regexError}
+                    </p>
                   )}
                   <CheckboxRow
                     checked={draft.searchRegex}
@@ -993,13 +1001,12 @@ export function HttpFilterDialog({
                   <legend className="px-1 text-xs font-semibold text-foreground">
                     {t("filter.fileExtension")}
                   </legend>
-                  <div className="mt-1 flex flex-col gap-2">
-                    <div className="flex items-center gap-2">
+                  <div className="mt-1 flex flex-col gap-2.5">
+                    <div className="flex flex-col gap-1">
                       <CheckboxRow
                         checked={draft.showOnlyExtensions}
                         onChange={(v) => updateDraft({ showOnlyExtensions: v })}
                         label={t("filter.showOnly")}
-                        className="min-w-28 shrink-0"
                       />
                       <Input
                         value={draft.showOnlyExtensionsList}
@@ -1011,12 +1018,11 @@ export function HttpFilterDialog({
                         className="font-mono"
                       />
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-col gap-1">
                       <CheckboxRow
                         checked={draft.hideExtensions}
                         onChange={(v) => updateDraft({ hideExtensions: v })}
                         label={t("filter.hide")}
-                        className="min-w-28 shrink-0"
                       />
                       <Input
                         value={draft.hideExtensionsList}
@@ -1111,10 +1117,10 @@ export function HttpFilterDialog({
                     {t("filter.captureLimits")}
                   </legend>
                   <div className="mt-1 flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
                       <label
                         htmlFor="logger-capture-limit-mb"
-                        className="text-xs text-foreground whitespace-nowrap"
+                        className="text-xs text-foreground"
                       >
                         {t("filter.captureLimitMb")}
                       </label>
@@ -1136,8 +1142,8 @@ export function HttpFilterDialog({
                       />
                     </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-foreground whitespace-nowrap">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <span className="text-xs text-foreground">
                         {t("filter.maxReqSize")}
                       </span>
                       <div className="w-28">
@@ -1163,8 +1169,8 @@ export function HttpFilterDialog({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-foreground whitespace-nowrap">
+                    <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <span className="text-xs text-foreground">
                         {t("filter.maxResSize")}
                       </span>
                       <div className="w-28">
@@ -1223,7 +1229,7 @@ export function HttpFilterDialog({
           </div>
 
           {/* Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-background/60 px-5 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-[var(--chrome)] px-5 py-3">
             <div className="flex items-center gap-2">
               <Button
                 type="button"

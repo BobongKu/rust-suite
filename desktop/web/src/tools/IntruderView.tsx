@@ -1,6 +1,8 @@
 import * as React from "react";
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Download,
   HelpCircle,
@@ -17,6 +19,12 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Select,
   SelectContent,
@@ -287,8 +295,12 @@ export function IntruderView({
   const [grepMatchesOnly, setGrepMatchesOnly] = React.useState(false);
   const [sortCol, setSortCol] = React.useState<SortColumn>("index");
   const [sortAsc, setSortAsc] = React.useState(true);
+  const [helpDialogOpen, setHelpDialogOpen] = React.useState(false);
 
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
+  const configTabRef = React.useRef<HTMLButtonElement | null>(null);
+  const resultsTabRef = React.useRef<HTMLButtonElement | null>(null);
+  const resultRowRefs = React.useRef<Record<number, HTMLTableRowElement | null>>({});
   const ignoredAttackIdsRef = React.useRef<Set<number>>(new Set());
 
   // Subscribe to live Intruder result & finished events
@@ -705,9 +717,46 @@ export function IntruderView({
     URL.revokeObjectURL(url);
   };
 
-  const sortIndicator = (col: SortColumn) => {
-    if (sortCol !== col) return "";
-    return sortAsc ? " ^" : " v";
+  const renderSortIcon = (col: SortColumn) => {
+    if (sortCol !== col) return null;
+    return sortAsc ? (
+      <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+    ) : (
+      <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+    );
+  };
+
+  const getSortDirection = (colId: string): "ascending" | "descending" | "none" | undefined => {
+    const sortable: Set<string> = new Set([
+      "index",
+      "position",
+      "payload",
+      "statusCode",
+      "length",
+      "elapsedMs",
+      "grepMatched",
+      "error",
+    ]);
+    if (!sortable.has(colId)) return undefined;
+    if (sortCol !== colId) return "none";
+    return sortAsc ? "ascending" : "descending";
+  };
+
+  const handleViewTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      const next = viewMode === "configure" ? "results" : "configure";
+      setViewMode(next);
+      (next === "configure" ? configTabRef.current : resultsTabRef.current)?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setViewMode("configure");
+      configTabRef.current?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setViewMode("results");
+      resultsTabRef.current?.focus();
+    }
   };
 
   return (
@@ -726,11 +775,17 @@ export function IntruderView({
         <div className="flex flex-1 flex-col min-w-0">
           {/* Attack type bar + Start/Stop attack + View Switcher + Live Progress */}
           <div className="flex flex-wrap items-center gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
-            <Button variant="ghost" size="icon-xs" aria-label="Intruder help" title="Intruder help">
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              onClick={() => setHelpDialogOpen(true)}
+              aria-label={t("intruder.helpTitle")}
+              title={t("intruder.helpTitle")}
+            >
               <HelpCircle className="h-3.5 w-3.5" />
             </Button>
 
-            <div className="w-52">
+            <div className="w-36 sm:w-44">
               <Select
                 value={active.attackType}
                 onValueChange={(v) =>
@@ -759,7 +814,7 @@ export function IntruderView({
                 variant="default"
                 size="sm"
                 onClick={() => void handleStartAttack()}
-                className="bg-[var(--brand-accent)] text-[var(--brand-accent-fg)] hover:bg-[var(--brand-accent)]/90 active:bg-[var(--brand-accent)]/85 font-semibold"
+                className="font-semibold"
               >
                 <Play className="h-3.5 w-3.5" /> {t("intruder.startAttack")}
               </Button>
@@ -770,10 +825,13 @@ export function IntruderView({
               className="inline-flex items-center rounded-md border border-border/70 bg-secondary/80 p-0.5"
               role="tablist"
               aria-label={t("nav.intruder")}
+              onKeyDown={handleViewTabKeyDown}
             >
               <button
+                ref={configTabRef}
                 type="button"
                 role="tab"
+                tabIndex={viewMode === "configure" ? 0 : -1}
                 aria-selected={viewMode === "configure"}
                 onClick={() => setViewMode("configure")}
                 className={cn(
@@ -786,8 +844,10 @@ export function IntruderView({
                 {t("intruder.configure")}
               </button>
               <button
+                ref={resultsTabRef}
                 type="button"
                 role="tab"
+                tabIndex={viewMode === "results" ? 0 : -1}
                 aria-selected={viewMode === "results"}
                 onClick={() => setViewMode("results")}
                 className={cn(
@@ -805,7 +865,7 @@ export function IntruderView({
             {attackState && attackState.total > 0 && (
               <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
                 {anyAutoPaused && (
-                  <Badge variant="outline" className="text-[var(--warn-fg)]">
+                  <Badge variant="warning">
                     {t("intruder.autoPause")}
                   </Badge>
                 )}
@@ -826,7 +886,7 @@ export function IntruderView({
                 >
                   <div
                     className={cn(
-                      "h-full transition-all duration-150",
+                      "h-full transition-[width] duration-150",
                       attackState.stopped
                         ? "bg-[var(--warn-fg)]"
                         : attackState.running
@@ -844,16 +904,16 @@ export function IntruderView({
           {attackState?.error && (
             <div
               role="alert"
-              className="flex items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs text-[var(--err-fg)]"
+              className="flex items-start justify-between gap-2 border-b border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-1.5 text-xs text-[var(--err-fg)]"
             >
-              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{attackState.error}</span>
+              <span className="inline-flex items-start gap-1.5 min-w-0" title={attackState.error}>
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span className="break-words">{attackState.error}</span>
               </span>
               <Button
                 variant="ghost"
                 size="icon-xs"
-                aria-label="Dismiss error"
+                aria-label={t("common.close")}
                 onClick={() =>
                   setAttackStateByTab((prev) => {
                     const cur = prev[active.id];
@@ -871,16 +931,23 @@ export function IntruderView({
             <>
               {/* Target row */}
               <div className="flex flex-wrap items-center gap-3 border-b border-border bg-background/40 px-3 py-2 text-xs">
-                <span className="font-medium text-muted-foreground">{t("repeater.target")}</span>
+                <label
+                  htmlFor="intruder-target"
+                  className="font-medium text-muted-foreground shrink-0"
+                >
+                  {t("repeater.target")}
+                </label>
                 <Input
+                  id="intruder-target"
                   value={active.target}
                   onChange={(e) => onUpdateTab(active.id, { target: e.target.value })}
                   placeholder="https://api.example.com:443"
-                  className="w-72 font-mono"
+                  className="min-w-[180px] flex-1 max-w-sm font-mono"
                 />
                 <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
                   <Switch
                     checked={active.updateHostHeader}
+                    aria-label={t("intruder.updateHostHeader")}
                     onCheckedChange={(v) => onUpdateTab(active.id, { updateHostHeader: v })}
                   />
                   {t("intruder.updateHostHeader")}
@@ -888,7 +955,7 @@ export function IntruderView({
               </div>
 
               {/* Positions toolbar */}
-              <div className="flex items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs">
                 <span className="font-semibold text-foreground mr-1">
                   {t("intruder.positions")}
                 </span>
@@ -918,7 +985,8 @@ export function IntruderView({
                   {t("intruder.autoMarkers")}
                 </Button>
                 <span className="ml-auto text-xs text-muted-foreground tabular-nums">
-                  {t("intruder.requestCount")}: {requestCount} ({threads})
+                  {t("intruder.requestCount")}: {requestCount} (
+                  {t("intruder.threadsCount", { count: threads })})
                 </span>
               </div>
 
@@ -943,8 +1011,8 @@ export function IntruderView({
               )}
 
               {/* Request template textarea with line gutter */}
-              <div className="flex flex-1 min-h-0 overflow-auto bg-card">
-                <div className="w-10 shrink-0 select-none border-r border-border/60 bg-background/40 py-2 pr-2 text-right font-mono text-xs leading-[19px] text-muted-foreground tabular-nums">
+              <div className="flex flex-1 min-h-0 overflow-auto bg-card focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
+                <div className="http-editor-text w-10 shrink-0 select-none border-r border-border/60 bg-background/40 py-2 pr-2 text-right text-muted-foreground tabular-nums">
                   {active.markedRequest.split("\n").map((_, i) => (
                     <div key={i}>{i + 1}</div>
                   ))}
@@ -955,7 +1023,7 @@ export function IntruderView({
                   onChange={(e) => onUpdateTab(active.id, { markedRequest: e.target.value })}
                   spellCheck={false}
                   aria-label="Intruder payload positions template"
-                  className="min-h-full flex-1 resize-none bg-card p-2 font-mono text-xs leading-[19px] text-foreground focus:outline-none"
+                  className="http-editor-text min-h-full flex-1 resize-none bg-card p-2 text-foreground focus:outline-none"
                 />
               </div>
 
@@ -989,6 +1057,7 @@ export function IntruderView({
                 <label className="inline-flex items-center gap-2 text-xs cursor-pointer">
                   <Switch
                     checked={grepMatchesOnly}
+                    aria-label={t("intruder.grepMatch")}
                     onCheckedChange={setGrepMatchesOnly}
                   />
                   <span>{t("intruder.grepMatch")}</span>
@@ -1014,7 +1083,7 @@ export function IntruderView({
 
               <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
                 <ResizablePanel defaultSize={46} minSize={20}>
-                  <div className="h-full overflow-auto bg-card">
+                  <div className="h-full overflow-auto bg-card scroll-pt-8">
                     <DataGridTable grid={intruderGrid}>
                       <thead>
                         <tr>
@@ -1031,7 +1100,7 @@ export function IntruderView({
                                       onClick={() => handleSort("index")}
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
-                                      #{sortIndicator("index")}
+                                      # {renderSortIcon("index")}
                                     </Button>
                                   );
                                 case "position":
@@ -1042,7 +1111,7 @@ export function IntruderView({
                                       onClick={() => handleSort("position")}
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
-                                      Pos{sortIndicator("position")}
+                                      Pos {renderSortIcon("position")}
                                     </Button>
                                   );
                                 case "payload":
@@ -1054,7 +1123,7 @@ export function IntruderView({
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
                                       {t("intruder.payloads")}
-                                      {sortIndicator("payload")}
+                                      {renderSortIcon("payload")}
                                     </Button>
                                   );
                                 case "statusCode":
@@ -1066,7 +1135,7 @@ export function IntruderView({
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
                                       {t("common.status")}
-                                      {sortIndicator("statusCode")}
+                                      {renderSortIcon("statusCode")}
                                     </Button>
                                   );
                                 case "length":
@@ -1078,7 +1147,7 @@ export function IntruderView({
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
                                       {t("target.length")}
-                                      {sortIndicator("length")}
+                                      {renderSortIcon("length")}
                                     </Button>
                                   );
                                 case "elapsedMs":
@@ -1089,7 +1158,7 @@ export function IntruderView({
                                       onClick={() => handleSort("elapsedMs")}
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
-                                      Time ms{sortIndicator("elapsedMs")}
+                                      Time ms {renderSortIcon("elapsedMs")}
                                     </Button>
                                   );
                                 case "grepMatched":
@@ -1100,7 +1169,7 @@ export function IntruderView({
                                       onClick={() => handleSort("grepMatched")}
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
-                                      Grep{sortIndicator("grepMatched")}
+                                      Grep {renderSortIcon("grepMatched")}
                                     </Button>
                                   );
                                 case "reflected":
@@ -1114,7 +1183,7 @@ export function IntruderView({
                                       className="px-1 font-semibold text-inherit hover:text-foreground"
                                     >
                                       {t("eventLog.error")}
-                                      {sortIndicator("error")}
+                                      {renderSortIcon("error")}
                                     </Button>
                                   );
                                 default:
@@ -1129,6 +1198,7 @@ export function IntruderView({
                                 grid={intruderGrid}
                                 col={col}
                                 isLast={isLast}
+                                sortDirection={getSortDirection(col.id)}
                               >
                                 {renderHeader()}
                               </DataGridTh>
@@ -1141,25 +1211,87 @@ export function IntruderView({
                           <tr>
                             <td
                               colSpan={intruderGrid.visibleColumns.length}
-                              className="px-3 py-10 text-center text-xs text-muted-foreground"
+                              className="px-4 py-10 text-center text-xs text-muted-foreground"
                             >
-                              {isRunning ? t("common.running") : t("common.noItems")}
+                              {isRunning ? (
+                                t("common.running")
+                              ) : tabResults.length > 0 ? (
+                                <div className="flex flex-col items-center gap-2">
+                                  <span>{t("intruder.noMatchingResults")}</span>
+                                  <Button
+                                    variant="outline"
+                                    size="xs"
+                                    onClick={() => {
+                                      setResultSearch("");
+                                      setGrepMatchesOnly(false);
+                                    }}
+                                  >
+                                    {t("shell.clearFilter")}
+                                  </Button>
+                                </div>
+                              ) : (
+                                <div className="flex flex-col items-center gap-1">
+                                  <span className="font-semibold text-foreground">
+                                    {t("intruder.noResultsTitle")}
+                                  </span>
+                                  <span>{t("intruder.noResultsDesc")}</span>
+                                </div>
+                              )}
                             </td>
                           </tr>
                         ) : (
-                          filteredAndSortedResults.map((row) => {
+                          filteredAndSortedResults.map((row, rowPos) => {
                             const sel = selectedResult?.index === row.index;
+                            const selectRow = () =>
+                              setSelectedResultIdxByTab((prev) => ({
+                                ...prev,
+                                [active.id]: row.index,
+                              }));
                             return (
                               <tr
                                 key={`${row.attackId}-${row.index}`}
-                                onClick={() =>
-                                  setSelectedResultIdxByTab((prev) => ({
-                                    ...prev,
-                                    [active.id]: row.index,
-                                  }))
-                                }
+                                ref={(el) => {
+                                  resultRowRefs.current[rowPos] = el;
+                                }}
+                                tabIndex={0}
+                                aria-selected={sel}
+                                onClick={selectRow}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    selectRow();
+                                  } else if (e.key === "ArrowDown") {
+                                    e.preventDefault();
+                                    const nextPos = Math.min(
+                                      filteredAndSortedResults.length - 1,
+                                      rowPos + 1,
+                                    );
+                                    const nextRow = filteredAndSortedResults[nextPos];
+                                    if (nextRow) {
+                                      setSelectedResultIdxByTab((prev) => ({
+                                        ...prev,
+                                        [active.id]: nextRow.index,
+                                      }));
+                                      resultRowRefs.current[nextPos]?.focus();
+                                    }
+                                  } else if (e.key === "ArrowUp") {
+                                    e.preventDefault();
+                                    const prevPos = Math.max(0, rowPos - 1);
+                                    const prevRow = filteredAndSortedResults[prevPos];
+                                    if (prevRow) {
+                                      setSelectedResultIdxByTab((prev) => ({
+                                        ...prev,
+                                        [active.id]: prevRow.index,
+                                      }));
+                                      resultRowRefs.current[prevPos]?.focus();
+                                    }
+                                  }
+                                }}
                                 data-selected={sel ? "true" : undefined}
-                                className={cn("cursor-pointer", sel && "font-medium")}
+                                className={cn(
+                                  "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                  sel && "font-medium",
+                                )}
                               >
                                 {intruderGrid.visibleColumns.map((col) => {
                                   if (col.id.startsWith("extract:")) {
@@ -1245,22 +1377,13 @@ export function IntruderView({
                                           {row.grepHits && row.grepHits.length > 0 ? (
                                             <div className="flex flex-wrap gap-1">
                                               {row.grepHits.slice(0, 3).map((hit, i) => (
-                                                <Badge
-                                                  key={`${hit}-${i}`}
-                                                  variant="outline"
-                                                  className="border-[var(--ok-fg)]/35 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]"
-                                                >
+                                                <Badge key={`${hit}-${i}`} variant="success">
                                                   {hit}
                                                 </Badge>
                                               ))}
                                             </div>
                                           ) : row.grepMatched ? (
-                                            <Badge
-                                              variant="outline"
-                                              className="border-[var(--ok-fg)]/35 bg-[var(--ok-fg)]/10 text-[var(--ok-fg)]"
-                                            >
-                                              Match
-                                            </Badge>
+                                            <Badge variant="success">Match</Badge>
                                           ) : (
                                             <span className="text-muted-foreground">-</span>
                                           )}
@@ -1270,12 +1393,7 @@ export function IntruderView({
                                       return (
                                         <td key={col.id} className="px-2.5 py-1">
                                           {row.payloadReflected ? (
-                                            <Badge
-                                              variant="outline"
-                                              className="text-[var(--warn-fg)]"
-                                            >
-                                              Reflected
-                                            </Badge>
+                                            <Badge variant="warning">Reflected</Badge>
                                           ) : (
                                             <span className="text-muted-foreground">-</span>
                                           )}
@@ -1319,8 +1437,8 @@ export function IntruderView({
 
         {/* Right Rail Dock: Payloads | Resource pool | Settings */}
         <RightRailDock
-          widthClass="w-[380px]"
-          onOpenSettings={() => onOpenSettings("tools.intruder")}
+          widthClass="w-[300px] xl:w-[340px] max-w-[34vw]"
+          onOpenSettings={() => onOpenSettings("ui.sidepanel")}
           tabs={[
             {
               id: "payloads",
@@ -1368,6 +1486,53 @@ export function IntruderView({
           ]}
         />
       </div>
+
+      {/* Intruder Help & Shortcuts Dialog */}
+      <Dialog open={helpDialogOpen} onOpenChange={setHelpDialogOpen}>
+        <DialogContent className="max-w-md p-5 gap-4">
+          <div>
+            <DialogTitle>{t("intruder.helpTitle")}</DialogTitle>
+            <DialogDescription className="mt-1">
+              {t("intruder.helpDesc")}
+            </DialogDescription>
+          </div>
+          <div className="grid gap-2 text-xs">
+            <div className="flex items-start justify-between gap-3">
+              <span className="font-medium text-foreground shrink-0">Sniper</span>
+              <span className="text-right text-muted-foreground">
+                One payload set applied to each marked §position§ one at a time.
+              </span>
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <span className="font-medium text-foreground shrink-0">Battering ram</span>
+              <span className="text-right text-muted-foreground">
+                Places the same payload into every §position§ simultaneously.
+              </span>
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <span className="font-medium text-foreground shrink-0">Pitchfork</span>
+              <span className="text-right text-muted-foreground">
+                Iterates multiple payload sets in parallel across corresponding positions.
+              </span>
+            </div>
+            <div className="flex items-start justify-between gap-3">
+              <span className="font-medium text-foreground shrink-0">Cluster bomb</span>
+              <span className="text-right text-muted-foreground">
+                Tests every combination across all payload sets (Cartesian product).
+              </span>
+            </div>
+            <div className="mt-1 border-t border-border pt-2 flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">Navigate results table</span>
+              <span className="font-mono text-foreground">ArrowUp / ArrowDown / Enter</span>
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <Button variant="default" size="sm" onClick={() => setHelpDialogOpen(false)}>
+              {t("common.close")}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

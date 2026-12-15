@@ -1,22 +1,31 @@
 import * as React from "react";
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
+  ArrowUpDown,
   Bot,
   Check,
+  ChevronRight,
   Copy,
   Crosshair,
+  Layers,
   Lock,
   LockOpen,
+  Minus,
   Pencil,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
+  ShieldCheck,
   Star,
   Trash2,
   User,
+  Workflow,
   X,
   Zap,
 } from "lucide-react";
@@ -30,6 +39,7 @@ import { Switch } from "@/components/ui/switch";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
@@ -225,6 +235,79 @@ function methodColor(method: string): string {
   return "var(--info-fg)";
 }
 
+function httpStatusPillClass(code: number | undefined): string {
+  if (!code) return "text-muted-foreground";
+  if (code >= 200 && code < 300) return "rs-status-pill rs-status-2xx";
+  if (code >= 300 && code < 400) return "rs-status-pill rs-status-3xx";
+  if (code >= 400 && code < 500) return "rs-status-pill rs-status-4xx";
+  if (code >= 500) return "rs-status-pill rs-status-5xx";
+  return "text-muted-foreground";
+}
+
+function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
+  bg: string;
+  border: string;
+  fg: string;
+  borderStyle: "solid" | "dashed";
+  kind: "5xx" | "4xx" | "3xx" | "2xx" | "other";
+} {
+  const has5xx = cell.statuses.some((s) => s >= 500);
+  if (has5xx) {
+    return {
+      bg: "var(--err-bg)",
+      border: "var(--err-border)",
+      fg: "var(--err-fg)",
+      borderStyle: "solid",
+      kind: "5xx",
+    };
+  }
+  const has4xx = cell.hasAuthError || cell.statuses.some((s) => s >= 400 && s < 500);
+  if (cell.hasAuthError) {
+    return {
+      bg: "var(--warn-bg)",
+      border: "var(--warn-border)",
+      fg: "var(--warn-fg)",
+      borderStyle: "solid",
+      kind: "4xx",
+    };
+  }
+  if (cell.has2xx) {
+    return {
+      bg: "var(--ok-bg)",
+      border: "var(--ok-border)",
+      fg: "var(--ok-fg)",
+      borderStyle: "solid",
+      kind: "2xx",
+    };
+  }
+  if (has4xx) {
+    return {
+      bg: "var(--warn-bg)",
+      border: "var(--warn-border)",
+      fg: "var(--warn-fg)",
+      borderStyle: "solid",
+      kind: "4xx",
+    };
+  }
+  const has3xx = cell.statuses.some((s) => s >= 300 && s < 400);
+  if (has3xx) {
+    return {
+      bg: "var(--info-bg)",
+      border: "var(--info-border)",
+      fg: "var(--info-fg)",
+      borderStyle: "dashed",
+      kind: "3xx",
+    };
+  }
+  return {
+    bg: "var(--muted)",
+    border: "var(--border)",
+    fg: "var(--foreground)",
+    borderStyle: "solid",
+    kind: "other",
+  };
+}
+
 function coverageAccent(status: SurfaceCoverageStatus): {
   fg: string;
   bg: string;
@@ -232,17 +315,17 @@ function coverageAccent(status: SurfaceCoverageStatus): {
 } {
   switch (status) {
     case "vulnerable":
-      return { fg: "var(--err-fg)", bg: "var(--err-bg)", dot: "#dc2626" };
+      return { fg: "var(--err-fg)", bg: "var(--err-bg)", dot: "var(--err-fg)" };
     case "needs_review":
-      return { fg: "var(--warn-fg)", bg: "var(--warn-bg)", dot: "#d97706" };
+      return { fg: "var(--warn-fg)", bg: "var(--warn-bg)", dot: "var(--warn-fg)" };
     case "in_progress":
-      return { fg: "var(--info-fg)", bg: "var(--info-bg)", dot: "#2563eb" };
+      return { fg: "var(--info-fg)", bg: "var(--info-bg)", dot: "var(--info-fg)" };
     case "safe":
-      return { fg: "var(--ok-fg)", bg: "var(--ok-bg)", dot: "#059669" };
+      return { fg: "var(--ok-fg)", bg: "var(--ok-bg)", dot: "var(--ok-fg)" };
     case "ignored":
-      return { fg: "var(--muted-foreground)", bg: "var(--muted)", dot: "#71717a" };
+      return { fg: "var(--muted-foreground)", bg: "var(--muted)", dot: "var(--muted-foreground)" };
     default:
-      return { fg: "var(--muted-foreground)", bg: "transparent", dot: "#94a3b8" };
+      return { fg: "var(--muted-foreground)", bg: "transparent", dot: "var(--muted-foreground)" };
   }
 }
 
@@ -636,7 +719,6 @@ interface OverviewLensProps {
   principalsCount: number;
   flowsCount: number;
   segmentFilter: SegmentFilter;
-  inspectorOpen: boolean;
   onSelectSegment: (seg: SegmentFilter) => void;
   onJumpHost: (host: string) => void;
   onJumpStack: (stack: string) => void;
@@ -650,13 +732,12 @@ const OverviewLens = React.memo(function OverviewLens({
   principalsCount,
   flowsCount,
   segmentFilter,
-  inspectorOpen,
   onSelectSegment,
   onJumpHost,
   onJumpStack,
   onOpenBoard,
 }: OverviewLensProps) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
   const [hostDirLimit, setHostDirLimit] = React.useState(36);
 
   const metrics = React.useMemo(() => {
@@ -693,48 +774,46 @@ const OverviewLens = React.memo(function OverviewLens({
   const totalEps = Math.max(1, baseEndpoints.length);
   const top3Hosts = hostBoards.slice(0, 3);
   const pctReviewed = Math.round((metrics.reviewedCount / totalEps) * 100);
+  const maxStackEps = Math.max(1, stackStats[0]?.endpointCount ?? 1);
 
   return (
-    <div
-      className={cn(
-        "flex-1 min-h-0 overflow-y-auto p-5 md:p-6 transition-[padding]",
-        inspectorOpen && "pr-[396px]",
-      )}
-    >
-      <div className="mx-auto max-w-6xl space-y-5">
+    <div className="@container flex-1 min-h-0 overflow-y-auto px-5 py-5 @2xl:px-6">
+      <div className="mx-auto max-w-6xl space-y-6 pb-4">
         {/* HERO SURFACE CARD + 4-SEGMENT VERTICAL TICK-STRIP */}
-        <section className="rounded-2xl border border-border bg-[var(--card)] p-5 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+        <section className="rounded-2xl border border-border bg-[var(--card)] p-5 shadow-2xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-medium text-muted-foreground">
+              <h1 className="text-base font-semibold tracking-tight text-foreground">
                 {t("surface.mappedTitle")}
-              </div>
+              </h1>
               <div className="mt-1 flex flex-wrap items-baseline gap-2.5">
                 <span className="text-3xl font-semibold tracking-tight text-foreground tabular-nums">
                   {baseEndpoints.length}
                 </span>
-                <span className="text-xs text-muted-foreground">
-                  {t("surface.mappedSubtitle", {
-                    hosts: hostBoards.length,
-                    params: metrics.totalParams,
-                  })}
+                <span className="text-xs text-muted-foreground tabular-nums">
+                  {locale === "en"
+                    ? `${baseEndpoints.length === 1 ? "normalized endpoint" : "normalized endpoints"} · ${hostBoards.length} ${hostBoards.length === 1 ? "host" : "hosts"} · ${metrics.totalParams} ${metrics.totalParams === 1 ? "param" : "params"}`
+                    : t("surface.mappedSubtitle", {
+                        hosts: hostBoards.length,
+                        params: metrics.totalParams,
+                      })}
                 </span>
               </div>
             </div>
             <Button
               type="button"
-              variant="outline"
+              variant="default"
               size="sm"
               onClick={onOpenBoard}
-              className="gap-1.5 rounded-lg text-xs"
+              className="gap-1.5 rounded-lg px-3 text-xs font-medium"
             >
               <span>{t("surface.openSitemapBoard")}</span>
               <ArrowRight className="h-3.5 w-3.5" />
             </Button>
           </div>
 
-          {/* 4-Segment Proportional Vertical Tick-Strip */}
-          <div className="rs-dot-grid-dense grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-border overflow-hidden rounded-xl border border-border bg-[var(--background)]">
+          {/* 4-Segment Proportional Vertical Tick-Strip (container-responsive, zero truncation) */}
+          <div className="rs-dot-grid-dense grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-4 divide-y @md:divide-y-0 @3xl:divide-x divide-border overflow-hidden rounded-xl border border-border bg-[var(--background)]">
             {[
               {
                 key: null as SegmentFilter,
@@ -744,23 +823,23 @@ const OverviewLens = React.memo(function OverviewLens({
                   metrics.inScopeHosts > 0
                     ? `${metrics.inScopeHosts} in-scope`
                     : `${hostBoards.length} total`,
-                color: "#3b82f6",
+                color: "var(--brand-accent)",
                 ratio: hostBoards.length > 0 ? Math.min(1, 0.35 + hostBoards.length / 20) : 0,
               },
               {
                 key: "params" as SegmentFilter,
                 val: metrics.paramEpCount,
                 label: t("surface.segParams"),
-                badge: `${metrics.totalParams} params`,
-                color: "#d97706",
+                badge: `${metrics.totalParams} ${metrics.totalParams === 1 ? "param" : "params"}`,
+                color: "var(--warn-fg)",
                 ratio: metrics.paramEpCount / totalEps,
               },
               {
                 key: "authDiff" as SegmentFilter,
                 val: metrics.authDiffCount,
                 label: t("surface.segAuthDiff"),
-                badge: `${principalsCount} principals`,
-                color: "#059669",
+                badge: `${principalsCount} ${principalsCount === 1 ? "principal" : "principals"}`,
+                color: "var(--ok-fg)",
                 ratio: metrics.authDiffCount / totalEps,
               },
               {
@@ -768,7 +847,7 @@ const OverviewLens = React.memo(function OverviewLens({
                 val: metrics.unvisitedCount,
                 label: t("surface.segUnvisited"),
                 badge: "passive",
-                color: "#0284c7",
+                color: "var(--info-fg)",
                 ratio: metrics.unvisitedCount / totalEps,
               },
             ].map((seg, idx) => {
@@ -777,6 +856,7 @@ const OverviewLens = React.memo(function OverviewLens({
                 <button
                   key={idx}
                   type="button"
+                  aria-pressed={seg.key !== null ? active : undefined}
                   onClick={() => {
                     if (seg.key === null) {
                       onOpenBoard();
@@ -785,22 +865,30 @@ const OverviewLens = React.memo(function OverviewLens({
                     }
                   }}
                   className={cn(
-                    "space-y-2.5 p-3.5 text-left transition-colors cursor-pointer",
+                    "group flex flex-col justify-between gap-2.5 p-3.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    idx >= 2 && "@md:border-t @3xl:border-t-0 border-border",
+                    idx % 2 === 1 && "@md:border-l @3xl:border-l-0 border-border",
                     active ? "bg-[var(--selection-bg)]" : "hover:bg-[var(--grid-hover)]",
                   )}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-lg font-semibold leading-tight text-foreground tabular-nums">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xl font-semibold leading-none text-foreground tabular-nums">
                         {seg.val}
-                      </div>
-                      <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                        {seg.label}
-                      </div>
+                      </span>
+                      <span className="shrink-0 rounded-md border border-border bg-[var(--card)] px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {seg.badge}
+                      </span>
                     </div>
-                    <span className="shrink-0 rounded-md border border-border bg-[var(--card)] px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-                      {seg.badge}
-                    </span>
+                    <div className="flex items-center justify-between gap-1.5 pt-0.5">
+                      <span className="text-xs leading-snug text-muted-foreground">
+                        {seg.label}
+                      </span>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 shrink-0 text-muted-foreground/60 opacity-0 transition-opacity group-hover:opacity-100"
+                      />
+                    </div>
                   </div>
                   <TickStrip ratio={seg.ratio} color={seg.color} />
                 </button>
@@ -809,11 +897,11 @@ const OverviewLens = React.memo(function OverviewLens({
           </div>
         </section>
 
-        {/* ROW 2: PRIMARY DOMAIN SURFACES (Top 3 Hosts — airy cards) */}
+        {/* ROW 2: PRIMARY DOMAIN SURFACES (Direct on canvas — zero nested boxes) */}
         {top3Hosts.length > 0 && (
-          <section className="rounded-2xl border border-border bg-[var(--card)] p-5 space-y-3.5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-foreground">
+          <section className="space-y-3">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <h2 className="text-sm font-semibold tracking-tight text-foreground">
                 {t("surface.topDomainsHeading")}
               </h2>
               <Button
@@ -821,51 +909,95 @@ const OverviewLens = React.memo(function OverviewLens({
                 variant="outline"
                 size="xs"
                 onClick={onOpenBoard}
-                className="text-xs text-muted-foreground"
+                className="text-xs text-muted-foreground hover:text-foreground tabular-nums"
               >
-                {t("surface.viewAllHosts", { count: hostBoards.length })}
+                {locale === "en" && hostBoards.length === 1
+                  ? "View 1 host"
+                  : t("surface.viewAllHosts", { count: hostBoards.length })}
               </Button>
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 md:grid-cols-3">
+            <div
+              className={cn(
+                "grid grid-cols-1 gap-3.5",
+                top3Hosts.length === 1
+                  ? "@2xl:grid-cols-2"
+                  : top3Hosts.length === 2
+                    ? "@2xl:grid-cols-2"
+                    : "@2xl:grid-cols-3",
+              )}
+            >
               {top3Hosts.map((hb) => (
                 <button
                   key={hb.host}
                   type="button"
                   onClick={() => onJumpHost(hb.host)}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-border bg-[var(--background)] p-4 text-left transition-colors hover:border-[var(--brand-accent)] cursor-pointer"
+                  className="group flex flex-col justify-between gap-3.5 rounded-2xl border border-border bg-[var(--card)] p-4 text-left shadow-2xs transition-colors hover:border-[var(--brand-accent)]/70 hover:bg-[var(--grid-hover)]/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center gap-2.5">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border bg-[var(--card)] font-mono text-[11px] font-bold text-[var(--info-fg)]">
-                        {hb.shortLabel.slice(0, 2).toUpperCase()}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate font-mono text-xs font-semibold text-foreground">
-                          {hb.host}
-                        </div>
-                        <div className="truncate text-[11px] text-muted-foreground">
-                          {hb.summary.technologies.slice(0, 3).join(" · ") ||
-                            hb.summary.protocols.join(" / ").toUpperCase()}
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-[var(--background)] font-mono text-xs font-bold text-[var(--info-fg)]">
+                          {hb.shortLabel.slice(0, 2).toUpperCase()}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            {hb.summary.secure ? (
+                              <Lock className="h-3 w-3 shrink-0 text-[var(--ok-fg)]" aria-hidden="true" />
+                            ) : (
+                              <LockOpen className="h-3 w-3 shrink-0 text-[var(--warn-fg)]" aria-hidden="true" />
+                            )}
+                            <span
+                              className="truncate font-mono text-xs font-semibold text-foreground"
+                              title={hb.host}
+                            >
+                              {hb.host}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                            {hb.summary.technologies.slice(0, 3).join(" · ") ||
+                              hb.summary.protocols.join(" / ").toUpperCase()}
+                          </div>
                         </div>
                       </div>
+                      <ChevronRight
+                        aria-hidden="true"
+                        className="mt-1 h-4 w-4 shrink-0 text-muted-foreground/50 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground"
+                      />
                     </div>
-                    <div className="pt-1 text-xs text-muted-foreground">
-                      {hb.clusters.length} path groups ·{" "}
-                      {hb.summary.protocols.join("/").toUpperCase()}
-                      {hb.unvisitedCount > 0 ? ` · +${hb.unvisitedCount} unvisited` : ""}
-                    </div>
+
+                    {/* Preview top path clusters directly inside domain card */}
+                    {hb.clusters.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {hb.clusters.slice(0, 3).map((cl) => (
+                          <span
+                            key={cl.key}
+                            className="max-w-[160px] truncate rounded-md border border-border/80 bg-[var(--background)] px-2 py-0.5 font-mono text-[11px] text-muted-foreground"
+                          >
+                            {cl.name}
+                          </span>
+                        ))}
+                        {hb.clusters.length > 3 && (
+                          <span className="rounded-md px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                            +{hb.clusters.length - 3}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  <div className="flex items-end justify-between pt-1">
+                  <div className="flex items-end justify-between border-t border-border/70 pt-2.5">
                     <div className="flex items-baseline gap-1.5">
-                      <span className="text-2xl font-semibold text-foreground tabular-nums">
+                      <span className="text-2xl font-semibold leading-none text-foreground tabular-nums">
                         {hb.endpoints.length}
                       </span>
-                      <span className="text-xs text-muted-foreground">endpoints</span>
+                      <span className="text-xs text-muted-foreground tabular-nums">
+                        {hb.endpoints.length === 1 ? "endpoint" : "endpoints"} ·{" "}
+                        {hb.clusters.length} {hb.clusters.length === 1 ? "group" : "groups"}
+                      </span>
                     </div>
-                    <span className="rounded-full border border-border bg-[var(--card)] px-2 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-                      {hb.totalParams} params
+                    <span className="rounded-full border border-border bg-[var(--background)] px-2 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {hb.totalParams} {hb.totalParams === 1 ? "param" : "params"}
                     </span>
                   </div>
                 </button>
@@ -874,10 +1006,10 @@ const OverviewLens = React.memo(function OverviewLens({
           </section>
         )}
 
-        {/* ROW 3: 3-COLUMN STRUCTURAL INVENTORY (Radial Gauge | Tech Stack | Host Directory) */}
-        <section className="rounded-2xl border border-border bg-[var(--card)] p-5 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-foreground">
+        {/* ROW 3: 3-COLUMN STRUCTURAL INVENTORY (Direct on canvas — zero nested boxes) */}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2 px-0.5">
+            <h2 className="text-sm font-semibold tracking-tight text-foreground">
               {t("surface.inventoryHeading")}
             </h2>
             <span className="text-xs text-muted-foreground">
@@ -885,9 +1017,9 @@ const OverviewLens = React.memo(function OverviewLens({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3.5 @2xl:grid-cols-3">
             {/* Col 1: Radial Segmented Coverage Gauge */}
-            <div className="flex flex-col justify-between rounded-xl border border-border bg-[var(--background)] p-4">
+            <div className="flex flex-col justify-between rounded-2xl border border-border bg-[var(--card)] p-4 shadow-2xs">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-foreground">
                   {t("surface.coverageTitle")}
@@ -903,7 +1035,7 @@ const OverviewLens = React.memo(function OverviewLens({
                   subtitle={t("surface.coverageSub")}
                 />
               </div>
-              <div className="flex items-center justify-between border-t border-border pt-2 text-[11px] text-muted-foreground">
+              <div className="flex items-center justify-between border-t border-border/70 pt-2.5 text-[11px] text-muted-foreground">
                 <span>{t("surface.coverageFooter")}</span>
                 <div className="flex items-center gap-1.5 font-mono tabular-nums">
                   {metrics.vulnerableCount > 0 && (
@@ -917,40 +1049,63 @@ const OverviewLens = React.memo(function OverviewLens({
             </div>
 
             {/* Col 2: Detected Tech Stack Breakdown */}
-            <div className="flex flex-col rounded-xl border border-border bg-[var(--background)] p-4">
-              <div className="mb-2.5 text-xs font-semibold text-foreground">
-                {t("surface.detectedStackTitle")}
+            <div className="flex flex-col rounded-2xl border border-border bg-[var(--card)] p-4 shadow-2xs">
+              <div className="mb-2.5 flex items-center justify-between text-xs">
+                <span className="font-semibold text-foreground">
+                  {t("surface.detectedStackTitle")}
+                </span>
+                {stackStats.length > 0 && (
+                  <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                    {stackStats.length}
+                  </span>
+                )}
               </div>
               {stackStats.length === 0 ? (
-                <div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">
-                  {t("surface.noStackDetected")}
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 py-6 text-center">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-[var(--background)] text-muted-foreground">
+                    <Layers className="h-4 w-4" aria-hidden="true" />
+                  </div>
+                  <div className="text-xs font-medium text-foreground">
+                    {t("surface.noStackDetected")}
+                  </div>
+                  <p className="max-w-[220px] text-[11px] leading-relaxed text-muted-foreground">
+                    {t("surface.stackEmptyHint")}
+                  </p>
                 </div>
               ) : (
-                <div className="flex-1 divide-y divide-[var(--grid-line)]">
-                  {stackStats.slice(0, 7).map((st) => (
-                    <button
-                      key={st.name}
-                      type="button"
-                      onClick={() => onJumpStack(st.name)}
-                      className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 text-xs transition-colors hover:bg-[var(--grid-hover)] cursor-pointer"
-                    >
-                      <span className="truncate font-medium text-foreground">
-                        {st.name}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
-                        <span>{st.hostCount}h</span>
-                        <span className="rounded-sm border border-border bg-[var(--card)] px-1.5 py-0.5 text-foreground">
-                          {st.endpointCount} ep
+                <div className="flex-1 space-y-1">
+                  {stackStats.slice(0, 6).map((st) => {
+                    const barPct = Math.max(8, Math.round((st.endpointCount / maxStackEps) * 100));
+                    return (
+                      <button
+                        key={st.name}
+                        type="button"
+                        onClick={() => onJumpStack(st.name)}
+                        className="group relative flex w-full items-center justify-between gap-2 overflow-hidden rounded-lg px-2 py-2 text-xs transition-colors hover:bg-[var(--grid-hover)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-y-0 left-0 rounded-lg bg-[var(--brand-accent-tint)] opacity-65 transition-opacity group-hover:opacity-100"
+                          style={{ width: `${barPct}%` }}
+                        />
+                        <span className="relative truncate font-medium text-foreground">
+                          {st.name}
                         </span>
-                      </div>
-                    </button>
-                  ))}
+                        <div className="relative flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+                          <span>{st.hostCount}h</span>
+                          <span className="rounded-sm border border-border bg-[var(--background)] px-1.5 py-0.5 text-foreground">
+                            {st.endpointCount} ep
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>
 
             {/* Col 3: Compact Host Directory */}
-            <div className="flex flex-col rounded-xl border border-border bg-[var(--background)] p-4">
+            <div className="flex flex-col rounded-2xl border border-border bg-[var(--card)] p-4 shadow-2xs">
               <div className="mb-2.5 flex items-center justify-between text-xs">
                 <span className="font-semibold text-foreground">
                   {t("surface.hostDirectoryTitle", { count: hostBoards.length })}
@@ -959,16 +1114,18 @@ const OverviewLens = React.memo(function OverviewLens({
                   ep · params
                 </span>
               </div>
-              <div className="max-h-[228px] flex-1 divide-y divide-[var(--grid-line)] overflow-y-auto pr-1">
+              <div className="max-h-[228px] flex-1 divide-y divide-[var(--grid-line)] overflow-y-auto overscroll-contain pr-1">
                 {hostBoards.slice(0, hostDirLimit).map((hb) => (
                   <button
                     key={hb.host}
                     type="button"
                     onClick={() => onJumpHost(hb.host)}
-                    className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 text-xs transition-colors hover:bg-[var(--grid-hover)] cursor-pointer"
+                    className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-2 text-xs transition-colors hover:bg-[var(--grid-hover)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <span
+                        aria-hidden="true"
+                        title={hb.summary.inScope ? t("surface.inScopeOnly") : undefined}
                         className="h-1.5 w-1.5 shrink-0 rounded-full"
                         style={{
                           backgroundColor: hb.summary.inScope
@@ -976,7 +1133,13 @@ const OverviewLens = React.memo(function OverviewLens({
                             : "var(--muted-foreground)",
                         }}
                       />
-                      <span className="truncate font-mono font-medium text-foreground">
+                      {hb.summary.inScope && (
+                        <span className="sr-only">{t("surface.inScopeOnly")}</span>
+                      )}
+                      <span
+                        className="truncate font-mono font-medium text-foreground"
+                        title={hb.host}
+                      >
                         {hb.host}
                       </span>
                     </div>
@@ -989,7 +1152,7 @@ const OverviewLens = React.memo(function OverviewLens({
                   <button
                     type="button"
                     onClick={() => setHostDirLimit((n) => n + 40)}
-                    className="w-full py-2 text-center text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                    className="w-full py-2 text-center text-xs text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
                   >
                     {t("surface.showMoreItems", { count: hostBoards.length - hostDirLimit })}
                   </button>
@@ -1011,7 +1174,6 @@ interface SitemapBoardLensProps {
   hostFilter: string | null;
   selectedEndpointId: string | null;
   selectedClusterKey: string | null;
-  inspectorOpen: boolean;
   onSelectHostFilter: (host: string | null) => void;
   onSelectEndpoint: (id: string) => void;
   onSelectCluster: (key: string) => void;
@@ -1024,7 +1186,6 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
   hostFilter,
   selectedEndpointId,
   selectedClusterKey,
-  inspectorOpen,
   onSelectHostFilter,
   onSelectEndpoint,
   onSelectCluster,
@@ -1051,6 +1212,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
 
   const visibleBoards = hostBoards.slice(0, visibleHostCap);
   const hiddenBoardCount = Math.max(0, hostBoards.length - visibleBoards.length);
+  const showFullHostNames = allScopedHostBoards.length <= 4;
 
   // Always include the active hostFilter pill even if it ranks past #28
   const quickJumpPills = React.useMemo(() => {
@@ -1067,12 +1229,13 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
   return (
     <div className="rs-dot-grid relative flex flex-1 flex-col min-h-0 overflow-hidden bg-[var(--background)]">
       {/* Top Host Quick-Jump Pill Strip (fast 1-click navigation across dozens of domains) */}
-      <div className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-[var(--card)]/90 px-4 py-2 text-xs">
+      <div className="rs-scrollbar-slim flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-[var(--card)]/95 px-4 py-2 text-xs">
         <button
           type="button"
+          aria-pressed={!hostFilter}
           onClick={() => onSelectHostFilter(null)}
           className={cn(
-            "shrink-0 rounded-full border px-2.5 py-1 transition-colors cursor-pointer",
+            "shrink-0 rounded-full border px-2.5 py-1 tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             !hostFilter
               ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
               : "border-border bg-[var(--background)] text-muted-foreground hover:text-foreground",
@@ -1086,17 +1249,31 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
             <button
               key={hb.host}
               type="button"
+              aria-pressed={active}
               onClick={() => onSelectHostFilter(active ? null : hb.host)}
-              title={hb.host}
+              title={hb.summary.inScope ? `${hb.host} (${t("surface.inScopeOnly")})` : hb.host}
               className={cn(
-                "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors cursor-pointer",
+                "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 active
                   ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
                   : "border-border bg-[var(--background)] text-foreground hover:bg-accent",
               )}
             >
-              <span className="max-w-[130px] truncate font-mono text-[11.5px]">
-                {hb.shortLabel}
+              <span
+                aria-hidden="true"
+                title={hb.summary.inScope ? t("surface.inScopeOnly") : undefined}
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{
+                  backgroundColor: hb.summary.inScope
+                    ? "var(--ok-fg)"
+                    : "var(--muted-foreground)",
+                }}
+              />
+              {hb.summary.inScope && (
+                <span className="sr-only">{t("surface.inScopeOnly")}</span>
+              )}
+              <span className={cn("truncate font-mono text-[11.5px]", showFullHostNames ? "max-w-[220px]" : "max-w-[140px]")}>
+                {showFullHostNames ? hb.host : hb.shortLabel}
               </span>
               <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
                 {hb.endpoints.length}
@@ -1108,7 +1285,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
           <button
             type="button"
             onClick={() => setShowAllHostPills((v) => !v)}
-            className="shrink-0 rounded-full border border-dashed border-border px-2.5 py-1 font-mono text-[11px] text-muted-foreground hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer"
+            className="shrink-0 rounded-full border border-dashed border-border px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted-foreground hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {showAllHostPills ? t("surface.collapseZone") : `+${hiddenPillCount}`}
           </button>
@@ -1116,12 +1293,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
       </div>
 
       {/* Airy Horizontal Domain Columns Canvas */}
-      <div
-        className={cn(
-          "flex-1 min-h-0 overflow-auto p-6 transition-[padding]",
-          inspectorOpen ? "pr-[444px]" : "pr-20",
-        )}
-      >
+      <div className="flex-1 min-h-0 overflow-auto p-6 pr-20">
         {visibleBoards.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
             {t("surface.noMatchingEndpoints")}
@@ -1144,15 +1316,15 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
               const hiddenClusterCount = hb.clusters.length - visibleClusters.length;
 
               return (
-                <div key={hb.host} className="w-[312px] shrink-0 space-y-3">
+                <div key={hb.host} className="w-[316px] shrink-0 space-y-3">
                   {/* Clean Domain Column Header Card */}
-                  <div className="space-y-1.5 rounded-xl border border-border bg-[var(--card)] px-3.5 py-2.5 shadow-xs">
+                  <div className="space-y-1.5 rounded-xl border border-border bg-[var(--card)] px-3.5 py-2.5 shadow-2xs">
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
                         {hb.summary.secure ? (
-                          <Lock className="h-3 w-3 shrink-0 text-[var(--ok-fg)]" />
+                          <Lock className="h-3 w-3 shrink-0 text-[var(--ok-fg)]" aria-hidden="true" />
                         ) : (
-                          <LockOpen className="h-3 w-3 shrink-0 text-[var(--warn-fg)]" />
+                          <LockOpen className="h-3 w-3 shrink-0 text-[var(--warn-fg)]" aria-hidden="true" />
                         )}
                         <span
                           className="truncate font-mono text-xs font-semibold text-foreground"
@@ -1161,7 +1333,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                           {hb.host}
                         </span>
                       </div>
-                      <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                      <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground tabular-nums">
                         {hb.endpoints.length}
                       </span>
                     </div>
@@ -1193,7 +1365,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                           <span
                             key={`${fl.toHost}:${fl.field}`}
                             className="truncate"
-                            title={`${hb.host} -> ${fl.toHost} (${fl.field})`}
+                            title={`${hb.host} → ${fl.toHost} (${fl.field})`}
                           >
                             → {shortHostLabel(fl.toHost, extractRootDomain(fl.toHost))} ({fl.field})
                           </span>
@@ -1218,9 +1390,9 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                         <div
                           key={cl.key}
                           className={cn(
-                            "overflow-hidden rounded-xl border bg-[var(--card)] transition-colors",
+                            "overflow-hidden rounded-xl border bg-[var(--card)] shadow-2xs transition-colors",
                             isFocused
-                              ? "border-[var(--brand-accent)] ring-1 ring-[var(--brand-accent)] shadow-sm"
+                              ? "border-[var(--brand-accent)] ring-1 ring-[var(--brand-accent)]"
                               : "border-border hover:border-muted-foreground/45",
                           )}
                         >
@@ -1228,7 +1400,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                           <button
                             type="button"
                             onClick={() => onSelectCluster(cl.key)}
-                            className="flex w-full items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/60 px-3 py-2 text-left cursor-pointer hover:bg-accent/60"
+                            className="flex w-full items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/60 px-3 py-2 text-left cursor-pointer transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
                             <span
                               className="truncate font-mono text-xs font-semibold text-foreground"
@@ -1255,6 +1427,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                               const epSel = selectedEndpointId === ep.id;
                               const cov = coverageAccent(ep.annotation.coverageStatus);
                               const sub = relativeSubpath(ep.canonicalPath, cl.name);
+                              const primaryStatus = ep.statuses[0];
 
                               return (
                                 <button
@@ -1263,7 +1436,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                   onClick={() => onSelectEndpoint(ep.id)}
                                   onDoubleClick={() => onToggleFocus(ep)}
                                   className={cn(
-                                    "w-full space-y-1 px-3 py-2 text-left transition-colors cursor-pointer",
+                                    "w-full space-y-1 px-3 py-2 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                                     epSel
                                       ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
                                       : "hover:bg-[var(--grid-hover)]",
@@ -1271,11 +1444,12 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                 >
                                   <div className="flex items-center gap-1.5">
                                     <span
+                                      aria-hidden="true"
                                       className="h-1.5 w-1.5 shrink-0 rounded-full"
                                       style={{ backgroundColor: cov.dot }}
                                     />
                                     <span
-                                      className="w-11 shrink-0 font-mono text-[11px] font-bold"
+                                      className="w-12 shrink-0 font-mono text-[11px] font-bold"
                                       style={{
                                         color: epSel
                                           ? "var(--selection-fg)"
@@ -1294,7 +1468,10 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                       {renderCanonicalPathTokens(sub)}
                                     </span>
                                     {ep.annotation.humanPriority && (
-                                      <Star className="h-3 w-3 shrink-0 fill-[#d97706] text-[#d97706]" />
+                                      <Star
+                                        aria-hidden="true"
+                                        className="h-3 w-3 shrink-0 fill-[var(--warn-fg)] text-[var(--warn-fg)]"
+                                      />
                                     )}
                                     {!ep.observed ? (
                                       <span
@@ -1307,22 +1484,15 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                       >
                                         JS
                                       </span>
-                                    ) : (
-                                      <span
-                                        className={cn(
-                                          "shrink-0 font-mono text-[10.5px] tabular-nums",
-                                          epSel
-                                            ? "text-[var(--selection-fg)]/85"
-                                            : "text-muted-foreground",
-                                        )}
-                                      >
-                                        {ep.statuses[0] ?? ""}
+                                    ) : primaryStatus ? (
+                                      <span className={cn("shrink-0", httpStatusPillClass(primaryStatus))}>
+                                        {primaryStatus}
                                       </span>
-                                    )}
+                                    ) : null}
                                   </div>
 
                                   {ep.params.length > 0 && (
-                                    <div className="flex flex-wrap gap-1 pl-14">
+                                    <div className="flex flex-wrap gap-1 pl-[60px]">
                                       {ep.params.slice(0, 3).map((p) => (
                                         <span
                                           key={`${p.location}:${p.name}`}
@@ -1340,7 +1510,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                       {ep.params.length > 3 && (
                                         <span
                                           className={cn(
-                                            "font-mono text-[10px]",
+                                            "font-mono text-[10px] tabular-nums",
                                             epSel
                                               ? "text-[var(--selection-fg)]/80"
                                               : "text-muted-foreground",
@@ -1360,7 +1530,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                             <button
                               type="button"
                               onClick={() => toggleCluster(cl.key)}
-                              className="w-full border-t border-border py-1.5 text-center text-[11px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground cursor-pointer"
+                              className="w-full border-t border-border py-1.5 text-center text-[11px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                             >
                               {isExpanded
                                 ? t("surface.collapseZone")
@@ -1377,7 +1547,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                       <button
                         type="button"
                         onClick={() => toggleColumn(hb.host)}
-                        className="w-full rounded-xl border border-dashed border-border bg-[var(--card)]/70 py-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer"
+                        className="w-full rounded-xl border border-dashed border-border bg-[var(--card)]/70 py-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {colExpanded
                           ? t("surface.collapseZone")
@@ -1393,7 +1563,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
               <button
                 type="button"
                 onClick={() => setVisibleHostCap((n) => n + 16)}
-                className="flex h-36 w-[220px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border bg-[var(--card)]/70 text-xs font-medium text-muted-foreground transition-colors hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer"
+                className="flex h-36 w-[220px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border bg-[var(--card)]/70 text-xs font-medium text-muted-foreground transition-colors hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span>{t("surface.showMoreDomains", { count: hiddenBoardCount })}</span>
               </button>
@@ -1402,49 +1572,57 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
         )}
       </div>
 
-      {/* FLOATING VERTICAL ZOOM PILL RAIL (SiteAI #7 signature) */}
-      <div className="absolute bottom-5 right-4 z-20 flex flex-col items-center gap-1 rounded-2xl border border-border bg-[var(--card)] p-1.5 text-xs shadow-md">
+      {/* FLOATING VERTICAL ZOOM PILL RAIL (automatically glides left of flex-sibling Inspector) */}
+      <div
+        role="group"
+        aria-label="Board zoom controls"
+        className="absolute bottom-5 right-4 z-20 flex flex-col items-center gap-1 rounded-2xl border border-border bg-[var(--card)]/95 p-1.5 text-xs shadow-md backdrop-blur-xs"
+      >
         <button
           type="button"
           onClick={() => setBoardZoom((z) => Math.min(1.2, +(z + 0.1).toFixed(2)))}
-          title="Zoom in"
-          className="flex h-7 w-7 items-center justify-center rounded-xl font-mono font-semibold text-foreground hover:bg-accent cursor-pointer"
+          aria-label={t("surface.zoomIn")}
+          title={t("surface.zoomIn")}
+          className="flex h-7 w-7 items-center justify-center rounded-xl text-foreground transition-colors hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          +
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-        <span className="py-0.5 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+        <span className="py-0.5 font-mono text-[10.5px] font-medium text-muted-foreground tabular-nums">
           {Math.round(boardZoom * 100)}%
         </span>
         <button
           type="button"
           onClick={() => setBoardZoom((z) => Math.max(0.65, +(z - 0.1).toFixed(2)))}
-          title="Zoom out"
-          className="flex h-7 w-7 items-center justify-center rounded-xl font-mono font-semibold text-foreground hover:bg-accent cursor-pointer"
+          aria-label={t("surface.zoomOut")}
+          title={t("surface.zoomOut")}
+          className="flex h-7 w-7 items-center justify-center rounded-xl text-foreground transition-colors hover:bg-accent cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          −
+          <Minus className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
         <div className="my-0.5 h-px w-5 bg-border" />
         <button
           type="button"
           onClick={() => setBoardZoom(1)}
-          title="Reset 100%"
-          className="flex h-7 w-7 items-center justify-center rounded-xl font-mono text-[10.5px] text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+          aria-label={t("surface.zoomReset")}
+          title={t("surface.zoomReset")}
+          className="flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          1:1
+          <RotateCcw className="h-3 w-3" aria-hidden="true" />
         </button>
       </div>
     </div>
   );
 });
 
-// ---- VIEW 3: ENDPOINTS PRECISION TABLE (Windowed Pagination) ----
+// ---- VIEW 3: ENDPOINTS PRECISION TABLE (Sortable + Keyboard Nav + Windowed Pagination) ----
+
+type EndpointSortKey = "default" | "method" | "path" | "status" | "hits" | "coverage";
 
 interface EndpointsLensProps {
   endpoints: SurfaceEndpointDto[];
   filterKey: string;
   hostTechByHost: Map<string, string[]>;
   selectedEndpointId: string | null;
-  inspectorOpen: boolean;
   coverageLabel: (st: SurfaceCoverageStatus) => string;
   onSelectEndpoint: (id: string) => void;
   onToggleFocus: (ep: SurfaceEndpointDto) => void;
@@ -1455,212 +1633,369 @@ const EndpointsLens = React.memo(function EndpointsLens({
   filterKey,
   hostTechByHost,
   selectedEndpointId,
-  inspectorOpen,
   coverageLabel,
   onSelectEndpoint,
   onToggleFocus,
 }: EndpointsLensProps) {
   const { t } = useI18n();
   const [limit, setLimit] = React.useState(150);
+  const [sortKey, setSortKey] = React.useState<EndpointSortKey>("default");
+  const [sortDir, setSortDir] = React.useState<"asc" | "desc">("asc");
 
   React.useEffect(() => {
     setLimit(150);
   }, [filterKey]);
 
-  const visible = endpoints.slice(0, limit);
+  const toggleSort = React.useCallback((key: Exclude<EndpointSortKey, "default">) => {
+    setSortKey((prevKey) => {
+      if (prevKey !== key) {
+        setSortDir(key === "hits" ? "desc" : "asc");
+        return key;
+      }
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+      return key;
+    });
+  }, []);
+
+  const sortedEndpoints = React.useMemo(() => {
+    if (sortKey === "default") return endpoints;
+    const copy = [...endpoints];
+    const dir = sortDir === "asc" ? 1 : -1;
+    copy.sort((a, b) => {
+      switch (sortKey) {
+        case "method":
+          return a.method.localeCompare(b.method) * dir;
+        case "path":
+          return (`${a.host}${a.canonicalPath}`).localeCompare(`${b.host}${b.canonicalPath}`) * dir;
+        case "status":
+          return ((a.statuses[0] ?? 999) - (b.statuses[0] ?? 999)) * dir;
+        case "hits":
+          return (a.requestCount - b.requestCount) * dir;
+        case "coverage":
+          return a.annotation.coverageStatus.localeCompare(b.annotation.coverageStatus) * dir;
+        default:
+          return 0;
+      }
+    });
+    return copy;
+  }, [endpoints, sortKey, sortDir]);
+
+  const visible = sortedEndpoints.slice(0, limit);
+
+  const renderSortIcon = (key: Exclude<EndpointSortKey, "default">) => {
+    if (sortKey !== key) {
+      return <ArrowUpDown className="h-3 w-3 opacity-35" aria-hidden="true" />;
+    }
+    return sortDir === "asc" ? (
+      <ArrowUp className="h-3 w-3 text-foreground" aria-hidden="true" />
+    ) : (
+      <ArrowDown className="h-3 w-3 text-foreground" aria-hidden="true" />
+    );
+  };
 
   return (
-    <div
-      className={cn(
-        "flex flex-1 flex-col min-h-0 p-5 transition-[padding]",
-        inspectorOpen && "pr-[396px]",
-      )}
-    >
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col min-h-0 rounded-2xl border border-border bg-[var(--card)] overflow-auto">
-        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
-          <thead className="sticky top-0 z-10 border-b border-border bg-[var(--grid-header)] text-[11px] font-medium text-[var(--grid-header-fg)]">
-            <tr>
-              <th className="w-9 px-2.5 py-2.5 text-center">★</th>
-              <th className="w-20 px-2.5 py-2.5">Method</th>
-              <th className="px-2.5 py-2.5">Canonical Endpoint</th>
-              <th className="w-40 px-2.5 py-2.5">Stack</th>
-              <th className="w-56 px-2.5 py-2.5">Parameters</th>
-              <th className="w-20 px-2.5 py-2.5">Status</th>
-              <th className="w-16 px-2.5 py-2.5 text-right">Hits</th>
-              <th className="w-28 px-3 py-2.5">Coverage</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--grid-line)]">
-            {visible.map((ep) => {
-              const isSel = selectedEndpointId === ep.id;
-              const cov = coverageAccent(ep.annotation.coverageStatus);
-              const stack = hostTechByHost.get(ep.host) ?? [];
-              return (
-                <tr
-                  key={ep.id}
-                  data-selected={isSel ? "true" : undefined}
-                  onClick={() => onSelectEndpoint(ep.id)}
-                  className={cn(
-                    "cursor-pointer transition-colors",
-                    isSel
-                      ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
-                      : "hover:bg-[var(--grid-hover)]",
-                  )}
+    <div className="flex flex-1 flex-col min-h-0 p-5">
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col min-h-0 overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xs">
+        <div className="rs-grid-scroll flex-1 min-h-0 overflow-auto overscroll-contain scroll-pt-8">
+          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+            <thead className="sticky top-0 z-10 border-b border-border bg-[var(--grid-header)] text-[11px] font-medium text-[var(--grid-header-fg)]">
+              <tr>
+                <th className="w-10 px-2.5 py-2.5 text-center" aria-label={t("surface.focusStar")}>
+                  ★
+                </th>
+                <th
+                  className="w-24 px-2.5 py-2.5"
+                  aria-sort={sortKey === "method" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
                 >
-                  <td
-                    className="px-2.5 py-2 text-center"
-                    onClick={(ev) => {
-                      ev.stopPropagation();
-                      onToggleFocus(ep);
-                    }}
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("method")}
+                    className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:underline"
                   >
-                    <Star
-                      className={cn(
-                        "mx-auto h-3.5 w-3.5 transition-colors",
-                        ep.annotation.humanPriority
-                          ? "fill-[#d97706] text-[#d97706]"
-                          : isSel
-                            ? "text-[var(--selection-fg)]/50 hover:text-[var(--selection-fg)]"
-                            : "text-muted-foreground/35 hover:text-muted-foreground",
-                      )}
-                    />
-                  </td>
-                  <td
-                    className="px-2.5 py-2 font-mono text-[11px] font-bold"
-                    style={{
-                      color: isSel ? "var(--selection-fg)" : methodColor(ep.method),
-                    }}
+                    <span>Method</span>
+                    {renderSortIcon("method")}
+                  </button>
+                </th>
+                <th
+                  className="px-2.5 py-2.5"
+                  aria-sort={sortKey === "path" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("path")}
+                    className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:underline"
                   >
-                    {ep.method}
-                  </td>
-                  <td className="px-2.5 py-2">
-                    <div className="flex items-center gap-1.5">
-                      <span
-                        className={cn(
-                          "font-mono text-xs",
-                          isSel ? "text-[var(--selection-fg)]" : "text-foreground",
-                        )}
-                      >
-                        {renderCanonicalPathTokens(ep.canonicalPath)}
-                      </span>
-                      {!ep.observed && (
-                        <span
-                          className={cn(
-                            "rounded-xs border border-dashed px-1 font-mono text-[10px]",
-                            isSel
-                              ? "border-[var(--selection-fg)]/45 text-[var(--selection-fg)]/90"
-                              : "border-border text-muted-foreground",
-                          )}
-                        >
-                          JS
-                        </span>
-                      )}
-                      {ep.annotation.hypotheses.length > 0 && (
-                        <span className="inline-flex items-center gap-0.5 rounded-xs bg-[var(--info-bg)] px-1 text-[10px] font-medium text-[var(--info-fg)]">
-                          <Bot className="h-2.5 w-2.5" />
-                          {ep.annotation.hypotheses.length}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      className={cn(
-                        "mt-0.5 font-mono text-[10.5px]",
-                        isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
-                      )}
-                    >
-                      {ep.host} · {ep.protocol.toUpperCase()}
-                    </div>
-                  </td>
-                  <td
-                    className={cn(
-                      "px-2.5 py-2 text-[11px]",
-                      isSel ? "text-[var(--selection-fg)]/85" : "text-muted-foreground",
-                    )}
+                    <span>Canonical Endpoint</span>
+                    {renderSortIcon("path")}
+                  </button>
+                </th>
+                <th className="w-40 px-2.5 py-2.5">Stack</th>
+                <th className="w-56 px-2.5 py-2.5">Parameters</th>
+                <th
+                  className="w-24 px-2.5 py-2.5"
+                  aria-sort={sortKey === "status" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("status")}
+                    className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:underline"
                   >
-                    {stack.slice(0, 2).join(" · ") || "—"}
-                  </td>
-                  <td className="px-2.5 py-2">
-                    {ep.params.length === 0 ? (
-                      <span
-                        className={cn(
-                          "text-[11px]",
-                          isSel ? "text-[var(--selection-fg)]/75" : "text-muted-foreground",
-                        )}
-                      >
-                        —
-                      </span>
-                    ) : (
-                      <div className="flex flex-wrap items-center gap-1">
-                        {ep.params.slice(0, 4).map((p) => (
-                          <span
-                            key={`${p.location}:${p.name}`}
-                            title={`${p.location} · ${p.inferredType}`}
-                            className={cn(
-                              "rounded-xs border px-1.5 py-0 font-mono text-[10px]",
-                              isSel
-                                ? "border-[var(--selection-fg)]/30 bg-[var(--selection-fg)]/10 text-[var(--selection-fg)]"
-                                : "border-border bg-[var(--background)] text-foreground",
-                            )}
-                          >
-                            {p.name}
-                          </span>
-                        ))}
-                        {ep.params.length > 4 && (
-                          <span
-                            className={cn(
-                              "font-mono text-[10px]",
-                              isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
-                            )}
-                          >
-                            +{ep.params.length - 4}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </td>
-                  <td
-                    className={cn(
-                      "px-2.5 py-2 font-mono text-[11px] tabular-nums",
-                      isSel ? "text-[var(--selection-fg)]/90" : "text-muted-foreground",
-                    )}
+                    <span>Status</span>
+                    {renderSortIcon("status")}
+                  </button>
+                </th>
+                <th
+                  className="w-16 px-2.5 py-2.5 text-right"
+                  aria-sort={sortKey === "hits" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("hits")}
+                    className="ml-auto inline-flex items-center gap-1 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:underline"
                   >
-                    {ep.observed ? ep.statuses.slice(0, 2).join("/") || "—" : t("surface.unvisitedBadge")}
-                  </td>
-                  <td
-                    className={cn(
-                      "px-2.5 py-2 text-right font-mono text-[11px] tabular-nums",
-                      isSel ? "text-[var(--selection-fg)]/90" : "text-muted-foreground",
-                    )}
+                    <span>Hits</span>
+                    {renderSortIcon("hits")}
+                  </button>
+                </th>
+                <th
+                  className="w-28 px-3 py-2.5"
+                  aria-sort={sortKey === "coverage" ? (sortDir === "asc" ? "ascending" : "descending") : "none"}
+                >
+                  <button
+                    type="button"
+                    onClick={() => toggleSort("coverage")}
+                    className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:underline"
                   >
-                    {ep.observed ? ep.requestCount : "—"}
-                  </td>
-                  <td className="px-3 py-2">
-                    <span
-                      className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-[11px] font-medium"
-                      style={{ color: cov.fg, backgroundColor: cov.bg }}
-                    >
-                      <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{ backgroundColor: cov.dot }}
-                      />
-                      {coverageLabel(ep.annotation.coverageStatus)}
-                    </span>
+                    <span>Coverage</span>
+                    {renderSortIcon("coverage")}
+                  </button>
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--grid-line)]">
+              {visible.length === 0 ? (
+                <tr>
+                  <td colSpan={8} className="px-4 py-12 text-center text-xs text-muted-foreground">
+                    {t("surface.noMatchingEndpoints")}
                   </td>
                 </tr>
-              );
-            })}
-          </tbody>
-        </table>
+              ) : (
+                visible.map((ep, rowIdx) => {
+                  const isSel = selectedEndpointId === ep.id;
+                  const cov = coverageAccent(ep.annotation.coverageStatus);
+                  const stack = hostTechByHost.get(ep.host) ?? [];
+                  const primaryStatus = ep.statuses[0];
+                  return (
+                    <tr
+                      key={ep.id}
+                      tabIndex={0}
+                      aria-selected={isSel}
+                      data-selected={isSel ? "true" : undefined}
+                      onClick={() => onSelectEndpoint(ep.id)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Enter" || ev.key === " ") {
+                          ev.preventDefault();
+                          onSelectEndpoint(ep.id);
+                        } else if (ev.key === "ArrowDown" && rowIdx + 1 < visible.length) {
+                          ev.preventDefault();
+                          const nextRow = ev.currentTarget.nextElementSibling as HTMLElement | null;
+                          nextRow?.focus();
+                        } else if (ev.key === "ArrowUp" && rowIdx > 0) {
+                          ev.preventDefault();
+                          const prevRow = ev.currentTarget.previousElementSibling as HTMLElement | null;
+                          prevRow?.focus();
+                        }
+                      }}
+                      className={cn(
+                        "cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        isSel
+                          ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                          : "hover:bg-[var(--grid-hover)]",
+                      )}
+                    >
+                      <td className="px-2 py-2 text-center">
+                        <button
+                          type="button"
+                          aria-label={
+                            ep.annotation.humanPriority
+                              ? t("surface.unfocusStar")
+                              : t("surface.focusStar")
+                          }
+                          aria-pressed={ep.annotation.humanPriority}
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            onToggleFocus(ep);
+                          }}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-accent/70 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <Star
+                            aria-hidden="true"
+                            className={cn(
+                              "h-3.5 w-3.5 transition-colors",
+                              ep.annotation.humanPriority
+                                ? "fill-[var(--warn-fg)] text-[var(--warn-fg)]"
+                                : isSel
+                                  ? "text-[var(--selection-fg)]/60 hover:text-[var(--selection-fg)]"
+                                  : "text-muted-foreground/40 hover:text-muted-foreground",
+                            )}
+                          />
+                        </button>
+                      </td>
+                      <td
+                        className="px-2.5 py-2 font-mono text-[11px] font-bold"
+                        style={{
+                          color: isSel ? "var(--selection-fg)" : methodColor(ep.method),
+                        }}
+                      >
+                        {ep.method}
+                      </td>
+                      <td className="px-2.5 py-2">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "font-mono text-xs",
+                              isSel ? "text-[var(--selection-fg)]" : "text-foreground",
+                            )}
+                          >
+                            {renderCanonicalPathTokens(ep.canonicalPath)}
+                          </span>
+                          {!ep.observed && (
+                            <span
+                              className={cn(
+                                "rounded-xs border border-dashed px-1 font-mono text-[10px]",
+                                isSel
+                                  ? "border-[var(--selection-fg)]/45 text-[var(--selection-fg)]/90"
+                                  : "border-border text-muted-foreground",
+                              )}
+                            >
+                              JS
+                            </span>
+                          )}
+                          {ep.annotation.hypotheses.length > 0 && (
+                            <span className="inline-flex items-center gap-0.5 rounded-xs bg-[var(--info-bg)] px-1 text-[10px] font-medium tabular-nums text-[var(--info-fg)]">
+                              <Bot className="h-2.5 w-2.5" aria-hidden="true" />
+                              {ep.annotation.hypotheses.length}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          className={cn(
+                            "mt-0.5 font-mono text-[10.5px]",
+                            isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
+                          )}
+                        >
+                          {ep.host} · {ep.protocol.toUpperCase()}
+                        </div>
+                      </td>
+                      <td
+                        className={cn(
+                          "px-2.5 py-2 text-[11px]",
+                          isSel ? "text-[var(--selection-fg)]/85" : "text-muted-foreground",
+                        )}
+                      >
+                        {stack.slice(0, 2).join(" · ") || "—"}
+                      </td>
+                      <td className="px-2.5 py-2">
+                        {ep.params.length === 0 ? (
+                          <span
+                            className={cn(
+                              "text-[11px]",
+                              isSel ? "text-[var(--selection-fg)]/75" : "text-muted-foreground",
+                            )}
+                          >
+                            —
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {ep.params.slice(0, 4).map((p) => (
+                              <span
+                                key={`${p.location}:${p.name}`}
+                                title={`${p.location} · ${p.inferredType}`}
+                                className={cn(
+                                  "rounded-xs border px-1.5 py-0 font-mono text-[10px]",
+                                  isSel
+                                    ? "border-[var(--selection-fg)]/30 bg-[var(--selection-fg)]/10 text-[var(--selection-fg)]"
+                                    : "border-border bg-[var(--background)] text-foreground",
+                                )}
+                              >
+                                {p.name}
+                              </span>
+                            ))}
+                            {ep.params.length > 4 && (
+                              <span
+                                className={cn(
+                                  "font-mono text-[10px] tabular-nums",
+                                  isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
+                                )}
+                              >
+                                +{ep.params.length - 4}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2">
+                        {ep.observed ? (
+                          primaryStatus ? (
+                            <span className={httpStatusPillClass(primaryStatus)}>
+                              {ep.statuses.slice(0, 2).join("/")}
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[11px] text-muted-foreground">—</span>
+                          )
+                        ) : (
+                          <span className="rounded-xs border border-dashed border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            {t("surface.unvisitedBadge")}
+                          </span>
+                        )}
+                      </td>
+                      <td
+                        className={cn(
+                          "px-2.5 py-2 text-right font-mono text-[11px] tabular-nums",
+                          isSel ? "text-[var(--selection-fg)]/90" : "text-muted-foreground",
+                        )}
+                      >
+                        {ep.observed ? ep.requestCount : "—"}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className="inline-flex items-center gap-1.5 rounded-sm px-1.5 py-0.5 text-[11px] font-medium"
+                          style={{ color: cov.fg, backgroundColor: cov.bg }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-1.5 w-1.5 rounded-full"
+                            style={{ backgroundColor: cov.dot }}
+                          />
+                          {coverageLabel(ep.annotation.coverageStatus)}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
 
-        {endpoints.length > limit && (
-          <button
-            type="button"
-            onClick={() => setLimit((n) => n + 200)}
-            className="w-full shrink-0 border-t border-border bg-[var(--chrome)]/50 py-2.5 text-center text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-          >
-            {t("surface.showMoreItems", { count: endpoints.length - limit })}
-          </button>
-        )}
+        {/* Anchored Table Footer */}
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-[var(--chrome)]/50 px-4 py-2 text-[11px] text-muted-foreground">
+          <span className="tabular-nums">
+            {t("surface.tableFooter", {
+              shown: visible.length,
+              total: sortedEndpoints.length,
+            })}
+          </span>
+          {sortedEndpoints.length > limit && (
+            <button
+              type="button"
+              onClick={() => setLimit((n) => n + 200)}
+              className="rounded-xs font-medium text-foreground hover:underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t("surface.showMoreItems", { count: sortedEndpoints.length - limit })}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -1714,21 +2049,31 @@ const PrincipalHeaderCell = React.memo(function PrincipalHeaderCell({
               }
             }}
             placeholder={t("surface.principalNamePlaceholder")}
+            aria-label={`${t("surface.renamePrincipal")}: ${principal.label}`}
             className="h-6 text-[11px]"
           />
-          <Button type="submit" size="icon-xs" variant="ghost" disabled={saving}>
-            <Check className="h-3 w-3" />
+          <Button
+            type="submit"
+            size="icon-xs"
+            variant="ghost"
+            disabled={saving}
+            aria-label={t("common.save")}
+            title={t("common.save")}
+          >
+            <Check className="h-3 w-3" aria-hidden="true" />
           </Button>
           <Button
             type="button"
             size="icon-xs"
             variant="ghost"
+            aria-label={t("common.cancel")}
+            title={t("common.cancel")}
             onClick={() => {
               setEditing(false);
               setDraft(principal.label);
             }}
           >
-            <X className="h-3 w-3" />
+            <X className="h-3 w-3" aria-hidden="true" />
           </Button>
         </form>
       ) : (
@@ -1737,20 +2082,21 @@ const PrincipalHeaderCell = React.memo(function PrincipalHeaderCell({
             <div className="truncate font-semibold" title={principal.label}>
               {principal.label}
             </div>
-            <div className="truncate text-[10px] font-normal text-muted-foreground">
+            <div className="truncate text-[10px] font-normal tabular-nums text-muted-foreground">
               {principal.authKind} · {principal.requestCount} req
             </div>
           </div>
           <button
             type="button"
+            aria-label={`${t("surface.renamePrincipal")}: ${principal.label}`}
             title={t("surface.renamePrincipal")}
             onClick={() => {
               setDraft(principal.label);
               setEditing(true);
             }}
-            className="shrink-0 rounded-xs p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+            className="shrink-0 rounded-xs p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <Pencil className="h-3 w-3" />
+            <Pencil className="h-3 w-3" aria-hidden="true" />
           </button>
         </div>
       )}
@@ -1764,7 +2110,6 @@ interface AuthFlowsLensProps {
   snapshot: AttackSurfaceSnapshotDto;
   endpoints: SurfaceEndpointDto[];
   selectedEndpointId: string | null;
-  inspectorOpen: boolean;
   onSelectEndpoint: (id: string) => void;
   onRenamePrincipal: (principalId: string, label: string) => Promise<void>;
 }
@@ -1773,12 +2118,12 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
   snapshot,
   endpoints,
   selectedEndpointId,
-  inspectorOpen,
   onSelectEndpoint,
   onRenamePrincipal,
 }: AuthFlowsLensProps) {
   const { t } = useI18n();
   const [flowKind, setFlowKind] = React.useState("all");
+  const [diffsOnly, setDiffsOnly] = React.useState(false);
   const [authLimit, setAuthLimit] = React.useState(80);
   const [flowLimit, setFlowLimit] = React.useState(80);
   const [prinCap, setPrinCap] = React.useState(10);
@@ -1817,6 +2162,17 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
     };
   }, [endpoints, authEndpoints, snapshot.principals, snapshot.dataFlows]);
 
+  React.useEffect(() => {
+    if (scopedDiffCount === 0 && diffsOnly) {
+      setDiffsOnly(false);
+    }
+  }, [scopedDiffCount, diffsOnly]);
+
+  const displayedAuthEndpoints = React.useMemo(
+    () => (diffsOnly ? authEndpoints.filter((ep) => Boolean(ep.statusDiffSummary)) : authEndpoints),
+    [authEndpoints, diffsOnly],
+  );
+
   const visiblePrincipals = scopedPrincipals.slice(0, prinCap);
   const hiddenPrincipalCount = Math.max(0, scopedPrincipals.length - visiblePrincipals.length);
 
@@ -1826,15 +2182,10 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
   }, [scopedFlows, flowKind]);
 
   return (
-    <div
-      className={cn(
-        "flex-1 min-h-0 overflow-y-auto p-5 transition-[padding]",
-        inspectorOpen && "pr-[396px]",
-      )}
-    >
-      <div className="mx-auto max-w-6xl space-y-5">
+    <div className="flex-1 min-h-0 overflow-y-auto p-5">
+      <div className="mx-auto max-w-6xl space-y-5 pb-4">
         {/* Auth Matrix Card */}
-        <section className="overflow-hidden rounded-2xl border border-border bg-[var(--card)]">
+        <section className="overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-foreground">
@@ -1846,16 +2197,30 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
             </div>
             <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
               {scopedDiffCount > 0 && (
-                <span className="rounded-md border border-[var(--info-border)] bg-[var(--info-bg)] px-2 py-0.5 font-medium text-[var(--info-fg)]">
-                  ≠ {t("surface.statusDiffsCount", { count: scopedDiffCount })}
-                </span>
+                <button
+                  type="button"
+                  aria-pressed={diffsOnly}
+                  onClick={() => setDiffsOnly((v) => !v)}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    diffsOnly
+                      ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                      : "border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)] hover:brightness-95",
+                  )}
+                  title={t("surface.onlyStatusDiffs")}
+                >
+                  <span>≠ {t("surface.statusDiffsCount", { count: scopedDiffCount })}</span>
+                </button>
               )}
-              <span>{authEndpoints.length} endpoints</span>
+              <span>
+                {displayedAuthEndpoints.length}{" "}
+                {displayedAuthEndpoints.length === 1 ? "endpoint" : "endpoints"}
+              </span>
               {hiddenPrincipalCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setPrinCap((c) => c + 10)}
-                  className="rounded-md border border-border bg-[var(--background)] px-2 py-0.5 text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+                  className="rounded-md border border-border bg-[var(--background)] px-2 py-0.5 text-[11px] tabular-nums text-foreground hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   +{hiddenPrincipalCount} principals
                 </button>
@@ -1863,12 +2228,17 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
             </div>
           </div>
 
-          {visiblePrincipals.length === 0 || authEndpoints.length === 0 ? (
-            <div className="p-8 text-center text-xs text-muted-foreground">
-              {t("surface.noAuthData")}
+          {visiblePrincipals.length === 0 || displayedAuthEndpoints.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-[var(--background)] text-muted-foreground">
+                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                {t("surface.noAuthData")}
+              </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="rs-grid-scroll overflow-x-auto overscroll-contain scroll-pt-8">
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="border-b border-border bg-[var(--grid-header)] text-[11px]">
                   <tr>
@@ -1885,16 +2255,33 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--grid-line)]">
-                  {authEndpoints.slice(0, authLimit).map((ep) => {
+                  {displayedAuthEndpoints.slice(0, authLimit).map((ep, rowIdx, rows) => {
                     const cellMap = cellLookupByEp.get(ep.id);
                     const isSel = selectedEndpointId === ep.id;
                     return (
                       <tr
                         key={ep.id}
+                        tabIndex={0}
+                        aria-selected={isSel}
                         data-selected={isSel ? "true" : undefined}
                         onClick={() => onSelectEndpoint(ep.id)}
+                        onKeyDown={(ev) => {
+                          if (ev.target !== ev.currentTarget) return;
+                          if (ev.key === "Enter" || ev.key === " ") {
+                            ev.preventDefault();
+                            onSelectEndpoint(ep.id);
+                          } else if (ev.key === "ArrowDown" && rowIdx + 1 < rows.length) {
+                            ev.preventDefault();
+                            const nextRow = ev.currentTarget.nextElementSibling as HTMLElement | null;
+                            nextRow?.focus();
+                          } else if (ev.key === "ArrowUp" && rowIdx > 0) {
+                            ev.preventDefault();
+                            const prevRow = ev.currentTarget.previousElementSibling as HTMLElement | null;
+                            prevRow?.focus();
+                          }
+                        }}
                         className={cn(
-                          "cursor-pointer",
+                          "cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                           isSel
                             ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
                             : "hover:bg-[var(--grid-hover)]",
@@ -1948,6 +2335,18 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                               </td>
                             );
                           }
+                          const tone = authCellTone(cell);
+                          const statusLabel = cell.statuses.join("/") || "OK";
+                          const cueTitle =
+                            tone.kind === "5xx"
+                              ? `${statusLabel} (${t("filter.status5xx")})`
+                              : tone.kind === "4xx"
+                                ? `${statusLabel} (${t("filter.status4xx")})`
+                                : tone.kind === "3xx"
+                                  ? `${statusLabel} (${t("filter.status3xx")})`
+                                  : tone.kind === "2xx"
+                                    ? `${statusLabel} (${t("filter.status2xx")})`
+                                    : statusLabel;
                           return (
                             <td
                               key={p.id}
@@ -1955,26 +2354,21 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                             >
                               <div className="flex items-center gap-1.5">
                                 <span
-                                  className="rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums"
+                                  title={cueTitle}
+                                  className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums"
                                   style={{
-                                    backgroundColor: cell.hasAuthError
-                                      ? "var(--warn-bg)"
-                                      : cell.has2xx
-                                        ? "var(--ok-bg)"
-                                        : "var(--muted)",
-                                    borderColor: cell.hasAuthError
-                                      ? "var(--warn-border)"
-                                      : cell.has2xx
-                                        ? "var(--ok-border)"
-                                        : "var(--border)",
-                                    color: cell.hasAuthError
-                                      ? "var(--warn-fg)"
-                                      : cell.has2xx
-                                        ? "var(--ok-fg)"
-                                        : "var(--foreground)",
+                                    backgroundColor: tone.bg,
+                                    borderColor: tone.border,
+                                    borderStyle: tone.borderStyle,
+                                    color: tone.fg,
                                   }}
                                 >
-                                  {cell.statuses.join("/") || "OK"}
+                                  <span
+                                    aria-hidden="true"
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: tone.fg }}
+                                  />
+                                  <span>{statusLabel}</span>
                                 </span>
                                 <span
                                   className={cn(
@@ -1993,13 +2387,13 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                   })}
                 </tbody>
               </table>
-              {authEndpoints.length > authLimit && (
+              {displayedAuthEndpoints.length > authLimit && (
                 <button
                   type="button"
                   onClick={() => setAuthLimit((n) => n + 100)}
-                  className="w-full border-t border-border bg-[var(--chrome)]/40 py-2 text-center text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                  className="w-full border-t border-border bg-[var(--chrome)]/40 py-2 text-center text-xs text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
-                  {t("surface.showMoreItems", { count: authEndpoints.length - authLimit })}
+                  {t("surface.showMoreItems", { count: displayedAuthEndpoints.length - authLimit })}
                 </button>
               )}
             </div>
@@ -2007,7 +2401,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
         </section>
 
         {/* Data Flows Card */}
-        <section className="overflow-hidden rounded-2xl border border-border bg-[var(--card)]">
+        <section className="overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xs">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-foreground">
@@ -2017,14 +2411,15 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                 {t("surface.dataFlowsSubtitle")}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label={t("surface.lensFlows")}>
               {["all", "jwt", "cookie", "csrf", "entity_id", "token"].map((k) => (
                 <button
                   key={k}
                   type="button"
+                  aria-pressed={flowKind === k}
                   onClick={() => setFlowKind(k)}
                   className={cn(
-                    "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
+                    "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     flowKind === k
                       ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] text-[var(--selection-fg)]"
                       : "border-border text-muted-foreground hover:text-foreground",
@@ -2037,8 +2432,13 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
           </div>
 
           {visibleFlows.length === 0 ? (
-            <div className="p-8 text-center text-xs text-muted-foreground">
-              {t("surface.noFlowsData")}
+            <div className="flex flex-col items-center justify-center gap-2 px-6 py-10 text-center">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-border bg-[var(--background)] text-muted-foreground">
+                <Workflow className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                {t("surface.noFlowsData")}
+              </p>
             </div>
           ) : (
             <div className="divide-y divide-[var(--grid-line)]">
@@ -2155,51 +2555,76 @@ function ScopeRulesDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl p-0 overflow-hidden">
-        <div className="border-b border-border bg-[var(--chrome)] px-4 py-3">
+        <div className="border-b border-border bg-[var(--chrome)] px-5 py-3.5 pr-10">
           <DialogTitle className="text-sm font-semibold text-foreground">
             {t("target.scopeSettings")}
           </DialogTitle>
+          <DialogDescription className="mt-0.5 text-xs text-muted-foreground">
+            {t("surface.scopeDialogDesc")}
+          </DialogDescription>
         </div>
 
-        <div className="space-y-4 p-4 text-xs max-h-[70vh] overflow-y-auto">
+        <div className="space-y-4 p-5 text-xs max-h-[70vh] overflow-y-auto overscroll-contain">
           <form
-            className="flex flex-wrap items-center gap-2"
+            className="space-y-2.5 rounded-xl border border-border bg-[var(--chrome)]/40 p-3"
             onSubmit={(e) => {
               e.preventDefault();
               addRule();
             }}
           >
-            <Select value={kind} onValueChange={(v) => setKind(v as "include" | "exclude")}>
-              <SelectTrigger className="h-7 w-[112px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="include">{t("target.includeInScope")}</SelectItem>
-                <SelectItem value="exclude">{t("target.excludeFromScope")}</SelectItem>
-              </SelectContent>
-            </Select>
-            <Input
-              value={prefixInput}
-              onChange={(e) => setPrefixInput(e.target.value)}
-              placeholder={`${t("target.prefix")} (e.g. https://api.example.com)`}
-              className="h-7 flex-1 min-w-[180px] font-mono text-xs"
-            />
-            <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground select-none cursor-pointer">
-              <Switch checked={subdomains} onCheckedChange={setSubdomains} />
-              <span>*.sub</span>
-            </label>
-            <Button type="submit" size="xs" className="gap-1">
-              <Plus className="h-3 w-3" />
-              <span>{t("target.addRule")}</span>
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              onClick={() => void handlePasteUrl()}
-            >
-              {t("target.pasteUrl")}
-            </Button>
+            <div className="flex items-center gap-2">
+              <Select value={kind} onValueChange={(v) => setKind(v as "include" | "exclude")}>
+                <SelectTrigger
+                  aria-label={t("surface.scopeRuleKind")}
+                  className="h-8 w-[156px] shrink-0 text-xs"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="include">{t("target.includeInScope")}</SelectItem>
+                  <SelectItem value="exclude">{t("target.excludeFromScope")}</SelectItem>
+                </SelectContent>
+              </Select>
+              <Input
+                value={prefixInput}
+                onChange={(e) => setPrefixInput(e.target.value)}
+                placeholder="https://api.example.com"
+                aria-label={t("target.prefix")}
+                className="h-8 flex-1 min-w-0 font-mono text-xs"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-2 text-xs text-muted-foreground">
+                <Switch
+                  id="surface-scope-subdomains"
+                  checked={subdomains}
+                  onCheckedChange={setSubdomains}
+                  aria-label={t("surface.includeSubdomains")}
+                />
+                <label
+                  htmlFor="surface-scope-subdomains"
+                  className="cursor-pointer text-xs text-foreground"
+                >
+                  {t("surface.includeSubdomains")}{" "}
+                  <span className="font-mono text-[11px] text-muted-foreground">(*.sub)</span>
+                </label>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void handlePasteUrl()}
+                >
+                  {t("target.pasteUrl")}
+                </Button>
+                <Button type="submit" size="xs" variant="default" className="gap-1">
+                  <Plus className="h-3 w-3" aria-hidden="true" />
+                  <span>{t("target.addRule")}</span>
+                </Button>
+              </div>
+            </div>
           </form>
 
           {(
@@ -2209,7 +2634,7 @@ function ScopeRulesDialog({
             ] as const
           ).map((group) => (
             <div key={group.label} className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
+              <div className="flex items-center justify-between text-[11px] font-semibold tabular-nums text-muted-foreground">
                 <span style={{ color: group.tone }}>
                   {group.label} ({group.items.length})
                 </span>
@@ -2221,26 +2646,34 @@ function ScopeRulesDialog({
               ) : (
                 <div className="divide-y divide-border rounded-lg border border-border bg-[var(--background)]">
                   {group.items.map((r) => (
-                    <div key={r.id} className="flex items-center gap-2 px-2.5 py-1.5">
+                    <div key={r.id} className="flex items-center gap-2.5 px-3 py-2">
                       <Switch
                         checked={r.enabled}
                         onCheckedChange={() => toggleRule(r.id)}
+                        aria-label={`${t("surface.toggleScopeRule")}: ${r.prefix}`}
                       />
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                      <span
+                        className={cn(
+                          "min-w-0 flex-1 truncate font-mono text-xs",
+                          r.enabled ? "text-foreground" : "text-muted-foreground line-through",
+                        )}
+                        title={r.prefix}
+                      >
                         {r.prefix}
                       </span>
                       {r.includeSubdomains && (
-                        <span className="rounded-xs bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                        <span className="rounded-xs bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                           *.sub
                         </span>
                       )}
                       <button
                         type="button"
+                        aria-label={`${t("target.removeFromScope")}: ${r.prefix}`}
                         title={t("target.removeFromScope")}
                         onClick={() => removeRule(r.id)}
-                        className="rounded-xs p-1 text-muted-foreground hover:text-[var(--err-fg)] cursor-pointer"
+                        className="rounded-xs p-1 text-muted-foreground hover:bg-accent hover:text-[var(--err-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
                     </div>
                   ))}
@@ -2303,11 +2736,15 @@ export function AttackSurfaceView({
   const [inspectorParamLimit, setInspectorParamLimit] = React.useState(24);
   const [clusterEpLimit, setClusterEpLimit] = React.useState(30);
 
-  // Clipboard feedback + timer refs
+  // Clipboard / notes save feedback + live announcer + timer refs
   const [copiedBrief, setCopiedBrief] = React.useState(false);
   const [copiedDossier, setCopiedDossier] = React.useState(false);
+  const [savedNotesFlash, setSavedNotesFlash] = React.useState(false);
+  const [liveStatus, setLiveStatus] = React.useState("");
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null);
   const copiedBriefTimerRef = React.useRef<number | null>(null);
   const copiedDossierTimerRef = React.useRef<number | null>(null);
+  const savedNotesTimerRef = React.useRef<number | null>(null);
 
   // Coalesced snapshot loading & lifecycle refs
   const mountedRef = React.useRef(true);
@@ -2334,6 +2771,9 @@ export function AttackSurfaceView({
       }
       if (copiedDossierTimerRef.current !== null) {
         window.clearTimeout(copiedDossierTimerRef.current);
+      }
+      if (savedNotesTimerRef.current !== null) {
+        window.clearTimeout(savedNotesTimerRef.current);
       }
     };
   }, []);
@@ -2711,6 +3151,14 @@ export function AttackSurfaceView({
         author: "human",
       });
       setNotesDirty(false);
+      setSavedNotesFlash(true);
+      setLiveStatus(t("surface.notesSaved"));
+      if (savedNotesTimerRef.current !== null) {
+        window.clearTimeout(savedNotesTimerRef.current);
+      }
+      savedNotesTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setSavedNotesFlash(false);
+      }, 2000);
       await loadSnapshot();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
@@ -2831,6 +3279,7 @@ export function AttackSurfaceView({
       });
       await navigator.clipboard.writeText(JSON.stringify(brief, null, 2));
       setCopiedBrief(true);
+      setLiveStatus(t("surface.copiedAiBrief"));
       if (copiedBriefTimerRef.current !== null) {
         window.clearTimeout(copiedBriefTimerRef.current);
       }
@@ -2851,6 +3300,7 @@ export function AttackSurfaceView({
       }
       await navigator.clipboard.writeText(JSON.stringify(target, null, 2));
       setCopiedDossier(true);
+      setLiveStatus(t("surface.copiedDossierJson"));
       if (copiedDossierTimerRef.current !== null) {
         window.clearTimeout(copiedDossierTimerRef.current);
       }
@@ -2905,187 +3355,325 @@ export function AttackSurfaceView({
   const inspectorVisible = Boolean(selectedEndpointId || selectedClusterData);
   const endpointsFilterKey = `${rootFilter}|${protocolFilter}|${hideStatic}|${inScopeOnly}|${segmentFilter ?? ""}|${stackFilter ?? ""}|${hostFilter ?? ""}|${deferredSearch}`;
   const enabledScopeCount = scopeRules.filter((r) => r.enabled).length;
+  const focusedCount = React.useMemo(
+    () => baseEndpoints.filter((ep) => ep.annotation.humanPriority).length,
+    [baseEndpoints],
+  );
+
+  // Quick "/" shortcut focuses Attack Surface search when not editing text
+  React.useEffect(() => {
+    const onSlash = (ev: KeyboardEvent) => {
+      if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey || ev.defaultPrevented) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.tagName === "SELECT" ||
+          active.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      ev.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onSlash);
+    return () => window.removeEventListener("keydown", onSlash);
+  }, []);
+
+  const surfaceTabs = React.useMemo(
+    () =>
+      [
+        { id: "overview" as const, label: t("surface.tabOverview"), count: null as number | null },
+        { id: "sitemap" as const, label: t("surface.tabSitemap"), count: baseHostBoards.length },
+        { id: "endpoints" as const, label: t("surface.tabEndpoints"), count: filteredEndpoints.length },
+        { id: "auth" as const, label: t("surface.tabAuthFlows"), count: snapshot?.principals.length ?? 0 },
+      ],
+    [t, baseHostBoards.length, filteredEndpoints.length, snapshot?.principals.length],
+  );
+
+  const handleSurfaceTabKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight" && e.key !== "Home" && e.key !== "End") {
+        return;
+      }
+      e.preventDefault();
+      const idx = surfaceTabs.findIndex((it) => it.id === tab);
+      let nextIdx = idx;
+      if (e.key === "ArrowLeft") nextIdx = (idx - 1 + surfaceTabs.length) % surfaceTabs.length;
+      else if (e.key === "ArrowRight") nextIdx = (idx + 1) % surfaceTabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = surfaceTabs.length - 1;
+      const target = surfaceTabs[nextIdx];
+      if (target) {
+        setTab(target.id);
+        const tabs = e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+        tabs[nextIdx]?.focus();
+      }
+    },
+    [surfaceTabs, tab],
+  );
 
   return (
     <div className="relative flex flex-1 flex-col min-h-0 overflow-hidden bg-[var(--background)]">
-      {/* TOP WORKBENCH HEADER (SiteAI centered segmented switcher + clean quiet chrome) */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border bg-[var(--chrome)]/70 px-3.5 py-2">
-        {/* Left: Root Domain Scope & Protocol Selectors */}
-        <div className="flex items-center gap-2">
-          <Select
-            value={rootFilter}
-            onValueChange={(v) => {
-              setRootFilter(v);
-              setHostFilter(null);
-            }}
-          >
-            <SelectTrigger className="h-7 w-[164px] text-xs font-mono">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">
-                {t("surface.allTargets", { count: snapshot?.hosts.length ?? 0 })}
-              </SelectItem>
-              {rootDomainOptions.map(([root, cnt]) => (
-                <SelectItem key={root} value={root}>
-                  *.{root} ({cnt})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      {/* Polite live announcer for copy / save confirmations */}
+      <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {liveStatus}
+      </div>
 
-          <Select
-            value={protocolFilter}
-            onValueChange={(v) => setProtocolFilter(v as typeof protocolFilter)}
+      {/* PURPOSEFUL 2-TIER WORKBENCH HEADER (Tier 1: Navigation + Utilities | Tier 2: Search + Filters) */}
+      <header className="shrink-0 border-b border-border bg-[var(--card)]">
+        {/* Tier 1: Primary View Switcher + Workspace Utilities */}
+        <div className="flex h-10 items-center justify-between gap-3 px-4">
+          <nav
+            role="tablist"
+            aria-label={t("surface.viewsLabel")}
+            onKeyDown={handleSurfaceTabKeyDown}
+            className="inline-flex items-center rounded-lg border border-border bg-[var(--chrome)]/70 p-0.5 text-xs"
           >
-            <SelectTrigger className="h-7 w-[108px] text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("surface.allProtocols")}</SelectItem>
-              <SelectItem value="http">HTTP</SelectItem>
-              <SelectItem value="ws">WebSocket</SelectItem>
-              <SelectItem value="grpc">gRPC</SelectItem>
-              <SelectItem value="mqtt">MQTT</SelectItem>
-              <SelectItem value="tcp">TCP</SelectItem>
-            </SelectContent>
-          </Select>
+            {surfaceTabs.map(({ id, label, count }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  tabIndex={active ? 0 : -1}
+                  onClick={() => setTab(id)}
+                  className={cn(
+                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    active
+                      ? "border border-border bg-[var(--card)] text-foreground shadow-2xs"
+                      : "border border-transparent text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span>{label}</span>
+                  {count !== null && count > 0 && (
+                    <span
+                      className={cn(
+                        "rounded-xs px-1 font-mono text-[10.5px] tabular-nums",
+                        active
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground/80",
+                      )}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => setScopeDialogOpen(true)}
+              className="h-7 gap-1.5 px-2.5"
+              title={t("target.scopeSettings")}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  enabledScopeCount > 0 ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/50",
+                )}
+              />
+              <span className="tabular-nums">
+                {t("target.scope")}
+                {enabledScopeCount > 0 ? ` (${enabledScopeCount})` : ""}
+              </span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() => void handleCopyAiBrief()}
+              className="h-7 gap-1.5 px-2.5"
+            >
+              {copiedBrief ? (
+                <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" aria-hidden="true" />
+              ) : (
+                <Bot className="h-3.5 w-3.5 text-[var(--info-fg)]" aria-hidden="true" />
+              )}
+              <span>{copiedBrief ? t("surface.copiedAiBrief") : t("surface.copyAiBrief")}</span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t("surface.refresh")}
+              title={t("surface.refresh")}
+              onClick={() => void loadSnapshot()}
+              className="h-7 w-7"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} aria-hidden="true" />
+            </Button>
+          </div>
         </div>
 
-        {/* Center: Crisp Segmented View Switcher */}
-        <nav
-          role="tablist"
-          aria-label="Attack surface views"
-          className="inline-flex items-center rounded-lg border border-border bg-[var(--background)] p-0.5 text-xs"
-        >
-          {(
-            [
-              { id: "overview", label: t("surface.tabOverview") },
-              { id: "sitemap", label: t("surface.tabSitemap") },
-              { id: "endpoints", label: t("surface.tabEndpoints") },
-              { id: "auth", label: t("surface.tabAuthFlows") },
-            ] as const
-          ).map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={tab === id}
-              onClick={() => setTab(id)}
-              className={cn(
-                "rounded-md px-3 py-1 font-medium transition-colors cursor-pointer",
-                tab === id
-                  ? "border border-border bg-[var(--card)] text-foreground shadow-2xs"
-                  : "border border-transparent text-muted-foreground hover:text-foreground",
+        {/* Tier 2: Search + Target/Protocol Selectors + Quick Toggles */}
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/65 bg-[var(--chrome)]/50 px-4 py-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <div className="relative min-w-[200px] max-w-xs flex-1">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+              />
+              <Input
+                ref={searchInputRef}
+                type="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  if (e.target.value.trim() && tab === "overview") {
+                    setTab("sitemap");
+                  }
+                }}
+                placeholder={t("surface.searchPlaceholder")}
+                aria-label={t("surface.searchPlaceholder")}
+                className="h-7 bg-[var(--background)] pl-8 pr-7 text-xs"
+              />
+              {search && (
+                <button
+                  type="button"
+                  aria-label={t("surface.clearSearch")}
+                  onClick={() => setSearch("")}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-xs p-0.5 text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
               )}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
+            </div>
 
-        {/* Right: Search + Static/Scope Switches + Copy AI JSON + Refresh */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-48 lg:w-56">
-            <Input
-              type="search"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                if (e.target.value.trim() && tab === "overview") {
-                  setTab("sitemap");
-                }
+            <Select
+              value={rootFilter}
+              onValueChange={(v) => {
+                setRootFilter(v);
+                setHostFilter(null);
               }}
-              placeholder={t("surface.searchPlaceholder")}
-              aria-label={t("surface.searchPlaceholder")}
-              className="h-7 pr-7 text-xs"
-            />
-            <Search className="pointer-events-none absolute right-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
+            >
+              <SelectTrigger
+                aria-label={t("surface.filterTarget")}
+                className="h-7 w-auto min-w-[144px] max-w-[210px] bg-[var(--background)] font-mono text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">
+                  {t("surface.allTargets", { count: snapshot?.hosts.length ?? 0 })}
+                </SelectItem>
+                {rootDomainOptions.map(([root, cnt]) => (
+                  <SelectItem key={root} value={root}>
+                    *.{root} ({cnt})
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={protocolFilter}
+              onValueChange={(v) => setProtocolFilter(v as typeof protocolFilter)}
+            >
+              <SelectTrigger
+                aria-label={t("surface.filterProtocol")}
+                className="h-7 w-auto min-w-[132px] bg-[var(--background)] text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t("surface.allProtocols")}</SelectItem>
+                <SelectItem value="http">HTTP</SelectItem>
+                <SelectItem value="ws">WebSocket</SelectItem>
+                <SelectItem value="grpc">gRPC</SelectItem>
+                <SelectItem value="mqtt">MQTT</SelectItem>
+                <SelectItem value="tcp">TCP</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-            <Switch checked={hideStatic} onCheckedChange={setHideStatic} />
-            <span>{t("surface.hideStatic")}</span>
-          </label>
+          <div className="flex shrink-0 items-center gap-3">
+            <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Switch
+                id="surface-toggle-hide-static"
+                checked={hideStatic}
+                onCheckedChange={setHideStatic}
+                aria-label={t("surface.hideStatic")}
+              />
+              <label
+                htmlFor="surface-toggle-hide-static"
+                className="cursor-pointer whitespace-nowrap text-xs text-muted-foreground hover:text-foreground"
+              >
+                {t("surface.hideStatic")}
+              </label>
+            </div>
 
-          <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none">
-            <Switch checked={inScopeOnly} onCheckedChange={setInScopeOnly} />
-            <span>{t("surface.inScopeOnly")}</span>
-          </label>
+            <div className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Switch
+                id="surface-toggle-in-scope"
+                checked={inScopeOnly}
+                onCheckedChange={setInScopeOnly}
+                aria-label={t("surface.inScopeOnly")}
+              />
+              <label
+                htmlFor="surface-toggle-in-scope"
+                className="cursor-pointer whitespace-nowrap text-xs text-muted-foreground hover:text-foreground"
+              >
+                {t("surface.inScopeOnly")}
+              </label>
+            </div>
 
-          <Button
-            type="button"
-            variant={segmentFilter === "focused" ? "default" : "outline"}
-            size="xs"
-            onClick={() => {
-              const next = segmentFilter === "focused" ? null : "focused";
-              setSegmentFilter(next);
-              if (next && tab === "overview") setTab("endpoints");
-            }}
-            className="gap-1"
-            title={t("surface.focusedOnly")}
-          >
-            <Star
-              className={cn(
-                "h-3 w-3",
-                segmentFilter === "focused" && "fill-current",
+            <Button
+              type="button"
+              variant={segmentFilter === "focused" ? "default" : "outline"}
+              size="xs"
+              aria-pressed={segmentFilter === "focused"}
+              onClick={() => {
+                const next = segmentFilter === "focused" ? null : "focused";
+                setSegmentFilter(next);
+                if (next && tab === "overview") setTab("endpoints");
+              }}
+              className="h-6 gap-1 rounded-md px-2"
+              title={t("surface.focusedOnly")}
+            >
+              <Star
+                aria-hidden="true"
+                className={cn(
+                  "h-3 w-3",
+                  segmentFilter === "focused" && "fill-current",
+                )}
+              />
+              <span>{t("surface.focusedOnly")}</span>
+              {focusedCount > 0 && (
+                <span className="font-mono text-[10.5px] opacity-80 tabular-nums">
+                  {focusedCount}
+                </span>
               )}
-            />
-            <span>{t("surface.focusedOnly")}</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => setScopeDialogOpen(true)}
-            className="gap-1"
-            title={t("target.scopeSettings")}
-          >
-            <Crosshair className="h-3 w-3 text-muted-foreground" />
-            <span>
-              {t("target.scope")}
-              {enabledScopeCount > 0 ? ` (${enabledScopeCount})` : ""}
-            </span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            onClick={() => void handleCopyAiBrief()}
-            className="gap-1.5"
-          >
-            {copiedBrief ? (
-              <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
-            ) : (
-              <Bot className="h-3.5 w-3.5 text-[var(--info-fg)]" />
-            )}
-            <span>{copiedBrief ? t("surface.copiedAiBrief") : t("surface.copyAiBrief")}</span>
-          </Button>
-
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            title={t("surface.refresh")}
-            onClick={() => void loadSnapshot()}
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-          </Button>
+            </Button>
+          </div>
         </div>
       </header>
 
       {/* Inline Action Error Banner */}
       {actionError && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--err-border)] bg-[var(--err-bg)] px-4 py-1.5 text-xs text-[var(--err-fg)]">
+        <div
+          role="alert"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--err-border)] bg-[var(--err-bg)] px-4 py-1.5 text-xs text-[var(--err-fg)]"
+        >
           <span className="truncate">{actionError}</span>
           <button
             type="button"
+            aria-label={t("common.close")}
             onClick={() => setActionError(null)}
-            className="shrink-0 rounded-xs p-0.5 hover:opacity-80 cursor-pointer"
+            className="shrink-0 rounded-xs p-0.5 hover:opacity-80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       )}
@@ -3098,7 +3686,7 @@ export function AttackSurfaceView({
             <button
               type="button"
               onClick={() => setSegmentFilter(null)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>
                 {segmentFilter === "params"
@@ -3116,7 +3704,7 @@ export function AttackSurfaceView({
             <button
               type="button"
               onClick={() => setStackFilter(null)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>
                 {t("surface.hostStack")}: {stackFilter}
@@ -3128,7 +3716,7 @@ export function AttackSurfaceView({
             <button
               type="button"
               onClick={() => setHostFilter(null)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 font-mono text-[var(--selection-fg)] cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 font-mono text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>{hostFilter}</span>
               <X className="h-3 w-3 opacity-75" />
@@ -3141,7 +3729,7 @@ export function AttackSurfaceView({
               setStackFilter(null);
               setHostFilter(null);
             }}
-            className="ml-auto text-muted-foreground hover:text-foreground cursor-pointer"
+            className="ml-auto rounded-xs text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t("surface.resetFilters")}
           </button>
@@ -3172,7 +3760,7 @@ export function AttackSurfaceView({
             {t("surface.noMatchingEndpoints")}
           </div>
           <p className="max-w-md text-xs text-muted-foreground">
-            {snapshot.endpoints.length} static endpoints are currently hidden by "{t("surface.hideStatic")}".
+            {t("surface.staticHiddenDesc", { count: snapshot.endpoints.length })}
           </p>
           <Button
             type="button"
@@ -3180,78 +3768,80 @@ export function AttackSurfaceView({
             size="sm"
             onClick={() => setHideStatic(false)}
           >
-            Show {snapshot.endpoints.length} hidden static endpoints
+            {t("surface.showStaticEndpoints", { count: snapshot.endpoints.length })}
           </Button>
         </div>
       ) : (
-        <div className="relative flex flex-1 flex-col min-h-0 overflow-hidden">
-          {tab === "overview" && snapshot && (
-            <OverviewLens
-              baseEndpoints={baseEndpoints}
-              hostBoards={baseHostBoards}
-              stackStats={stackStats}
-              principalsCount={snapshot.principals.length}
-              flowsCount={snapshot.dataFlows.length}
-              segmentFilter={segmentFilter}
-              inspectorOpen={inspectorVisible}
-              onSelectSegment={handleSelectSegment}
-              onJumpHost={handleJumpHost}
-              onJumpStack={handleJumpStack}
-              onOpenBoard={handleOpenBoard}
-            />
-          )}
+        <div className="relative flex flex-1 min-h-0 overflow-hidden bg-[var(--background)]">
+          <div className="relative flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden">
+            {tab === "overview" && snapshot && (
+              <OverviewLens
+                baseEndpoints={baseEndpoints}
+                hostBoards={baseHostBoards}
+                stackStats={stackStats}
+                principalsCount={snapshot.principals.length}
+                flowsCount={snapshot.dataFlows.length}
+                segmentFilter={segmentFilter}
+                onSelectSegment={handleSelectSegment}
+                onJumpHost={handleJumpHost}
+                onJumpStack={handleJumpStack}
+                onOpenBoard={handleOpenBoard}
+              />
+            )}
 
-          {tab === "sitemap" && snapshot && (
-            <SitemapBoardLens
-              allScopedHostBoards={baseHostBoards}
-              hostBoards={filteredHostBoards}
-              hostFilter={hostFilter}
-              selectedEndpointId={selectedEndpointId}
-              selectedClusterKey={selectedClusterKey}
-              inspectorOpen={inspectorVisible}
-              onSelectHostFilter={setHostFilter}
-              onSelectEndpoint={handleSelectEndpoint}
-              onSelectCluster={handleSelectCluster}
-              onToggleFocus={handleToggleFocus}
-            />
-          )}
+            {tab === "sitemap" && snapshot && (
+              <SitemapBoardLens
+                allScopedHostBoards={baseHostBoards}
+                hostBoards={filteredHostBoards}
+                hostFilter={hostFilter}
+                selectedEndpointId={selectedEndpointId}
+                selectedClusterKey={selectedClusterKey}
+                onSelectHostFilter={setHostFilter}
+                onSelectEndpoint={handleSelectEndpoint}
+                onSelectCluster={handleSelectCluster}
+                onToggleFocus={handleToggleFocus}
+              />
+            )}
 
-          {tab === "endpoints" && snapshot && (
-            <EndpointsLens
-              endpoints={filteredEndpoints}
-              filterKey={endpointsFilterKey}
-              hostTechByHost={hostTechByHost}
-              selectedEndpointId={selectedEndpointId}
-              inspectorOpen={inspectorVisible}
-              coverageLabel={coverageLabel}
-              onSelectEndpoint={handleSelectEndpoint}
-              onToggleFocus={handleToggleFocus}
-            />
-          )}
+            {tab === "endpoints" && snapshot && (
+              <EndpointsLens
+                endpoints={filteredEndpoints}
+                filterKey={endpointsFilterKey}
+                hostTechByHost={hostTechByHost}
+                selectedEndpointId={selectedEndpointId}
+                coverageLabel={coverageLabel}
+                onSelectEndpoint={handleSelectEndpoint}
+                onToggleFocus={handleToggleFocus}
+              />
+            )}
 
-          {tab === "auth" && snapshot && (
-            <AuthFlowsLens
-              snapshot={snapshot}
-              endpoints={filteredEndpoints}
-              selectedEndpointId={selectedEndpointId}
-              inspectorOpen={inspectorVisible}
-              onSelectEndpoint={handleSelectEndpoint}
-              onRenamePrincipal={handleRenamePrincipal}
-            />
-          )}
+            {tab === "auth" && snapshot && (
+              <AuthFlowsLens
+                snapshot={snapshot}
+                endpoints={filteredEndpoints}
+                selectedEndpointId={selectedEndpointId}
+                onSelectEndpoint={handleSelectEndpoint}
+                onRenamePrincipal={handleRenamePrincipal}
+              />
+            )}
+          </div>
 
-          {/* FLOATING DETACHED RIGHT INSPECTOR CARD (SiteAI #7 signature — offset clear of zoom rail) */}
+          {/* DETACHED FLEX-SIBLING INSPECTOR CARD (Zero content overlap across all lenses & viewports) */}
           {inspectorVisible && (
             <aside
-              className={cn(
-                "absolute top-3 bottom-4 z-30 flex w-[364px] max-w-[calc(100%-5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xl",
-                tab === "sitemap" ? "right-[68px]" : "right-4",
-              )}
+              aria-label={
+                activeDossier
+                  ? `${activeDossier.endpoint.method} ${activeDossier.endpoint.canonicalPath}`
+                  : selectedClusterData
+                    ? `${selectedClusterData.hostBoard.host} ${selectedClusterData.cluster.name}`
+                    : t("inspector.title")
+              }
+              className="my-3 mr-3 flex w-[372px] max-w-[44vw] shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-xl overscroll-contain"
             >
               {selectedEndpointId ? (
                 !activeDossier ? (
                   <div className="flex flex-1 items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                     <span>{t("surface.dossierSelectHint")}</span>
                   </div>
                 ) : (
@@ -3290,9 +3880,9 @@ export function AttackSurfaceView({
                           </div>
                           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                             {activeDossier.endpoint.secure ? (
-                              <Lock className="h-3 w-3 text-[var(--ok-fg)]" />
+                              <Lock className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
                             ) : (
-                              <LockOpen className="h-3 w-3 text-[var(--warn-fg)]" />
+                              <LockOpen className="h-3 w-3 text-[var(--warn-fg)]" aria-hidden="true" />
                             )}
                             <span className="truncate font-mono">{activeDossier.endpoint.host}</span>
                           </div>
@@ -3302,17 +3892,19 @@ export function AttackSurfaceView({
                           type="button"
                           variant="ghost"
                           size="icon-xs"
+                          aria-label={t("surface.closeInspector")}
+                          title={`${t("surface.closeInspector")} (Esc)`}
                           onClick={() => {
                             setSelectedEndpointId(null);
                             setSelectedClusterKey(null);
                           }}
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
                         </Button>
                       </div>
 
-                      {/* Star + Coverage + Pin */}
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      {/* Row 1: Star + Coverage + Pin + Copy JSON (clean single aligned toolbar) */}
+                      <div className="flex items-center gap-1.5">
                         <Button
                           type="button"
                           size="xs"
@@ -3321,10 +3913,12 @@ export function AttackSurfaceView({
                               ? "default"
                               : "outline"
                           }
+                          aria-pressed={activeDossier.endpoint.annotation.humanPriority}
                           onClick={() => void handleToggleFocus(activeDossier.endpoint)}
-                          className="gap-1"
+                          className="h-7 gap-1 px-2"
                         >
                           <Star
+                            aria-hidden="true"
                             className={cn(
                               "h-3 w-3",
                               activeDossier.endpoint.annotation.humanPriority && "fill-current",
@@ -3346,7 +3940,10 @@ export function AttackSurfaceView({
                             )
                           }
                         >
-                          <SelectTrigger className="h-7 w-[124px] text-xs">
+                          <SelectTrigger
+                            aria-label={t("surface.coverageStatus")}
+                            className="h-7 flex-1 min-w-[110px] bg-[var(--background)] text-xs"
+                          >
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -3364,89 +3961,95 @@ export function AttackSurfaceView({
                               activeDossier.endpoint,
                               snapshot?.pinnedPaths,
                             );
+                            const pinLabel = pinned
+                              ? t("surface.unpinLiteralPath")
+                              : t("surface.pinLiteralPath");
                             return (
                               <Button
                                 type="button"
-                                size="xs"
-                                variant="ghost"
+                                size="icon-xs"
+                                variant={pinned ? "secondary" : "outline"}
+                                aria-label={pinLabel}
+                                aria-pressed={pinned}
                                 onClick={() => void handleTogglePin(activeDossier.endpoint)}
-                                title={
-                                  pinned
-                                    ? t("surface.unpinLiteralPath")
-                                    : t("surface.pinLiteralPath")
-                                }
+                                title={pinLabel}
+                                className="h-7 w-7 shrink-0"
                               >
                                 {pinned ? (
-                                  <PinOff className="h-3.5 w-3.5" />
+                                  <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
                                 ) : (
-                                  <Pin className="h-3.5 w-3.5" />
+                                  <Pin className="h-3.5 w-3.5" aria-hidden="true" />
                                 )}
                               </Button>
                             );
                           })()}
-                      </div>
 
-                      {/* Quick Actions: Repeater / Intruder / Copy JSON */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {activeDossier.endpoint.protocol === "http" && (
-                          <>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              className="gap-1"
-                              onClick={() => {
-                                const synthetic = makeSyntheticEntryForEndpoint(
-                                  activeDossier.endpoint,
-                                  getEntryById,
-                                );
-                                makeContextActions(synthetic).onSendToRepeater?.();
-                              }}
-                            >
-                              <Send className="h-3 w-3" />
-                              <span>{t("surface.openInRepeater")}</span>
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              className="gap-1"
-                              onClick={() => {
-                                const synthetic = makeSyntheticEntryForEndpoint(
-                                  activeDossier.endpoint,
-                                  getEntryById,
-                                );
-                                makeContextActions(synthetic).onSendToIntruder?.();
-                              }}
-                            >
-                              <Zap className="h-3 w-3" />
-                              <span>{t("surface.openInIntruder")}</span>
-                            </Button>
-                          </>
-                        )}
                         <Button
                           type="button"
-                          size="xs"
+                          size="icon-xs"
                           variant="outline"
-                          className="ml-auto gap-1"
+                          aria-label={
+                            copiedDossier
+                              ? t("surface.copiedDossierJson")
+                              : t("surface.copyDossierJson")
+                          }
+                          title={
+                            copiedDossier
+                              ? t("surface.copiedDossierJson")
+                              : t("surface.copyDossierJson")
+                          }
                           onClick={() => void handleCopyDossierJson(activeDossier)}
+                          className="h-7 w-7 shrink-0"
                         >
                           {copiedDossier ? (
-                            <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                            <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" aria-hidden="true" />
                           ) : (
-                            <Copy className="h-3 w-3" />
+                            <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                           )}
-                          <span>
-                            {copiedDossier
-                              ? t("surface.copiedDossierJson")
-                              : t("surface.copyDossierJson")}
-                          </span>
                         </Button>
                       </div>
+
+                      {/* Row 2: Balanced Quick Actions Grid (Zero orphaned wrap) */}
+                      {activeDossier.endpoint.protocol === "http" && (
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className="h-7 w-full gap-1.5"
+                            onClick={() => {
+                              const synthetic = makeSyntheticEntryForEndpoint(
+                                activeDossier.endpoint,
+                                getEntryById,
+                              );
+                              makeContextActions(synthetic).onSendToRepeater?.();
+                            }}
+                          >
+                            <Send className="h-3 w-3" aria-hidden="true" />
+                            <span className="truncate">{t("surface.openInRepeater")}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="outline"
+                            className="h-7 w-full gap-1.5"
+                            onClick={() => {
+                              const synthetic = makeSyntheticEntryForEndpoint(
+                                activeDossier.endpoint,
+                                getEntryById,
+                              );
+                              makeContextActions(synthetic).onSendToIntruder?.();
+                            }}
+                          >
+                            <Zap className="h-3 w-3" aria-hidden="true" />
+                            <span className="truncate">{t("surface.openInIntruder")}</span>
+                          </Button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Endpoint Dossier Body (100% Pure Structural Facts + Notes) */}
-                    <div className="flex-1 min-h-0 divide-y divide-border overflow-y-auto text-xs">
+                    <div className="flex-1 min-h-0 divide-y divide-border overflow-y-auto overscroll-contain pb-5 text-xs">
                       {/* 1. Host Stack + Observed Paths + Structure Traits */}
                       {(activeDossier.hostTechnologies.length > 0 ||
                         activeDossier.endpoint.rawPathsSample.length > 0 ||
@@ -3512,7 +4115,7 @@ export function AttackSurfaceView({
                         <section className="space-y-2.5 p-3.5">
                           {activeDossier.endpoint.params.length > 0 && (
                             <div className="space-y-1.5">
-                              <h3 className="text-[11px] font-semibold text-muted-foreground">
+                              <h3 className="text-[11px] font-semibold tabular-nums text-muted-foreground">
                                 {t("surface.inputSchema")} ({activeDossier.endpoint.params.length})
                               </h3>
                               <div className="divide-y divide-[var(--grid-line)] rounded-lg border border-border bg-[var(--background)]">
@@ -3545,7 +4148,7 @@ export function AttackSurfaceView({
                                   <button
                                     type="button"
                                     onClick={() => setInspectorParamLimit((n) => n + 32)}
-                                    className="w-full py-1.5 text-center text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                                    className="w-full py-1.5 text-center text-[11px] text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                                   >
                                     {t("surface.showMoreItems", {
                                       count:
@@ -3589,32 +4192,35 @@ export function AttackSurfaceView({
                             </div>
                           )}
                           <div className="space-y-1">
-                            {activeDossier.endpoint.authCells.map((c) => (
-                              <div
-                                key={c.principalId}
-                                className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5"
-                              >
-                                <span className="truncate font-medium text-foreground">
-                                  {c.principalLabel}
-                                </span>
-                                <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
-                                  <span
-                                    style={{
-                                      color: c.hasAuthError
-                                        ? "var(--warn-fg)"
-                                        : c.has2xx
-                                          ? "var(--ok-fg)"
-                                          : "var(--muted-foreground)",
-                                    }}
-                                  >
-                                    {c.statuses.join("/") || "—"}
+                            {activeDossier.endpoint.authCells.map((c) => {
+                              const tone = authCellTone(c);
+                              return (
+                                <div
+                                  key={c.principalId}
+                                  className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5"
+                                >
+                                  <span className="truncate font-medium text-foreground">
+                                    {c.principalLabel}
                                   </span>
-                                  <span className="text-[10px] text-muted-foreground">
-                                    ×{c.requestCount} (~{c.avgLength} B)
-                                  </span>
+                                  <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
+                                    <span
+                                      className="inline-flex items-center gap-1 font-semibold"
+                                      style={{ color: tone.fg }}
+                                    >
+                                      <span
+                                        aria-hidden="true"
+                                        className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                        style={{ backgroundColor: tone.fg }}
+                                      />
+                                      {c.statuses.join("/") || "—"}
+                                    </span>
+                                    <span className="text-[10px] text-muted-foreground">
+                                      ×{c.requestCount} (~{c.avgLength} B)
+                                    </span>
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </section>
                       )}
@@ -3634,7 +4240,7 @@ export function AttackSurfaceView({
                                   key={f.id}
                                   type="button"
                                   onClick={() => handleSelectEndpoint(f.fromEndpointId)}
-                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer"
+                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
                                   <span className="text-[10px] font-semibold text-muted-foreground">
                                     IN
@@ -3662,7 +4268,7 @@ export function AttackSurfaceView({
                                   key={f.id}
                                   type="button"
                                   onClick={() => handleSelectEndpoint(f.toEndpointId)}
-                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer"
+                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
                                   <span className="text-[10px] font-semibold text-[var(--info-fg)]">
                                     OUT
@@ -3690,7 +4296,7 @@ export function AttackSurfaceView({
                       {/* 5. Human + AI Collaborative Notes & Findings */}
                       <section className="space-y-2 p-3.5">
                         <div className="flex items-center justify-between">
-                          <h3 className="text-[11px] font-semibold text-muted-foreground">
+                          <h3 className="text-[11px] font-semibold tabular-nums text-muted-foreground">
                             {t("surface.hypotheses")} (
                             {activeDossier.endpoint.annotation.hypotheses.length})
                           </h3>
@@ -3717,6 +4323,7 @@ export function AttackSurfaceView({
                               value={hypTitle}
                               onChange={(e) => setHypTitle(e.target.value)}
                               placeholder={t("surface.hypothesisTitlePlaceholder")}
+                              aria-label={t("surface.hypothesisTitleLabel")}
                               className="h-7 text-xs"
                             />
                             <div className="flex items-center gap-1.5">
@@ -3724,13 +4331,17 @@ export function AttackSurfaceView({
                                 value={hypCategory}
                                 onChange={(e) => setHypCategory(e.target.value)}
                                 placeholder="AuthZ / Logic / Note"
+                                aria-label={t("surface.hypothesisCategoryLabel")}
                                 className="h-7 flex-1 text-xs"
                               />
                               <Select
                                 value={hypSeverity}
                                 onValueChange={(v) => setHypSeverity(v as SurfaceRiskLevel)}
                               >
-                                <SelectTrigger className="h-7 w-24 text-xs">
+                                <SelectTrigger
+                                  aria-label={t("surface.hypothesisSeverityLabel")}
+                                  className="h-7 w-24 text-xs"
+                                >
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -3745,8 +4356,9 @@ export function AttackSurfaceView({
                               value={hypDetail}
                               onChange={(e) => setHypDetail(e.target.value)}
                               placeholder={t("surface.hypothesisDetailPlaceholder")}
+                              aria-label={t("surface.hypothesisDetailLabel")}
                               rows={2}
-                              className="w-full rounded-md border border-input bg-transparent px-2 py-1 text-xs text-foreground outline-none focus:border-[var(--ring)]"
+                              className="w-full rounded-md border border-input bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             />
                             <div className="flex justify-end gap-1">
                               <Button
@@ -3755,10 +4367,10 @@ export function AttackSurfaceView({
                                 variant="ghost"
                                 onClick={() => setHypOpen(false)}
                               >
-                                Cancel
+                                {t("common.cancel")}
                               </Button>
                               <Button type="submit" size="xs">
-                                Save
+                                {t("common.save")}
                               </Button>
                             </div>
                           </form>
@@ -3782,12 +4394,14 @@ export function AttackSurfaceView({
                                 </div>
                                 <button
                                   type="button"
+                                  aria-label={`${t("surface.deleteNote")}: ${h.title}`}
+                                  title={t("surface.deleteNote")}
                                   onClick={() =>
                                     void handleDeleteHypothesis(activeDossier.endpoint.id, h.id)
                                   }
-                                  className="text-muted-foreground hover:text-[var(--err-fg)] cursor-pointer"
+                                  className="rounded-xs p-0.5 text-muted-foreground hover:bg-accent hover:text-[var(--err-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
-                                  <Trash2 className="h-3 w-3" />
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
                                 </button>
                               </div>
                               {h.detail && (
@@ -3811,6 +4425,7 @@ export function AttackSurfaceView({
                                     <button
                                       key={st}
                                       type="button"
+                                      aria-pressed={h.status === st}
                                       onClick={() =>
                                         void handleUpdateHypothesisStatus(
                                           activeDossier.endpoint.id,
@@ -3819,7 +4434,7 @@ export function AttackSurfaceView({
                                         )
                                       }
                                       className={cn(
-                                        "px-1.5 py-0.5 text-[10px] capitalize cursor-pointer",
+                                        "px-1.5 py-0.5 text-[10px] capitalize cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                         h.status === st
                                           ? st === "confirmed"
                                             ? "bg-[var(--err-bg)] font-semibold text-[var(--err-fg)]"
@@ -3841,21 +4456,35 @@ export function AttackSurfaceView({
                         <div className="space-y-1.5 pt-1">
                           <textarea
                             value={notesDraft}
+                            aria-label={t("surface.notesPlaceholder")}
                             onChange={(e) => {
                               setNotesDraft(e.target.value);
                               setNotesDirty(true);
                             }}
+                            onKeyDown={(e) => {
+                              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+                                e.preventDefault();
+                                void handleSaveNotes(activeDossier.endpoint.id);
+                              }
+                            }}
                             placeholder={t("surface.notesPlaceholder")}
                             rows={2}
-                            className="w-full rounded-lg border border-input bg-[var(--background)] px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--ring)]"
+                            className="w-full rounded-lg border border-input bg-[var(--background)] px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--ring)] focus-visible:ring-2 focus-visible:ring-ring/40"
                           />
-                          <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                            <span>
-                              {notesDirty
-                                ? "Unsaved edits"
-                                : activeDossier.endpoint.annotation.updatedBy
-                                  ? `${activeDossier.endpoint.annotation.updatedBy} · ${activeDossier.endpoint.annotation.updatedAt}`
-                                  : ""}
+                          <div className="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                            <span className="tabular-nums">
+                              {savedNotesFlash ? (
+                                <span className="inline-flex items-center gap-1 font-medium text-[var(--ok-fg)]">
+                                  <Check className="h-3 w-3" aria-hidden="true" />
+                                  {t("surface.notesSaved")}
+                                </span>
+                              ) : notesDirty ? (
+                                t("surface.unsavedEdits")
+                              ) : activeDossier.endpoint.annotation.updatedBy ? (
+                                `${activeDossier.endpoint.annotation.updatedBy} · ${activeDossier.endpoint.annotation.updatedAt}`
+                              ) : (
+                                ""
+                              )}
                             </span>
                             <Button
                               type="button"
@@ -3900,7 +4529,7 @@ export function AttackSurfaceView({
                                     key={rel.id}
                                     type="button"
                                     onClick={() => handleSelectEndpoint(rel.id)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-border bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10.5px] hover:border-[var(--brand-accent)] cursor-pointer"
+                                    className="inline-flex items-center gap-1 rounded-md border border-border bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10.5px] hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                   >
                                     <span
                                       className="font-bold"
@@ -3952,12 +4581,14 @@ export function AttackSurfaceView({
                         type="button"
                         variant="ghost"
                         size="icon-xs"
+                        aria-label={t("surface.closeInspector")}
+                        title={`${t("surface.closeInspector")} (Esc)`}
                         onClick={() => setSelectedClusterKey(null)}
                       >
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
                       </Button>
                     </div>
-                    <div className="flex-1 min-h-0 divide-y divide-[var(--grid-line)] overflow-y-auto">
+                    <div className="flex-1 min-h-0 divide-y divide-[var(--grid-line)] overflow-y-auto overscroll-contain pb-4">
                       {selectedClusterData.cluster.endpoints
                         .slice(0, clusterEpLimit)
                         .map((ep) => (
@@ -3965,7 +4596,7 @@ export function AttackSurfaceView({
                             key={ep.id}
                             type="button"
                             onClick={() => handleSelectEndpoint(ep.id)}
-                            className="w-full space-y-1 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--grid-hover)] cursor-pointer"
+                            className="w-full space-y-1 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--grid-hover)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
                             <div className="flex items-center gap-2">
                               <span
@@ -3999,7 +4630,7 @@ export function AttackSurfaceView({
                         <button
                           type="button"
                           onClick={() => setClusterEpLimit((n) => n + 40)}
-                          className="w-full py-2 text-center text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                          className="w-full py-2 text-center text-xs text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                         >
                           {t("surface.showMoreItems", {
                             count: selectedClusterData.cluster.endpoints.length - clusterEpLimit,

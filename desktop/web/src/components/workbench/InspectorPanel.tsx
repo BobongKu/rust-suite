@@ -512,7 +512,8 @@ function InspectorSectionTable({
 
   const canMutateList =
     editable && sectionId !== "attributes" && !isReadOnlySection(sectionId);
-  const clampedIdx = items.length > 0 ? Math.min(Math.max(0, selectedIdx), items.length - 1) : -1;
+  const clampedIdx =
+    selectedIdx >= 0 && items.length > 0 ? Math.min(selectedIdx, items.length - 1) : -1;
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="border-b border-border">
@@ -572,7 +573,6 @@ function InspectorSectionTable({
                       onOpenRow(idx);
                     }}
                     onFocus={() => onFocusIndex(idx)}
-                    onMouseEnter={() => onFocusIndex(idx)}
                     className={cn(
                       "grid w-full grid-cols-[minmax(0,38%)_minmax(0,1fr)_20px] items-start gap-2 rounded-sm px-2 py-1 text-left text-xs cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       isTargeted
@@ -615,7 +615,7 @@ function InspectorSectionTable({
               size="icon-xs"
               disabled={clampedIdx < 0}
               onClick={() => clampedIdx >= 0 && onDeleteRow(clampedIdx)}
-              className="text-destructive"
+              className="text-[var(--err-fg)] hover:text-[var(--err-fg)]"
               aria-label={t("common.delete")}
               title={t("common.delete")}
             >
@@ -701,14 +701,14 @@ export function InspectorPanel({
   const [decodeChain, setDecodeChain] = React.useState<InspectorCodec[]>([]);
   const [pendingCodec, setPendingCodec] = React.useState<InspectorCodec>("url");
   const [sectionFocusIdx, setSectionFocusIdx] = React.useState<Record<InspectorSectionId, number>>({
-    attributes: 0,
-    query: 0,
-    body: 0,
-    cookies: 0,
-    requestHeaders: 0,
-    responseBody: 0,
-    responseCookies: 0,
-    responseHeaders: 0,
+    attributes: -1,
+    query: -1,
+    body: -1,
+    cookies: -1,
+    requestHeaders: -1,
+    responseBody: -1,
+    responseCookies: -1,
+    responseHeaders: -1,
   });
 
   const [copiedField, setCopiedField] = React.useState<string | null>(null);
@@ -730,6 +730,16 @@ export function InspectorPanel({
         selfMutatedRef.current = false;
       } else {
         setDrillDown(null);
+        setSectionFocusIdx({
+          attributes: -1,
+          query: -1,
+          body: -1,
+          cookies: -1,
+          requestHeaders: -1,
+          responseBody: -1,
+          responseCookies: -1,
+          responseHeaders: -1,
+        });
       }
     }
     prevMsgIdentityRef.current = identity;
@@ -1219,7 +1229,7 @@ export function InspectorPanel({
                 </div>
 
                 {decodedChainResult.error && (
-                  <p role="alert" className="text-xs text-destructive">
+                  <p role="alert" className="text-xs text-[var(--err-fg)]">
                     {decodedChainResult.error}
                   </p>
                 )}
@@ -1307,7 +1317,7 @@ export function InspectorPanel({
                   variant="outline"
                   size="xs"
                   onClick={handleDeleteFromDrillDown}
-                  className="text-destructive"
+                  className="text-[var(--err-fg)] hover:text-[var(--err-fg)]"
                 >
                   {t("common.delete")}
                 </Button>
@@ -1318,7 +1328,7 @@ export function InspectorPanel({
                 {t("common.cancel")}
               </Button>
               <Button
-                variant="default"
+                variant="secondary"
                 size="xs"
                 disabled={
                   drillDown.isNew ? !draftName.trim() : !drillIsDirty
@@ -1414,9 +1424,6 @@ export function InspectorPanel({
         </div>
 
         <div className="flex flex-col gap-1">
-          <span className="text-xs font-medium text-muted-foreground">
-            {t("inspector.selection")}
-          </span>
           <pre
             tabIndex={0}
             className="max-h-20 overflow-auto rounded-sm border border-border bg-card p-2 font-mono text-xs text-foreground whitespace-pre-wrap break-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1710,9 +1717,11 @@ export function InspectorPanel({
     );
   };
 
+  const isHostedInDock = expandNonce !== undefined || collapseNonce !== undefined;
+
   return (
     <div className="flex flex-col">
-      {/* Compact Inspector control header with Expand all / Collapse all + optional dock/close */}
+      {/* Compact Inspector control header (suppress duplicate Expand/Collapse when hosted inside RightRailDock) */}
       <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/70 px-2">
         <span className="text-xs font-medium text-muted-foreground">
           {effectiveEditable ? t("inspector.editable") : t("inspector.readOnly")}
@@ -1740,24 +1749,28 @@ export function InspectorPanel({
               </Button>
             </>
           )}
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setInternalExpandNonce((n) => n + 1)}
-            aria-label={t("inspector.expandAll")}
-            title={t("inspector.expandAll")}
-          >
-            <ChevronsUpDown className="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            onClick={() => setInternalCollapseNonce((n) => n + 1)}
-            aria-label={t("inspector.collapseAll")}
-            title={t("inspector.collapseAll")}
-          >
-            <ChevronsDownUp className="h-3.5 w-3.5" />
-          </Button>
+          {!isHostedInDock && (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setInternalExpandNonce((n) => n + 1)}
+                aria-label={t("inspector.expandAll")}
+                title={t("inspector.expandAll")}
+              >
+                <ChevronsUpDown className="h-3.5 w-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                onClick={() => setInternalCollapseNonce((n) => n + 1)}
+                aria-label={t("inspector.collapseAll")}
+                title={t("inspector.collapseAll")}
+              >
+                <ChevronsDownUp className="h-3.5 w-3.5" />
+              </Button>
+            </>
+          )}
           {onClose && (
             <Button
               variant="ghost"
@@ -1797,7 +1810,7 @@ export function InspectorPanel({
             expandNonce={combinedExpandNonce}
             collapseNonce={combinedCollapseNonce}
             editable={effectiveEditable}
-            selectedIdx={sectionFocusIdx[sectionId] ?? 0}
+            selectedIdx={sectionFocusIdx[sectionId] ?? -1}
             onFocusIndex={(idx) =>
               setSectionFocusIdx((prev) => ({ ...prev, [sectionId]: idx }))
             }
@@ -2115,7 +2128,7 @@ export function CustomActionsPanel({
           {t("inspector.customActions")}
         </span>
         <Button
-          variant="default"
+          variant="secondary"
           size="xs"
           disabled={running || !script.trim()}
           onClick={() => void handleRun()}
@@ -2179,7 +2192,7 @@ export function CustomActionsPanel({
         {(invokeError || result?.error) && (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-sm border border-destructive/40 bg-destructive/10 p-2 font-mono text-xs text-[var(--err-fg)] break-words"
+            className="flex items-start gap-2 rounded-sm border border-[var(--err-border)] bg-[var(--err-bg)] p-2 font-mono text-xs text-[var(--err-fg)] break-words"
           >
             <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>{invokeError || result?.error}</span>
@@ -2193,7 +2206,7 @@ export function CustomActionsPanel({
               Modified request ready
             </span>
             <Button
-              variant="default"
+              variant="secondary"
               size="xs"
               disabled={!onApplyRequest}
               onClick={() => {
@@ -2205,10 +2218,10 @@ export function CustomActionsPanel({
             >
               {applied ? (
                 <>
-                  <Check className="h-3.5 w-3.5" /> Applied
+                  <Check className="h-3.5 w-3.5" /> {t("common.apply")}
                 </>
               ) : (
-                "Apply modified request"
+                t("inspector.applyChanges")
               )}
             </Button>
           </div>

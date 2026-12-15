@@ -1,6 +1,6 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
-import { RotateCcw } from "lucide-react";
+import { ArrowLeft, ArrowRight, RotateCcw } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import {
@@ -139,6 +139,8 @@ export interface DataGridController<K extends string = string> {
   suppressClickRef: React.MutableRefObject<boolean>;
   startResize: (colId: K, e: React.PointerEvent<HTMLElement>) => void;
   startReorder: (colId: K, e: React.PointerEvent<HTMLElement>) => void;
+  moveColumn: (colId: K, delta: -1 | 1) => void;
+  resizeColumnBy: (colId: K, deltaPx: number) => void;
   resetColumnWidth: (colId: K) => void;
   resetColumns: () => void;
   hasCustomLayout: boolean;
@@ -177,6 +179,8 @@ export function useDataGridColumns<K extends string>(
   widthsRef.current = widths;
   const orderRef = React.useRef(order);
   orderRef.current = order;
+  const visibleMapRef = React.useRef(visibleMap);
+  visibleMapRef.current = visibleMap;
 
   // Keep order & widths synced if dynamic columns appear/disappear (e.g. Intruder grep extracts)
   const colIdsKey = React.useMemo(() => columns.map((c) => c.id).join("|"), [columns]);
@@ -459,6 +463,60 @@ export function useDataGridColumns<K extends string>(
     [colMap, tableId],
   );
 
+  const moveColumn = React.useCallback(
+    (colId: K, delta: -1 | 1) => {
+      const col = colMap.get(colId);
+      if (!col || col.reorderable === false) return;
+      setOrder((prev) => {
+        const idx = prev.indexOf(colId);
+        if (idx < 0) return prev;
+        let targetIdx = idx + delta;
+        while (targetIdx >= 0 && targetIdx < prev.length) {
+          const candidateId = prev[targetIdx];
+          const candidateCol = colMap.get(candidateId);
+          const isVisible =
+            !visibleMapRef.current ||
+            visibleMapRef.current[candidateId] !== false;
+          if (isVisible && candidateCol?.reorderable !== false) {
+            break;
+          }
+          targetIdx += delta;
+        }
+        if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+        const next = [...prev];
+        next.splice(idx, 1);
+        next.splice(targetIdx, 0, colId);
+        orderRef.current = next;
+        savePersistedState(tableId, {
+          order: next,
+          widths: widthsRef.current,
+        });
+        return next;
+      });
+    },
+    [colMap, tableId],
+  );
+
+  const resizeColumnBy = React.useCallback(
+    (colId: K, deltaPx: number) => {
+      const col = colMap.get(colId);
+      if (!col || col.resizable === false) return;
+      setWidths((prev) => {
+        const current = prev[colId] ?? col.defaultWidth;
+        const nextWidth = clampWidth(current + deltaPx, col);
+        if (nextWidth === current) return prev;
+        const next = { ...prev, [colId]: nextWidth };
+        widthsRef.current = next;
+        savePersistedState(tableId, {
+          order: orderRef.current,
+          widths: next,
+        });
+        return next;
+      });
+    },
+    [colMap, tableId],
+  );
+
   const resetColumnWidth = React.useCallback(
     (colId: K) => {
       const col = colMap.get(colId);
@@ -504,6 +562,8 @@ export function useDataGridColumns<K extends string>(
     suppressClickRef,
     startResize,
     startReorder,
+    moveColumn,
+    resizeColumnBy,
     resetColumnWidth,
     resetColumns,
     hasCustomLayout,
@@ -559,12 +619,16 @@ export function DataGridTh<K extends string>({
   grid,
   col,
   isLast = false,
+  sortDirection,
+  colLabel,
   className,
   children,
 }: {
   grid: DataGridController<K>;
   col: DataGridColumnDef<K>;
   isLast?: boolean;
+  sortDirection?: "ascending" | "descending" | "none";
+  colLabel?: string;
   className?: string;
   children: React.ReactNode;
 }) {
@@ -579,6 +643,22 @@ export function DataGridTh<K extends string>({
       ? grid.dragState.side
       : undefined;
   const isResizing = grid.resizingColId === col.id;
+  const currentWidth = grid.widths[col.id] ?? col.defaultWidth;
+  const minWidth = col.minWidth ?? DEFAULT_MIN_WIDTH;
+  const maxWidth = col.maxWidth ?? DEFAULT_MAX_WIDTH;
+  const visIdx = grid.visibleColumns.findIndex((c) => c.id === col.id);
+  const canMoveLeft =
+    reorderable &&
+    visIdx > 0 &&
+    grid.visibleColumns
+      .slice(0, visIdx)
+      .some((c) => c.reorderable !== false);
+  const canMoveRight =
+    reorderable &&
+    visIdx >= 0 &&
+    grid.visibleColumns
+      .slice(visIdx + 1)
+      .some((c) => c.reorderable !== false);
 
   const alignClass =
     col.align === "right"
@@ -595,12 +675,18 @@ export function DataGridTh<K extends string>({
           data-reorderable={reorderable ? "true" : undefined}
           data-dragging={isDragging ? "true" : undefined}
           data-drop-side={dropSide}
+          aria-sort={sortDirection}
           draggable={false}
           title={reorderable ? t("grid.reorderHint") : undefined}
           style={{ WebkitUserSelect: "none", touchAction: "none" }}
           onDragStart={(e) => e.preventDefault()}
           onMouseDown={(e) => {
-            if (e.button === 0) e.preventDefault();
+            if (
+              e.button === 0 &&
+              !(e.target as HTMLElement).closest("button,a,input,select")
+            ) {
+              e.preventDefault();
+            }
           }}
           onPointerDown={(e) => grid.startReorder(col.id, e)}
           onClickCapture={(e) => {
@@ -620,8 +706,14 @@ export function DataGridTh<K extends string>({
           {resizable && (
             <span
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
-              aria-label={`Resize ${col.id} column`}
+              aria-label={t("grid.resizeColumn", {
+                column: colLabel ?? col.id,
+              })}
+              aria-valuenow={currentWidth}
+              aria-valuemin={minWidth}
+              aria-valuemax={maxWidth}
               data-grid-resizer="true"
               data-last={isLast ? "true" : undefined}
               data-resizing={isResizing ? "true" : undefined}
@@ -632,22 +724,56 @@ export function DataGridTh<K extends string>({
                 e.stopPropagation();
                 grid.resetColumnWidth(col.id);
               }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  grid.resizeColumnBy(col.id, -16);
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  grid.resizeColumnBy(col.id, 16);
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  grid.resetColumnWidth(col.id);
+                }
+              }}
               onClick={(e) => e.stopPropagation()}
-              className="rs-col-resizer"
+              className="rs-col-resizer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           )}
         </th>
       </ContextMenuTrigger>
       <ContextMenuContent className="min-w-[13rem]">
+        {reorderable && (
+          <>
+            <ContextMenuItem
+              disabled={!canMoveLeft}
+              onClick={() => grid.moveColumn(col.id, -1)}
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("grid.moveLeft")}</span>
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={!canMoveRight}
+              onClick={() => grid.moveColumn(col.id, 1)}
+            >
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("grid.moveRight")}</span>
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        )}
         {resizable && (
           <ContextMenuItem onClick={() => grid.resetColumnWidth(col.id)}>
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{t("grid.resetColumnWidth")}</span>
           </ContextMenuItem>
         )}
         {resizable && <ContextMenuSeparator />}
         <ContextMenuItem onClick={grid.resetColumns}>
-          <RotateCcw className="h-3.5 w-3.5" />
+          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t("grid.resetColumns")}</span>
         </ContextMenuItem>
       </ContextMenuContent>

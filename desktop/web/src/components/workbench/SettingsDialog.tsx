@@ -31,6 +31,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { formatShortcut } from "@/lib/platform";
 import { useI18n, type LocaleId, type TranslationKey } from "@/lib/i18n";
 import { backend } from "@/bridge/client";
 import type {
@@ -213,8 +214,6 @@ const TREE: TreeGroup[] = [
           "inspector",
           "widgets",
           "dock",
-          "left",
-          "right",
           "auto-expand",
           "collapse",
         ],
@@ -317,7 +316,16 @@ const VALID_PAGES = new Set<string>([
 
 function normalizePage(page?: string): SettingsPageId {
   if (!page) return "tools.proxy";
-  if (page === "ui.charset" || page === "ui.editor.font") return "ui.editor";
+  if (
+    page === "ui.charset" ||
+    page === "ui.editor.font" ||
+    page === "tools.repeater" ||
+    page === "tools.intruder" ||
+    page === "tools.sequencer"
+  ) {
+    return "ui.editor";
+  }
+  if (page === "suite.perf") return "ui.display";
   if (page === "tools.proxy.listeners") return "tools.proxy";
   if (VALID_PAGES.has(page)) return page as SettingsPageId;
   return "tools.proxy";
@@ -578,6 +586,7 @@ const MISC_PROXY_FLAGS: {
   key: keyof ProxyOptionsDto;
   label: string;
   description: string;
+  invert?: boolean;
 }[] = [
   {
     key: "unpackGzip",
@@ -626,8 +635,9 @@ const MISC_PROXY_FLAGS: {
   },
   {
     key: "disableWebInterface",
-    label: "Disable proxy local CA web interface",
-    description: "Turns off the built-in proxy CA download endpoint on the listener host.",
+    label: "Enable proxy local CA web interface",
+    description: "Serves the built-in proxy CA download endpoint on the listener host.",
+    invert: true,
   },
   {
     key: "suppressErrors",
@@ -636,8 +646,9 @@ const MISC_PROXY_FLAGS: {
   },
   {
     key: "dontLog",
-    label: "Do not send items to Proxy history or live tasks",
-    description: "Bypasses history recording while keeping active proxying enabled.",
+    label: "Record items in Proxy history and live tasks",
+    description: "Sends proxied traffic to Proxy history and live tasks while proxying is active.",
+    invert: true,
   },
   {
     key: "logOutOfScope",
@@ -667,151 +678,151 @@ const HOTKEY_CATEGORIES: HotkeyEntry["category"][] = [
 const HOTKEYS: HotkeyEntry[] = [
   {
     category: "Editor encoding",
-    shortcut: "Ctrl+U",
+    shortcut: formatShortcut("Ctrl+U"),
     context: "Message editor",
     action: "URL-encode key characters in selection",
   },
   {
     category: "Editor encoding",
-    shortcut: "Ctrl+Shift+U",
+    shortcut: formatShortcut("Ctrl+Shift+U"),
     context: "Message editor",
     action: "URL-decode selection",
   },
   {
     category: "Editor encoding",
-    shortcut: "Ctrl+B",
+    shortcut: formatShortcut("Ctrl+B"),
     context: "Message editor",
     action: "Base64-encode selection",
   },
   {
     category: "Editor encoding",
-    shortcut: "Ctrl+Shift+B",
+    shortcut: formatShortcut("Ctrl+Shift+B"),
     context: "Message editor",
     action: "Base64-decode selection",
   },
   {
     category: "Editor encoding",
-    shortcut: "Ctrl+H",
+    shortcut: formatShortcut("Ctrl+H"),
     context: "Message editor",
     action: "HTML-encode key characters in selection",
   },
   {
     category: "Editor encoding",
-    shortcut: "Ctrl+Shift+H",
+    shortcut: formatShortcut("Ctrl+Shift+H"),
     context: "Message editor",
     action: "HTML-decode selection",
   },
   {
     category: "Editor search",
-    shortcut: "Ctrl+S",
+    shortcut: formatShortcut("Mod+F"),
     context: "Message editor",
     action: "Focus message search bar",
   },
   {
     category: "Editor search",
-    shortcut: "Ctrl+.",
+    shortcut: formatShortcut("Ctrl+."),
     context: "Message editor",
     action: "Jump to next search match",
   },
   {
     category: "Editor search",
-    shortcut: "Ctrl+,",
+    shortcut: formatShortcut("Ctrl+,"),
     context: "Message editor",
     action: "Jump to previous search match",
   },
   {
     category: "Editor search",
-    shortcut: "Enter",
+    shortcut: formatShortcut("Enter"),
     context: "Message search input",
     action: "Jump to next match",
   },
   {
     category: "Editor search",
-    shortcut: "Shift+Enter",
+    shortcut: formatShortcut("Shift+Enter"),
     context: "Message search input",
     action: "Jump to previous match",
   },
   {
     category: "Navigation",
-    shortcut: "Cmd+K",
+    shortcut: formatShortcut("Mod+K"),
     context: "Global",
     action: "Open command palette",
   },
   {
     category: "Navigation",
-    shortcut: "Cmd+,",
+    shortcut: formatShortcut("Mod+,"),
     context: "Global",
     action: "Open Settings dialog",
   },
   {
     category: "Navigation",
-    shortcut: "Ctrl+Shift+T",
+    shortcut: formatShortcut("Ctrl+Shift+T"),
     context: "Global",
     action: "Switch to Target tool",
   },
   {
     category: "Navigation",
-    shortcut: "Ctrl+Shift+P",
+    shortcut: formatShortcut("Ctrl+Shift+P"),
     context: "Global",
     action: "Switch to Proxy tool",
   },
   {
     category: "Navigation",
-    shortcut: "Ctrl+Shift+I",
+    shortcut: formatShortcut("Ctrl+Shift+I"),
     context: "Global",
     action: "Switch to Intruder tool",
   },
   {
     category: "Navigation",
-    shortcut: "Ctrl+Shift+R",
+    shortcut: formatShortcut("Ctrl+Shift+R"),
     context: "Global",
     action: "Switch to Repeater tool",
   },
   {
     category: "Navigation",
-    shortcut: "Ctrl+Shift+L",
+    shortcut: formatShortcut("Ctrl+Shift+L"),
     context: "Global",
     action: "Switch to Logger tool",
   },
   {
     category: "Navigation",
-    shortcut: "Ctrl+Shift+O",
+    shortcut: formatShortcut("Ctrl+Shift+O"),
     context: "Global",
     action: "Switch to Organizer tool",
   },
   {
     category: "Navigation",
-    shortcut: "Esc",
+    shortcut: formatShortcut("Esc"),
     context: "Dialogs",
     action: "Close open dialog or menu",
   },
   {
     category: "Intercept, Repeater, and Decoder",
-    shortcut: "Ctrl+T",
+    shortcut: formatShortcut("Ctrl+T"),
     context: "Proxy",
     action: "Toggle Intercept on or off",
   },
   {
     category: "Intercept, Repeater, and Decoder",
-    shortcut: "Ctrl+F",
+    shortcut: formatShortcut("Ctrl+F"),
     context: "Proxy Intercept",
     action: "Forward active intercepted message",
   },
   {
     category: "Intercept, Repeater, and Decoder",
-    shortcut: "Ctrl+Space",
+    shortcut: formatShortcut("Ctrl+Space"),
     context: "Repeater",
     action: "Send active Repeater request",
   },
   {
     category: "Intercept, Repeater, and Decoder",
-    shortcut: "Cmd+Enter",
+    shortcut: formatShortcut("Mod+Enter"),
     context: "Repeater",
     action: "Send active Repeater request",
   },
   {
     category: "Intercept, Repeater, and Decoder",
-    shortcut: "Ctrl+Shift+S",
+    shortcut: formatShortcut("Mod+Shift+S"),
     context: "Decoder",
     action: "Run Smart decode on active input",
   },
@@ -904,6 +915,33 @@ function formatListenerTls(l: ProxyListenerDto): string {
   return "Default";
 }
 
+function handleTableRowKeyDown(
+  e: React.KeyboardEvent<HTMLTableRowElement>,
+  index: number,
+  total: number,
+  onSelectIndex: (nextIndex: number) => void,
+) {
+  if (e.target !== e.currentTarget) return;
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    onSelectIndex(index);
+  } else if (e.key === "ArrowDown") {
+    e.preventDefault();
+    if (index < total - 1) {
+      onSelectIndex(index + 1);
+      const next = e.currentTarget.nextElementSibling;
+      if (next instanceof HTMLElement) next.focus();
+    }
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    if (index > 0) {
+      onSelectIndex(index - 1);
+      const prev = e.currentTarget.previousElementSibling;
+      if (prev instanceof HTMLElement) prev.focus();
+    }
+  }
+}
+
 function SwitchRow({
   label,
   description,
@@ -928,6 +966,7 @@ function SwitchRow({
       <Switch
         checked={checked}
         disabled={disabled}
+        aria-label={label}
         onCheckedChange={onCheckedChange}
         className="mt-0.5"
       />
@@ -1051,7 +1090,7 @@ function HeaderHideCard({
       </div>
 
       <div className="overflow-hidden rounded-md border border-border bg-card">
-        <div className="max-h-44 overflow-y-auto">
+        <div className="max-h-44 overflow-y-auto overscroll-contain">
           {headers.length === 0 ? (
             <div className="px-3 py-4 text-center text-xs text-muted-foreground">
               No headers in hide list. Add header names below.
@@ -1059,15 +1098,22 @@ function HeaderHideCard({
           ) : (
             <table className="w-full text-left text-xs">
               <tbody>
-                {headers.map((name) => {
+                {headers.map((name, idx) => {
                   const isSelected = selectedName === name;
                   return (
                     <tr
                       key={name}
+                      tabIndex={0}
+                      aria-selected={isSelected}
                       onClick={() => setSelectedName(name)}
+                      onKeyDown={(e) =>
+                        handleTableRowKeyDown(e, idx, headers.length, (nextIdx) =>
+                          setSelectedName(headers[nextIdx] ?? null),
+                        )
+                      }
                       className={cn(
-                        "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                        isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                        "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                       )}
                     >
                       <td className="px-3 py-1.5 font-mono text-xs text-foreground">{name}</td>
@@ -1185,7 +1231,7 @@ function EditorViewsTable({
           tabIndex={0}
           role="region"
           aria-label={title}
-          className="min-w-0 flex-1 overflow-auto rounded-md border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="min-w-0 flex-1 overflow-auto overscroll-contain rounded-md border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <table className="w-full text-left text-xs">
             <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
@@ -1196,17 +1242,24 @@ function EditorViewsTable({
               </tr>
             </thead>
             <tbody>
-              {views.map((view) => {
+              {views.map((view, idx) => {
                 const isSelected = selectedId === view.id;
                 const isRaw = view.id === "raw";
                 const isHex = view.id === "hex";
                 return (
                   <tr
                     key={view.id}
+                    tabIndex={0}
+                    aria-selected={isSelected}
                     onClick={() => setSelectedId(view.id)}
+                    onKeyDown={(e) =>
+                      handleTableRowKeyDown(e, idx, views.length, (nextIdx) =>
+                        setSelectedId(views[nextIdx]?.id ?? null),
+                      )
+                    }
                     className={cn(
-                      "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                      isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                      "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                      isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                     )}
                   >
                     <td className="px-3 py-2 font-medium text-foreground">{view.label}</td>
@@ -1304,7 +1357,9 @@ function ProxyListenerModal({
   onClose,
   onSave,
 }: ProxyListenerModalProps) {
+  const { t } = useI18n();
   const [tab, setTab] = React.useState<ListenerModalTab>("binding");
+  const tabRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const [port, setPort] = React.useState(String(defaultPort));
   const [bindMode, setBindMode] = React.useState<"loopback" | "all" | "specific">("loopback");
   const [bindAddress, setBindAddress] = React.useState("127.0.0.1");
@@ -1450,8 +1505,8 @@ function ProxyListenerModal({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-xl p-0 overflow-hidden flex flex-col">
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-sidebar px-4">
-          <DialogTitle className="text-xs font-semibold">
+        <div className="flex shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-5 py-3">
+          <DialogTitle className="text-sm font-semibold">
             {mode === "add" ? "Add a new proxy listener" : "Edit proxy listener"}
           </DialogTitle>
           <DialogDescription className="sr-only">
@@ -1466,36 +1521,70 @@ function ProxyListenerModal({
           aria-label="Proxy listener configuration tabs"
           className="flex items-center gap-1 border-b border-border bg-background/60 px-3 pt-2"
         >
-          {tabs.map((t) => {
-            const active = tab === t.id;
+          {tabs.map((tabItem, index) => {
+            const active = tab === tabItem.id;
             return (
               <Button
-                key={t.id}
+                key={tabItem.id}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
+                id={`listener-tab-${tabItem.id}`}
                 type="button"
                 role="tab"
                 variant="ghost"
                 size="sm"
+                tabIndex={active ? 0 : -1}
                 aria-selected={active}
-                onClick={() => setTab(t.id)}
+                aria-controls={active ? `listener-panel-${tabItem.id}` : undefined}
+                onClick={() => setTab(tabItem.id)}
+                onKeyDown={(e) => {
+                  let nextIndex: number | null = null;
+                  if (e.key === "ArrowRight") {
+                    nextIndex = (index + 1) % tabs.length;
+                  } else if (e.key === "ArrowLeft") {
+                    nextIndex = (index - 1 + tabs.length) % tabs.length;
+                  } else if (e.key === "Home") {
+                    nextIndex = 0;
+                  } else if (e.key === "End") {
+                    nextIndex = tabs.length - 1;
+                  }
+                  if (nextIndex !== null) {
+                    e.preventDefault();
+                    setTab(tabs[nextIndex].id);
+                    tabRefs.current[nextIndex]?.focus();
+                  }
+                }}
                 className={cn(
-                  "rounded-b-none border-b-2 px-3 pb-2 pt-1.5 text-xs",
+                  "relative rounded-none px-3 pb-2 pt-1.5 text-xs",
                   active
-                    ? "border-primary bg-card font-semibold text-foreground"
-                    : "border-transparent text-muted-foreground hover:text-foreground",
+                    ? "bg-card font-semibold text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
                 )}
               >
-                {t.label}
+                <span>{tabItem.label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-[var(--tab-indicator)]"
+                  />
+                )}
               </Button>
             );
           })}
         </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col">
-          <div className="flex min-h-[290px] flex-col gap-4 p-5">
+          <div
+            role="tabpanel"
+            id={`listener-panel-${tab}`}
+            aria-labelledby={`listener-tab-${tab}`}
+            className="flex min-h-[290px] flex-col gap-4 p-5"
+          >
             {validationError && (
               <div
                 role="alert"
-                className="flex items-center gap-1.5 rounded-sm border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-[var(--err-fg)]"
+                className="flex items-center gap-1.5 rounded-sm border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-2 text-xs text-[var(--err-fg)]"
               >
                 <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                 <span>{validationError}</span>
@@ -1770,12 +1859,12 @@ function ProxyListenerModal({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-border bg-sidebar px-4 py-2.5">
+          <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)] px-5 py-3">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button type="submit" variant="default" size="sm" disabled={busy}>
-              OK
+              {t("common.saveListener")}
             </Button>
           </div>
         </form>
@@ -1808,6 +1897,7 @@ function FontChooserDialog({
   onClose,
   onApply,
 }: FontChooserDialogProps) {
+  const { t } = useI18n();
   const [search, setSearch] = React.useState("");
   const [monoOnly, setMonoOnly] = React.useState(mode === "editor");
   const [family, setFamily] = React.useState(initialFamily);
@@ -1884,8 +1974,8 @@ function FontChooserDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-2xl p-0 overflow-hidden flex flex-col">
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-sidebar px-4">
-          <DialogTitle className="text-xs font-semibold">
+        <div className="flex shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-5 py-3">
+          <DialogTitle className="text-sm font-semibold">
             {mode === "editor" ? "Choose HTTP message editor font" : "Choose user interface font"}
           </DialogTitle>
           <DialogDescription className="sr-only">
@@ -1938,12 +2028,12 @@ function FontChooserDialog({
                     value={String(size)}
                     onValueChange={(v) => setSize(Number.parseInt(v, 10))}
                   >
-                    <SelectTrigger id="font-chooser-size">
+                    <SelectTrigger id="font-chooser-size" className="tabular-nums">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
                       {sizeOptions.map((sz) => (
-                        <SelectItem key={sz} value={String(sz)}>
+                        <SelectItem key={sz} value={String(sz)} className="tabular-nums">
                           {sz}pt
                         </SelectItem>
                       ))}
@@ -1976,12 +2066,12 @@ function FontChooserDialog({
                       value={String(lineHeight)}
                       onValueChange={(v) => setLineHeight(Number.parseFloat(v))}
                     >
-                      <SelectTrigger id="font-chooser-lh">
+                      <SelectTrigger id="font-chooser-lh" className="tabular-nums">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         {EDITOR_LINE_HEIGHTS.map((lh) => (
-                          <SelectItem key={lh} value={String(lh)}>
+                          <SelectItem key={lh} value={String(lh)} className="tabular-nums">
                             {lh.toFixed(2)}
                           </SelectItem>
                         ))}
@@ -2017,16 +2107,16 @@ function FontChooserDialog({
 
           {/* Font family scrollable list */}
           <div className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
               <span>Installed fonts ({filteredFonts.length})</span>
-              <span className="font-mono text-xs text-foreground">
+              <span className="font-mono text-xs tabular-nums text-foreground">
                 Selected: {family} {size}pt
               </span>
             </div>
             <div
               role="listbox"
               aria-label="Font families"
-              className="h-44 overflow-y-auto rounded-md border border-border bg-background/50 p-1 flex flex-col gap-0.5"
+              className="h-44 overflow-y-auto overscroll-contain rounded-md border border-border bg-background/50 p-1 flex flex-col gap-0.5"
             >
               {!hasExactMatch && search.trim() && (
                 <Button
@@ -2089,12 +2179,12 @@ function FontChooserDialog({
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-foreground">Live preview</span>
-              <span className="font-mono text-xs text-muted-foreground">
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
                 {family} {size}pt{mode === "editor" ? ` / lh ${lineHeight}` : ""}
               </span>
             </div>
             <div
-              className="overflow-auto rounded-md border border-border bg-card p-3"
+              className="overflow-auto overscroll-contain rounded-md border border-border bg-card p-3"
               style={{
                 fontFamily: previewFontCss,
                 fontSize: `${size}px`,
@@ -2168,9 +2258,9 @@ function FontChooserDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-border bg-sidebar px-4 py-2.5">
+        <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)] px-5 py-3">
           <Button type="button" variant="outline" size="sm" onClick={onClose}>
-            Cancel
+            {t("common.cancel")}
           </Button>
           <Button
             type="button"
@@ -2178,7 +2268,7 @@ function FontChooserDialog({
             size="sm"
             onClick={() => onApply({ family: family.trim() || initialFamily, size, lineHeight })}
           >
-            OK
+            {t("common.applyFont")}
           </Button>
         </div>
       </DialogContent>
@@ -2219,8 +2309,8 @@ function CaCertificateDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-lg p-0 overflow-hidden flex flex-col">
-        <div className="flex h-10 shrink-0 items-center justify-between border-b border-border bg-sidebar px-4">
-          <DialogTitle className="text-xs font-semibold">
+        <div className="flex shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-5 py-3">
+          <DialogTitle className="text-sm font-semibold">
             Import / export CA certificate
           </DialogTitle>
           <DialogDescription className="sr-only">
@@ -2239,7 +2329,7 @@ function CaCertificateDialog({
 
           <div className="flex flex-col gap-1">
             <span className="text-xs font-medium text-muted-foreground">Certificate (PEM)</span>
-            <pre className="max-h-40 overflow-auto rounded-sm border border-border bg-background/60 p-2.5 font-mono text-xs text-foreground">
+            <pre className="max-h-40 overflow-auto overscroll-contain rounded-sm border border-border bg-background/60 p-2.5 font-mono text-xs text-foreground">
               {loading ? "Loading CA certificate..." : pem || "Unavailable"}
             </pre>
           </div>
@@ -2290,7 +2380,7 @@ function CaCertificateDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end border-t border-border bg-sidebar px-4 py-2.5">
+        <div className="flex items-center justify-end border-t border-border bg-[var(--chrome)] px-5 py-3">
           <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Close
           </Button>
@@ -2607,27 +2697,7 @@ export function SettingsDialog({
   const [displaySavedMsg, setDisplaySavedMsg] = React.useState<string | null>(null);
   const [charsetStatusMsg, setCharsetStatusMsg] = React.useState<string | null>(null);
 
-  // Side panel layout settings & Inspector widget selection
-  const [sidePanelPosition, setSidePanelPosition] = React.useState<"left" | "right">(() => {
-    try {
-      const saved = localStorage.getItem("rustsuite.ui.sidepanel.position");
-      if (saved === "left" || saved === "right") return saved;
-    } catch {
-      /* ignore */
-    }
-    return "right";
-  });
-  const [sidePanelDisplayMode, setSidePanelDisplayMode] = React.useState<
-    "auto-expanded" | "always-collapsed"
-  >(() => {
-    try {
-      const saved = localStorage.getItem("rustsuite.ui.sidepanel.displayMode");
-      if (saved === "auto-expanded" || saved === "always-collapsed") return saved;
-    } catch {
-      /* ignore */
-    }
-    return "auto-expanded";
-  });
+  // Inspector widget selection
   const [selectedWidgetId, setSelectedWidgetId] = React.useState<string | null>(
     prefs.inspectorWidgets[0]?.id ?? null,
   );
@@ -2726,18 +2796,6 @@ export function SettingsDialog({
           setBrowserCdpEnabled(settings["browser.cdpEnabled"] !== "false");
           setOastServer(settings["oast.server"] || "https://oast.pro");
           setOastToken(settings["oast.token"] || "");
-          if (
-            settings["ui.sidepanel.position"] === "left" ||
-            settings["ui.sidepanel.position"] === "right"
-          ) {
-            setSidePanelPosition(settings["ui.sidepanel.position"]);
-          }
-          if (
-            settings["ui.sidepanel.displayMode"] === "auto-expanded" ||
-            settings["ui.sidepanel.displayMode"] === "always-collapsed"
-          ) {
-            setSidePanelDisplayMode(settings["ui.sidepanel.displayMode"]);
-          }
           setNetworkOptions(netOpts);
           setConnectTimeoutInput(String(netOpts.connectTimeoutSec));
           setReadTimeoutInput(String(netOpts.readTimeoutSec));
@@ -3273,27 +3331,6 @@ export function SettingsDialog({
     }
   };
 
-  // Side panel layout handlers
-  const handleSidePanelPosition = (pos: "left" | "right") => {
-    setSidePanelPosition(pos);
-    try {
-      localStorage.setItem("rustsuite.ui.sidepanel.position", pos);
-    } catch {
-      /* ignore */
-    }
-    void backend.setSetting("ui.sidepanel.position", pos);
-  };
-
-  const handleSidePanelDisplayMode = (mode: "auto-expanded" | "always-collapsed") => {
-    setSidePanelDisplayMode(mode);
-    try {
-      localStorage.setItem("rustsuite.ui.sidepanel.displayMode", mode);
-    } catch {
-      /* ignore */
-    }
-    void backend.setSetting("ui.sidepanel.displayMode", mode);
-  };
-
   const selectedWidgetIndex = prefs.inspectorWidgets.findIndex(
     (w) => w.id === selectedWidgetId,
   );
@@ -3738,8 +3775,8 @@ export function SettingsDialog({
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent className="h-[86vh] max-w-5xl p-0 overflow-hidden flex flex-col">
-          <div className="flex h-10 shrink-0 items-center justify-center border-b border-border bg-sidebar px-4">
-            <DialogTitle className="text-xs font-semibold">{t("settings.title")}</DialogTitle>
+          <div className="flex shrink-0 items-center justify-center border-b border-border bg-[var(--chrome)] px-5 py-3">
+            <DialogTitle className="text-sm font-semibold">{t("settings.title")}</DialogTitle>
             <DialogDescription className="sr-only">
               Configure proxy listeners, TLS pass-through, CA certificate, request and response
               interception rules, response modification rules, browser flags, Collaborator OAST,
@@ -3790,7 +3827,7 @@ export function SettingsDialog({
               <nav
                 tabIndex={0}
                 aria-label={t("settings.title")}
-                className="flex-1 overflow-y-auto p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="flex-1 overflow-y-auto overscroll-contain p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 {TREE.map((g) => {
                   const qLower = query.trim().toLowerCase();
@@ -3875,7 +3912,7 @@ export function SettingsDialog({
                 tabIndex={0}
                 role="region"
                 aria-label={breadcrumb}
-                className="flex-1 overflow-y-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                className="flex-1 overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
                 {/* ==================== 1. TOOLS > PROXY ==================== */}
                 {selected === "tools.proxy" && (
@@ -3888,7 +3925,7 @@ export function SettingsDialog({
                         listenerError ? (
                           <div
                             role="alert"
-                            className="flex w-full items-center justify-between gap-2 rounded-sm border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-[var(--err-fg)]"
+                            className="flex w-full items-center justify-between gap-2 rounded-sm border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-1.5 text-xs text-[var(--err-fg)]"
                           >
                             <span className="inline-flex items-center gap-1.5">
                               <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -3953,16 +3990,24 @@ export function SettingsDialog({
                               </td>
                             </tr>
                           ) : (
-                            listeners.map((l) => {
+                            listeners.map((l, idx) => {
                               const isSelected = selectedListenerIdx === l.index;
                               return (
                                 <tr
                                   key={l.id ?? l.index}
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
                                   onClick={() => setSelectedListenerIdx(l.index)}
                                   onDoubleClick={() => handleOpenEditListener(l)}
+                                  onKeyDown={(e) =>
+                                    handleTableRowKeyDown(e, idx, listeners.length, (nextIdx) => {
+                                      const nextListener = listeners[nextIdx];
+                                      if (nextListener) setSelectedListenerIdx(nextListener.index);
+                                    })
+                                  }
                                   className={cn(
-                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                                    isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                    isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                                   )}
                                 >
                                   <td
@@ -4042,72 +4087,77 @@ export function SettingsDialog({
                       <p className="text-xs text-muted-foreground max-w-[78ch]">
                         {t("settings.caCertDesc")}
                       </p>
-                      <div className="flex flex-col gap-3 rounded-md border border-border bg-background/50 p-3.5">
-                        <div className="flex flex-col gap-1">
+                      <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-background/50">
+                        <div className="flex flex-col gap-1 px-3.5 py-3">
                           <span className="text-xs font-medium text-muted-foreground">
                             CA SPKI Fingerprint
                           </span>
-                          <code className="break-all rounded-sm border border-border bg-card px-2.5 py-1.5 font-mono text-xs text-foreground">
+                          <code className="break-all font-mono text-xs text-foreground">
                             {proxyStatus.caFingerprint || "Unavailable"}
                           </code>
                         </div>
-                        {caStatusMsg && (
+                        <div className="flex flex-col gap-2.5 px-3.5 py-3">
                           <div
                             role="status"
-                            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ok-fg)]"
+                            aria-live="polite"
+                            className={caStatusMsg ? undefined : "sr-only"}
                           >
-                            <Check className="h-3.5 w-3.5 shrink-0" />
-                            <span>{caStatusMsg}</span>
-                          </div>
-                        )}
-                        {caError && (
-                          <div
-                            role="alert"
-                            className="flex items-center gap-1.5 text-xs text-[var(--err-fg)]"
-                          >
-                            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-                            <span>{caError}</span>
-                          </div>
-                        )}
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Button
-                            type="button"
-                            variant="default"
-                            size="sm"
-                            onClick={() => void handleOpenCaModal()}
-                          >
-                            <Download className="h-3.5 w-3.5" /> {t("settings.caImportExport")}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={caRegenerating}
-                            onClick={() => void handleRegenerateCa()}
-                          >
-                            <RefreshCw
-                              className={cn("h-3.5 w-3.5", caRegenerating && "animate-spin")}
-                            />
-                            {caRegenerating
-                              ? t("settings.caRegenerating")
-                              : t("settings.caRegenerate")}
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void handleCopyCaPem()}
-                          >
-                            {caCopied ? (
-                              <>
-                                <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" /> {t("settings.caCopiedPem")}
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3.5 w-3.5" /> {t("settings.caCopyPem")}
-                              </>
+                            {caStatusMsg && (
+                              <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
+                                <Check className="h-3.5 w-3.5 shrink-0" />
+                                <span>{caStatusMsg}</span>
+                              </div>
                             )}
-                          </Button>
+                          </div>
+                          {caError && (
+                            <div
+                              role="alert"
+                              className="flex items-center gap-1.5 text-xs text-[var(--err-fg)]"
+                            >
+                              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                              <span>{caError}</span>
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              type="button"
+                              variant="default"
+                              size="sm"
+                              onClick={() => void handleOpenCaModal()}
+                            >
+                              <Download className="h-3.5 w-3.5" /> {t("settings.caImportExport")}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={caRegenerating}
+                              onClick={() => void handleRegenerateCa()}
+                            >
+                              <RefreshCw
+                                className={cn("h-3.5 w-3.5", caRegenerating && "animate-spin")}
+                              />
+                              {caRegenerating
+                                ? t("settings.caRegenerating")
+                                : t("settings.caRegenerate")}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              onClick={() => void handleCopyCaPem()}
+                            >
+                              {caCopied ? (
+                                <>
+                                  <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" /> {t("settings.caCopiedPem")}
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="h-3.5 w-3.5" /> {t("settings.caCopyPem")}
+                                </>
+                              )}
+                            </Button>
+                          </div>
                         </div>
                       </div>
                     </section>
@@ -4117,7 +4167,7 @@ export function SettingsDialog({
                       title={t("settings.tlsPassthrough")}
                       description={t("settings.tlsPtDesc")}
                       topControl={
-                        <div className="w-full rounded-md border border-border bg-background/50 p-3.5">
+                        <div className="w-full divide-y divide-border border-y border-border/60 py-2.5">
                           <SwitchRow
                             label={t("settings.tlsPtAutoAdd")}
                             description={t("settings.tlsPtAutoAddDesc")}
@@ -4172,15 +4222,26 @@ export function SettingsDialog({
                               </td>
                             </tr>
                           ) : (
-                            tlsPassthrough.rules.map((rule) => {
+                            tlsPassthrough.rules.map((rule, idx) => {
                               const isSelected = selectedTlsPtId === rule.id;
                               return (
                                 <tr
                                   key={rule.id}
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
                                   onClick={() => setSelectedTlsPtId(rule.id)}
+                                  onKeyDown={(e) =>
+                                    handleTableRowKeyDown(
+                                      e,
+                                      idx,
+                                      tlsPassthrough.rules.length,
+                                      (nextIdx) =>
+                                        setSelectedTlsPtId(tlsPassthrough.rules[nextIdx]?.id ?? null),
+                                    )
+                                  }
                                   className={cn(
-                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                                    isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                    isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                                   )}
                                 >
                                   <td
@@ -4381,10 +4442,17 @@ export function SettingsDialog({
                               return (
                                 <tr
                                   key={rule.id}
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
                                   onClick={() => setSelectedRuleId(rule.id)}
+                                  onKeyDown={(e) =>
+                                    handleTableRowKeyDown(e, idx, proxyRules.length, (nextIdx) =>
+                                      setSelectedRuleId(proxyRules[nextIdx]?.id ?? null),
+                                    )
+                                  }
                                   className={cn(
-                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                                    isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                    isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                                   )}
                                 >
                                   <td
@@ -4597,10 +4665,17 @@ export function SettingsDialog({
                               return (
                                 <tr
                                   key={rule.id}
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
                                   onClick={() => setSelectedRespRuleId(rule.id)}
+                                  onKeyDown={(e) =>
+                                    handleTableRowKeyDown(e, idx, responseRules.length, (nextIdx) =>
+                                      setSelectedRespRuleId(responseRules[nextIdx]?.id ?? null),
+                                    )
+                                  }
                                   className={cn(
-                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                                    isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                    isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                                   )}
                                 >
                                   <td
@@ -4774,17 +4849,24 @@ export function SettingsDialog({
                         </p>
                       </div>
                       <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
-                        {MISC_PROXY_FLAGS.map((item) => (
-                          <SwitchRow
-                            key={item.key}
-                            label={item.label}
-                            description={item.description}
-                            checked={Boolean(proxyOptions[item.key])}
-                            onCheckedChange={(checked) =>
-                              void updateProxyOption(item.key, checked)
-                            }
-                          />
-                        ))}
+                        {MISC_PROXY_FLAGS.map((item) => {
+                          const rawValue = Boolean(proxyOptions[item.key]);
+                          const displayChecked = item.invert ? !rawValue : rawValue;
+                          return (
+                            <SwitchRow
+                              key={item.key}
+                              label={item.label}
+                              description={item.description}
+                              checked={displayChecked}
+                              onCheckedChange={(checked) =>
+                                void updateProxyOption(
+                                  item.key,
+                                  item.invert ? !checked : checked,
+                                )
+                              }
+                            />
+                          );
+                        })}
                       </div>
                     </section>
                   </div>
@@ -4877,7 +4959,7 @@ export function SettingsDialog({
                             </h2>
                             {browserEngineInfo && (
                               <Badge
-                                variant={browserEngineInfo.activeDegoogled ? "default" : "secondary"}
+                                variant={browserEngineInfo.activeDegoogled ? "success" : "secondary"}
                               >
                                 {browserEngineInfo.activeDegoogled
                                   ? t("settings.browserEngineDegoogledBadge")
@@ -4900,15 +4982,18 @@ export function SettingsDialog({
                         </Button>
                       </div>
 
-                      {browserEngineMsg && (
-                        <div
-                          role="status"
-                          className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-secondary/60 px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]"
-                        >
-                          <Check className="h-3.5 w-3.5 shrink-0" />
-                          <span>{browserEngineMsg}</span>
-                        </div>
-                      )}
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={browserEngineMsg ? undefined : "sr-only"}
+                      >
+                        {browserEngineMsg && (
+                          <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                            <span>{browserEngineMsg}</span>
+                          </div>
+                        )}
+                      </div>
 
                       <div className="flex flex-col gap-3 rounded-md border border-border bg-background/50 p-4">
                         {browserEngineInfo && (
@@ -4921,7 +5006,7 @@ export function SettingsDialog({
                             </span>
                             {browserEngineInfo.configuredPath &&
                               !browserEngineInfo.configuredValid && (
-                                <span className="text-xs text-[var(--warn-fg)]">
+                                <span role="alert" className="text-xs text-[var(--warn-fg)]">
                                   {t("settings.browserEngineInvalidPath")}
                                 </span>
                               )}
@@ -5053,32 +5138,37 @@ export function SettingsDialog({
                         </Button>
                       </div>
 
-                      {browserNoiseStatusMsg && (
-                        <div
-                          role="status"
-                          className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-secondary/60 px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]"
-                        >
-                          <Check className="h-3.5 w-3.5 shrink-0" />
-                          <span>{browserNoiseStatusMsg}</span>
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={browserNoiseStatusMsg ? undefined : "sr-only"}
+                      >
+                        {browserNoiseStatusMsg && (
+                          <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                            <span>{browserNoiseStatusMsg}</span>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col divide-y divide-border">
+                        <div className="pb-3.5">
+                          <SwitchRow
+                            label={t("settings.browserNoiseToggle")}
+                            description={t("settings.browserNoiseToggleDesc")}
+                            checked={browserNoise.enabled}
+                            onCheckedChange={(checked) =>
+                              void persistBrowserNoise(
+                                checked,
+                                browserStartUrlDraft,
+                                browserNoise.hosts,
+                                t("settings.browserNoiseSaved"),
+                              )
+                            }
+                          />
                         </div>
-                      )}
 
-                      <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
-                        <SwitchRow
-                          label={t("settings.browserNoiseToggle")}
-                          description={t("settings.browserNoiseToggleDesc")}
-                          checked={browserNoise.enabled}
-                          onCheckedChange={(checked) =>
-                            void persistBrowserNoise(
-                              checked,
-                              browserStartUrlDraft,
-                              browserNoise.hosts,
-                              t("settings.browserNoiseSaved"),
-                            )
-                          }
-                        />
-
-                        <div className="flex flex-col gap-1.5 border-t border-border pt-3">
+                        <div className="flex flex-col gap-1.5 py-3.5">
                           <label
                             htmlFor="browser-start-url"
                             className="text-xs font-medium text-foreground"
@@ -5125,7 +5215,7 @@ export function SettingsDialog({
                           </span>
                         </div>
 
-                        <div className="flex flex-col gap-2 border-t border-border pt-3">
+                        <div className="flex flex-col gap-2 pt-3.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <label
                               htmlFor="browser-noise-add"
@@ -5174,8 +5264,9 @@ export function SettingsDialog({
 
                           <div
                             tabIndex={0}
+                            role="region"
                             aria-label={t("settings.browserNoiseHosts")}
-                            className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto rounded-sm border border-border bg-card p-2 sm:grid-cols-2"
+                            className="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto overscroll-contain rounded-md border border-border bg-card p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:grid-cols-2"
                           >
                             {browserNoise.hosts
                               .filter((h) =>
@@ -5186,7 +5277,7 @@ export function SettingsDialog({
                               .map((hostPattern) => (
                                 <div
                                   key={hostPattern}
-                                  className="flex items-center justify-between gap-1.5 rounded-sm border border-border bg-background/60 px-2 py-1"
+                                  className="flex items-center justify-between gap-1.5 rounded-sm bg-muted/40 px-2 py-1"
                                 >
                                   <span className="truncate font-mono text-xs text-foreground">
                                     {hostPattern}
@@ -5327,15 +5418,18 @@ export function SettingsDialog({
                         </div>
                       </div>
 
-                      {oastSavedMsg && (
-                        <div
-                          role="status"
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ok-fg)]"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          <span>{oastSavedMsg}</span>
-                        </div>
-                      )}
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={oastSavedMsg ? undefined : "sr-only"}
+                      >
+                        {oastSavedMsg && (
+                          <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                            <span>{oastSavedMsg}</span>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -5358,7 +5452,7 @@ export function SettingsDialog({
                       {networkError && (
                         <div
                           role="alert"
-                          className="flex items-center justify-between gap-2 rounded-sm border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs text-[var(--err-fg)]"
+                          className="flex items-center justify-between gap-2 rounded-sm border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-1.5 text-xs text-[var(--err-fg)]"
                         >
                           <span className="inline-flex items-center gap-1.5">
                             <AlertCircle className="h-3.5 w-3.5 shrink-0" />
@@ -5437,13 +5531,10 @@ export function SettingsDialog({
                         />
 
                         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
-                          <div>
+                          <div role="status" aria-live="polite">
                             {networkSavedMsg && (
-                              <div
-                                role="status"
-                                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ok-fg)]"
-                              >
-                                <Check className="h-3.5 w-3.5" />
+                              <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
+                                <Check className="h-3.5 w-3.5 shrink-0" />
                                 <span>{networkSavedMsg}</span>
                               </div>
                             )}
@@ -5527,10 +5618,20 @@ export function SettingsDialog({
                               return (
                                 <tr
                                   key={`${proxy.proxyType}-${proxy.proxyHost}-${proxy.proxyPort}-${idx}`}
+                                  tabIndex={0}
+                                  aria-selected={isSelected}
                                   onClick={() => setSelectedUpstreamIdx(idx)}
+                                  onKeyDown={(e) =>
+                                    handleTableRowKeyDown(
+                                      e,
+                                      idx,
+                                      networkOptions.upstreamProxies.length,
+                                      (nextIdx) => setSelectedUpstreamIdx(nextIdx),
+                                    )
+                                  }
                                   className={cn(
-                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                                    isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                                    "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                    isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                                   )}
                                 >
                                   <td
@@ -5745,41 +5846,12 @@ export function SettingsDialog({
                         </h2>
                       </div>
                       <p className="text-xs text-muted-foreground max-w-[78ch]">
-                        Choose the default docking side and initial expansion behavior for
-                        Inspector and Notes side panels across workbench tools.
+                        Choose the default initial expansion behavior for Inspector and Notes side
+                        panels across workbench tools.
                       </p>
 
                       <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
                         <div className="flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <div className="text-xs font-medium text-foreground">Position</div>
-                            <div className="text-xs text-muted-foreground">
-                              Dock the Inspector and Notes rail on the left or right edge
-                            </div>
-                          </div>
-                          <div className="inline-flex rounded-sm border border-border bg-secondary p-0.5">
-                            {(
-                              [
-                                { id: "left", label: "Left" },
-                                { id: "right", label: "Right" },
-                              ] as const
-                            ).map((pos) => (
-                              <Button
-                                key={pos.id}
-                                type="button"
-                                variant={sidePanelPosition === pos.id ? "default" : "ghost"}
-                                size="xs"
-                                aria-pressed={sidePanelPosition === pos.id}
-                                onClick={() => handleSidePanelPosition(pos.id)}
-                                className="h-6 rounded-xs px-3 text-xs"
-                              >
-                                {pos.label}
-                              </Button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
                           <div>
                             <div className="text-xs font-medium text-foreground">
                               Display mode
@@ -5798,10 +5870,12 @@ export function SettingsDialog({
                               <Button
                                 key={mode.id}
                                 type="button"
-                                variant={sidePanelDisplayMode === mode.id ? "default" : "ghost"}
+                                variant={
+                                  prefs.sidePanelDisplayMode === mode.id ? "default" : "ghost"
+                                }
                                 size="xs"
-                                aria-pressed={sidePanelDisplayMode === mode.id}
-                                onClick={() => handleSidePanelDisplayMode(mode.id)}
+                                aria-pressed={prefs.sidePanelDisplayMode === mode.id}
+                                onClick={() => updatePrefs({ sidePanelDisplayMode: mode.id })}
                                 className="h-6 rounded-xs px-3 text-xs"
                               >
                                 {mode.label}
@@ -5844,7 +5918,7 @@ export function SettingsDialog({
                           tabIndex={0}
                           role="region"
                           aria-label="Inspector widgets table"
-                          className="min-w-0 flex-1 overflow-auto rounded-md border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="min-w-0 flex-1 overflow-auto overscroll-contain rounded-md border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <table className="w-full text-left text-xs">
                             <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
@@ -5856,15 +5930,28 @@ export function SettingsDialog({
                               </tr>
                             </thead>
                             <tbody>
-                              {prefs.inspectorWidgets.map((widget) => {
+                              {prefs.inspectorWidgets.map((widget, idx) => {
                                 const isSelected = selectedWidgetId === widget.id;
                                 return (
                                   <tr
                                     key={widget.id}
+                                    tabIndex={0}
+                                    aria-selected={isSelected}
                                     onClick={() => setSelectedWidgetId(widget.id)}
+                                    onKeyDown={(e) =>
+                                      handleTableRowKeyDown(
+                                        e,
+                                        idx,
+                                        prefs.inspectorWidgets.length,
+                                        (nextIdx) =>
+                                          setSelectedWidgetId(
+                                            prefs.inspectorWidgets[nextIdx]?.id ?? null,
+                                          ),
+                                      )
+                                    }
                                     className={cn(
-                                      "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors",
-                                      isSelected ? "bg-accent/60" : "hover:bg-accent/30",
+                                      "border-b border-border/60 last:border-b-0 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                                      isSelected ? "bg-[var(--selection-bg)]" : "hover:bg-accent/30",
                                     )}
                                   >
                                     <td className="px-3 py-2 font-medium text-foreground">
@@ -5990,7 +6077,7 @@ export function SettingsDialog({
                         <div className="flex flex-wrap items-center gap-2.5">
                           <span className="text-xs font-medium text-foreground">Font:</span>
                           <div
-                            className="min-w-[260px] flex-1 rounded-sm border border-input bg-card px-2.5 py-1.5 font-mono text-xs text-foreground"
+                            className="min-w-[260px] flex-1 rounded-sm border border-input bg-card px-2.5 py-1.5 font-mono text-xs tabular-nums text-foreground"
                             aria-label="Current HTTP message editor font"
                           >
                             {prefs.editorFontFamily} {prefs.editorFontSize}pt
@@ -6032,11 +6119,11 @@ export function SettingsDialog({
                             }
                           />
                           <SwitchRow
-                            label="Hide decoded text on hover"
-                            description="Disables the automatic URL/Base64/HTML decoded tooltip when hovering over encoded values."
-                            checked={prefs.hideDecodedOnHover}
+                            label="Show decoded text on hover"
+                            description="Displays an automatic URL, Base64, or HTML decoded tooltip when hovering over encoded values."
+                            checked={!prefs.hideDecodedOnHover}
                             onCheckedChange={(checked) =>
-                              updatePrefs({ hideDecodedOnHover: checked })
+                              updatePrefs({ hideDecodedOnHover: !checked })
                             }
                           />
                         </div>
@@ -6108,7 +6195,7 @@ export function SettingsDialog({
                           <span className="text-xs font-medium text-foreground">
                             Live HTTP + Korean preview
                           </span>
-                          <span className="font-mono text-xs text-muted-foreground">
+                          <span className="font-mono text-xs tabular-nums text-muted-foreground">
                             {prefs.editorFontFamily} {prefs.editorFontSize}pt / lh{" "}
                             {prefs.editorLineHeight}
                           </span>
@@ -6117,7 +6204,7 @@ export function SettingsDialog({
                           tabIndex={0}
                           role="region"
                           aria-label="Live HTTP and Korean editor preview"
-                          className="overflow-auto rounded-md border border-border bg-card p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="overflow-auto overscroll-contain rounded-md border border-border bg-card p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           style={{ tabSize: prefs.editorTabSize }}
                         >
                           <div
@@ -6161,15 +6248,18 @@ export function SettingsDialog({
                         display. Changing these options immediately re-decodes Proxy history.
                       </p>
 
-                      {charsetStatusMsg && (
-                        <div
-                          role="status"
-                          className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-secondary/60 px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]"
-                        >
-                          <Check className="h-3.5 w-3.5 shrink-0" />
-                          <span>{charsetStatusMsg}</span>
-                        </div>
-                      )}
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={charsetStatusMsg ? undefined : "sr-only"}
+                      >
+                        {charsetStatusMsg && (
+                          <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                            <span>{charsetStatusMsg}</span>
+                          </div>
+                        )}
+                      </div>
 
                       <div
                         role="radiogroup"
@@ -6219,8 +6309,8 @@ export function SettingsDialog({
                       </div>
 
                       {/* Korean EUC-KR / CP949 Verification Box */}
-                      <div className="flex flex-col gap-2.5 rounded-md border border-border bg-background/50 p-3.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-col divide-y divide-border overflow-hidden rounded-md border border-border bg-background/50">
+                        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
                           <div className="flex items-center gap-1.5">
                             <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                             <h3 className="text-xs font-semibold text-foreground">
@@ -6235,8 +6325,8 @@ export function SettingsDialog({
                           </Badge>
                         </div>
 
-                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                          <div className="flex flex-col gap-1 rounded-sm border border-border bg-card p-2.5">
+                        <div className="grid grid-cols-1 divide-y divide-border bg-card sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+                          <div className="flex flex-col gap-1 p-3">
                             <span className="text-xs font-medium text-muted-foreground">
                               Header-declared EUC-KR response
                             </span>
@@ -6254,7 +6344,7 @@ export function SettingsDialog({
                             </p>
                           </div>
 
-                          <div className="flex flex-col gap-1 rounded-sm border border-border bg-card p-2.5">
+                          <div className="flex flex-col gap-1 p-3">
                             <span className="text-xs font-medium text-muted-foreground">
                               Raw CP949 Korean bytes (no charset header)
                             </span>
@@ -6369,7 +6459,7 @@ export function SettingsDialog({
                           Keyboard shortcuts
                         </h2>
                       </div>
-                      <Badge variant="outline" className="text-xs">
+                      <Badge variant="outline" className="text-xs tabular-nums">
                         {filteredHotkeys.length} of {HOTKEYS.length} shortcuts
                       </Badge>
                     </div>
@@ -6392,8 +6482,16 @@ export function SettingsDialog({
                     </div>
 
                     {filteredHotkeys.length === 0 ? (
-                      <div className="rounded-md border border-border bg-background/50 p-6 text-center text-xs text-muted-foreground">
-                        No keyboard shortcuts match "{hotkeyQuery}".
+                      <div className="flex flex-col items-center gap-2.5 rounded-md border border-border bg-background/50 p-6 text-center text-xs text-muted-foreground">
+                        <span>No keyboard shortcuts match "{hotkeyQuery}".</span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          onClick={() => setHotkeyQuery("")}
+                        >
+                          {t("shell.clearFilter")}
+                        </Button>
                       </div>
                     ) : (
                       <div className="flex flex-col gap-4">
@@ -6409,7 +6507,7 @@ export function SettingsDialog({
                                 tabIndex={0}
                                 role="region"
                                 aria-label={`${category} shortcuts table`}
-                                className="overflow-auto rounded-md border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className="overflow-auto overscroll-contain rounded-md border border-border bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                               >
                                 <table className="w-full text-left text-xs">
                                   <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
@@ -6524,15 +6622,18 @@ export function SettingsDialog({
                         factor across all workbench tools and tables.
                       </p>
 
-                      {displaySavedMsg && (
-                        <div
-                          role="status"
-                          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--ok-fg)]"
-                        >
-                          <Check className="h-3.5 w-3.5" />
-                          <span>{displaySavedMsg}</span>
-                        </div>
-                      )}
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className={displaySavedMsg ? undefined : "sr-only"}
+                      >
+                        {displaySavedMsg && (
+                          <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
+                            <Check className="h-3.5 w-3.5 shrink-0" />
+                            <span>{displaySavedMsg}</span>
+                          </div>
+                        )}
+                      </div>
 
                       <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
                         {/* VS Code-style Color Theme Gallery */}
@@ -6605,10 +6706,10 @@ export function SettingsDialog({
                             <span className="text-xs font-medium text-foreground">UI Font</span>
                             <div className="flex items-center gap-2">
                               <div
-                                className="flex-1 truncate rounded-sm border border-input bg-card px-2.5 py-1.5 text-xs text-foreground"
+                                className="flex-1 truncate rounded-sm border border-input bg-card px-2.5 py-1.5 text-xs tabular-nums text-foreground"
                                 aria-label="Current UI font"
                               >
-                                {prefs.uiFontFamily} {prefs.uiFontSize}pt
+                                {prefs.uiFontFamily} {prefs.uiFontSize}px
                               </div>
                               <Button
                                 type="button"
@@ -6653,12 +6754,12 @@ export function SettingsDialog({
                                     updatePrefs({ uiFontSize: Number.parseInt(v, 10) })
                                   }
                                 >
-                                  <SelectTrigger id="ui-font-size-select">
+                                  <SelectTrigger id="ui-font-size-select" className="tabular-nums">
                                     <SelectValue />
                                   </SelectTrigger>
                                   <SelectContent>
                                     {UI_FONT_SIZES.map((sz) => (
-                                      <SelectItem key={sz} value={String(sz)}>
+                                      <SelectItem key={sz} value={String(sz)} className="tabular-nums">
                                         {sz}px
                                       </SelectItem>
                                     ))}
@@ -6710,7 +6811,7 @@ export function SettingsDialog({
                                 size="xs"
                                 aria-pressed={active}
                                 onClick={() => updatePrefs({ scaleFactor: sf })}
-                                className="h-6 rounded-xs px-2.5 font-mono text-xs"
+                                className="h-6 rounded-xs px-2.5 font-mono text-xs tabular-nums"
                               >
                                 {sf.toFixed(sf === 1 || sf === 1.1 || sf === 1.5 ? 1 : 2)}x
                               </Button>
@@ -6857,7 +6958,7 @@ export function SettingsDialog({
                     <section className="flex flex-col gap-2.5 px-5 py-4">
                       <div className="flex items-center justify-between gap-2">
                         <h2 className="text-xs font-semibold text-foreground">Live UI Preview</h2>
-                        <span className="font-mono text-xs text-muted-foreground">
+                        <span className="font-mono text-xs tabular-nums text-muted-foreground">
                           {prefs.uiFontFamily} / {prefs.uiFontSize}px ({prefs.scaleFactor}x)
                         </span>
                       </div>

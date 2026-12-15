@@ -2,6 +2,8 @@ import * as React from "react";
 import { Plus, Search, Settings, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { useI18n } from "@/lib/i18n";
 
 export interface ToolHeaderProps {
   title: string;
@@ -14,7 +16,7 @@ export interface ToolHeaderProps {
 
 /**
  * Unified 40px workspace header used by single-surface tools (Logger, Organizer,
- * Comparer, Collaborator) so every one of the 10 tabs shares identical top chrome
+ * Comparer, Collaborator) so every one of the 12 tabs shares identical top chrome
  * height, surface tone, border rhythm, and control alignment.
  */
 export function ToolHeader({
@@ -23,8 +25,10 @@ export function ToolHeader({
   leftSlot,
   rightSlot,
   onOpenSettings,
-  settingsLabel = "Settings",
+  settingsLabel,
 }: ToolHeaderProps) {
+  const { t } = useI18n();
+  const resolvedSettingsLabel = settingsLabel ?? t("shell.openSettings");
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border bg-[var(--chrome)] px-3">
       <div className="flex min-w-0 items-center gap-2">
@@ -47,10 +51,10 @@ export function ToolHeader({
             variant="ghost"
             size="icon-xs"
             onClick={onOpenSettings}
-            aria-label={settingsLabel}
-            title={settingsLabel}
+            aria-label={resolvedSettingsLabel}
+            title={resolvedSettingsLabel}
           >
-            <Settings className="h-3.5 w-3.5" />
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         )}
       </div>
@@ -70,20 +74,61 @@ interface SubTabStripProps {
   activeId: string;
   onSelect: (id: string) => void;
   rightSlot?: React.ReactNode;
+  ariaLabel?: string;
 }
 
 /**
- * Unified 40px workspace sub-tab bar (Target, Proxy, Sequencer, Intruder sub-tabs).
+ * Unified 40px workspace sub-tab bar (Target, Proxy, Sequencer, Intruder, TCP, MCP sub-tabs).
  * Renders inside the floating inset workspace card with a crisp hairline bottom rule
- * and subtle Linear-style active pill/indicator.
+ * and subtle Linear-style active indicator + full APG arrow-key navigation.
  */
-export function SubTabStrip({ tabs, activeId, onSelect, rightSlot }: SubTabStripProps) {
-  const mainTabs = tabs.filter((t) => !t.isSettingsLauncher);
-  const settingsTabs = tabs.filter((t) => t.isSettingsLauncher);
+export function SubTabStrip({
+  tabs,
+  activeId,
+  onSelect,
+  rightSlot,
+  ariaLabel,
+}: SubTabStripProps) {
+  const { t } = useI18n();
+  const mainTabs = tabs.filter((tab) => !tab.isSettingsLauncher);
+  const settingsTabs = tabs.filter((tab) => tab.isSettingsLauncher);
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.key !== "ArrowLeft" &&
+      e.key !== "ArrowRight" &&
+      e.key !== "Home" &&
+      e.key !== "End"
+    ) {
+      return;
+    }
+    if (mainTabs.length === 0) return;
+    e.preventDefault();
+    const curIdx = Math.max(
+      0,
+      mainTabs.findIndex((tab) => tab.id === activeId),
+    );
+    let nextIdx = curIdx;
+    if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + mainTabs.length) % mainTabs.length;
+    else if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % mainTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = mainTabs.length - 1;
+    const nextTab = mainTabs[nextIdx];
+    if (nextTab) {
+      onSelect(nextTab.id);
+      const tabEls = e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+      tabEls[nextIdx]?.focus();
+    }
+  };
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3">
-      <div className="rs-scrollbar-slim flex h-full min-w-0 items-center gap-1 overflow-x-auto" role="tablist">
+      <div
+        className="rs-scrollbar-slim flex h-full min-w-0 items-center gap-1 overflow-x-auto"
+        role="tablist"
+        aria-label={ariaLabel ?? t("settings.toolTabs")}
+        onKeyDown={handleTabKeyDown}
+      >
         {mainTabs.map((tab) => {
           const active = tab.id === activeId;
           return (
@@ -91,6 +136,7 @@ export function SubTabStrip({ tabs, activeId, onSelect, rightSlot }: SubTabStrip
               key={tab.id}
               type="button"
               role="tab"
+              tabIndex={active ? 0 : -1}
               aria-selected={active}
               onClick={() => onSelect(tab.id)}
               className={cn(
@@ -100,15 +146,21 @@ export function SubTabStrip({ tabs, activeId, onSelect, rightSlot }: SubTabStrip
                   : "font-medium text-muted-foreground hover:text-foreground",
               )}
             >
-              <span>{tab.label}</span>
+              <span className="tabular-nums">{tab.label}</span>
               {tab.dot && (
-                <span
-                  className="h-1.5 w-1.5 rounded-full bg-[var(--brand-accent)]"
-                  aria-label="active"
-                />
+                <>
+                  <span
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--brand-accent)]"
+                    aria-hidden="true"
+                  />
+                  <span className="sr-only">{t("tabs.activeIndicator")}</span>
+                </>
               )}
               {active && (
-                <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-[var(--tab-indicator)]" />
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-[var(--tab-indicator)]"
+                />
               )}
             </button>
           );
@@ -126,7 +178,7 @@ export function SubTabStrip({ tabs, activeId, onSelect, rightSlot }: SubTabStrip
             onClick={() => onSelect(tab.id)}
             className="gap-1 text-muted-foreground hover:text-foreground"
           >
-            <Settings className="h-3.5 w-3.5" />
+            <Settings className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{tab.label}</span>
           </Button>
         ))}
@@ -149,11 +201,12 @@ interface DynamicTabStripProps {
   onClose: (id: string) => void;
   onRename?: (id: string, nextTitle: string) => void;
   rightSlot?: React.ReactNode;
+  ariaLabel?: string;
 }
 
 /**
  * Unified 40px closable workspace tab strip (Repeater, Intruder, Decoder).
- * Matches ToolHeader and SubTabStrip height, surface tone, and border rhythm.
+ * Uses sibling tab + close buttons (no nested interactive controls) and APG arrow-key navigation.
  */
 export function DynamicTabStrip({
   tabs,
@@ -163,7 +216,9 @@ export function DynamicTabStrip({
   onClose,
   onRename,
   rightSlot,
+  ariaLabel,
 }: DynamicTabStripProps) {
+  const { t } = useI18n();
   const [filterOpen, setFilterOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [editingId, setEditingId] = React.useState<string | null>(null);
@@ -179,7 +234,7 @@ export function DynamicTabStrip({
   }, [editingId]);
 
   React.useEffect(() => {
-    if (editingId && !tabs.some((t) => t.id === editingId)) {
+    if (editingId && !tabs.some((tab) => tab.id === editingId)) {
       setEditingId(null);
     }
   }, [editingId, tabs]);
@@ -210,89 +265,132 @@ export function DynamicTabStrip({
   };
 
   const visibleTabs = query.trim()
-    ? tabs.filter((t) => t.title.toLowerCase().includes(query.toLowerCase()))
+    ? tabs.filter((tab) => tab.title.toLowerCase().includes(query.toLowerCase()))
     : tabs;
+
+  const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (editingId) return;
+    if (
+      e.key !== "ArrowLeft" &&
+      e.key !== "ArrowRight" &&
+      e.key !== "Home" &&
+      e.key !== "End"
+    ) {
+      return;
+    }
+    if (visibleTabs.length === 0) return;
+    e.preventDefault();
+    const curIdx = Math.max(
+      0,
+      visibleTabs.findIndex((tab) => tab.id === activeId),
+    );
+    let nextIdx = curIdx;
+    if (e.key === "ArrowLeft") nextIdx = (curIdx - 1 + visibleTabs.length) % visibleTabs.length;
+    else if (e.key === "ArrowRight") nextIdx = (curIdx + 1) % visibleTabs.length;
+    else if (e.key === "Home") nextIdx = 0;
+    else if (e.key === "End") nextIdx = visibleTabs.length - 1;
+    const nextTab = visibleTabs[nextIdx];
+    if (nextTab) {
+      onSelect(nextTab.id);
+      const tabEls = e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+      tabEls[nextIdx]?.focus();
+    }
+  };
 
   return (
     <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
       <div className="rs-scrollbar-slim flex min-w-0 items-center gap-1 overflow-x-auto">
-        <div className="flex min-w-0 items-center gap-1" role="tablist">
-          {visibleTabs.map((t) => {
-            const active = t.id === activeId;
-            const isEditing = editingId === t.id;
+        <div
+          className="flex min-w-0 items-center gap-1"
+          role="tablist"
+          aria-label={ariaLabel ?? t("settings.toolTabs")}
+          onKeyDown={handleTabListKeyDown}
+        >
+          {visibleTabs.map((tab) => {
+            const active = tab.id === activeId;
+            const isEditing = editingId === tab.id;
             return (
               <div
-                key={t.id}
-                role="tab"
-                tabIndex={active ? 0 : -1}
-                aria-selected={active}
-                onClick={() => onSelect(t.id)}
-                onKeyDown={(e) => {
-                  if (isEditing) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    onSelect(t.id);
-                  }
-                }}
+                key={tab.id}
                 className={cn(
-                  "group relative inline-flex h-7 items-center gap-1 rounded-md border pl-2.5 text-xs cursor-pointer select-none whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  tabs.length > 1 ? "pr-1" : "pr-2.5",
+                  "group relative inline-flex h-7 items-center rounded-md border text-xs whitespace-nowrap transition-colors",
                   active
                     ? "border-border bg-background font-semibold text-foreground shadow-2xs"
                     : "border-transparent bg-transparent font-medium text-muted-foreground hover:bg-accent/70 hover:text-foreground",
                 )}
               >
-                {active && (
-                  <span
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
-                    aria-hidden="true"
-                  />
-                )}
                 {isEditing ? (
-                  <input
-                    ref={renameInputRef}
-                    type="text"
-                    value={draft}
-                    aria-label={`Rename tab ${t.title}`}
-                    onClick={(e) => e.stopPropagation()}
-                    onDoubleClick={(e) => e.stopPropagation()}
-                    onChange={(e) => setDraft(e.target.value)}
-                    onBlur={() => commitRename(t.id)}
+                  <div className="inline-flex items-center gap-1.5 px-2">
+                    {active && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <input
+                      ref={renameInputRef}
+                      type="text"
+                      value={draft}
+                      aria-label={t("tabs.renameNamed", { name: tab.title })}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onBlur={() => commitRename(tab.id)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitRename(tab.id);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          cancelRename();
+                        }
+                      }}
+                      className="h-5 w-24 rounded-xs border border-input bg-background px-1 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    />
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    role="tab"
+                    tabIndex={active ? 0 : -1}
+                    aria-selected={active}
+                    onClick={() => onSelect(tab.id)}
+                    onDoubleClick={() => {
+                      if (onRename) startRename(tab);
+                    }}
                     onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Enter") {
+                      if (e.key === "F2" && onRename) {
                         e.preventDefault();
-                        commitRename(t.id);
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        cancelRename();
+                        e.stopPropagation();
+                        startRename(tab);
                       }
                     }}
-                    className="h-5 w-24 rounded-xs border border-input bg-background px-1 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                  />
-                ) : (
-                  <span
-                    onDoubleClick={(e) => {
-                      if (!onRename) return;
-                      e.stopPropagation();
-                      startRename(t);
-                    }}
-                    title={onRename ? "Double-click to rename tab" : t.title}
+                    title={onRename ? t("tabs.renameHint") : tab.title}
+                    className={cn(
+                      "inline-flex h-full items-center gap-1.5 rounded-md pl-2.5 text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      tabs.length > 1 ? "pr-1" : "pr-2.5",
+                    )}
                   >
-                    {t.title}
-                  </span>
+                    {active && (
+                      <span
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="tabular-nums">{tab.title}</span>
+                  </button>
                 )}
                 {tabs.length > 1 && (
                   <button
                     type="button"
-                    aria-label={`Close tab ${t.title}`}
+                    aria-label={t("tabs.closeNamed", { name: tab.title })}
+                    title={t("tabs.closeNamed", { name: tab.title })}
                     onClick={(e) => {
                       e.stopPropagation();
-                      onClose(t.id);
+                      onClose(tab.id);
                     }}
-                    className="inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="mr-0.5 inline-flex h-5 w-5 items-center justify-center rounded-xs text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3 w-3" aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -303,32 +401,35 @@ export function DynamicTabStrip({
           variant="ghost"
           size="icon-xs"
           onClick={onAdd}
-          aria-label="New tab"
-          title="New tab"
+          aria-label={t("repeater.newTab")}
+          title={t("repeater.newTab")}
         >
-          <Plus className="h-3.5 w-3.5" />
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
         {rightSlot}
         {filterOpen && (
-          <input
+          <Input
+            autoFocus
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter tabs..."
-            className="h-6 w-36 rounded-sm border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            placeholder={t("tabs.filterPlaceholder")}
+            aria-label={t("tabs.searchTabs")}
+            className="h-6 w-36 bg-background px-2 text-xs"
           />
         )}
         <Button
           variant="ghost"
           size="icon-xs"
+          aria-pressed={filterOpen}
           onClick={() => setFilterOpen((v) => !v)}
-          aria-label="Search tabs"
-          title="Search tabs"
+          aria-label={t("tabs.searchTabs")}
+          title={t("tabs.searchTabs")}
         >
-          <Search className="h-3.5 w-3.5" />
+          <Search className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
       </div>
     </div>

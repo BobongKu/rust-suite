@@ -2,6 +2,7 @@ import * as React from "react";
 import { Columns2, Rows2, Square } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { backend } from "@/bridge/client";
+import { useI18n } from "@/lib/i18n";
 import {
   publishLiveByteSelection,
   registerLiveEditableRequest,
@@ -53,8 +54,8 @@ export interface MessagePairProps {
  * forwarding byte selections and editable request handlers to InspectorPanel.
  */
 export function MessagePair({
-  requestTitle = "Request",
-  responseTitle = "Response",
+  requestTitle,
+  responseTitle,
   requestRaw,
   responseRaw,
   editableRequest = false,
@@ -79,10 +80,15 @@ export function MessagePair({
   requestTotalBytes,
   responseTotalBytes,
 }: MessagePairProps) {
+  const { t } = useI18n();
   const { prefs } = usePreferences();
+  const resolvedRequestTitle = requestTitle ?? t("editor.request");
+  const resolvedResponseTitle = responseTitle ?? t("editor.response");
   const pairId = React.useId();
   const [mode, setMode] = React.useState<PairLayoutMode>(defaultMode);
   const [activeTab, setActiveTab] = React.useState<"req" | "resp">("req");
+  const reqTabRef = React.useRef<HTMLButtonElement | null>(null);
+  const respTabRef = React.useRef<HTMLButtonElement | null>(null);
 
   const globalDefaultCharset = React.useMemo(() => {
     if (prefs.charsetMode === "specific" && prefs.charsetSpecific) {
@@ -373,18 +379,38 @@ export function MessagePair({
     [pairId, onSelectionBytesChange],
   );
 
+  const handleTabListKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        e.preventDefault();
+        const next = activeTab === "req" ? "resp" : "req";
+        setActiveTab(next);
+        (next === "req" ? reqTabRef.current : respTabRef.current)?.focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setActiveTab("req");
+        reqTabRef.current?.focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        setActiveTab("resp");
+        respTabRef.current?.focus();
+      }
+    },
+    [activeTab],
+  );
+
   const layoutSwitch = (
     <div
       className="inline-flex items-center rounded-md border border-border/70 bg-secondary/80 p-0.5"
       role="group"
-      aria-label="Message layout"
+      aria-label={t("editor.messageViews")}
     >
       <button
         type="button"
         onClick={() => setMode("side")}
         aria-pressed={mode === "side"}
-        aria-label="Side by side"
-        title="Side by side"
+        aria-label={`${resolvedRequestTitle} | ${resolvedResponseTitle}`}
+        title={`${resolvedRequestTitle} | ${resolvedResponseTitle}`}
         className={cn(
           "inline-flex h-6 w-6 items-center justify-center rounded-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           mode === "side"
@@ -392,14 +418,14 @@ export function MessagePair({
             : "text-muted-foreground hover:text-foreground",
         )}
       >
-        <Columns2 className="h-3.5 w-3.5" />
+        <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <button
         type="button"
         onClick={() => setMode("stack")}
         aria-pressed={mode === "stack"}
-        aria-label="Top and bottom"
-        title="Stacked"
+        aria-label={`${resolvedRequestTitle} / ${resolvedResponseTitle}`}
+        title={`${resolvedRequestTitle} / ${resolvedResponseTitle}`}
         className={cn(
           "inline-flex h-6 w-6 items-center justify-center rounded-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           mode === "stack"
@@ -407,14 +433,14 @@ export function MessagePair({
             : "text-muted-foreground hover:text-foreground",
         )}
       >
-        <Rows2 className="h-3.5 w-3.5" />
+        <Rows2 className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <button
         type="button"
         onClick={() => setMode("tabs")}
         aria-pressed={mode === "tabs"}
-        aria-label="Combined tabs"
-        title="Tabs"
+        aria-label={t("editor.messageViews")}
+        title={t("editor.messageViews")}
         className={cn(
           "inline-flex h-6 w-6 items-center justify-center rounded-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           mode === "tabs"
@@ -422,7 +448,7 @@ export function MessagePair({
             : "text-muted-foreground hover:text-foreground",
         )}
       >
-        <Square className="h-3.5 w-3.5" />
+        <Square className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
   );
@@ -431,10 +457,17 @@ export function MessagePair({
     mode === "tabs" ? (
       <div className="flex h-full min-h-0 flex-col bg-card">
         <div className="flex h-9 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-2">
-          <div className="flex h-full items-center gap-1" role="tablist">
+          <div
+            className="flex h-full items-center gap-1"
+            role="tablist"
+            aria-label={t("editor.messageViews")}
+            onKeyDown={handleTabListKeyDown}
+          >
             <button
+              ref={reqTabRef}
               type="button"
               role="tab"
+              tabIndex={activeTab === "req" ? 0 : -1}
               aria-selected={activeTab === "req"}
               onClick={() => setActiveTab("req")}
               className={cn(
@@ -444,14 +477,16 @@ export function MessagePair({
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {requestTitle}
+              {resolvedRequestTitle}
               {activeTab === "req" && (
                 <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-[var(--tab-indicator)]" />
               )}
             </button>
             <button
+              ref={respTabRef}
               type="button"
               role="tab"
+              tabIndex={activeTab === "resp" ? 0 : -1}
               aria-selected={activeTab === "resp"}
               onClick={() => setActiveTab("resp")}
               className={cn(
@@ -461,7 +496,7 @@ export function MessagePair({
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {responseTitle}
+              {resolvedResponseTitle}
               {activeTab === "resp" && (
                 <span className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-[var(--tab-indicator)]" />
               )}
@@ -475,7 +510,7 @@ export function MessagePair({
         <div className="flex-1 min-h-0">
           {activeTab === "req" ? (
             <MessageViewer
-              title={requestTitle}
+              title={resolvedRequestTitle}
               value={effectiveRequestRaw}
               originalValue={originalRequestRaw}
               editable={editableRequest}
@@ -499,7 +534,7 @@ export function MessagePair({
             />
           ) : (
             <MessageViewer
-              title={responseTitle}
+              title={resolvedResponseTitle}
               value={effectiveResponseRaw}
               originalValue={originalResponseRaw}
               allowRender={allowRender}
@@ -529,7 +564,7 @@ export function MessagePair({
       >
         <ResizablePanel defaultSize={50} minSize={20}>
           <MessageViewer
-            title={requestTitle}
+            title={resolvedRequestTitle}
             value={effectiveRequestRaw}
             originalValue={originalRequestRaw}
             editable={editableRequest}
@@ -555,7 +590,7 @@ export function MessagePair({
         <ResizableHandle />
         <ResizablePanel defaultSize={50} minSize={20}>
           <MessageViewer
-            title={responseTitle}
+            title={resolvedResponseTitle}
             value={effectiveResponseRaw}
             originalValue={originalResponseRaw}
             allowRender={allowRender}
@@ -592,8 +627,8 @@ export function MessagePair({
     <div className="flex h-full min-h-0">
       <div className="flex-1 min-w-0">{pairContent}</div>
       <aside
-        aria-label="Inspector"
-        className="h-full w-[320px] shrink-0 overflow-y-auto border-l border-border bg-card"
+        aria-label={t("inspector.title")}
+        className="h-full w-[320px] shrink-0 overflow-y-auto overscroll-contain border-l border-border bg-card"
       >
         <InspectorPanel
           requestRaw={effectiveRequestRaw}

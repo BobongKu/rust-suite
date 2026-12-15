@@ -1,6 +1,7 @@
 import * as React from "react";
 import { backend, isTauri, listenEvent } from "@/bridge/client";
 import { usePreferences, type ToolTabsMode } from "@/lib/preferences";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import type {
   AlertItem,
   HttpEntry,
@@ -130,9 +131,25 @@ function parseFirstLine(raw: string): { method: string; url: string } {
   };
 }
 
+const TOOL_TITLE_KEYS: Record<ToolId, TranslationKey> = {
+  target: "nav.target",
+  intruder: "nav.intruder",
+  proxy: "nav.proxy",
+  tcp: "nav.tcp",
+  repeater: "nav.repeater",
+  collaborator: "nav.collaborator",
+  sequencer: "nav.sequencer",
+  decoder: "nav.decoder",
+  comparer: "nav.comparer",
+  logger: "nav.logger",
+  organizer: "nav.organizer",
+  mcp: "nav.mcp",
+};
+
 export default function App() {
   const native = isTauri();
   const { prefs, updatePrefs } = usePreferences();
+  const { t } = useI18n();
   const dark = prefs.theme === "dark";
   const toggleTheme = React.useCallback(
     () => updatePrefs({ theme: dark ? "light" : "dark" }),
@@ -338,10 +355,11 @@ export default function App() {
     }
     const label =
       projectSession.mode === "temporary"
-        ? "Temporary project"
+        ? t("project.modeTemporary")
         : projectSession.name;
-    document.title = `Rust Suite - ${label}`;
-  }, [sessionReady, projectSession]);
+    const toolLabel = t(TOOL_TITLE_KEYS[activeTool]);
+    document.title = `${toolLabel} — ${label} — Rust Suite`;
+  }, [sessionReady, projectSession, activeTool, t]);
 
   const buildWorkspaceSnapshot = React.useCallback((): Record<string, unknown> => {
     return {

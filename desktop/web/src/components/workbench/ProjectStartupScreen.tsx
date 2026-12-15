@@ -13,12 +13,14 @@ import {
   Save,
   Sun,
   Trash2,
+  X,
   Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { usePreferences } from "@/lib/preferences";
 import { THEME_PRESETS } from "@/lib/themes";
+import { formatShortcut } from "@/lib/platform";
 import { BrandMark } from "@/components/workbench/BrandMark";
 import { backend } from "@/bridge/client";
 import type {
@@ -425,8 +427,21 @@ export function ProjectStartupScreen({
             aria-label={t("shell.toggleTheme")}
             title={dark ? t("shell.switchToLight") : t("shell.switchToDark")}
           >
-            {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            {dark ? <Sun className="h-4 w-4" aria-hidden="true" /> : <Moon className="h-4 w-4" aria-hidden="true" />}
           </Button>
+
+          {isSwitcher && onCancel && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={onCancel}
+              aria-label={t("common.close")}
+              title={t("common.close")}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          )}
         </div>
       </div>
 
@@ -434,7 +449,11 @@ export function ProjectStartupScreen({
       <div className="flex min-h-[420px] flex-1 flex-col md:flex-row overflow-hidden">
         {/* Left Mode Selector Rail */}
         <div className="flex w-full shrink-0 flex-col justify-between gap-4 border-b border-border bg-[var(--chrome)]/60 p-4 md:w-72 md:border-b-0 md:border-r">
-          <div className="flex flex-col gap-2" role="radiogroup" aria-label="Session mode">
+          <div
+            className="flex flex-col gap-2"
+            role="radiogroup"
+            aria-label={t("project.sessionMode")}
+          >
             {(
               [
                 {
@@ -541,13 +560,13 @@ export function ProjectStartupScreen({
         </div>
 
         {/* Right Detail Surface */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-y-auto p-5">
+        <div className="flex min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain p-5">
           {errorMsg && (
             <div
               role="alert"
               className="mb-4 flex items-start gap-2 rounded-lg border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-2 text-xs text-[var(--err-fg)]"
             >
-              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="break-all">{errorMsg}</span>
             </div>
           )}
@@ -556,11 +575,11 @@ export function ProjectStartupScreen({
             <div className="flex flex-1 flex-col gap-4">
               <div className="rounded-xl border border-border bg-[var(--chrome)]/50 p-4">
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <Zap className="h-4 w-4 text-[var(--brand-accent)]" />
+                  <Zap className="h-4 w-4 text-[var(--brand-accent)]" aria-hidden="true" />
                   <span>{t("project.temporaryHintTitle")}</span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
-                  {t("project.temporaryHintBody")}
+                  {t("project.temporaryHintBody", { shortcut: formatShortcut("Mod+S") })}
                 </p>
               </div>
 
@@ -584,7 +603,7 @@ export function ProjectStartupScreen({
                     </p>
                   </div>
                 ) : (
-                  <div className="flex flex-col gap-1.5 overflow-y-auto">
+                  <div className="flex flex-col gap-1.5 overflow-y-auto overscroll-contain">
                     {recents.slice(0, 5).map((item) => (
                       <div
                         key={item.filePath}
@@ -596,7 +615,7 @@ export function ProjectStartupScreen({
                           onClick={() => void openSpecificPath(item.filePath)}
                           className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
                         >
-                          <FolderOpen className="h-4 w-4 shrink-0 text-[var(--brand-accent)]" />
+                          <FolderOpen className="h-4 w-4 shrink-0 text-[var(--brand-accent)]" aria-hidden="true" />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="truncate text-xs font-semibold text-foreground">
@@ -608,17 +627,24 @@ export function ProjectStartupScreen({
                                 </Badge>
                               )}
                             </div>
-                            <div className="truncate font-mono text-xs text-muted-foreground">
+                            <div className="truncate font-mono text-xs text-muted-foreground" title={item.filePath}>
                               {item.filePath}
                             </div>
                           </div>
                         </button>
                         <div className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground tabular-nums">
-                          <span className="hidden sm:inline font-mono">
+                          <span
+                            className="hidden sm:inline font-mono"
+                            title={t("project.entriesCount", { count: item.entryCount })}
+                          >
                             {item.entryCount}
+                            <span className="sr-only">
+                              {" "}
+                              {t("project.entriesCount", { count: item.entryCount })}
+                            </span>
                           </span>
                           <span className="inline-flex items-center gap-1 whitespace-nowrap">
-                            <Clock className="h-3 w-3" />
+                            <Clock className="h-3 w-3" aria-hidden="true" />
                             {item.lastAccessedLabel}
                           </span>
                         </div>
@@ -700,7 +726,7 @@ export function ProjectStartupScreen({
                 </Badge>
               </div>
 
-              <div className="flex-1 min-h-[180px] max-h-64 overflow-auto rounded-xl border border-border bg-card">
+              <div className="rs-grid-scroll flex-1 min-h-[180px] max-h-64 overflow-auto overscroll-contain rounded-xl border border-border bg-card">
                 <table className="rs-grid text-left text-xs">
                   <thead>
                     <tr>
@@ -724,11 +750,13 @@ export function ProjectStartupScreen({
                         </td>
                       </tr>
                     ) : (
-                      recents.map((item) => {
+                      recents.map((item, rowIdx) => {
                         const selected = openFile === item.filePath;
                         return (
                           <tr
                             key={item.filePath}
+                            tabIndex={0}
+                            aria-selected={selected}
                             data-selected={selected ? "true" : undefined}
                             onClick={() => {
                               setOpenFile(item.filePath);
@@ -737,7 +765,26 @@ export function ProjectStartupScreen({
                             onDoubleClick={() => {
                               if (item.exists) void openSpecificPath(item.filePath);
                             }}
-                            className="cursor-pointer"
+                            onKeyDown={(e) => {
+                              if ((e.target as HTMLElement).closest("button")) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                setOpenFile(item.filePath);
+                                setErrorMsg(null);
+                                if (item.exists) void openSpecificPath(item.filePath);
+                              } else if (e.key === " ") {
+                                e.preventDefault();
+                                setOpenFile(item.filePath);
+                                setErrorMsg(null);
+                              } else if (e.key === "ArrowDown" && rowIdx + 1 < recents.length) {
+                                e.preventDefault();
+                                (e.currentTarget.nextElementSibling as HTMLElement | null)?.focus();
+                              } else if (e.key === "ArrowUp" && rowIdx > 0) {
+                                e.preventDefault();
+                                (e.currentTarget.previousElementSibling as HTMLElement | null)?.focus();
+                              }
+                            }}
+                            className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                           >
                             <td className="px-3 font-medium whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
@@ -840,14 +887,14 @@ export function ProjectStartupScreen({
             type="button"
             variant="default"
             size="default"
-            disabled={!canSubmit}
+            disabled={busy}
             onClick={() => void handleSubmit()}
             className="gap-1.5 px-4 font-semibold"
           >
             {busy ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             ) : (
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
             )}
             <span>{ctaLabel}</span>
           </Button>
@@ -859,7 +906,7 @@ export function ProjectStartupScreen({
   if (isSwitcher) {
     return (
       <Dialog open onOpenChange={(next) => !next && onCancel?.()}>
-        <DialogContent className="max-w-4xl border-0 bg-transparent p-0 shadow-none">
+        <DialogContent hideClose className="max-w-4xl border-0 bg-transparent p-0 shadow-none">
           <DialogTitle className="sr-only">{t("project.switchOrNew")}</DialogTitle>
           <DialogDescription className="sr-only">
             {t("project.switcherSubtitle")}
@@ -943,7 +990,11 @@ export function ProjectSaveAsDialog({
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!filePath.trim() || saving) return;
+    if (saving) return;
+    if (!filePath.trim()) {
+      setErrorMsg(t("project.filePlaceholder"));
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -1030,7 +1081,7 @@ export function ProjectSaveAsDialog({
             <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
               {t("common.cancel")}
             </Button>
-            <Button type="submit" variant="default" size="sm" disabled={!filePath.trim() || saving}>
+            <Button type="submit" variant="default" size="sm" disabled={saving}>
               {saving ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (

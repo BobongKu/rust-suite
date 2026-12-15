@@ -2,6 +2,7 @@ import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Check, Copy, Download, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useI18n } from "@/lib/i18n";
 import { usePreferences } from "@/lib/preferences";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,6 +49,7 @@ export function HexEditor({
   onSelectBytes,
   title = "message",
 }: HexEditorProps) {
+  const { t } = useI18n();
   const { prefs, pushClipboardHistory } = usePreferences();
   const canEdit = Boolean(editable && onChange);
   const rowHeightPx = Math.max(
@@ -404,7 +406,7 @@ export function HexEditor({
       <div
         key={rowIdx}
         style={{ height: `${rowHeightPx}px`, ...style }}
-        className="http-editor-text flex items-center px-2 select-none hover:bg-accent/40"
+        className="http-editor-text flex min-w-max items-center px-2 select-none hover:bg-accent/40"
       >
         <button
           type="button"
@@ -460,7 +462,7 @@ export function HexEditor({
                     }
                   }}
                   className={cn(
-                    "w-[2.4ch] rounded-xs border border-ring bg-background text-center text-foreground outline-none",
+                    "w-[2.4ch] rounded-xs border border-ring bg-background text-center text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     gapClass,
                   )}
                 />
@@ -531,7 +533,9 @@ export function HexEditor({
   if (bytes.length === 0) {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-xs text-muted-foreground">
-        <span>Empty message (0 bytes)</span>
+        <span>
+          {t("common.empty")} ({t("common.bytes", { count: 0 })})
+        </span>
         {canEdit && (
           <Button variant="outline" size="xs" onClick={handleInsertByte}>
             <Plus className="h-3.5 w-3.5" /> Insert byte (0x00)
@@ -549,11 +553,12 @@ export function HexEditor({
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-2 py-1 text-xs">
             <div className="flex items-center gap-2 text-muted-foreground tabular-nums">
               <span>
-                {bytes.length.toLocaleString()} bytes (0x{bytes.length.toString(16)})
+                {t("common.bytes", { count: bytes.length.toLocaleString() })} (0x
+                {bytes.length.toString(16)})
               </span>
               {selRange && selectedSlice && (
                 <span className="rounded-sm border border-border bg-card px-2 py-0.5 text-foreground tabular-nums">
-                  Offset 0x{formatOffset(selRange.start)} | {selectedSlice.length} (0x
+                  {t("hex.offset")} 0x{formatOffset(selRange.start)} | {selectedSlice.length} (0x
                   {selectedSlice.length.toString(16)})
                 </span>
               )}
@@ -598,10 +603,10 @@ export function HexEditor({
                     size="xs"
                     onClick={handleDeleteSelected}
                     disabled={!selRange}
-                    className="text-destructive"
-                    title="Delete selected bytes"
+                    className="text-[var(--err-fg)]"
+                    title={t("hex.deleteBytes")}
                   >
-                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                    <Trash2 className="h-3.5 w-3.5" /> {t("common.delete")}
                   </Button>
                 </>
               )}
@@ -610,40 +615,41 @@ export function HexEditor({
                 size="xs"
                 onClick={handleSaveBytes}
                 disabled={bytes.length === 0}
-                title="Save selected bytes"
+                title={t("hex.saveBytes")}
               >
-                <Download className="h-3.5 w-3.5" /> Save
+                <Download className="h-3.5 w-3.5" /> {t("common.save")}
               </Button>
             </div>
           </div>
 
-          {/* Sticky column header */}
-          <div className="flex h-6 shrink-0 items-center border-b border-border bg-secondary/50 px-2 font-mono text-xs text-muted-foreground tabular-nums select-none">
-            <span className="mr-3 w-[76px] shrink-0 px-1">Offset</span>
-            <div className="flex items-center">
-              {Array.from({ length: BYTES_PER_ROW }, (_, col) => (
-                <span
-                  key={col}
-                  className={cn("inline-block w-[22px] text-center", col === 7 ? "mr-3" : "mr-1")}
-                >
-                  {formatHexByte(col)}
-                </span>
-              ))}
-            </div>
-            <span className="ml-3 border-l border-border/70 pl-3">ASCII</span>
-          </div>
-
-          {/* Interactive grid body */}
+          {/* Interactive grid body with aligned sticky column header */}
           <div
             ref={scrollerRef}
             tabIndex={0}
             role="region"
             aria-label={`Hex editor for ${title}`}
             onKeyDown={handleGridKeyDown}
-            className="flex-1 min-h-0 overflow-auto py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            className="flex-1 min-h-0 overflow-auto overscroll-contain pb-1 scroll-pt-7 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           >
+            {/* Sticky column header inside scroller for horizontal scroll & font-size sync */}
+            <div className="http-editor-text sticky top-0 z-10 flex min-w-max items-center border-b border-border bg-[var(--grid-header)] px-2 py-0.5 text-[var(--grid-header-fg)] tabular-nums select-none">
+              <span className="mr-3 w-[9ch] shrink-0 px-1 text-left">{t("hex.offset")}</span>
+              <div className="flex items-center">
+                {Array.from({ length: BYTES_PER_ROW }, (_, col) => (
+                  <span
+                    key={col}
+                    className={cn("inline-block w-[2.4ch] text-center", col === 7 ? "mr-3" : "mr-1")}
+                  >
+                    {formatHexByte(col)}
+                  </span>
+                ))}
+              </div>
+              <span className="ml-3 border-l border-border/70 pl-3">{t("hex.ascii")}</span>
+            </div>
+
             {useVirtual ? (
               <div
+                className="min-w-max pt-1"
                 style={{
                   height: `${virtualizer.getTotalSize()}px`,
                   width: "100%",
@@ -661,7 +667,7 @@ export function HexEditor({
                 )}
               </div>
             ) : (
-              <div>
+              <div className="min-w-max pt-1">
                 {Array.from({ length: rowCount }, (_, rowIdx) => renderRow(rowIdx))}
               </div>
             )}
@@ -684,7 +690,7 @@ export function HexEditor({
                     size="xs"
                     onClick={() => setVisibleLimit(bytes.length)}
                   >
-                    Load all
+                    {t("editor.showAll")}
                   </Button>
                 </div>
               </div>
@@ -707,13 +713,13 @@ export function HexEditor({
               <Plus /> Insert byte (0x00)
             </ContextMenuItem>
             <ContextMenuItem onClick={handleDeleteSelected} disabled={!selRange}>
-              <Trash2 /> Delete selected byte(s)
+              <Trash2 /> {t("hex.deleteBytes")}
             </ContextMenuItem>
           </>
         )}
         <ContextMenuSeparator />
         <ContextMenuItem onClick={handleSaveBytes} disabled={bytes.length === 0}>
-          <Download /> Save selected bytes
+          <Download /> {t("hex.saveBytes")}
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

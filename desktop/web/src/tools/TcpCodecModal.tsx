@@ -6,6 +6,7 @@ import {
   Bookmark,
   Check,
   Code2,
+  Copy,
   KeyRound,
   Layers,
   Plus,
@@ -155,7 +156,7 @@ function spanStyleClass(kind: TcpByteSpanDto["kind"]): string {
     case "checksum":
       return "border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]";
     case "ciphertext":
-      return "border-primary/40 bg-primary/15 text-foreground";
+      return "border-[var(--selection-border)] bg-[var(--selection-bg)] text-[var(--selection-fg)]";
     default:
       return "border-border bg-secondary text-secondary-foreground";
   }
@@ -168,6 +169,7 @@ function ByteMapPreview({
   rawBase64: string;
   spans: TcpByteSpanDto[];
 }) {
+  const { t } = useI18n();
   const bytes = React.useMemo(() => base64ToBytes(rawBase64), [rawBase64]);
   const maxShow = Math.min(bytes.length, 96);
 
@@ -184,7 +186,7 @@ function ByteMapPreview({
   if (bytes.length === 0) {
     return (
       <div className="rounded-md border border-border bg-background px-2.5 py-2 text-xs text-muted-foreground">
-        (empty sample)
+        ({t("common.empty")})
       </div>
     );
   }
@@ -202,7 +204,7 @@ function ByteMapPreview({
               )}
             >
               <span>{s.label}</span>
-              <span>
+              <span className="tabular-nums">
                 [{s.start}..{s.end}]
               </span>
             </span>
@@ -211,8 +213,8 @@ function ByteMapPreview({
       )}
       <div
         tabIndex={0}
-        aria-label="Packet byte map"
-        className="max-h-28 overflow-auto rounded-md border border-border bg-background p-2 font-mono text-xs leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        aria-label={t("tcp.codecByteMap")}
+        className="max-h-32 overflow-auto overscroll-contain rounded-md border border-border bg-background px-2 pt-2 pb-2.5 font-mono text-xs leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <div className="flex flex-wrap gap-1">
           {Array.from({ length: maxShow }, (_, i) => {
@@ -231,7 +233,7 @@ function ByteMapPreview({
             );
           })}
           {bytes.length > maxShow && (
-            <span className="px-1 text-muted-foreground">
+            <span className="px-1 text-muted-foreground tabular-nums">
               +{bytes.length - maxShow} B
             </span>
           )}
@@ -294,6 +296,26 @@ export function TcpCodecModal({
     Array<{ name: string; value: string; encoding: TcpKeyValueDto["encoding"] }>
   >([]);
   const [savingConnKeys, setSavingConnKeys] = React.useState(false);
+  const [copiedExtractedKey, setCopiedExtractedKey] = React.useState<string | null>(null);
+  const tabRefs = React.useRef<Record<ModalTab, HTMLButtonElement | null>>({
+    pipeline: null,
+    framing: null,
+    scope: null,
+    script: null,
+  });
+
+  const selectModalTab = React.useCallback((id: ModalTab) => {
+    setTab(id);
+    setDraft((prev) => {
+      if (id === "script" && prev.mode !== "script") {
+        return { ...prev, mode: "script" };
+      }
+      if (id !== "script" && prev.mode === "script") {
+        return { ...prev, mode: "pipeline" };
+      }
+      return prev;
+    });
+  }, []);
 
   // Live preview state
   const listenerPackets = React.useMemo(() => {
@@ -575,14 +597,15 @@ export function TcpCodecModal({
 
           <div className="flex flex-wrap items-center gap-2">
             {initialConnectionId != null && initialConnectionId > 0 && (
-              <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+              <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
                 <button
                   type="button"
+                  aria-pressed={scopeMode === "listener"}
                   onClick={() => setScopeMode("listener")}
                   className={cn(
-                    "h-6 rounded-sm px-2 text-xs font-medium cursor-pointer",
+                    "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     scopeMode === "listener"
-                      ? "bg-[var(--chrome)] text-foreground shadow-xs"
+                      ? "bg-background text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -590,11 +613,12 @@ export function TcpCodecModal({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={scopeMode === "connection"}
                   onClick={() => setScopeMode("connection")}
                   className={cn(
-                    "h-6 rounded-sm px-2 text-xs font-medium cursor-pointer",
+                    "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     scopeMode === "connection"
-                      ? "bg-[var(--chrome)] text-foreground shadow-xs"
+                      ? "bg-background text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -635,8 +659,8 @@ export function TcpCodecModal({
                 <Input
                   value={profileNameInput}
                   onChange={(e) => setProfileNameInput(e.target.value)}
-                  placeholder="Profile name"
-                  aria-label="Profile name"
+                  placeholder={t("common.name")}
+                  aria-label={t("common.name")}
                   className="h-7 w-36 bg-background text-xs"
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void handleSaveProfile();
@@ -655,9 +679,9 @@ export function TcpCodecModal({
                 className="gap-1.5"
               >
                 {profileSavedToast ? (
-                  <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                  <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
                 ) : (
-                  <Bookmark className="h-3 w-3" />
+                  <Bookmark className="h-3 w-3" aria-hidden="true" />
                 )}
                 <span>{t("tcp.codecSaveProfile")}</span>
               </Button>
@@ -672,34 +696,63 @@ export function TcpCodecModal({
             {scopeMode === "connection" && initialConnectionId ? (
               <div
                 tabIndex={0}
-                aria-label="Connection key override settings"
-                className="flex-1 space-y-4 overflow-auto p-4 focus-visible:outline-none"
+                aria-label={t("tcp.codecConnOverride", { id: initialConnectionId })}
+                className="flex-1 space-y-4 overflow-auto overscroll-contain p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               >
-                <div className="rounded-md border border-border bg-card p-3 space-y-2">
-                  <div className="text-xs font-semibold text-foreground">
-                    {t("tcp.codecConnOverride", { id: initialConnectionId })}
+                <div className="overflow-hidden rounded-md border border-border bg-card">
+                  <div className="space-y-1.5 p-3">
+                    <div className="text-xs font-semibold text-foreground">
+                      {t("tcp.codecConnOverride", { id: initialConnectionId })}
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      {locale === "ko"
+                        ? "이 TCP 연결(#" +
+                          initialConnectionId +
+                          ")에만 적용할 세션 키/IV 변수를 직접 주입합니다. 파이프라인 단계의 동적 변수명(예: session_key)과 일치하면 정적 키보다 우선 적용됩니다."
+                        : `Inject session key/IV variables scoped only to TCP connection #${initialConnectionId}. Matches any stage keyVar/ivVar (e.g. session_key).`}
+                    </p>
                   </div>
-                  <p className="text-xs text-muted-foreground">
-                    {locale === "ko"
-                      ? "이 TCP 연결(#" +
-                        initialConnectionId +
-                        ")에만 적용할 세션 키/IV 변수를 직접 주입합니다. 파이프라인 단계의 동적 변수명(예: session_key)과 일치하면 정적 키보다 우선 적용됩니다."
-                      : `Inject session key/IV variables scoped only to TCP connection #${initialConnectionId}. Matches any stage keyVar/ivVar (e.g. session_key).`}
-                  </p>
                   {connKeys && Object.keys(connKeys.extractedHex).length > 0 && (
-                    <div className="space-y-1 pt-1">
-                      <div className="text-xs font-medium text-muted-foreground">
-                        Extracted from handshake:
+                    <div className="border-t border-border bg-[var(--chrome)]/35">
+                      <div className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+                        Extracted from handshake
                       </div>
-                      {Object.entries(connKeys.extractedHex).map(([k, hex]) => (
-                        <div
-                          key={k}
-                          className="flex items-center justify-between rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs"
-                        >
-                          <span className="font-semibold text-foreground">{k}</span>
-                          <span className="truncate text-muted-foreground">{hex}</span>
-                        </div>
-                      ))}
+                      <div className="divide-y divide-border">
+                        {Object.entries(connKeys.extractedHex).map(([k, hex]) => (
+                          <div
+                            key={k}
+                            className="flex items-center justify-between gap-2 px-3 py-1.5 font-mono text-xs"
+                          >
+                            <span className="shrink-0 font-semibold text-foreground">{k}</span>
+                            <span
+                              className="min-w-0 flex-1 truncate text-right text-muted-foreground"
+                              title={hex}
+                            >
+                              {hex}
+                            </span>
+                            <Button
+                              type="button"
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={`${t("common.copy")} ${k}`}
+                              title={t("common.copy")}
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(hex);
+                                setCopiedExtractedKey(k);
+                                window.setTimeout(() => {
+                                  setCopiedExtractedKey((cur) => (cur === k ? null : cur));
+                                }, 1500);
+                              }}
+                            >
+                              {copiedExtractedKey === k ? (
+                                <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3 w-3" aria-hidden="true" />
+                              )}
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -708,7 +761,7 @@ export function TcpCodecModal({
                   {connOverrideRows.map((row, idx) => (
                     <div
                       key={idx}
-                      className="grid grid-cols-[120px_minmax(0,1fr)_90px_28px] items-center gap-1.5"
+                      className="grid grid-cols-[120px_minmax(0,1fr)_96px_28px] items-center gap-1.5"
                     >
                       <Input
                         value={row.name}
@@ -718,7 +771,7 @@ export function TcpCodecModal({
                           )
                         }
                         placeholder="session_key"
-                        aria-label={`Variable name ${idx + 1}`}
+                        aria-label={`${t("common.name")} ${idx + 1}`}
                         className="h-7 font-mono text-xs"
                       />
                       <Input
@@ -728,8 +781,8 @@ export function TcpCodecModal({
                             prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
                           )
                         }
-                        placeholder="Key / IV value"
-                        aria-label={`Variable value ${idx + 1}`}
+                        placeholder={t("tcp.codecKey")}
+                        aria-label={`${t("common.value")} ${idx + 1}`}
                         className="h-7 font-mono text-xs"
                       />
                       <Select
@@ -742,7 +795,7 @@ export function TcpCodecModal({
                           )
                         }
                       >
-                        <SelectTrigger aria-label="Override encoding" className="h-7 text-xs">
+                        <SelectTrigger aria-label={t("common.type")} className="h-7 min-w-[96px] text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -755,12 +808,12 @@ export function TcpCodecModal({
                         type="button"
                         size="icon-xs"
                         variant="ghost"
-                        aria-label="Remove override row"
+                        aria-label={t("common.remove")}
                         onClick={() =>
                           setConnOverrideRows((prev) => prev.filter((_, i) => i !== idx))
                         }
                       >
-                        <Trash2 className="h-3 w-3" />
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
                       </Button>
                     </div>
                   ))}
@@ -777,8 +830,8 @@ export function TcpCodecModal({
                       }
                       className="gap-1"
                     >
-                      <Plus className="h-3 w-3" />
-                      <span>Add variable</span>
+                      <Plus className="h-3 w-3" aria-hidden="true" />
+                      <span>{t("common.add")}</span>
                     </Button>
                     <Button
                       type="button"
@@ -828,7 +881,7 @@ export function TcpCodecModal({
                   {/* 4 Mode Tabs */}
                   <div
                     role="tablist"
-                    aria-label="Codec configuration sections"
+                    aria-label={t("tcp.codecModalTitle")}
                     className="flex flex-wrap items-center gap-1 pt-0.5"
                   >
                     {(
@@ -838,30 +891,45 @@ export function TcpCodecModal({
                         ["scope", t("tcp.codecTabScope"), ShieldCheck],
                         ["script", t("tcp.codecTabScript"), Code2],
                       ] as const
-                    ).map(([id, label, Icon]) => {
+                    ).map(([id, label, Icon], tabIdx, tabList) => {
                       const active = tab === id;
                       return (
                         <button
                           key={id}
+                          ref={(el) => {
+                            tabRefs.current[id] = el;
+                          }}
                           role="tab"
                           type="button"
+                          tabIndex={active ? 0 : -1}
                           aria-selected={active}
-                          onClick={() => {
-                            setTab(id);
-                            if (id === "script" && draft.mode !== "script") {
-                              setDraft((prev) => ({ ...prev, mode: "script" }));
-                            } else if (id !== "script" && draft.mode === "script") {
-                              setDraft((prev) => ({ ...prev, mode: "pipeline" }));
+                          onClick={() => selectModalTab(id)}
+                          onKeyDown={(e) => {
+                            let nextIdx: number | null = null;
+                            if (e.key === "ArrowRight") {
+                              nextIdx = (tabIdx + 1) % tabList.length;
+                            } else if (e.key === "ArrowLeft") {
+                              nextIdx = (tabIdx - 1 + tabList.length) % tabList.length;
+                            } else if (e.key === "Home") {
+                              nextIdx = 0;
+                            } else if (e.key === "End") {
+                              nextIdx = tabList.length - 1;
+                            }
+                            if (nextIdx !== null) {
+                              e.preventDefault();
+                              const nextId = tabList[nextIdx][0];
+                              selectModalTab(nextId);
+                              tabRefs.current[nextId]?.focus();
                             }
                           }}
                           className={cn(
-                            "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer",
+                            "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             active
                               ? "border-primary/40 bg-background text-foreground shadow-xs"
                               : "border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground",
                           )}
                         >
-                          <Icon className="h-3.5 w-3.5" />
+                          <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                           <span>{label}</span>
                         </button>
                       );
@@ -872,22 +940,23 @@ export function TcpCodecModal({
                 {/* Tab Content */}
                 <div
                   tabIndex={0}
-                  aria-label="Codec settings panel"
-                  className="min-h-0 flex-1 space-y-3 overflow-auto p-4 focus-visible:outline-none"
+                  aria-label={t("tcp.codecConfigure")}
+                  className="min-h-0 flex-1 space-y-3 overflow-auto overscroll-contain p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 >
                   {/* Direction bar for tabs 1-3 */}
                   {tab !== "script" && (
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)]/50 px-3 py-2">
-                      <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+                      <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
                         <button
                           type="button"
+                          aria-pressed={!draft.splitDirections}
                           onClick={() =>
                             setDraft((prev) => ({ ...prev, splitDirections: false }))
                           }
                           className={cn(
-                            "h-6 rounded-sm px-2.5 text-xs font-medium cursor-pointer",
+                            "h-6 rounded-sm px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             !draft.splitDirections
-                              ? "bg-[var(--chrome)] text-foreground shadow-xs"
+                              ? "bg-background text-foreground shadow-xs"
                               : "text-muted-foreground hover:text-foreground",
                           )}
                         >
@@ -895,13 +964,14 @@ export function TcpCodecModal({
                         </button>
                         <button
                           type="button"
+                          aria-pressed={draft.splitDirections}
                           onClick={() =>
                             setDraft((prev) => ({ ...prev, splitDirections: true }))
                           }
                           className={cn(
-                            "h-6 rounded-sm px-2.5 text-xs font-medium cursor-pointer",
+                            "h-6 rounded-sm px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             draft.splitDirections
-                              ? "bg-[var(--chrome)] text-foreground shadow-xs"
+                              ? "bg-background text-foreground shadow-xs"
                               : "text-muted-foreground hover:text-foreground",
                           )}
                         >
@@ -911,19 +981,20 @@ export function TcpCodecModal({
 
                       {draft.splitDirections && (
                         <div className="flex items-center gap-2">
-                          <div className="inline-flex items-center rounded-md border border-border bg-background p-0.5">
+                          <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
                             {(["c2s", "s2c"] as const).map((d) => (
                               <button
                                 key={d}
                                 type="button"
+                                aria-pressed={dirFocus === d}
                                 onClick={() => {
                                   setDirFocus(d);
                                   setPreviewDirection(d === "s2c" ? "S->C" : "C->S");
                                 }}
                                 className={cn(
-                                  "h-6 rounded-sm px-2.5 font-mono text-xs font-medium cursor-pointer",
+                                  "h-6 rounded-sm px-2.5 font-mono text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                   dirFocus === d
-                                    ? "bg-primary text-primary-foreground"
+                                    ? "bg-background text-foreground shadow-xs"
                                     : "text-muted-foreground hover:text-foreground",
                                 )}
                               >
@@ -937,7 +1008,7 @@ export function TcpCodecModal({
                               onCheckedChange={(v) =>
                                 updateActivePipe((p) => ({ ...p, enabled: v }))
                               }
-                              aria-label="Enable direction pipeline"
+                              aria-label={t("tcp.codecEnable")}
                             />
                             <span>{dirFocus === "c2s" ? "C->S" : "S->C"}</span>
                           </label>
@@ -976,7 +1047,7 @@ export function TcpCodecModal({
                                 <Switch
                                   checked={stage.enabled}
                                   onCheckedChange={(v) => updateStage(idx, { enabled: v })}
-                                  aria-label={`Enable stage ${idx + 1}`}
+                                  aria-label={`${t("common.enable")} #${idx + 1}`}
                                 />
                                 <div className="w-44">
                                   <Select
@@ -994,7 +1065,7 @@ export function TcpCodecModal({
                                     }}
                                   >
                                     <SelectTrigger
-                                      aria-label={`Stage ${idx + 1} algorithm`}
+                                      aria-label={`${t("tcp.codecAlgo")} #${idx + 1}`}
                                       className="h-7 bg-background text-xs"
                                     >
                                       <SelectValue />
@@ -1016,30 +1087,30 @@ export function TcpCodecModal({
                                   size="icon-xs"
                                   variant="ghost"
                                   disabled={idx === 0}
-                                  aria-label="Move stage up"
+                                  aria-label={t("common.up")}
                                   onClick={() => moveStage(idx, -1)}
                                 >
-                                  <ArrowUp className="h-3 w-3" />
+                                  <ArrowUp className="h-3 w-3" aria-hidden="true" />
                                 </Button>
                                 <Button
                                   type="button"
                                   size="icon-xs"
                                   variant="ghost"
                                   disabled={idx === activePipe.stages.length - 1}
-                                  aria-label="Move stage down"
+                                  aria-label={t("common.down")}
                                   onClick={() => moveStage(idx, 1)}
                                 >
-                                  <ArrowDown className="h-3 w-3" />
+                                  <ArrowDown className="h-3 w-3" aria-hidden="true" />
                                 </Button>
                                 <Button
                                   type="button"
                                   size="icon-xs"
                                   variant="ghost"
                                   disabled={activePipe.stages.length <= 1}
-                                  aria-label="Remove stage"
+                                  aria-label={t("common.remove")}
                                   onClick={() => removeStage(idx)}
                                 >
-                                  <Trash2 className="h-3 w-3" />
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
                                 </Button>
                               </div>
                             </div>
@@ -1051,7 +1122,7 @@ export function TcpCodecModal({
                                   <Input
                                     value={stage.key}
                                     onChange={(e) => updateStage(idx, { key: e.target.value })}
-                                    aria-label={`Stage ${idx + 1} key`}
+                                    aria-label={`${t("tcp.codecKey")} #${idx + 1}`}
                                     placeholder={
                                       isAes
                                         ? `${t("tcp.codecKey")} (16 / 24 / 32 B)`
@@ -1202,11 +1273,11 @@ export function TcpCodecModal({
                                     <Input
                                       value={stage.iv}
                                       onChange={(e) => updateStage(idx, { iv: e.target.value })}
-                                      aria-label={`Stage ${idx + 1} IV`}
+                                      aria-label={`${t("tcp.codecIv")} #${idx + 1}`}
                                       placeholder={`${t("tcp.codecIv")} (${stage.kind === "aes-gcm" ? "12 B" : "16 B"})`}
                                       className="h-7 min-w-[140px] flex-1 bg-background font-mono text-xs"
                                     />
-                                    <div className="w-20">
+                                    <div className="min-w-[96px]">
                                       <Select
                                         value={stage.ivEncoding}
                                         onValueChange={(v) =>
@@ -1216,8 +1287,8 @@ export function TcpCodecModal({
                                         }
                                       >
                                         <SelectTrigger
-                                          aria-label={`Stage ${idx + 1} IV encoding`}
-                                          className="h-7 bg-background text-xs"
+                                          aria-label={`${t("tcp.codecIv")} ${t("common.type")}`}
+                                          className="h-7 min-w-[96px] bg-background text-xs"
                                         >
                                           <SelectValue />
                                         </SelectTrigger>
@@ -1799,7 +1870,7 @@ export function TcpCodecModal({
                           </div>
                           <div className="space-y-1">
                             <label htmlFor="codec-target-filter" className="text-xs text-muted-foreground">
-                              {locale === "ko" ? "대상 필터 (SOCKS5용)" : "Target filter (SOCKS5)"}
+                              {t("tcp.codecTargetFilter")}
                             </label>
                             <Input
                               id="codec-target-filter"
@@ -1836,8 +1907,8 @@ export function TcpCodecModal({
                       </div>
 
                       {/* Dynamic Handshake Key Extractors */}
-                      <div className="space-y-2.5 rounded-md border border-border bg-card p-3">
-                        <div className="flex items-center justify-between gap-2">
+                      <div className="overflow-hidden rounded-md border border-border bg-card">
+                        <div className="flex items-center justify-between gap-2 p-3">
                           <div className="text-xs font-semibold text-foreground">
                             {locale === "ko"
                               ? "핸드셰이크 동적 세션 키 자동 추출"
@@ -1858,23 +1929,23 @@ export function TcpCodecModal({
                             }
                             className="gap-1"
                           >
-                            <Plus className="h-3 w-3" />
+                            <Plus className="h-3 w-3" aria-hidden="true" />
                             <span>{t("tcp.codecAddDynRule")}</span>
                           </Button>
                         </div>
 
                         {draft.dynamicKeyRules.length === 0 ? (
-                          <p className="text-xs text-muted-foreground">
+                          <p className="border-t border-border px-3 py-2.5 text-xs text-muted-foreground">
                             {locale === "ko"
                               ? "로그인/첫 패킷에서 서버가 내려주는 세션 키(JSON 필드, 정규식, 바이트 오프셋)를 추출해 해당 연결의 파이프라인 변수(예: session_key)에 자동 바인딩합니다."
                               : "Extract per-session keys from handshake packets (JSON field, regex, or byte offset) and bind them to stage keyVar/ivVar for that TCP connection."}
                           </p>
                         ) : (
-                          <div className="space-y-2">
+                          <div className="divide-y divide-border border-t border-border">
                             {draft.dynamicKeyRules.map((rule, rIdx) => (
                               <div
                                 key={rule.id || rIdx}
-                                className="space-y-2 rounded-sm border border-border bg-background p-2.5"
+                                className="space-y-2 p-3"
                               >
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <Switch
@@ -1887,7 +1958,7 @@ export function TcpCodecModal({
                                         ),
                                       }))
                                     }
-                                    aria-label={`Enable dynamic rule ${rIdx + 1}`}
+                                    aria-label={`${t("common.enable")} #${rIdx + 1}`}
                                   />
                                   <Input
                                     value={rule.varName}
@@ -1900,7 +1971,7 @@ export function TcpCodecModal({
                                       }))
                                     }
                                     placeholder="session_key"
-                                    aria-label="Dynamic variable name"
+                                    aria-label={t("common.name")}
                                     className="h-7 w-28 font-mono text-xs"
                                   />
                                   <Select
@@ -1916,7 +1987,7 @@ export function TcpCodecModal({
                                       }))
                                     }
                                   >
-                                    <SelectTrigger aria-label="Rule direction" className="h-7 w-20 text-xs">
+                                    <SelectTrigger aria-label={t("tcp.colDirection")} className="h-7 min-w-[96px] text-xs">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1966,7 +2037,7 @@ export function TcpCodecModal({
                                       }))
                                     }
                                   >
-                                    <SelectTrigger aria-label="Extract mode" className="h-7 w-28 text-xs">
+                                    <SelectTrigger aria-label={t("common.type")} className="h-7 min-w-[136px] text-xs">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -1979,7 +2050,7 @@ export function TcpCodecModal({
                                     type="button"
                                     size="icon-xs"
                                     variant="ghost"
-                                    aria-label="Delete dynamic key rule"
+                                    aria-label={t("common.delete")}
                                     onClick={() =>
                                       setDraft((prev) => ({
                                         ...prev,
@@ -1989,7 +2060,7 @@ export function TcpCodecModal({
                                       }))
                                     }
                                   >
-                                    <Trash2 className="h-3 w-3" />
+                                    <Trash2 className="h-3 w-3" aria-hidden="true" />
                                   </Button>
                                 </div>
 
@@ -2022,7 +2093,7 @@ export function TcpCodecModal({
                                         }))
                                       }
                                       placeholder="key=([0-9a-fA-F]{32})"
-                                      aria-label="Regex pattern"
+                                      aria-label={t("filter.regex")}
                                       className="h-7 flex-1 font-mono text-xs"
                                     />
                                   )}
@@ -2048,7 +2119,7 @@ export function TcpCodecModal({
                                             ),
                                           }))
                                         }
-                                        aria-label="Key offset"
+                                        aria-label={t("hex.offset")}
                                         className="h-7 w-20 font-mono text-xs tabular-nums"
                                       />
                                       <Input
@@ -2071,7 +2142,7 @@ export function TcpCodecModal({
                                             ),
                                           }))
                                         }
-                                        aria-label="Key length"
+                                        aria-label={t("tcp.colLength")}
                                         className="h-7 w-20 font-mono text-xs tabular-nums"
                                       />
                                     </>
@@ -2093,7 +2164,7 @@ export function TcpCodecModal({
                                       }))
                                     }
                                   >
-                                    <SelectTrigger aria-label="Extracted value encoding" className="h-7 w-24 text-xs">
+                                    <SelectTrigger aria-label={t("common.type")} className="h-7 min-w-[116px] text-xs">
                                       <SelectValue />
                                     </SelectTrigger>
                                     <SelectContent>
@@ -2134,7 +2205,7 @@ export function TcpCodecModal({
                             rhaiScript: e.target.value,
                           }))
                         }
-                        aria-label="Rhai custom codec script"
+                        aria-label={t("tcp.codecTabScript")}
                         spellCheck={false}
                         className="min-h-[300px] flex-1 resize-none rounded-md border border-border bg-card p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       />
@@ -2152,8 +2223,14 @@ export function TcpCodecModal({
                 <span className="text-xs font-semibold text-foreground">
                   {t("tcp.codecLiveTest")}
                 </span>
+                <span className="sr-only" role="status" aria-live="polite">
+                  {previewLoading ? t("common.loading") : ""}
+                </span>
                 {previewLoading && (
-                  <RefreshCw className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                  <RefreshCw
+                    className="h-3.5 w-3.5 motion-safe:animate-spin text-muted-foreground"
+                    aria-hidden="true"
+                  />
                 )}
               </div>
 
@@ -2176,12 +2253,12 @@ export function TcpCodecModal({
 
                 {sampleSource === "custom" && (
                   <>
-                    <div className="w-20">
+                    <div className="min-w-[96px]">
                       <Select
                         value={customInputFormat}
                         onValueChange={(v) => setCustomInputFormat(v as "hex" | "base64")}
                       >
-                        <SelectTrigger aria-label="Custom input format" className="h-7 bg-background text-xs">
+                        <SelectTrigger aria-label={t("common.type")} className="h-7 min-w-[96px] bg-background text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -2190,12 +2267,12 @@ export function TcpCodecModal({
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="w-20">
+                    <div className="min-w-[96px]">
                       <Select
                         value={previewDirection}
                         onValueChange={(v) => setPreviewDirection(v as "C->S" | "S->C")}
                       >
-                        <SelectTrigger aria-label="Preview direction" className="h-7 bg-background text-xs">
+                        <SelectTrigger aria-label={t("tcp.colDirection")} className="h-7 min-w-[96px] bg-background text-xs">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
@@ -2217,7 +2294,7 @@ export function TcpCodecModal({
                       ? "00 48 13 56 41 2a ..."
                       : "Base64 ciphertext..."
                   }
-                  aria-label="Custom sample bytes"
+                  aria-label={t("tcp.codecCustomInput")}
                   className="h-7 bg-background font-mono text-xs"
                 />
               )}
@@ -2226,8 +2303,8 @@ export function TcpCodecModal({
             {/* Live Preview Results */}
             <div
               tabIndex={0}
-              aria-label="Live decrypt preview results"
-              className="min-h-0 flex-1 space-y-3 overflow-auto p-4 focus-visible:outline-none"
+              aria-label={t("tcp.codecLiveTest")}
+              className="min-h-0 flex-1 space-y-3 overflow-auto overscroll-contain p-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               {/* Byte Map */}
               <div className="space-y-1.5">
@@ -2294,7 +2371,7 @@ export function TcpCodecModal({
                 <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5 py-1.5 text-xs">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 font-mono font-medium text-[var(--ok-fg)]">
+                      <span className="rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 font-mono font-medium tabular-nums text-[var(--ok-fg)]">
                         OK ({previewResult.parsed.byteLen} B)
                       </span>
                       {previewResult.roundTripOk === true && (
@@ -2302,7 +2379,7 @@ export function TcpCodecModal({
                           title={previewResult.roundTripNote ?? undefined}
                           className="inline-flex items-center gap-1 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 text-xs text-[var(--ok-fg)]"
                         >
-                          <Check className="h-3 w-3" />
+                          <Check className="h-3 w-3" aria-hidden="true" />
                           <span>{t("tcp.codecRoundTripOk")}</span>
                         </span>
                       )}
@@ -2316,14 +2393,15 @@ export function TcpCodecModal({
                       )}
                     </div>
 
-                    <div className="inline-flex items-center rounded-sm border border-border bg-background p-0.5">
+                    <div className="inline-flex items-center rounded-sm border border-border bg-muted p-0.5">
                       <button
                         type="button"
+                        aria-pressed={previewView === "text"}
                         onClick={() => setPreviewView("text")}
                         className={cn(
-                          "h-5 rounded-xs px-1.5 text-xs font-medium cursor-pointer",
+                          "h-5 rounded-xs px-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           previewView === "text"
-                            ? "bg-[var(--chrome)] text-foreground"
+                            ? "bg-background text-foreground shadow-xs"
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >
@@ -2331,11 +2409,12 @@ export function TcpCodecModal({
                       </button>
                       <button
                         type="button"
+                        aria-pressed={previewView === "hex"}
                         onClick={() => setPreviewView("hex")}
                         className={cn(
-                          "h-5 rounded-xs px-1.5 text-xs font-medium cursor-pointer",
+                          "h-5 rounded-xs px-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           previewView === "hex"
-                            ? "bg-[var(--chrome)] text-foreground"
+                            ? "bg-background text-foreground shadow-xs"
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >
@@ -2345,8 +2424,8 @@ export function TcpCodecModal({
                   </div>
                   <pre
                     tabIndex={0}
-                    aria-label="Live decrypted preview output"
-                    className="http-editor-text max-h-64 overflow-auto bg-background p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    aria-label={t("tcp.viewDecrypted")}
+                    className="http-editor-text max-h-64 overflow-auto overscroll-contain bg-background p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     {previewView === "text"
                       ? formatMaybeJson(previewResult.parsed.textUtf8 || "(empty)")
@@ -2369,9 +2448,11 @@ export function TcpCodecModal({
             <Switch
               checked={redecryptHistory}
               onCheckedChange={setRedecryptHistory}
-              aria-label="Retroactively re-decrypt existing history"
+              aria-label={t("tcp.codecRetroactive", { count: matchingPacketCount })}
             />
-            <span>{t("tcp.codecRetroactive", { count: matchingPacketCount })}</span>
+            <span className="tabular-nums">
+              {t("tcp.codecRetroactive", { count: matchingPacketCount })}
+            </span>
           </label>
 
           <div className="flex items-center gap-2">

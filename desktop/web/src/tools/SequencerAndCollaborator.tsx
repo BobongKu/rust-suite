@@ -10,7 +10,6 @@ import {
   Play,
   Radio,
   RefreshCw,
-  Settings,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -247,21 +246,21 @@ function VerdictBadge({ verdict }: { verdict: string }) {
   const lower = verdict.toLowerCase();
   if (lower.startsWith("excellent")) {
     return (
-      <Badge className="border-[var(--diff-add-border)] bg-[var(--hl-green)] text-[var(--ok-fg)] px-2 py-1 text-xs">
+      <Badge variant="success" className="px-2 py-1 text-xs">
         <ShieldCheck className="h-3.5 w-3.5" /> {verdict}
       </Badge>
     );
   }
   if (lower.startsWith("good")) {
     return (
-      <Badge className="border-[var(--info-border)] bg-[var(--hl-blue)] text-[var(--info-fg)] px-2 py-1 text-xs">
+      <Badge variant="info" className="px-2 py-1 text-xs">
         <CheckCircle2 className="h-3.5 w-3.5" /> {verdict}
       </Badge>
     );
   }
   if (lower.startsWith("fair")) {
     return (
-      <Badge className="border-[var(--diff-mod-border)] bg-[var(--hl-orange)] text-[var(--warn-fg)] px-2 py-1 text-xs">
+      <Badge variant="warning" className="px-2 py-1 text-xs">
         <AlertTriangle className="h-3.5 w-3.5" /> {verdict}
       </Badge>
     );
@@ -283,8 +282,8 @@ function VerdictBadge({ verdict }: { verdict: string }) {
 export function EntropyReportCard({ analysis }: { analysis: SequencerAnalysisDto }) {
   const monobitDelta = Math.abs(analysis.monobitOnesRatio - 0.5);
   return (
-    <div className="rounded-md border border-border bg-card p-4 flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+    <div className="rounded-md border border-border bg-card overflow-hidden flex flex-col">
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border px-4 py-3">
         <div>
           <h3 className="text-xs font-semibold text-foreground">
             Entropy and randomness report
@@ -294,33 +293,33 @@ export function EntropyReportCard({ analysis }: { analysis: SequencerAnalysisDto
         <VerdictBadge verdict={analysis.verdict} />
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6 tabular-nums">
-        <div className="rounded-sm border border-border bg-background/60 p-2.5">
+      <div className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 lg:grid-cols-6 tabular-nums">
+        <div className="bg-card p-3">
           <div className="text-xs text-muted-foreground">Effective entropy</div>
           <div className="mt-1 font-mono text-sm font-semibold text-foreground">
             {analysis.effectiveBits.toFixed(1)} bits
           </div>
         </div>
-        <div className="rounded-sm border border-border bg-background/60 p-2.5">
+        <div className="bg-card p-3">
           <div className="text-xs text-muted-foreground">Shannon entropy</div>
           <div className="mt-1 font-mono text-sm font-semibold text-foreground">
             {analysis.shannonPerChar.toFixed(2)} b/ch
           </div>
         </div>
-        <div className="rounded-sm border border-border bg-background/60 p-2.5">
+        <div className="bg-card p-3">
           <div className="text-xs text-muted-foreground">Unique / Duplicate</div>
           <div className="mt-1 font-mono text-sm font-semibold text-foreground">
             {analysis.uniqueCount} / {analysis.duplicateCount}
           </div>
           <div className="text-xs text-muted-foreground">{analysis.count} total</div>
         </div>
-        <div className="rounded-sm border border-border bg-background/60 p-2.5">
+        <div className="bg-card p-3">
           <div className="text-xs text-muted-foreground">Length min/avg/max</div>
           <div className="mt-1 font-mono text-sm font-semibold text-foreground">
             {analysis.minLen} / {analysis.avgLen.toFixed(1)} / {analysis.maxLen}
           </div>
         </div>
-        <div className="rounded-sm border border-border bg-background/60 p-2.5">
+        <div className="bg-card p-3">
           <div className="text-xs text-muted-foreground">FIPS Monobit 1-bit</div>
           <div
             className={cn(
@@ -334,7 +333,7 @@ export function EntropyReportCard({ analysis }: { analysis: SequencerAnalysisDto
           </div>
           <div className="text-xs text-muted-foreground">Ideal 0.500</div>
         </div>
-        <div className="rounded-sm border border-border bg-background/60 p-2.5">
+        <div className="bg-card p-3">
           <div className="text-xs text-muted-foreground">Longest bit run</div>
           <div className="mt-1 font-mono text-sm font-semibold text-foreground">
             {analysis.longestBitRun} bits
@@ -343,15 +342,15 @@ export function EntropyReportCard({ analysis }: { analysis: SequencerAnalysisDto
       </div>
 
       {analysis.buckets.length > 0 && (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 border-t border-border px-4 py-3">
           <div className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
             Character-set distribution
           </div>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
             {analysis.buckets.map((bucket) => (
               <div
                 key={bucket.label}
-                className="rounded-sm border border-border/70 bg-background/40 px-3 py-2 flex flex-col gap-1.5 tabular-nums"
+                className="flex flex-col gap-1.5 border-b border-border/50 pb-2 last:border-b-0 tabular-nums"
               >
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-foreground font-medium">{bucket.label}</span>
@@ -361,7 +360,7 @@ export function EntropyReportCard({ analysis }: { analysis: SequencerAnalysisDto
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
                   <div
-                    className="h-full rounded-full bg-primary transition-all"
+                    className="h-full rounded-full bg-primary transition-[width] duration-150"
                     style={{ width: `${Math.min(100, Math.max(0, bucket.percent))}%` }}
                   />
                 </div>
@@ -420,8 +419,10 @@ export function SequencerView({
 
   const [manualText, setManualText] = React.useState("");
   const [manualNotice, setManualNotice] = React.useState<string | null>(null);
+  const [manualError, setManualError] = React.useState<string | null>(null);
   const [analyzingManual, setAnalyzingManual] = React.useState(false);
   const [manualAnalysis, setManualAnalysis] = React.useState<SequencerAnalysisDto | null>(null);
+  const captureRowRefs = React.useRef<Record<number, HTMLTableRowElement | null>>({});
 
   React.useEffect(() => {
     if (captureRequests.length === 0) {
@@ -575,17 +576,19 @@ export function SequencerView({
     if (manualTokens.length === 0 || analyzingManual) return;
     setAnalyzingManual(true);
     setManualNotice(null);
+    setManualError(null);
     try {
       const report = await backend.sequencerAnalyze(manualTokens);
       setManualAnalysis(report);
     } catch (err) {
-      setManualNotice(err instanceof Error ? err.message : String(err));
+      setManualError(err instanceof Error ? err.message : String(err));
     } finally {
       setAnalyzingManual(false);
     }
   };
 
   const pasteManualTokens = async () => {
+    setManualError(null);
     try {
       const txt = await navigator.clipboard.readText();
       if (!txt.trim()) {
@@ -595,7 +598,8 @@ export function SequencerView({
       setManualText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${txt.trim()}` : txt.trim()));
       setManualNotice(null);
     } catch {
-      setManualNotice(
+      setManualNotice(null);
+      setManualError(
         "Clipboard access unavailable. Paste directly into the text box or click Load sample tokens.",
       );
     }
@@ -604,6 +608,7 @@ export function SequencerView({
   const loadSamples = () => {
     const samples = generateSampleTokens(32);
     setManualText(samples.join("\n"));
+    setManualError(null);
     setManualNotice("Loaded 32 random 128-bit hex sample tokens.");
     setManualAnalysis(null);
   };
@@ -647,7 +652,7 @@ export function SequencerView({
       <SubTabStrip
         activeId={subTab}
         onSelect={(id) => {
-          if (id === "settings") onOpenSettings("tools.sequencer");
+          if (id === "settings") onOpenSettings("ui.editor");
           else setSubTab(id as "live" | "manual");
         }}
         tabs={[
@@ -681,47 +686,76 @@ export function SequencerView({
               },
             ]}
           >
-            <table className="rs-grid text-left text-xs">
-              <thead>
-                <tr>
-                  <th className="px-3 py-1.5 w-12">#</th>
-                  <th className="px-3 py-1.5">{t("target.host")}</th>
-                  <th className="px-3 py-1.5">{t("target.method")}</th>
-                  <th className="px-3 py-1.5">{t("editor.request")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {captureRequests.length === 0 ? (
+            <div className="overflow-auto scroll-pt-8">
+              <table className="rs-grid text-left text-xs">
+                <thead>
                   <tr>
-                    <td colSpan={4} className="px-3 py-8 text-center text-muted-foreground">
-                      {t("common.noItems")}
-                    </td>
+                    <th className="px-3 py-1.5 w-12">#</th>
+                    <th className="px-3 py-1.5">{t("target.host")}</th>
+                    <th className="px-3 py-1.5">{t("target.method")}</th>
+                    <th className="px-3 py-1.5">{t("editor.request")}</th>
                   </tr>
-                ) : (
-                  captureRequests.map((req, idx) => {
-                    const active = selectedRequest?.id === req.id;
-                    const scheme = req.secure ? "https" : "http";
-                    return (
-                      <tr
-                        key={req.id}
-                        data-selected={active ? "true" : undefined}
-                        onClick={() => setSelectedReqId(req.id)}
-                        className="cursor-pointer"
-                      >
-                        <td className="px-3 py-1.5 tabular-nums text-muted-foreground">
-                          {idx + 1}
-                        </td>
-                        <td className="px-3 py-1.5 font-mono">
-                          {scheme}://{req.host}:{req.port}
-                        </td>
-                        <td className="px-3 py-1.5 font-mono font-semibold">{req.method}</td>
-                        <td className="px-3 py-1.5 font-mono truncate max-w-md">{req.url}</td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {captureRequests.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-3 py-8 text-center text-muted-foreground">
+                        {t("common.noItems")}
+                      </td>
+                    </tr>
+                  ) : (
+                    captureRequests.map((req, idx) => {
+                      const active = selectedRequest?.id === req.id;
+                      const scheme = req.secure ? "https" : "http";
+                      return (
+                        <tr
+                          key={req.id}
+                          ref={(el) => {
+                            captureRowRefs.current[idx] = el;
+                          }}
+                          tabIndex={0}
+                          aria-selected={active}
+                          data-selected={active ? "true" : undefined}
+                          onClick={() => setSelectedReqId(req.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setSelectedReqId(req.id);
+                            } else if (e.key === "ArrowDown") {
+                              e.preventDefault();
+                              const nextIdx = Math.min(captureRequests.length - 1, idx + 1);
+                              const nextReq = captureRequests[nextIdx];
+                              if (nextReq) {
+                                setSelectedReqId(nextReq.id);
+                                captureRowRefs.current[nextIdx]?.focus();
+                              }
+                            } else if (e.key === "ArrowUp") {
+                              e.preventDefault();
+                              const prevIdx = Math.max(0, idx - 1);
+                              const prevReq = captureRequests[prevIdx];
+                              if (prevReq) {
+                                setSelectedReqId(prevReq.id);
+                                captureRowRefs.current[prevIdx]?.focus();
+                              }
+                            }
+                          }}
+                          className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <td className="px-3 py-1.5 tabular-nums text-muted-foreground">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-1.5 font-mono tabular-nums">
+                            {scheme}://{req.host}:{req.port}
+                          </td>
+                          <td className="px-3 py-1.5 font-mono font-semibold">{req.method}</td>
+                          <td className="px-3 py-1.5 font-mono truncate max-w-md">{req.url}</td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </RuleListSection>
 
           <div className="px-5 py-4 flex flex-col gap-4 max-w-5xl">
@@ -950,6 +984,7 @@ export function SequencerView({
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={tokenSource !== "custom"}
                       onClick={openCustomConfigureModal}
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" /> {t("sequencer.configure")}
@@ -1015,7 +1050,10 @@ export function SequencerView({
               </div>
 
               {captureError && (
-                <div className="rounded-md border border-[var(--diff-del-border)] bg-[var(--hl-red)] px-3 py-2 text-xs text-[var(--err-fg)]">
+                <div
+                  role="alert"
+                  className="rounded-md border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-2 text-xs text-[var(--err-fg)] break-words"
+                >
                   Capture failed: {captureError}
                 </div>
               )}
@@ -1096,12 +1134,20 @@ export function SequencerView({
                   setManualText("");
                   setManualAnalysis(null);
                   setManualNotice(null);
+                  setManualError(null);
                 }}
               >
                 <Trash2 className="h-3.5 w-3.5" /> {t("common.clear")}
               </Button>
+              {manualError && (
+                <span role="alert" className="text-xs text-[var(--err-fg)]">
+                  {manualError}
+                </span>
+              )}
               {manualNotice && (
-                <span className="text-xs text-muted-foreground">{manualNotice}</span>
+                <span role="status" className="text-xs text-muted-foreground">
+                  {manualNotice}
+                </span>
               )}
             </div>
 
@@ -1122,10 +1168,10 @@ export function SequencerView({
             </DialogDescription>
           </div>
 
-          <div className="flex flex-col gap-4 p-4 max-h-[75vh] overflow-y-auto">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="flex flex-col gap-4 p-4 max-h-[75vh] overflow-y-auto overscroll-contain">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:divide-x sm:divide-border">
               {/* Start of token */}
-              <div className="rounded-md border border-border bg-background/60 p-3 flex flex-col gap-2.5">
+              <div className="flex flex-col gap-2.5 sm:pr-4">
                 <div className="text-xs font-semibold text-foreground">Start of token</div>
                 <div className="flex flex-col gap-1">
                   <span className="text-xs text-muted-foreground">Start condition</span>
@@ -1192,7 +1238,7 @@ export function SequencerView({
               </div>
 
               {/* End of token */}
-              <div className="rounded-md border border-border bg-background/60 p-3 flex flex-col gap-2.5">
+              <div className="flex flex-col gap-2.5 sm:pl-4">
                 <div className="text-xs font-semibold text-foreground">End of token</div>
                 <div className="flex flex-col gap-1">
                   <span className="text-xs text-muted-foreground">End condition</span>
@@ -1260,18 +1306,18 @@ export function SequencerView({
             </div>
 
             {/* Live extraction preview */}
-            <div className="rounded-md border border-border bg-card overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5">
+            <div className="border-t border-border pt-3 flex flex-col gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-foreground">
                   Live extraction preview
                 </span>
                 <div className="flex items-center gap-2">
                   {draftPreview ? (
-                    <Badge className="border-[var(--diff-add-border)] bg-[var(--hl-green)] text-[var(--ok-fg)] font-mono tabular-nums">
+                    <Badge variant="success" className="font-mono tabular-nums">
                       Matched ({draftPreview.value.length} chars)
                     </Badge>
                   ) : (
-                    <Badge className="border-[var(--diff-mod-border)] bg-[var(--hl-orange)] text-[var(--warn-fg)]">
+                    <Badge variant="warning">
                       No match
                     </Badge>
                   )}
@@ -1294,20 +1340,20 @@ export function SequencerView({
               </div>
 
               {draftPreview && (
-                <div className="flex items-center gap-2 border-b border-border bg-background/60 px-3 py-2 text-xs">
+                <div className="flex items-center gap-2 text-xs">
                   <span className="shrink-0 text-muted-foreground">Extracted token:</span>
-                  <code className="rounded-sm border border-[var(--diff-add-border)] bg-[var(--hl-green)] px-2 py-0.5 font-mono text-xs text-[var(--ok-fg)] break-all">
+                  <code className="rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2 py-0.5 font-mono text-xs text-[var(--ok-fg)] break-all">
                     {draftPreview.value}
                   </code>
                 </div>
               )}
 
               {selectedResponseRaw ? (
-                <pre className="http-editor-text max-h-52 overflow-auto p-3 whitespace-pre-wrap break-all text-foreground">
+                <pre className="http-editor-text max-h-52 overflow-auto rounded-sm border border-border bg-background/60 p-3 whitespace-pre-wrap break-all text-foreground">
                   {draftPreview ? (
                     <>
                       {selectedResponseRaw.slice(0, draftPreview.start)}
-                      <mark className="rounded-xs border border-[var(--diff-add-border)] bg-[var(--hl-green)] text-[var(--ok-fg)] px-0.5">
+                      <mark className="rounded-xs border border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)] px-0.5">
                         {selectedResponseRaw.slice(draftPreview.start, draftPreview.end)}
                       </mark>
                       {selectedResponseRaw.slice(draftPreview.end)}
@@ -1317,7 +1363,7 @@ export function SequencerView({
                   )}
                 </pre>
               ) : (
-                <div className="p-3 flex flex-col gap-2">
+                <div className="flex flex-col gap-2">
                   <p className="text-xs text-muted-foreground">
                     No captured response is cached for the selected request yet. Click Fetch response above or paste a sample HTTP response below to verify extraction.
                   </p>
@@ -1332,7 +1378,7 @@ export function SequencerView({
                 </div>
               )}
 
-              <div className="border-t border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground flex items-center justify-between gap-2">
+              <div className="border-t border-border/60 pt-2 text-xs text-muted-foreground flex items-center justify-between gap-2">
                 <span>Compiled capture regex:</span>
                 <code className="font-mono text-foreground truncate max-w-[460px]">
                   {draftRegex || "(configure start condition)"}
@@ -1386,6 +1432,7 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
   const [copied, setCopied] = React.useState(false);
   const [notice, setNotice] = React.useState<string | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const collabRowRefs = React.useRef<Record<number, HTMLTableRowElement | null>>({});
 
   React.useEffect(() => {
     let alive = true;
@@ -1568,7 +1615,7 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
                   window.setTimeout(() => setCopied(false), 1500);
                 }}
                 title="Click to copy active OAST payload"
-                className="inline-flex items-center gap-1 rounded-sm border border-border bg-background px-2 py-0.5 font-mono text-xs text-foreground hover:bg-accent cursor-pointer max-w-[240px] truncate"
+                className="inline-flex items-center gap-1 rounded-sm border border-border bg-background px-2 py-0.5 font-mono text-xs text-foreground hover:bg-accent cursor-pointer max-w-[240px] truncate focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span className="truncate">{currentPayload}</span>
               </button>
@@ -1587,7 +1634,12 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
                 {t("collaborator.stop")}
               </Button>
             ) : (
-              <Button variant="default" size="xs" disabled={busy} onClick={handleStart}>
+              <Button
+                variant={interactions.length === 0 ? "outline" : "default"}
+                size="xs"
+                disabled={busy}
+                onClick={handleStart}
+              >
                 {busy ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
@@ -1637,23 +1689,28 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
         settingsLabel={t("settings.title")}
       />
 
-      {(errorMsg || notice) && (
+      {errorMsg ? (
         <div
-          className={cn(
-            "flex shrink-0 items-center justify-between border-b border-border px-3 py-1.5 text-xs",
-            errorMsg
-              ? "bg-[var(--hl-red)] text-[var(--err-fg)]"
-              : "bg-muted/40 text-muted-foreground",
-          )}
+          role="alert"
+          title={errorMsg}
+          className="flex shrink-0 items-center justify-between border-b border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-1.5 text-xs text-[var(--err-fg)]"
         >
-          <span className="truncate">{errorMsg ?? notice}</span>
+          <span className="break-words">{errorMsg}</span>
         </div>
-      )}
+      ) : notice ? (
+        <div
+          role="status"
+          title={notice}
+          className="flex shrink-0 items-center justify-between border-b border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground"
+        >
+          <span className="break-words">{notice}</span>
+        </div>
+      ) : null}
 
       {interactions.length > 0 ? (
         <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
           <ResizablePanel defaultSize={42} minSize={18}>
-            <div className="h-full overflow-auto">
+            <div className="h-full overflow-auto scroll-pt-8">
               <DataGridTable grid={collabGrid}>
                 <thead>
                   <tr>
@@ -1682,13 +1739,42 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {interactions.map((it) => (
-                    <tr
-                      key={it.id}
-                      data-selected={activeInteraction?.id === it.id ? "true" : undefined}
-                      onClick={() => setSelectedId(it.id)}
-                      className="cursor-pointer"
-                    >
+                  {interactions.map((it, rowIdx) => {
+                    const isSelected = activeInteraction?.id === it.id;
+                    return (
+                      <tr
+                        key={it.id}
+                        ref={(el) => {
+                          collabRowRefs.current[rowIdx] = el;
+                        }}
+                        tabIndex={0}
+                        aria-selected={isSelected}
+                        data-selected={isSelected ? "true" : undefined}
+                        onClick={() => setSelectedId(it.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setSelectedId(it.id);
+                          } else if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            const nextIdx = Math.min(interactions.length - 1, rowIdx + 1);
+                            const nextItem = interactions[nextIdx];
+                            if (nextItem) {
+                              setSelectedId(nextItem.id);
+                              collabRowRefs.current[nextIdx]?.focus();
+                            }
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            const prevIdx = Math.max(0, rowIdx - 1);
+                            const prevItem = interactions[prevIdx];
+                            if (prevItem) {
+                              setSelectedId(prevItem.id);
+                              collabRowRefs.current[prevIdx]?.focus();
+                            }
+                          }
+                        }}
+                        className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      >
                       {collabGrid.visibleColumns.map((col) => {
                         switch (col.id) {
                           case "id":
@@ -1759,7 +1845,8 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
                         }
                       })}
                     </tr>
-                  ))}
+                  );
+                })}
                 </tbody>
               </DataGridTable>
             </div>
@@ -1778,7 +1865,7 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
         </ResizablePanelGroup>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center p-8">
-          <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 text-center flex flex-col items-center gap-3">
+          <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 text-center flex flex-col items-center gap-4">
             <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
               <Radio className="h-5 w-5" />
             </div>
@@ -1791,10 +1878,12 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
               </p>
             </div>
 
-            <div className="w-full rounded-sm border border-border bg-background/60 px-3 py-2 text-left text-xs flex flex-col gap-1">
+            <div className="w-full border-y border-border py-2.5 text-left text-xs flex flex-col gap-1.5">
               <div className="flex justify-between gap-2">
                 <span className="text-muted-foreground">{t("common.status")}</span>
-                <span className="font-mono text-foreground truncate">{statusDto.status}</span>
+                <span className="font-mono text-foreground truncate">
+                  {statusDto.running ? t("common.running") : t("common.stopped")}
+                </span>
               </div>
               <div className="flex justify-between gap-2">
                 <span className="text-muted-foreground">{t("target.host")}</span>
@@ -1802,13 +1891,13 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
               </div>
               {currentPayload && (
                 <div className="flex justify-between gap-2">
-                  <span className="text-muted-foreground">{t("collaborator.interactions")}</span>
+                  <span className="text-muted-foreground">{t("collaborator.activePayload")}</span>
                   <span className="font-mono text-foreground truncate">{currentPayload}</span>
                 </div>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <div className="flex flex-wrap items-center justify-center gap-2">
               {!statusDto.running ? (
                 <Button variant="default" size="sm" disabled={busy} onClick={handleStart}>
                   {busy ? (
@@ -1819,23 +1908,10 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
                   {t("collaborator.start")}
                 </Button>
               ) : (
-                <>
-                  <Button variant="default" size="sm" onClick={handleCopyPayload}>
-                    <Copy className="h-3.5 w-3.5" /> {t("collaborator.copyPayload")}
-                  </Button>
-                  <Button variant="outline" size="sm" disabled={polling} onClick={handlePoll}>
-                    <RefreshCw className={cn("h-3.5 w-3.5", polling && "animate-spin")} />
-                    {t("collaborator.pollNow")}
-                  </Button>
-                </>
+                <Button variant="default" size="sm" onClick={handleCopyPayload}>
+                  <Copy className="h-3.5 w-3.5" /> {t("collaborator.copyPayload")}
+                </Button>
               )}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => onOpenSettings?.("project.collaborator")}
-              >
-                <Settings className="h-3.5 w-3.5" /> {t("settings.title")}
-              </Button>
             </div>
           </div>
         </div>

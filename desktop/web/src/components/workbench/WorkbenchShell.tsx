@@ -38,6 +38,7 @@ import { cn } from "@/lib/utils";
 import { usePreferences } from "@/lib/preferences";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { THEME_PRESETS } from "@/lib/themes";
+import { formatShortcut } from "@/lib/platform";
 import { BrandMark } from "@/components/workbench/BrandMark";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -340,8 +341,38 @@ export function WorkbenchShell({
     window.addEventListener("mouseup", onUp);
   };
 
+  const handleNavKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLElement>, orientation: "horizontal" | "vertical") => {
+      const prevKey = orientation === "vertical" ? "ArrowUp" : "ArrowLeft";
+      const nextKey = orientation === "vertical" ? "ArrowDown" : "ArrowRight";
+      if (e.key !== prevKey && e.key !== nextKey && e.key !== "Home" && e.key !== "End") {
+        return;
+      }
+      e.preventDefault();
+      const idx = NAV_ITEMS.findIndex((it) => it.id === activeTool);
+      let nextIdx = idx;
+      if (e.key === prevKey) nextIdx = (idx - 1 + NAV_ITEMS.length) % NAV_ITEMS.length;
+      else if (e.key === nextKey) nextIdx = (idx + 1) % NAV_ITEMS.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = NAV_ITEMS.length - 1;
+      const target = NAV_ITEMS[nextIdx];
+      if (target) {
+        onSelectTool(target.id);
+        const tabs = e.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
+        tabs[nextIdx]?.focus();
+      }
+    },
+    [activeTool, onSelectTool],
+  );
+
   return (
     <div className="flex h-full w-full flex-col bg-sidebar text-foreground overflow-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-[100] focus:rounded-md focus:border focus:border-border focus:bg-background focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-foreground focus:shadow-md focus:outline-none focus:ring-2 focus:ring-ring"
+      >
+        {t("shell.skipToWorkspace")}
+      </a>
       {/* 1. Seamless Outer Shell Top Bar (40px, Linear/Raycast Command Bar + Status + Theme Switcher) */}
       <header className="flex h-10 shrink-0 items-center justify-between bg-sidebar px-3 gap-3">
         <div className="flex items-center gap-2 min-w-0">
@@ -363,10 +394,13 @@ export function WorkbenchShell({
                         : projectSession.name}
                     </span>
                     {projectSession.mode === "disk" && projectSession.dirty && (
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
-                        aria-label={t("project.unsavedChanges")}
-                      />
+                      <>
+                        <span
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                          aria-hidden="true"
+                        />
+                        <span className="sr-only">{t("project.unsavedChanges")}</span>
+                      </>
                     )}
                   </span>
                 )}
@@ -398,7 +432,9 @@ export function WorkbenchShell({
                     <Save className="h-3.5 w-3.5 text-muted-foreground" />
                     <span>{t("project.save")}</span>
                   </span>
-                  <span className="font-mono text-xs text-muted-foreground">Cmd+S</span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {formatShortcut("Mod+S")}
+                  </span>
                 </DropdownMenuItem>
               )}
               {onOpenSaveAs && (
@@ -410,7 +446,9 @@ export function WorkbenchShell({
                     <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />
                     <span>{t("project.saveAs")}</span>
                   </span>
-                  <span className="font-mono text-xs text-muted-foreground">Cmd+Shift+S</span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {formatShortcut("Mod+Shift+S")}
+                  </span>
                 </DropdownMenuItem>
               )}
               {onOpenProjectSwitcher && (
@@ -452,7 +490,9 @@ export function WorkbenchShell({
                   <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>{t("shell.commandPalette")}</span>
                 </span>
-                <span className="font-mono text-xs text-muted-foreground">Cmd+K</span>
+                <span className="font-mono text-xs text-muted-foreground">
+                  {formatShortcut("Mod+K")}
+                </span>
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -484,11 +524,11 @@ export function WorkbenchShell({
             <span className="truncate">{t("shell.searchPlaceholder")}</span>
           </span>
           <span className="hidden sm:inline-flex items-center rounded-xs border border-border bg-muted px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground shrink-0">
-            Cmd+K
+            {formatShortcut("Mod+K")}
           </span>
         </Button>
 
-        {/* Top-Right Action Icons: Browser, Console/Palette, Language, Theme, Settings */}
+        {/* Top-Right Action Icons: Browser, Language, Theme, Settings */}
         <div className="flex items-center gap-0.5 shrink-0">
           <Button
             variant="ghost"
@@ -497,16 +537,7 @@ export function WorkbenchShell({
             aria-label={t("shell.openBrowser")}
             title={t("shell.openBrowser")}
           >
-            <Globe className="h-4 w-4" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={onOpenCommand}
-            aria-label={t("shell.commandPalette")}
-            title={`${t("shell.commandPalette")} (Cmd+K)`}
-          >
-            <Terminal className="h-4 w-4" />
+            <Globe className="h-4 w-4" aria-hidden="true" />
           </Button>
           <Button
             type="button"
@@ -632,9 +663,10 @@ export function WorkbenchShell({
       {!isVerticalMode && (
         <div className="rs-scrollbar-slim flex h-9 shrink-0 items-center bg-sidebar px-2 overflow-x-auto">
           <nav
-            aria-label="Tools navigation"
+            aria-label={t("settings.toolTabs")}
             role="tablist"
             aria-orientation="horizontal"
+            onKeyDown={(e) => handleNavKeyDown(e, "horizontal")}
             className="flex items-center gap-0.5"
           >
             {NAV_ITEMS.map((item) => {
@@ -677,14 +709,17 @@ export function WorkbenchShell({
                   )}
                   {!isIconOnly && <span>{label}</span>}
                   {showDot && (
-                    <span
-                      className={cn(
-                        "h-2 w-2 rounded-full shrink-0",
-                        isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-[var(--brand-accent)]",
-                        isIconOnly ? "absolute right-1 top-1" : "ml-0.5",
-                      )}
-                      aria-hidden="true"
-                    />
+                    <>
+                      <span
+                        className={cn(
+                          "h-2 w-2 rounded-full shrink-0",
+                          isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-[var(--brand-accent)]",
+                          isIconOnly ? "absolute right-1 top-1" : "ml-0.5",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="sr-only">{t("tabs.activeIndicator")}</span>
+                    </>
                   )}
                 </Button>
               );
@@ -697,7 +732,7 @@ export function WorkbenchShell({
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {isVerticalMode && (
           <aside
-            aria-label="Tools navigation"
+            aria-label={t("settings.toolTabs")}
             onMouseEnter={() => setHovered(true)}
             onMouseLeave={() => setHovered(false)}
             className={cn(
@@ -705,7 +740,13 @@ export function WorkbenchShell({
               sidebarWidthClass,
             )}
           >
-            <nav className="flex flex-col gap-0.5" role="tablist" aria-orientation="vertical">
+            <nav
+              className="flex flex-col gap-0.5"
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={t("settings.toolTabs")}
+              onKeyDown={(e) => handleNavKeyDown(e, "vertical")}
+            >
               {NAV_ITEMS.map((item) => {
                 const label = t(item.labelKey);
                 const active = activeTool === item.id;
@@ -742,14 +783,17 @@ export function WorkbenchShell({
                     </span>
                     {!isCompact && <span className="truncate">{label}</span>}
                     {showDot && (
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full shrink-0",
-                          isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-[var(--brand-accent)]",
-                          isCompact ? "absolute right-1.5 top-1.5" : "ml-auto",
-                        )}
-                        aria-hidden="true"
-                      />
+                      <>
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full shrink-0",
+                            isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-[var(--brand-accent)]",
+                            isCompact ? "absolute right-1.5 top-1.5" : "ml-auto",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span className="sr-only">{t("tabs.activeIndicator")}</span>
+                      </>
                     )}
                   </Button>
                 );
@@ -778,7 +822,9 @@ export function WorkbenchShell({
         {/* Floating Inset Workspace Card + Optional Resizable Bottom Drawer */}
         <div className={cn("flex flex-1 min-w-0 min-h-0 pb-1 pr-2", !isVerticalMode && "pl-2")}>
           <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl border border-border bg-background shadow-2xs">
-            <main className="flex-1 min-h-0 overflow-hidden">{children}</main>
+            <main id="main-content" tabIndex={-1} className="flex-1 min-h-0 overflow-hidden outline-none">
+              {children}
+            </main>
 
             {drawer && (
             <section
@@ -786,13 +832,32 @@ export function WorkbenchShell({
               style={{ height: `${drawerHeight}px` }}
               className="flex shrink-0 flex-col border-t border-border bg-card min-h-[144px]"
             >
-              {/* Drag resize handle */}
+              {/* Drag & keyboard resize handle */}
               <div
                 role="separator"
+                tabIndex={0}
                 aria-orientation="horizontal"
-                aria-label="Resize bottom drawer"
+                aria-label={t("shell.resizeDrawer")}
+                aria-valuenow={drawerHeight}
+                aria-valuemin={144}
+                aria-valuemax={440}
                 onMouseDown={handleStartDrawerResize}
-                className="h-1 w-full shrink-0 cursor-row-resize bg-transparent hover:bg-ring/30 transition-colors"
+                onKeyDown={(e) => {
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setDrawerHeight((h) => Math.min(440, h + 24));
+                  } else if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setDrawerHeight((h) => Math.max(144, h - 24));
+                  } else if (e.key === "Home") {
+                    e.preventDefault();
+                    setDrawerHeight(144);
+                  } else if (e.key === "End") {
+                    e.preventDefault();
+                    setDrawerHeight(440);
+                  }
+                }}
+                className="h-1 w-full shrink-0 cursor-row-resize bg-transparent hover:bg-ring/30 focus-visible:bg-ring focus-visible:outline-none transition-colors"
               />
 
               {drawer === "events" ? (
@@ -862,7 +927,7 @@ export function WorkbenchShell({
                     tabIndex={0}
                     role="region"
                     aria-label={t("shell.eventLog")}
-                    className="flex-1 overflow-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="flex-1 overflow-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <table className="rs-grid text-left text-xs">
                       <thead>
@@ -880,20 +945,56 @@ export function WorkbenchShell({
                               colSpan={4}
                               className="px-3 py-6 text-center text-xs text-muted-foreground"
                             >
-                              {visibleAlerts.length === 0
-                                ? t("eventLog.empty")
-                                : t("eventLog.emptyFiltered")}
+                              <div className="flex flex-col items-center gap-2">
+                                <span>
+                                  {visibleAlerts.length === 0
+                                    ? t("eventLog.empty")
+                                    : t("eventLog.emptyFiltered")}
+                                </span>
+                                {visibleAlerts.length > 0 && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    onClick={() => {
+                                      setEventSearch("");
+                                      setEventLevels({
+                                        Critical: true,
+                                        Error: true,
+                                        Info: true,
+                                        Debug: true,
+                                      });
+                                    }}
+                                  >
+                                    {t("shell.clearFilter")}
+                                  </Button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         ) : (
-                          filteredAlerts.map((a) => {
+                          filteredAlerts.map((a, idx) => {
                             const selected = selectedAlertId === a.id;
                             return (
                               <tr
                                 key={a.id}
+                                tabIndex={0}
+                                aria-selected={selected}
                                 data-selected={selected ? "true" : undefined}
                                 onClick={() => setSelectedAlertId(a.id)}
-                                className="cursor-pointer"
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    setSelectedAlertId(a.id);
+                                  } else if (e.key === "ArrowDown" && idx + 1 < filteredAlerts.length) {
+                                    e.preventDefault();
+                                    (e.currentTarget.nextElementSibling as HTMLElement | null)?.focus();
+                                  } else if (e.key === "ArrowUp" && idx > 0) {
+                                    e.preventDefault();
+                                    (e.currentTarget.previousElementSibling as HTMLElement | null)?.focus();
+                                  }
+                                }}
+                                className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                               >
                                 <td className="px-3 py-1.5 font-mono text-xs tabular-nums text-muted-foreground whitespace-nowrap">
                                   {a.time}
@@ -949,7 +1050,7 @@ export function WorkbenchShell({
                     tabIndex={0}
                     role="region"
                     aria-label={t("shell.allIssues")}
-                    className="flex-1 overflow-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                    className="flex-1 overflow-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <table className="rs-grid text-left text-xs">
                       <thead>
@@ -979,7 +1080,15 @@ export function WorkbenchShell({
                               </td>
                               <td className="px-3 py-1.5 whitespace-nowrap">
                                 <Badge
-                                  variant={iss.severity === "High" ? "destructive" : "secondary"}
+                                  variant={
+                                    iss.severity === "High"
+                                      ? "destructive"
+                                      : iss.severity === "Medium"
+                                        ? "warning"
+                                        : iss.severity === "Low"
+                                          ? "info"
+                                          : "secondary"
+                                  }
                                   className="text-xs"
                                 >
                                   {iss.severity}
@@ -1064,7 +1173,7 @@ export function WorkbenchShell({
               onClick={onSaveProject}
               title={
                 projectSession.filePath
-                  ? `${projectSession.filePath} (Cmd+S)`
+                  ? `${projectSession.filePath} (${formatShortcut("Mod+S")})`
                   : t("project.saveAs")
               }
               className="h-6 gap-1.5 px-2 text-xs font-medium text-foreground/85 hover:bg-sidebar-accent/60"

@@ -40,6 +40,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
 import {
+  ConfirmDialog,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -200,7 +201,7 @@ function renderStatusPill(statusCode: number) {
   if (!statusCode) {
     return <span className="text-muted-foreground">-</span>;
   }
-  let tone = "bg-muted text-muted-foreground border-border";
+  let tone = "text-muted-foreground";
   if (statusCode >= 500) tone = "rs-status-5xx";
   else if (statusCode >= 400) tone = "rs-status-4xx";
   else if (statusCode >= 300) tone = "rs-status-3xx";
@@ -246,18 +247,18 @@ export function LoggerView({
     readonly DataGridColumnDef<LoggerColumnKey>[]
   >(
     () => [
-      { id: "id", defaultWidth: 56, minWidth: 44 },
-      { id: "time", defaultWidth: 94, minWidth: 64 },
-      { id: "tool", defaultWidth: 92, minWidth: 60 },
-      { id: "method", defaultWidth: 78, minWidth: 54 },
-      { id: "host", defaultWidth: 192, minWidth: 80 },
-      { id: "path", defaultWidth: 250, minWidth: 90 },
-      { id: "query", defaultWidth: 170, minWidth: 80 },
-      { id: "paramCount", defaultWidth: 86, minWidth: 56, align: "right" },
-      { id: "statusCode", defaultWidth: 100, minWidth: 64 },
-      { id: "length", defaultWidth: 90, minWidth: 60, align: "right" },
-      { id: "startResponseMs", defaultWidth: 120, minWidth: 72, align: "right" },
-      { id: "comment", defaultWidth: 170, minWidth: 80 },
+      { id: "id", defaultWidth: 48, minWidth: 44 },
+      { id: "time", defaultWidth: 84, minWidth: 64 },
+      { id: "tool", defaultWidth: 78, minWidth: 60 },
+      { id: "method", defaultWidth: 70, minWidth: 54 },
+      { id: "host", defaultWidth: 168, minWidth: 80 },
+      { id: "path", defaultWidth: 200, minWidth: 90 },
+      { id: "query", defaultWidth: 124, minWidth: 80 },
+      { id: "paramCount", defaultWidth: 104, minWidth: 96, align: "right" },
+      { id: "statusCode", defaultWidth: 92, minWidth: 64 },
+      { id: "length", defaultWidth: 80, minWidth: 60, align: "right" },
+      { id: "startResponseMs", defaultWidth: 112, minWidth: 72, align: "right" },
+      { id: "comment", defaultWidth: 140, minWidth: 80 },
     ],
     [],
   );
@@ -283,6 +284,27 @@ export function LoggerView({
   const [noteDialog, setNoteDialog] = React.useState<NoteDialogDraft | null>(
     null,
   );
+  const [clearConfirmOpen, setClearConfirmOpen] = React.useState(false);
+  const [statusAnnouncement, setStatusAnnouncement] = React.useState("");
+  const announceTimerRef = React.useRef<number | null>(null);
+
+  const announce = React.useCallback((message: string) => {
+    setStatusAnnouncement(message);
+    if (announceTimerRef.current !== null) {
+      window.clearTimeout(announceTimerRef.current);
+    }
+    announceTimerRef.current = window.setTimeout(() => {
+      setStatusAnnouncement("");
+    }, 2500);
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (announceTimerRef.current !== null) {
+        window.clearTimeout(announceTimerRef.current);
+      }
+    };
+  }, []);
 
   // Sync Capture filter from backend on mount
   React.useEffect(() => {
@@ -438,6 +460,7 @@ export function LoggerView({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+    announce(`${t("common.export")} JSON`);
   };
 
   const handleSaveNoteDialog = (e: React.FormEvent) => {
@@ -480,9 +503,10 @@ export function LoggerView({
             variant="outline"
             size="xs"
             onClick={() => setCaptureDialogOpen(true)}
-            className="max-w-md justify-start gap-1.5 bg-background font-normal text-foreground"
+            title={`${t("logger.captureFilter")}: ${captureSummary}`}
+            className="flex-1 min-w-0 max-w-2xl justify-start gap-1.5 bg-background font-normal text-foreground"
           >
-            <Filter className="h-3 w-3 shrink-0 text-muted-foreground" />
+            <Filter className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="truncate">
               {t("logger.captureFilter")}: {captureSummary}
             </span>
@@ -498,7 +522,7 @@ export function LoggerView({
             <span>{loggingOn ? t("logger.loggingOn") : t("logger.loggingOff")}</span>
           </label>
         }
-        onOpenSettings={() => onOpenSettings("suite.perf")}
+        onOpenSettings={() => onOpenSettings("ui.display")}
         settingsLabel={t("settings.title")}
       />
 
@@ -509,9 +533,10 @@ export function LoggerView({
           variant="outline"
           size="sm"
           onClick={() => setViewDialogOpen(true)}
+          title={`${t("logger.viewFilter")}: ${viewSummary}`}
           className="flex-1 min-w-0 justify-start gap-2 bg-background font-normal text-foreground"
         >
-          <Filter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <Filter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           <span className="truncate">
             {t("logger.viewFilter")}: {viewSummary}
           </span>
@@ -600,9 +625,9 @@ export function LoggerView({
                   variant="outline"
                   size="xs"
                   disabled={activeEntries.length === 0}
-                  onClick={handleClear}
+                  onClick={() => setClearConfirmOpen(true)}
                 >
-                  <Trash2 className="h-3 w-3" /> {t("common.clear")}
+                  <Trash2 className="h-3 w-3" aria-hidden="true" /> {t("common.clear")}
                 </Button>
               </div>
             </PopoverPrimitive.Content>
@@ -612,18 +637,13 @@ export function LoggerView({
 
       <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
         <ResizablePanel defaultSize={42} minSize={18}>
-          <div className="h-full overflow-auto">
+          <div className="h-full overflow-auto scroll-pt-8">
             <DataGridTable grid={loggerGrid}>
               <thead>
                 <tr>
-                  {loggerGrid.visibleColumns.map((col, idx) => (
-                    <DataGridTh
-                      key={col.id}
-                      grid={loggerGrid}
-                      col={col}
-                      isLast={idx === loggerGrid.visibleColumns.length - 1}
-                    >
-                      {col.id === "id"
+                  {loggerGrid.visibleColumns.map((col, idx) => {
+                    const colLabel =
+                      col.id === "id"
                         ? "#"
                         : col.id === "time"
                           ? t("eventLog.time")
@@ -645,9 +665,19 @@ export function LoggerView({
                                           ? t("target.length")
                                           : col.id === "startResponseMs"
                                             ? t("logger.startResponseTimer")
-                                            : t("logger.comment")}
-                    </DataGridTh>
-                  ))}
+                                            : t("logger.comment");
+                    return (
+                      <DataGridTh
+                        key={col.id}
+                        grid={loggerGrid}
+                        col={col}
+                        colLabel={colLabel}
+                        isLast={idx === loggerGrid.visibleColumns.length - 1}
+                      >
+                        {colLabel}
+                      </DataGridTh>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
@@ -655,11 +685,32 @@ export function LoggerView({
                   <tr>
                     <td
                       colSpan={loggerGrid.visibleColumns.length}
-                      className="px-3 py-8 text-center text-muted-foreground"
+                      className="px-4 py-10 text-center text-muted-foreground"
                     >
-                      <div className="flex flex-col items-center gap-2">
-                        <span>{t("common.noItems")}</span>
-                        {activeEntries.length > 0 && (
+                      {activeEntries.length === 0 ? (
+                        <div className="flex flex-col items-center gap-2.5">
+                          <div className="space-y-1">
+                            <p className="text-sm font-semibold text-foreground">
+                              {t("logger.emptyTitle")}
+                            </p>
+                            <p className="max-w-md text-xs text-muted-foreground">
+                              {t("logger.emptyDesc")}
+                            </p>
+                          </div>
+                          {!loggingOn && (
+                            <Button
+                              type="button"
+                              variant="default"
+                              size="xs"
+                              onClick={() => void handleToggleLogging(true)}
+                            >
+                              {t("logger.resumeCapture")}
+                            </Button>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="flex flex-col items-center gap-2">
+                          <span>{t("common.noItems")}</span>
                           <Button
                             type="button"
                             variant="outline"
@@ -669,14 +720,15 @@ export function LoggerView({
                               setQuery("");
                             }}
                           >
-                            <RotateCcw className="h-3 w-3" /> {t("common.reset")}
+                            <RotateCcw className="h-3 w-3" aria-hidden="true" />{" "}
+                            {t("common.reset")}
                           </Button>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 ) : (
-                  filtered.map((e) => {
+                  filtered.map((e, rowIdx) => {
                     const sel = active?.id === e.id;
                     const rowActions = makeContextActions(
                       e,
@@ -687,12 +739,42 @@ export function LoggerView({
                       <ContextMenu key={e.id}>
                         <ContextMenuTrigger asChild>
                           <tr
+                            tabIndex={0}
+                            aria-selected={sel}
                             onClick={() => setSelectedId(e.id)}
                             onContextMenu={() => setSelectedId(e.id)}
+                            onKeyDown={(ev) => {
+                              if (ev.key === "Enter" || ev.key === " ") {
+                                ev.preventDefault();
+                                setSelectedId(e.id);
+                              } else if (
+                                ev.key === "ArrowDown" ||
+                                ev.key === "ArrowUp"
+                              ) {
+                                ev.preventDefault();
+                                const delta = ev.key === "ArrowDown" ? 1 : -1;
+                                const nextEntry = filtered[rowIdx + delta];
+                                if (!nextEntry) return;
+                                const tbody = ev.currentTarget.parentElement;
+                                const rows = tbody
+                                  ? Array.from(
+                                      tbody.querySelectorAll<HTMLTableRowElement>(
+                                        'tr[tabindex="0"]',
+                                      ),
+                                    )
+                                  : [];
+                                const curIdx = rows.indexOf(ev.currentTarget);
+                                rows[curIdx + delta]?.focus();
+                                setSelectedId(nextEntry.id);
+                              }
+                            }}
                             data-selected={sel ? "true" : undefined}
                             data-highlighted={e.highlight ? "true" : undefined}
                             style={getRowHighlightStyle(e.highlight, sel)}
-                            className={cn("cursor-pointer", sel && "font-medium")}
+                            className={cn(
+                              "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                              sel && "font-medium",
+                            )}
                           >
                             {loggerGrid.visibleColumns.map((col) => {
                               switch (col.id) {
@@ -969,12 +1051,16 @@ export function LoggerView({
                           <ContextMenuSeparator />
 
                           <ContextMenuItem
+                            className="text-[var(--err-fg)] focus:text-[var(--err-fg)]"
                             onClick={() => handleDeleteItem(e.id)}
                           >
                             <Trash2 /> {t("proxy.deleteItem")}
                           </ContextMenuItem>
-                          <ContextMenuItem onClick={handleClear}>
-                            <Trash2 /> {t("common.clear")}
+                          <ContextMenuItem
+                            className="text-[var(--err-fg)] focus:text-[var(--err-fg)]"
+                            onClick={() => setClearConfirmOpen(true)}
+                          >
+                            <Trash2 /> {t("proxy.clearHistory")}
                           </ContextMenuItem>
 
                           <ContextMenuSeparator />
@@ -982,6 +1068,7 @@ export function LoggerView({
                           <ContextMenuItem
                             onClick={() => {
                               void navigator.clipboard?.writeText(fullUrl);
+                              announce(`${t("common.copied")}: ${t("mindmap.copyUrl")}`);
                             }}
                           >
                             <Copy /> {t("mindmap.copyUrl")}
@@ -991,9 +1078,10 @@ export function LoggerView({
                               void navigator.clipboard?.writeText(
                                 toCurlCommand(e.host, e.requestRaw),
                               );
+                              announce(`${t("common.copied")}: ${t("proxy.copyCurlBash")}`);
                             }}
                           >
-                            <Terminal /> Copy as curl command (bash)
+                            <Terminal /> {t("proxy.copyCurlBash")}
                           </ContextMenuItem>
                           <ContextMenuItem
                             disabled={!e.responseRaw}
@@ -1005,13 +1093,17 @@ export function LoggerView({
                                 void navigator.clipboard?.writeText(
                                   links.join("\n"),
                                 );
+                                announce(`${t("common.copied")}: ${t("editor.copyLinks")}`);
                               }
                             }}
                           >
                             <Link2 /> {t("editor.copyLinks")}
                           </ContextMenuItem>
                           <ContextMenuItem
-                            onClick={() => saveHttpItemToFile(e)}
+                            onClick={() => {
+                              saveHttpItemToFile(e);
+                              announce(`${t("common.save")} #${e.id}`);
+                            }}
                           >
                             <Download /> {t("common.save")}
                           </ContextMenuItem>
@@ -1048,7 +1140,7 @@ export function LoggerView({
               defaultOpenId={null}
               onExpandAll={() => setExpandNonce((n) => n + 1)}
               onCollapseAll={() => setCollapseNonce((n) => n + 1)}
-              onOpenSettings={() => onOpenSettings("ui.display")}
+              onOpenSettings={() => onOpenSettings("ui.sidepanel")}
               tabs={[
                 {
                   id: "inspector",
@@ -1118,7 +1210,7 @@ export function LoggerView({
             <form onSubmit={handleSaveNoteDialog} className="flex flex-col">
               <div className="border-b border-border bg-sidebar px-5 py-3.5 pr-10">
                 <DialogTitle>
-                  Edit comment for item #{noteDialog.entryId}
+                  {t("proxy.addNotes")} #{noteDialog.entryId}
                 </DialogTitle>
                 <DialogDescription className="mt-1 font-mono truncate">
                   {noteDialog.url}
@@ -1133,8 +1225,8 @@ export function LoggerView({
                     )
                   }
                   rows={5}
-                  placeholder="Enter comment or observation..."
-                  aria-label="Item comment"
+                  placeholder={t("logger.comment")}
+                  aria-label={t("logger.comment")}
                   autoFocus
                   className="w-full rounded-sm border border-input bg-card p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
@@ -1156,6 +1248,24 @@ export function LoggerView({
           )}
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        onOpenChange={setClearConfirmOpen}
+        title={t("confirm.clearHistoryTitle", { count: activeEntries.length })}
+        description={t("confirm.clearHistoryDesc")}
+        confirmLabel={t("common.clear")}
+        onConfirm={handleClear}
+      />
+
+      <div
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+      >
+        {statusAnnouncement}
+      </div>
     </div>
   );
 }

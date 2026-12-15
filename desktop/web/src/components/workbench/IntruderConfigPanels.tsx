@@ -23,6 +23,7 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
@@ -281,6 +282,8 @@ export function IntruderPayloadsPanel({
         accept=".txt,.csv,.lst,text/plain"
         onChange={handleFileLoad}
         className="hidden"
+        tabIndex={-1}
+        aria-hidden="true"
       />
 
       {/* Payload set selector */}
@@ -296,7 +299,7 @@ export function IntruderPayloadsPanel({
             </SelectTrigger>
             <SelectContent>
               {sets.map((s, idx) => (
-                <SelectItem key={idx} value={String(idx)}>
+                <SelectItem key={idx} value={String(idx)} className="tabular-nums">
                   Position {idx + 1} ({s.length} items)
                 </SelectItem>
               ))}
@@ -363,6 +366,7 @@ export function IntruderPayloadsPanel({
                   setNewItem("");
                 }
               }}
+              aria-label={t("intruder.enterItem")}
               placeholder={t("intruder.enterItem")}
             />
             <Button
@@ -404,19 +408,19 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Numbers" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
           <div className="grid grid-cols-3 gap-2">
             <label className="grid gap-1">
               <span className="text-muted-foreground">From</span>
-              <Input type="number" value={numFrom} onChange={(e) => setNumFrom(e.target.value)} className="font-mono" />
+              <Input type="number" value={numFrom} onChange={(e) => setNumFrom(e.target.value)} className="font-mono tabular-nums" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">To</span>
-              <Input type="number" value={numTo} onChange={(e) => setNumTo(e.target.value)} className="font-mono" />
+              <Input type="number" value={numTo} onChange={(e) => setNumTo(e.target.value)} className="font-mono tabular-nums" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">Step</span>
-              <Input type="number" value={numStep} onChange={(e) => setNumStep(e.target.value)} className="font-mono" />
+              <Input type="number" value={numStep} onChange={(e) => setNumStep(e.target.value)} className="font-mono tabular-nums" />
             </label>
           </div>
           <div className="grid grid-cols-3 gap-2">
@@ -432,15 +436,15 @@ export function IntruderPayloadsPanel({
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">Min digits</span>
-              <Input type="number" min={0} max={16} value={numMinDigits} onChange={(e) => setNumMinDigits(e.target.value)} className="font-mono" />
+              <Input type="number" min={0} max={16} value={numMinDigits} onChange={(e) => setNumMinDigits(e.target.value)} className="font-mono tabular-nums" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">Random N</span>
-              <Input type="number" min={0} placeholder="Seq" value={numRandomCount} onChange={(e) => setNumRandomCount(e.target.value)} className="font-mono" />
+              <Input type="number" min={0} placeholder="Seq" value={numRandomCount} onChange={(e) => setNumRandomCount(e.target.value)} className="font-mono tabular-nums" />
             </label>
           </div>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const items = generateNumberSequence({
@@ -461,21 +465,21 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Dates" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
           <div className="grid grid-cols-2 gap-2">
             <label className="grid gap-1">
               <span className="text-muted-foreground">From</span>
-              <Input value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="font-mono" />
+              <Input value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="font-mono tabular-nums" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">To</span>
-              <Input value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="font-mono" />
+              <Input value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="font-mono tabular-nums" />
             </label>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <label className="grid gap-1">
               <span className="text-muted-foreground">Step (days)</span>
-              <Input type="number" min={1} value={dateStep} onChange={(e) => setDateStep(e.target.value)} className="font-mono" />
+              <Input type="number" min={1} value={dateStep} onChange={(e) => setDateStep(e.target.value)} className="font-mono tabular-nums" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">Format</span>
@@ -490,7 +494,7 @@ export function IntruderPayloadsPanel({
             </label>
           </div>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const items = generateDateSequence({
@@ -509,13 +513,13 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Null items" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
           <label className="grid gap-1">
             <span className="text-muted-foreground">Generate fixed count of empty items</span>
-            <Input type="number" min={1} max={2000} value={nullCount} onChange={(e) => setNullCount(e.target.value)} className="font-mono" />
+            <Input type="number" min={1} max={2000} value={nullCount} onChange={(e) => setNullCount(e.target.value)} className="font-mono tabular-nums" />
           </label>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const n = Math.min(2000, Math.max(1, Number.parseInt(nullCount, 10) || 1));
@@ -529,7 +533,7 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Character blocks" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
           <label className="grid gap-1">
             <span className="text-muted-foreground">Base string</span>
             <Input value={blockBase} onChange={(e) => setBlockBase(e.target.value)} className="font-mono" />
@@ -537,19 +541,19 @@ export function IntruderPayloadsPanel({
           <div className="grid grid-cols-3 gap-2">
             <label className="grid gap-1">
               <span className="text-muted-foreground">Min len</span>
-              <Input type="number" min={1} value={blockMin} onChange={(e) => setBlockMin(e.target.value)} className="font-mono" />
+              <Input type="number" min={1} value={blockMin} onChange={(e) => setBlockMin(e.target.value)} className="font-mono tabular-nums" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">Max len</span>
-              <Input type="number" min={1} value={blockMax} onChange={(e) => setBlockMax(e.target.value)} className="font-mono" />
+              <Input type="number" min={1} value={blockMax} onChange={(e) => setBlockMax(e.target.value)} className="font-mono tabular-nums" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">Step</span>
-              <Input type="number" min={1} value={blockStep} onChange={(e) => setBlockStep(e.target.value)} className="font-mono" />
+              <Input type="number" min={1} value={blockStep} onChange={(e) => setBlockStep(e.target.value)} className="font-mono tabular-nums" />
             </label>
           </div>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const items = generateCharacterBlocks({
@@ -568,16 +572,18 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Case modification" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
-          <span className="text-muted-foreground">Base words (one per line)</span>
-          <textarea
-            rows={3}
-            value={caseWords}
-            onChange={(e) => setCaseWords(e.target.value)}
-            className="w-full rounded-sm border border-input bg-card p-2 font-mono text-xs"
-          />
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
+          <label className="grid gap-1">
+            <span className="text-muted-foreground">Base words (one per line)</span>
+            <textarea
+              rows={3}
+              value={caseWords}
+              onChange={(e) => setCaseWords(e.target.value)}
+              className="w-full rounded-sm border border-input bg-card p-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </label>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const items = generateCaseVariants(caseWords.split(/\r?\n/));
@@ -591,20 +597,22 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Character substitution" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
-          <span className="text-muted-foreground">Base words (one per line)</span>
-          <textarea
-            rows={2}
-            value={subWords}
-            onChange={(e) => setSubWords(e.target.value)}
-            className="w-full rounded-sm border border-input bg-card p-2 font-mono text-xs"
-          />
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
+          <label className="grid gap-1">
+            <span className="text-muted-foreground">Base words (one per line)</span>
+            <textarea
+              rows={2}
+              value={subWords}
+              onChange={(e) => setSubWords(e.target.value)}
+              className="w-full rounded-sm border border-input bg-card p-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            />
+          </label>
           <label className="grid gap-1">
             <span className="text-muted-foreground">Substitutions (from-&gt;to, comma separated)</span>
             <Input value={subMap} onChange={(e) => setSubMap(e.target.value)} className="font-mono" />
           </label>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const items = generateSubstitutions(subWords.split(/\r?\n/), subMap);
@@ -618,15 +626,15 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Custom iterator" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
           <div className="grid grid-cols-2 gap-2">
             <label className="grid gap-1">
               <span className="text-muted-foreground">Position 1</span>
-              <textarea rows={3} value={iter1} onChange={(e) => setIter1(e.target.value)} className="w-full rounded-sm border border-input bg-card p-1.5 font-mono text-xs" />
+              <textarea rows={3} value={iter1} onChange={(e) => setIter1(e.target.value)} className="w-full rounded-sm border border-input bg-card p-1.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
             </label>
             <label className="grid gap-1">
               <span className="text-muted-foreground">Position 2</span>
-              <textarea rows={3} value={iter2} onChange={(e) => setIter2(e.target.value)} className="w-full rounded-sm border border-input bg-card p-1.5 font-mono text-xs" />
+              <textarea rows={3} value={iter2} onChange={(e) => setIter2(e.target.value)} className="w-full rounded-sm border border-input bg-card p-1.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
             </label>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -640,7 +648,7 @@ export function IntruderPayloadsPanel({
             </label>
           </div>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const p1 = iter1.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
@@ -657,13 +665,13 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Bit flipper" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
           <label className="grid gap-1">
             <span className="text-muted-foreground">Base token</span>
             <Input value={bitBase} onChange={(e) => setBitBase(e.target.value)} className="font-mono" />
           </label>
           <Button
-            variant="default"
+            variant="secondary"
             size="sm"
             onClick={() => {
               const items = generateBitFlipSequence(bitBase);
@@ -677,14 +685,14 @@ export function IntruderPayloadsPanel({
       )}
 
       {genType === "Preset list" && (
-        <div className="flex flex-col gap-2 rounded-sm border border-border bg-muted/30 p-2">
+        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
           <Select value={selectedPreset} onValueChange={setSelectedPreset} disabled={presetsLoading}>
             <SelectTrigger aria-label="Built-in probe list">
-              <SelectValue placeholder={presetsLoading ? "Loading lists..." : "Select list"} />
+              <SelectValue placeholder={presetsLoading ? t("common.loading") : "Select list"} />
             </SelectTrigger>
             <SelectContent>
               {presets.map((p) => (
-                <SelectItem key={p.name} value={p.name}>
+                <SelectItem key={p.name} value={p.name} className="tabular-nums">
                   {p.name} ({p.items.length})
                 </SelectItem>
               ))}
@@ -692,7 +700,7 @@ export function IntruderPayloadsPanel({
           </Select>
           <div className="flex gap-2">
             <Button
-              variant="default"
+              variant="secondary"
               size="sm"
               disabled={presets.length === 0}
               onClick={() => {
@@ -702,7 +710,7 @@ export function IntruderPayloadsPanel({
                 setFeedback(`Loaded ${p.items.length} items from ${p.name}.`);
               }}
             >
-              Load
+              {t("common.load")}
             </Button>
             <Button
               variant="outline"
@@ -721,7 +729,11 @@ export function IntruderPayloadsPanel({
         </div>
       )}
 
-      {feedback && <p className="text-xs text-muted-foreground">{feedback}</p>}
+      {feedback && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {feedback}
+        </p>
+      )}
 
       {/* Active payload items list */}
       <div className="max-h-44 overflow-y-auto rounded-sm border border-border bg-card divide-y divide-border/50 font-mono text-xs">
@@ -767,6 +779,7 @@ export function IntruderPayloadsPanel({
               <div key={idx} className="flex items-center gap-2 px-2 py-1">
                 <Switch
                   checked={r.enabled}
+                  aria-label={t("intruder.toggleRule", { name: describeProcessingRule(r) })}
                   onCheckedChange={(v) =>
                     onUpdate({
                       processingRules: rules.map((it, i) => (i === idx ? { ...it, enabled: v } : it)),
@@ -805,6 +818,7 @@ export function IntruderPayloadsPanel({
           <span>{t("intruder.urlEncodeChars")}</span>
           <Switch
             checked={urlEncodeEnabled}
+            aria-label={t("intruder.urlEncodeChars")}
             onCheckedChange={(v) => onUpdate({ urlEncodeEnabled: v })}
           />
         </label>
@@ -812,16 +826,19 @@ export function IntruderPayloadsPanel({
           value={urlEncodeChars}
           disabled={!urlEncodeEnabled}
           onChange={(e) => onUpdate({ urlEncodeChars: e.target.value })}
-          aria-label="Characters to URL-encode"
+          aria-label={t("intruder.urlEncodeChars")}
           className="font-mono"
         />
       </div>
 
       {/* Add Processing Rule Modal */}
       <Dialog open={ruleModalOpen} onOpenChange={setRuleModalOpen}>
-        <DialogContent className="max-w-md p-4">
-          <div className="mb-2 border-b border-border pb-2">
-            <DialogTitle>Add payload processing rule</DialogTitle>
+        <DialogContent className="max-w-md p-5 gap-4">
+          <div className="border-b border-border pb-3">
+            <DialogTitle>{t("intruder.addRule")}</DialogTitle>
+            <DialogDescription className="mt-1">
+              Transform each payload sequentially before it is inserted into the request.
+            </DialogDescription>
           </div>
           <div className="flex flex-col gap-3 py-2 text-xs">
             <label className="grid gap-1">
@@ -942,23 +959,31 @@ export function IntruderPayloadsPanel({
               <div className="flex items-center gap-4">
                 {ruleType === "match_replace" && (
                   <label className="inline-flex items-center gap-2 cursor-pointer">
-                    <Switch checked={ruleRegex} onCheckedChange={setRuleRegex} />
-                    <span>Regex</span>
+                    <Switch
+                      checked={ruleRegex}
+                      aria-label={t("filter.regex")}
+                      onCheckedChange={setRuleRegex}
+                    />
+                    <span>{t("filter.regex")}</span>
                   </label>
                 )}
                 <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <Switch checked={ruleCase} onCheckedChange={setRuleCase} />
-                  <span>Case sensitive</span>
+                  <Switch
+                    checked={ruleCase}
+                    aria-label={t("filter.caseSensitive")}
+                    onCheckedChange={setRuleCase}
+                  />
+                  <span>{t("filter.caseSensitive")}</span>
                 </label>
               </div>
             )}
           </div>
-          <div className="mt-2 flex justify-end gap-2 border-t border-border pt-3">
+          <div className="flex justify-end gap-2 border-t border-border pt-3">
             <Button variant="outline" size="sm" onClick={() => setRuleModalOpen(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button variant="default" size="sm" onClick={handleAddRule}>
-              OK
+              {t("intruder.addRule")}
             </Button>
           </div>
         </DialogContent>
@@ -980,6 +1005,7 @@ export function IntruderResourcePoolPanel({
   config,
   onUpdate,
 }: ResourcePoolPanelProps) {
+  const { t } = useI18n();
   const delayMode = config.delayMode ?? "fixed";
   const jitterMs = config.delayRandomJitterMs ?? 0;
   const incrementMs = config.delayIncrementMs ?? 50;
@@ -990,11 +1016,11 @@ export function IntruderResourcePoolPanel({
 
   return (
     <div className="flex flex-col gap-3 p-3 text-xs">
-      <div className="rounded-sm border border-border bg-muted/40 p-2">
-        <div className="flex items-center justify-between">
-          <span className="font-semibold text-foreground">Default resource pool</span>
+      <div className="border-b border-border pb-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold text-foreground">{t("intruder.resourcePool")}</span>
           <Badge variant="secondary" className="tabular-nums">
-            {threads} concurrent
+            {t("intruder.threadsCount", { count: threads })}
           </Badge>
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -1013,7 +1039,7 @@ export function IntruderResourcePoolPanel({
             const n = Number.parseInt(e.target.value, 10);
             if (Number.isFinite(n)) onUpdate({ threads: Math.min(32, Math.max(1, n)) });
           }}
-          className="font-mono"
+          className="font-mono tabular-nums"
         />
       </label>
 
@@ -1030,7 +1056,7 @@ export function IntruderResourcePoolPanel({
               const n = Number.parseInt(e.target.value, 10);
               if (Number.isFinite(n)) onUpdate({ delayMs: Math.min(10000, Math.max(0, n)) });
             }}
-            className="font-mono"
+            className="font-mono tabular-nums"
           />
         </label>
 
@@ -1057,7 +1083,7 @@ export function IntruderResourcePoolPanel({
               onChange={(e) =>
                 onUpdate({ delayRandomJitterMs: Math.max(0, Number.parseInt(e.target.value, 10) || 0) })
               }
-              className="font-mono"
+              className="font-mono tabular-nums"
             />
           </label>
         )}
@@ -1073,7 +1099,7 @@ export function IntruderResourcePoolPanel({
               onChange={(e) =>
                 onUpdate({ delayIncrementMs: Math.max(0, Number.parseInt(e.target.value, 10) || 0) })
               }
-              className="font-mono"
+              className="font-mono tabular-nums"
             />
           </label>
         )}
@@ -1081,26 +1107,33 @@ export function IntruderResourcePoolPanel({
 
       <div className="flex flex-col gap-2 border-t border-border pt-3">
         <label className="flex items-center justify-between gap-2 cursor-pointer">
-          <span className="font-semibold text-foreground">Automatic throttling</span>
+          <span className="font-semibold text-foreground">{t("intruder.autoThrottle")}</span>
           <Switch
             checked={autoThrottle}
+            aria-label={t("intruder.autoThrottle")}
             onCheckedChange={(v) => onUpdate({ autoThrottleEnabled: v })}
           />
         </label>
         <div className="flex flex-col gap-2 pl-2">
-          <label className="flex items-center justify-between cursor-pointer">
+          <label
+            className={`flex items-center justify-between ${!autoThrottle ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
             <span>429 Too Many Requests</span>
             <Switch
               disabled={!autoThrottle}
               checked={throttle429}
+              aria-label="429 Too Many Requests"
               onCheckedChange={(v) => onUpdate({ throttle429: v })}
             />
           </label>
-          <label className="flex items-center justify-between cursor-pointer">
+          <label
+            className={`flex items-center justify-between ${!autoThrottle ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
             <span>503 Service Unavailable</span>
             <Switch
               disabled={!autoThrottle}
               checked={throttle503}
+              aria-label="503 Service Unavailable"
               onCheckedChange={(v) => onUpdate({ throttle503: v })}
             />
           </label>
@@ -1111,7 +1144,7 @@ export function IntruderResourcePoolPanel({
               value={throttleOther}
               onChange={(e) => onUpdate({ throttleOtherCsv: e.target.value })}
               placeholder="504,505"
-              className="font-mono"
+              className="font-mono tabular-nums"
             />
           </label>
         </div>
@@ -1127,6 +1160,7 @@ interface SettingsPanelProps {
 }
 
 export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanelProps) {
+  const { t } = useI18n();
   const [newGrepExpr, setNewGrepExpr] = React.useState("");
   const [extractModalOpen, setExtractModalOpen] = React.useState(false);
   const [extName, setExtName] = React.useState("");
@@ -1204,11 +1238,12 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
     <div className="flex flex-col gap-4 p-3 text-xs">
       {/* Request headers */}
       <div className="flex flex-col gap-2">
-        <span className="font-semibold text-foreground">Request headers</span>
+        <span className="font-semibold text-foreground">{t("inspector.requestHeaders")}</span>
         <label className="flex items-center justify-between gap-2 cursor-pointer">
-          <span>Update Content-Length header</span>
+          <span>{t("repeater.updateContentLength")}</span>
           <Switch
             checked={config.updateContentLength ?? true}
+            aria-label={t("repeater.updateContentLength")}
             onCheckedChange={(v) => onUpdate({ updateContentLength: v })}
           />
         </label>
@@ -1216,12 +1251,17 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
           <span>Set Connection: close header</span>
           <Switch
             checked={config.setConnectionClose ?? true}
+            aria-label="Set Connection: close header"
             onCheckedChange={(v) => onUpdate({ setConnectionClose: v })}
           />
         </label>
         <label className="flex items-center justify-between gap-2 cursor-pointer">
-          <span>Use HTTP/2 when supported</span>
-          <Switch checked={http2} onCheckedChange={(v) => onUpdate({ http2: v })} />
+          <span>Use {t("repeater.http2")} when supported</span>
+          <Switch
+            checked={http2}
+            aria-label={t("repeater.http2")}
+            onCheckedChange={(v) => onUpdate({ http2: v })}
+          />
         </label>
       </div>
 
@@ -1237,7 +1277,7 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
               max={10}
               value={config.retries ?? 3}
               onChange={(e) => onUpdate({ retries: Math.max(0, Number.parseInt(e.target.value, 10) || 0) })}
-              className="font-mono"
+              className="font-mono tabular-nums"
             />
           </label>
           <label className="grid gap-1">
@@ -1250,7 +1290,7 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
               onChange={(e) =>
                 onUpdate({ retryPauseMs: Math.max(0, Number.parseInt(e.target.value, 10) || 0) })
               }
-              className="font-mono"
+              className="font-mono tabular-nums"
             />
           </label>
         </div>
@@ -1258,11 +1298,12 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
 
       {/* Results & Baseline */}
       <div className="flex flex-col gap-2 border-t border-border pt-3">
-        <span className="font-semibold text-foreground">Results capture</span>
+        <span className="font-semibold text-foreground">{t("intruder.results")}</span>
         <label className="flex items-center justify-between gap-2 cursor-pointer">
           <span>Make unmodified baseline request (#0)</span>
           <Switch
             checked={config.makeBaseline ?? true}
+            aria-label="Make unmodified baseline request (#0)"
             onCheckedChange={(v) => onUpdate({ makeBaseline: v })}
           />
         </label>
@@ -1271,9 +1312,10 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
       {/* Auto-pause */}
       <div className="flex flex-col gap-2 border-t border-border pt-3">
         <label className="flex items-center justify-between gap-2 cursor-pointer">
-          <span className="font-semibold text-foreground">Auto-pause run</span>
+          <span className="font-semibold text-foreground">{t("intruder.autoPause")}</span>
           <Switch
             checked={autoPause.enabled}
+            aria-label={t("intruder.autoPause")}
             onCheckedChange={(v) => onUpdate({ autoPause: { ...autoPause, enabled: v } })}
           />
         </label>
@@ -1281,27 +1323,34 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
           disabled={!autoPause.enabled}
           value={autoPause.pattern}
           onChange={(e) => onUpdate({ autoPause: { ...autoPause, pattern: e.target.value } })}
+          aria-label={t("intruder.autoPause")}
           placeholder="Expression to monitor in responses"
           className="font-mono"
         />
         <div className="flex flex-wrap gap-3">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
+          <label
+            className={`inline-flex items-center gap-2 ${!autoPause.enabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
             <Switch
               disabled={!autoPause.enabled}
               checked={Boolean(autoPause.pauseWhenMissing)}
+              aria-label="Pause when missing"
               onCheckedChange={(v) =>
                 onUpdate({ autoPause: { ...autoPause, pauseWhenMissing: v } })
               }
             />
             <span>Pause when missing</span>
           </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
+          <label
+            className={`inline-flex items-center gap-2 ${!autoPause.enabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
             <Switch
               disabled={!autoPause.enabled}
               checked={Boolean(autoPause.isRegex)}
+              aria-label={t("filter.regex")}
               onCheckedChange={(v) => onUpdate({ autoPause: { ...autoPause, isRegex: v } })}
             />
-            <span>Regex</span>
+            <span>{t("filter.regex")}</span>
           </label>
         </div>
       </div>
@@ -1309,9 +1358,10 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
       {/* Grep - Match */}
       <div className="flex flex-col gap-2 border-t border-border pt-3">
         <label className="flex items-center justify-between gap-2 cursor-pointer">
-          <span className="font-semibold text-foreground">Grep - Match</span>
+          <span className="font-semibold text-foreground">{t("intruder.grepMatch")}</span>
           <Switch
             checked={grepMatchEnabled}
+            aria-label={t("intruder.grepMatch")}
             onCheckedChange={(v) => onUpdate({ grepMatchEnabled: v })}
           />
         </label>
@@ -1322,14 +1372,15 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
             onKeyDown={(e) => {
               if (e.key === "Enter") addGrepExpr();
             }}
+            aria-label={t("intruder.grepMatch")}
             placeholder="Add expression to flag"
             className="font-mono"
           />
           <Button variant="outline" size="sm" onClick={addGrepExpr}>
-            Add
+            {t("common.add")}
           </Button>
         </div>
-        <div className="max-h-36 overflow-y-auto rounded-sm border border-border bg-card divide-y divide-border/50 font-mono text-xs">
+        <div className="max-h-36 overflow-y-auto overscroll-contain rounded-sm border border-border bg-card divide-y divide-border/50 font-mono text-xs">
           {grepMatchRules.map((r, idx) => (
             <div key={`${r.pattern}-${idx}`} className="flex items-center justify-between gap-2 px-2 py-0.5">
               <span className="truncate">{r.pattern}</span>
@@ -1347,17 +1398,35 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
           ))}
         </div>
         <div className="flex flex-wrap gap-3">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <Switch checked={grepMatchRegex} onCheckedChange={(v) => onUpdate({ grepMatchRegex: v })} />
-            <span>Regex</span>
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <Switch checked={grepMatchCase} onCheckedChange={(v) => onUpdate({ grepMatchCase: v })} />
-            <span>Case sensitive</span>
-          </label>
-          <label className="inline-flex items-center gap-2 cursor-pointer">
+          <label
+            className={`inline-flex items-center gap-2 ${!grepMatchEnabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
             <Switch
+              disabled={!grepMatchEnabled}
+              checked={grepMatchRegex}
+              aria-label={t("filter.regex")}
+              onCheckedChange={(v) => onUpdate({ grepMatchRegex: v })}
+            />
+            <span>{t("filter.regex")}</span>
+          </label>
+          <label
+            className={`inline-flex items-center gap-2 ${!grepMatchEnabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
+            <Switch
+              disabled={!grepMatchEnabled}
+              checked={grepMatchCase}
+              aria-label={t("filter.caseSensitive")}
+              onCheckedChange={(v) => onUpdate({ grepMatchCase: v })}
+            />
+            <span>{t("filter.caseSensitive")}</span>
+          </label>
+          <label
+            className={`inline-flex items-center gap-2 ${!grepMatchEnabled ? "opacity-50 cursor-not-allowed" : "cursor-pointer"}`}
+          >
+            <Switch
+              disabled={!grepMatchEnabled}
               checked={grepMatchExcludeHeaders}
+              aria-label="Exclude headers"
               onCheckedChange={(v) => onUpdate({ grepMatchExcludeHeaders: v })}
             />
             <span>Exclude headers</span>
@@ -1371,12 +1440,13 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <Switch
               checked={grepExtractEnabled}
+              aria-label={t("intruder.grepExtract")}
               onCheckedChange={(v) => onUpdate({ grepExtractEnabled: v })}
             />
-            <span className="font-semibold text-foreground">Grep - Extract</span>
+            <span className="font-semibold text-foreground">{t("intruder.grepExtract")}</span>
           </label>
           <Button variant="outline" size="xs" onClick={() => setExtractModalOpen(true)}>
-            <Plus className="h-3 w-3" /> Add
+            <Plus className="h-3 w-3" /> {t("common.add")}
           </Button>
         </div>
         <div className="rounded-sm border border-border bg-card divide-y divide-border/50">
@@ -1415,18 +1485,19 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
             onChange={(e) =>
               onUpdate({ grepExtractMaxLen: Math.max(10, Number.parseInt(e.target.value, 10) || 100) })
             }
-            className="w-24 font-mono"
+            className="w-24 font-mono tabular-nums"
           />
         </label>
       </div>
 
       {/* Grep - Payloads */}
       <div className="flex flex-col gap-2 border-t border-border pt-3">
-        <span className="font-semibold text-foreground">Grep - Payloads</span>
+        <span className="font-semibold text-foreground">{t("intruder.grepPayloads")}</span>
         <label className="flex items-center justify-between gap-2 cursor-pointer">
           <span>Search responses for submitted payloads</span>
           <Switch
             checked={config.grepPayloads ?? false}
+            aria-label={t("intruder.grepPayloads")}
             onCheckedChange={(v) => onUpdate({ grepPayloads: v })}
           />
         </label>
@@ -1434,14 +1505,14 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
 
       {/* Redirections */}
       <div className="flex flex-col gap-2 border-t border-border pt-3">
-        <span className="font-semibold text-foreground">Redirections</span>
+        <span className="font-semibold text-foreground">{t("intruder.redirections")}</span>
         <Select
           value={config.followRedirects ?? "never"}
           onValueChange={(v) =>
             onUpdate({ followRedirects: v as IntruderTabExtendedConfig["followRedirects"] })
           }
         >
-          <SelectTrigger aria-label="Follow redirections"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={t("intruder.redirections")}><SelectValue /></SelectTrigger>
           <SelectContent>
             <SelectItem value="never">Never</SelectItem>
             <SelectItem value="on_site">On-site only</SelectItem>
@@ -1453,11 +1524,14 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
 
       {/* Add Grep-Extract modal */}
       <Dialog open={extractModalOpen} onOpenChange={setExtractModalOpen}>
-        <DialogContent className="max-w-md p-4">
-          <div className="mb-2 border-b border-border pb-2">
-            <DialogTitle>Define extract item</DialogTitle>
+        <DialogContent className="max-w-md p-5 gap-4">
+          <div className="border-b border-border pb-3">
+            <DialogTitle>{t("intruder.addExtractColumn")}</DialogTitle>
+            <DialogDescription className="mt-1">
+              Extract a value from each attack response into a custom results table column using delimiters or a capture group regex.
+            </DialogDescription>
           </div>
-          <div className="flex flex-col gap-3 py-2 text-xs">
+          <div className="flex flex-col gap-3 text-xs">
             <label className="grid gap-1">
               <span className="text-muted-foreground">Column name</span>
               <Input value={extName} onChange={(e) => setExtName(e.target.value)} placeholder="e.g. Title or Token" />
@@ -1477,12 +1551,12 @@ export function IntruderSettingsPanel({ http2, config, onUpdate }: SettingsPanel
               <Input value={extRegex} onChange={(e) => setExtRegex(e.target.value)} placeholder="token=([a-zA-Z0-9_-]+)" className="font-mono" />
             </label>
           </div>
-          <div className="mt-2 flex justify-end gap-2 border-t border-border pt-3">
+          <div className="flex justify-end gap-2 border-t border-border pt-3">
             <Button variant="outline" size="sm" onClick={() => setExtractModalOpen(false)}>
-              Cancel
+              {t("common.cancel")}
             </Button>
             <Button variant="default" size="sm" onClick={addExtractRule}>
-              OK
+              {t("intruder.addExtractColumn")}
             </Button>
           </div>
         </DialogContent>

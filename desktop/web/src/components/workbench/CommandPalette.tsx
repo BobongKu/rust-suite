@@ -30,6 +30,7 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import type { ToolId } from "@/bridge/types";
 import { usePreferences, type ToolTabsMode } from "@/lib/preferences";
 import { THEME_PRESETS } from "@/lib/themes";
+import { formatShortcut } from "@/lib/platform";
 
 interface CommandItem {
   id: string;
@@ -221,7 +222,7 @@ export function CommandPalette({
         group: groupSettings,
         label: t("palette.changeFont"),
         keywords: "font editor mono 글꼴 편집기",
-        icon: <Type className="h-3.5 w-3.5 text-muted-foreground" />,
+        icon: <Type className="h-3.5 w-3.5" aria-hidden="true" />,
         onRun: () => onOpenSettings("ui.editor.font"),
       },
       {
@@ -229,7 +230,7 @@ export function CommandPalette({
         group: groupSettings,
         label: t("palette.characterSets"),
         keywords: "charset encoding utf-8 euc-kr cp949 문자 인코딩",
-        icon: <Languages className="h-3.5 w-3.5 text-muted-foreground" />,
+        icon: <Languages className="h-3.5 w-3.5" aria-hidden="true" />,
         onRun: () => onOpenSettings("ui.charset"),
       },
       {
@@ -237,17 +238,21 @@ export function CommandPalette({
         group: groupSettings,
         label: t("palette.proxyListeners"),
         keywords: "proxy listener port 프록시 리스너",
-        icon: <Waypoints className="h-3.5 w-3.5 text-muted-foreground" />,
+        icon: <Waypoints className="h-3.5 w-3.5" aria-hidden="true" />,
         onRun: () => onOpenSettings("tools.proxy"),
       },
-      {
-        id: "act-lang-ko",
-        group: groupActions,
-        label: t("palette.switchLanguageKo"),
-        keywords: "language locale korean ko 한국어 언어",
-        icon: <Languages className="h-3.5 w-3.5 text-muted-foreground" />,
-        onRun: () => setLocale("ko"),
-      },
+      ...(locale !== "ko"
+        ? [
+            {
+              id: "act-lang-ko",
+              group: groupActions,
+              label: t("palette.switchLanguageKo"),
+              keywords: "language locale korean ko 한국어 언어",
+              icon: <Languages className="h-3.5 w-3.5" aria-hidden="true" />,
+              onRun: () => setLocale("ko"),
+            },
+          ]
+        : []),
       ...(onSaveProject
         ? [
             {
@@ -255,8 +260,8 @@ export function CommandPalette({
               group: groupActions,
               label: t("palette.saveProject"),
               keywords: "project session save 저장 세션 프로젝트",
-              shortcut: "Cmd+S",
-              icon: <Save className="h-3.5 w-3.5 text-muted-foreground" />,
+              shortcut: formatShortcut("Mod+S"),
+              icon: <Save className="h-3.5 w-3.5" aria-hidden="true" />,
               onRun: onSaveProject,
             },
           ]
@@ -268,8 +273,8 @@ export function CommandPalette({
               group: groupActions,
               label: t("palette.saveProjectAs"),
               keywords: "project session save as copy 다른 이름으로 저장 세션",
-              shortcut: "Cmd+Shift+S",
-              icon: <HardDrive className="h-3.5 w-3.5 text-muted-foreground" />,
+              shortcut: formatShortcut("Mod+Shift+S"),
+              icon: <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />,
               onRun: onOpenSaveAs,
             },
           ]
@@ -281,25 +286,29 @@ export function CommandPalette({
               group: groupActions,
               label: t("palette.switchProject"),
               keywords: "project session open new recent 프로젝트 열기 전환 새 세션",
-              icon: <FolderOpen className="h-3.5 w-3.5 text-muted-foreground" />,
+              icon: <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />,
               onRun: onOpenProjectSwitcher,
             },
           ]
         : []),
-      {
-        id: "act-lang-en",
-        group: groupActions,
-        label: t("palette.switchLanguageEn"),
-        keywords: "language locale english en 영어 언어",
-        icon: <Languages className="h-3.5 w-3.5 text-muted-foreground" />,
-        onRun: () => setLocale("en"),
-      },
+      ...(locale !== "en"
+        ? [
+            {
+              id: "act-lang-en",
+              group: groupActions,
+              label: t("palette.switchLanguageEn"),
+              keywords: "language locale english en 영어 언어",
+              icon: <Languages className="h-3.5 w-3.5" aria-hidden="true" />,
+              onRun: () => setLocale("en"),
+            },
+          ]
+        : []),
       {
         id: "act-tool-tabs",
         group: groupActions,
         label: t("palette.toggleToolTabs", { mode: t(TOOL_TABS_LABEL_KEYS[toolTabsMode]) }),
         keywords: "tabs sidebar vertical tool 탭 사이드바",
-        icon: <LayoutPanelLeft className="h-3.5 w-3.5 text-muted-foreground" />,
+        icon: <LayoutPanelLeft className="h-3.5 w-3.5" aria-hidden="true" />,
         onRun: () => onCycleToolTabsMode?.(),
       },
       {
@@ -307,7 +316,7 @@ export function CommandPalette({
         group: groupActions,
         label: t("palette.openEventLog"),
         keywords: "event log alert 이벤트 로그",
-        icon: <ScrollText className="h-3.5 w-3.5 text-muted-foreground" />,
+        icon: <ScrollText className="h-3.5 w-3.5" aria-hidden="true" />,
         onRun: () => onOpenEventLog?.(),
       },
       {
@@ -315,7 +324,7 @@ export function CommandPalette({
         group: groupActions,
         label: t("palette.openBrowser"),
         keywords: "browser chromium 브라우저",
-        icon: <Globe className="h-3.5 w-3.5 text-muted-foreground" />,
+        icon: <Globe className="h-3.5 w-3.5" aria-hidden="true" />,
         onRun: onLaunchBrowser,
       },
       {
@@ -323,8 +332,8 @@ export function CommandPalette({
         group: groupActions,
         label: t("palette.openSettings"),
         keywords: "settings preferences 설정",
-        shortcut: "Cmd+,",
-        icon: <Settings className="h-3.5 w-3.5 text-muted-foreground" />,
+        shortcut: formatShortcut("Mod+,"),
+        icon: <Settings className="h-3.5 w-3.5" aria-hidden="true" />,
         onRun: () => onOpenSettings("tools.proxy"),
       },
       {
@@ -333,9 +342,9 @@ export function CommandPalette({
         label: dark ? t("shell.switchToLight") : t("shell.switchToDark"),
         keywords: "theme dark light 테마 다크 라이트",
         icon: dark ? (
-          <Sun className="h-3.5 w-3.5 text-muted-foreground" />
+          <Sun className="h-3.5 w-3.5" aria-hidden="true" />
         ) : (
-          <Moon className="h-3.5 w-3.5 text-muted-foreground" />
+          <Moon className="h-3.5 w-3.5" aria-hidden="true" />
         ),
         onRun: onToggleTheme,
       },
@@ -423,10 +432,16 @@ export function CommandPalette({
         <DialogDescription className="sr-only">
           {t("palette.placeholder")}
         </DialogDescription>
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-          <Search className="h-4 w-4 text-muted-foreground shrink-0" />
+        <div className="flex items-center gap-2 border-b border-border px-3 py-2 focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring">
+          <Search className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
           <Input
             autoFocus
+            role="combobox"
+            aria-expanded={true}
+            aria-controls="rs-cmd-list"
+            aria-activedescendant={
+              filtered[activeIndex] ? `rs-cmd-${filtered[activeIndex].id}` : undefined
+            }
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -434,19 +449,35 @@ export function CommandPalette({
             aria-label={t("palette.placeholder")}
             className="h-7 flex-1 border-0 bg-transparent px-1 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
           />
-          <Badge variant="secondary" className="font-mono text-xs text-muted-foreground">
+          <button
+            type="button"
+            onClick={() => onOpenChange(false)}
+            aria-label={t("common.close")}
+            className="inline-flex items-center rounded-sm border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             ESC
-          </Badge>
+          </button>
         </div>
         <div
+          id="rs-cmd-list"
           ref={listboxRef}
           role="listbox"
           aria-label={t("shell.commandPalette")}
-          className="max-h-80 overflow-y-auto p-1.5 flex flex-col gap-1"
+          className="max-h-80 overflow-y-auto overscroll-contain p-1.5 pb-2 flex flex-col gap-1"
         >
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-xs text-muted-foreground">
-              {t("palette.noResults")}
+            <div className="flex flex-col items-center gap-2 py-8 text-center text-xs text-muted-foreground">
+              <span>{t("palette.noResults")}</span>
+              {query && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setQuery("")}
+                >
+                  {t("shell.clearFilter")}
+                </Button>
+              )}
             </div>
           ) : (
             groupedSections.map((section, sectionIdx) => (
@@ -461,7 +492,7 @@ export function CommandPalette({
               >
                 <div className="flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-muted-foreground">
                   {section.group === groupThemes && (
-                    <Palette className="h-3 w-3 shrink-0 text-muted-foreground" />
+                    <Palette className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                   )}
                   <span>{section.group}</span>
                 </div>
@@ -470,6 +501,8 @@ export function CommandPalette({
                   return (
                     <Button
                       key={item.id}
+                      id={`rs-cmd-${item.id}`}
+                      tabIndex={-1}
                       data-palette-index={flatIndex}
                       type="button"
                       role="option"
@@ -485,20 +518,47 @@ export function CommandPalette({
                       )}
                     >
                       <span className="inline-flex min-w-0 items-center gap-2">
-                        {item.icon}
+                        {item.icon && (
+                          <span
+                            className={cn(
+                              "inline-flex shrink-0 items-center",
+                              active ? "text-[var(--selection-fg)]" : "text-muted-foreground",
+                            )}
+                          >
+                            {item.icon}
+                          </span>
+                        )}
                         <span className="truncate">{item.label}</span>
                       </span>
                       <span className="inline-flex shrink-0 items-center gap-2">
                         {item.meta && (
-                          <span className="text-xs text-muted-foreground">{item.meta}</span>
+                          <span
+                            className={cn(
+                              "text-xs",
+                              active ? "text-[var(--selection-fg)]/85" : "text-muted-foreground",
+                            )}
+                          >
+                            {item.meta}
+                          </span>
                         )}
                         {item.checked && (
-                          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--selection-solid)]" />
+                          <Check
+                            aria-hidden="true"
+                            className={cn(
+                              "h-3.5 w-3.5 shrink-0",
+                              active ? "text-[var(--selection-fg)]" : "text-[var(--selection-solid)]",
+                            )}
+                          />
                         )}
                         {item.shortcut && (
                           <Badge
                             variant="secondary"
-                            className="font-mono text-xs text-muted-foreground"
+                            className={cn(
+                              "font-mono text-xs",
+                              active
+                                ? "border-[var(--selection-border)] bg-[var(--selection-fg)]/12 text-[var(--selection-fg)]"
+                                : "text-muted-foreground",
+                            )}
                           >
                             {item.shortcut}
                           </Badge>

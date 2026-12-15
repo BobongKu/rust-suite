@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
+  ConfirmDialog,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -343,6 +344,9 @@ export function ComparerView({
   const [blocks, setBlocks] = React.useState<DiffBlockDto[] | null>(null);
   const [diffMode, setDiffMode] = React.useState<CompareMode>("words");
   const [hasCompared, setHasCompared] = React.useState(false);
+  const [comparing, setComparing] = React.useState(false);
+  const [diffError, setDiffError] = React.useState<string | null>(null);
+  const [clearConfirmOpen, setClearConfirmOpen] = React.useState(false);
   const [showOnlyDiffs, setShowOnlyDiffs] = React.useState(false);
   const [syncScroll, setSyncScroll] = React.useState<boolean>(prefs.comparerSyncScroll);
 
@@ -354,6 +358,12 @@ export function ComparerView({
   const rightPaneRef = React.useRef<HTMLDivElement | null>(null);
   const scrollLockRef = React.useRef<"left" | "right" | null>(null);
   const scrollUnlockRafRef = React.useRef<number | null>(null);
+  const diffReqSeqRef = React.useRef(0);
+  const modeTabRefs = React.useRef<Record<CompareMode, HTMLButtonElement | null>>({
+    words: null,
+    bytes: null,
+    semantic: null,
+  });
 
   React.useEffect(() => {
     setSyncScroll(prefs.comparerSyncScroll);
@@ -418,15 +428,32 @@ export function ComparerView({
       if (rightId !== null) setRightId(null);
       if (blocks !== null) setBlocks(null);
       if (hasCompared) setHasCompared(false);
+      if (diffError !== null) setDiffError(null);
       return;
     }
-    if (leftId == null || !items.some((i) => i.id === leftId)) {
-      setLeftId(items[0].id);
+    const leftValid = leftId != null && items.some((i) => i.id === leftId);
+    const nextLeft = leftValid ? leftId : items[0].id;
+    if (nextLeft !== leftId) {
+      setLeftId(nextLeft);
     }
-    if (rightId == null || !items.some((i) => i.id === rightId)) {
-      setRightId(items[1]?.id ?? null);
+
+    const rightValid = rightId != null && items.some((i) => i.id === rightId);
+    const fallbackRight =
+      items.find((i) => i.id !== nextLeft)?.id ?? items[1]?.id ?? null;
+    const nextRight = rightValid ? rightId : fallbackRight;
+    if (nextRight !== rightId) {
+      setRightId(nextRight);
     }
-  }, [items, leftId, rightId, blocks, hasCompared]);
+
+    if (items.length < 2 || nextLeft == null || nextRight == null) {
+      if (blocks !== null) setBlocks(null);
+      if (hasCompared) setHasCompared(false);
+      if (diffError !== null) setDiffError(null);
+    } else if (!leftValid || !rightValid) {
+      // Invalidate stale blocks when a compared item was deleted
+      if (blocks !== null) setBlocks(null);
+    }
+  }, [items, leftId, rightId, blocks, hasCompared, diffError]);
 
   const leftItem = React.useMemo(
     () => items.find((i) => i.id === leftId) ?? null,
@@ -455,25 +482,48 @@ export function ComparerView({
       const a = items.find((i) => i.id === aId);
       const b = items.find((i) => i.id === bId);
       if (!a || !b) return;
+      const reqId = ++diffReqSeqRef.current;
       setDiffMode(mode);
       setHasCompared(true);
+      setDiffError(null);
       if (mode === "semantic") {
+        setComparing(false);
         return;
       }
-      const res = await backend.comparerDiff(a.data, b.data, mode === "words");
-      setBlocks(res);
+      setComparing(true);
+      try {
+        const res = await backend.comparerDiff(a.data, b.data, mode === "words");
+        if (diffReqSeqRef.current === reqId) {
+          setBlocks(res);
+        }
+      } catch (err) {
+        if (diffReqSeqRef.current === reqId) {
+          setBlocks(null);
+          setDiffError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (diffReqSeqRef.current === reqId) {
+          setComparing(false);
+        }
+      }
     },
     [items],
   );
+
+  // Auto-run diff whenever 2+ valid items are selected or changed
+  React.useEffect(() => {
+    if (leftId == null || rightId == null) return;
+    const hasLeft = items.some((i) => i.id === leftId);
+    const hasRight = items.some((i) => i.id === rightId);
+    if (!hasLeft || !hasRight) return;
+    void runCompareWithIds(leftId, rightId, diffMode);
+  }, [items, leftId, rightId, diffMode, runCompareWithIds]);
 
   const handleSwap = () => {
     const nextLeft = rightId;
     const nextRight = leftId;
     setLeftId(nextLeft);
     setRightId(nextRight);
-    if (hasCompared && diffMode !== "semantic") {
-      void runCompareWithIds(nextLeft, nextRight, diffMode);
-    }
   };
 
   const submitNewItem = (e: React.FormEvent) => {
@@ -507,9 +557,9 @@ export function ComparerView({
 
   const composerDialog = (
     <Dialog open={composerOpen} onOpenChange={setComposerOpen}>
-      <DialogContent className="max-w-xl p-0 overflow-hidden">
+      <DialogContent className="max-w-xl p-0 overflow-hidden overscroll-contain">
         <div className="border-b border-border px-4 py-3">
-          <DialogTitle>New comparer item</DialogTitle>
+          <DialogTitle>{t("comparer.newItemTitle")}</DialogTitle>
           <DialogDescription className="mt-1">
             Type or paste an HTTP message, JSON payload, or arbitrary text to compare.
           </DialogDescription>
@@ -543,7 +593,7 @@ export function ComparerView({
               onChange={(e) => setDraftData(e.target.value)}
               spellCheck={false}
               placeholder="Paste or type raw text, HTTP request/response, or JSON..."
-              className="h-48 w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+              className="h-48 w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
           <div className="flex items-center justify-end gap-2 pt-1">
@@ -574,16 +624,6 @@ export function ComparerView({
               <Badge variant="outline" className="rounded-full bg-background font-mono text-xs tabular-nums">
                 0
               </Badge>
-            }
-            rightSlot={
-              <>
-                <Button variant="outline" size="xs" onClick={() => setComposerOpen(true)}>
-                  <Plus className="h-3.5 w-3.5" /> {t("common.add")}
-                </Button>
-                <Button variant="outline" size="xs" onClick={pasteFromClipboard}>
-                  <ClipboardPaste className="h-3.5 w-3.5" /> {t("comparer.paste")}
-                </Button>
-              </>
             }
           />
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
@@ -678,16 +718,45 @@ export function ComparerView({
                   { id: "bytes", label: t("comparer.bytes") },
                   { id: "semantic", label: t("comparer.semantic") },
                 ] as const
-              ).map((tab) => {
-                const selected = hasCompared && diffMode === tab.id;
+              ).map((tab, idx, list) => {
+                const isCurrent = diffMode === tab.id;
+                const selected = hasCompared && isCurrent;
                 return (
                   <button
                     key={tab.id}
+                    ref={(el) => {
+                      modeTabRefs.current[tab.id] = el;
+                    }}
                     type="button"
                     role="tab"
                     aria-selected={selected}
+                    tabIndex={isCurrent ? 0 : -1}
                     disabled={!canCompare}
-                    onClick={() => void runCompareWithIds(leftId, rightId, tab.id)}
+                    onClick={() => setDiffMode(tab.id)}
+                    onKeyDown={(e) => {
+                      if (!canCompare) return;
+                      if (e.key === "ArrowRight") {
+                        e.preventDefault();
+                        const next = list[(idx + 1) % list.length].id;
+                        setDiffMode(next);
+                        modeTabRefs.current[next]?.focus();
+                      } else if (e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        const next = list[(idx - 1 + list.length) % list.length].id;
+                        setDiffMode(next);
+                        modeTabRefs.current[next]?.focus();
+                      } else if (e.key === "Home") {
+                        e.preventDefault();
+                        const next = list[0].id;
+                        setDiffMode(next);
+                        modeTabRefs.current[next]?.focus();
+                      } else if (e.key === "End") {
+                        e.preventDefault();
+                        const next = list[list.length - 1].id;
+                        setDiffMode(next);
+                        modeTabRefs.current[next]?.focus();
+                      }
+                    }}
                     className={cn(
                       "inline-flex h-5 items-center rounded-sm px-2.5 text-xs transition-colors cursor-pointer disabled:pointer-events-none disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       selected
@@ -715,16 +784,12 @@ export function ComparerView({
                 disabled={!canCompare}
                 onClick={handleSwap}
               >
-                <ArrowLeftRight className="h-3.5 w-3.5" /> Swap 1 &lt;-&gt; 2
+                <ArrowLeftRight className="h-3.5 w-3.5" /> {t("comparer.swapItems")}
               </Button>
               <Button
                 variant="ghost"
                 size="xs"
-                onClick={() => {
-                  onClearItems();
-                  setBlocks(null);
-                  setHasCompared(false);
-                }}
+                onClick={() => setClearConfirmOpen(true)}
               >
                 <Trash2 className="h-3.5 w-3.5" /> {t("common.clear")}
               </Button>
@@ -736,65 +801,108 @@ export function ComparerView({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2 shrink-0">
           {(
             [
-              { label: "Select item 1", sel: leftId, setSel: setLeftId },
-              { label: "Select item 2", sel: rightId, setSel: setRightId },
-            ] as const
+              { side: "left" as const, label: t("comparer.selectItem1"), sel: leftId, setSel: setLeftId },
+              { side: "right" as const, label: t("comparer.selectItem2"), sel: rightId, setSel: setRightId },
+            ]
           ).map((box) => (
             <div
-              key={box.label}
+              key={box.side}
               className="rounded-lg border border-border bg-card overflow-hidden"
             >
               <div className="border-b border-border bg-[var(--chrome)] px-3 py-1.5 text-xs font-semibold text-muted-foreground">
                 {box.label}
               </div>
-              <div className="max-h-36 overflow-y-auto divide-y divide-border/50">
-                {items.map((it) => (
-                  <div
-                    key={it.id}
-                    onClick={() => {
-                      box.setSel(it.id);
-                      if (hasCompared && diffMode !== "semantic") {
-                        const nextL = box.label === "Select item 1" ? it.id : leftId;
-                        const nextR = box.label === "Select item 2" ? it.id : rightId;
-                        void runCompareWithIds(nextL, nextR, diffMode);
-                      }
-                    }}
-                    className={cn(
-                      "flex items-center justify-between gap-2 px-3 py-1 text-xs cursor-pointer",
-                      box.sel === it.id
-                        ? "bg-[var(--selection-bg)] text-[var(--selection-fg)] font-semibold"
-                        : "hover:bg-accent/50",
-                    )}
-                  >
-                    <div className="min-w-0 flex-1 flex items-center gap-1.5">
-                      <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
-                        #{it.id}
-                      </span>
-                      <span className="shrink-0 font-medium text-foreground max-w-[140px] truncate">
-                        {it.label}
-                      </span>
-                      <span className="font-mono text-muted-foreground truncate">
-                        {it.data.replace(/\s+/g, " ").slice(0, 64)}
-                      </span>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={`Remove item ${it.id}`}
-                      title="Remove item"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onRemoveItem(it.id);
-                      }}
+              <div className="max-h-36 overflow-y-auto overscroll-contain divide-y divide-border/50">
+                {items.map((it) => {
+                  const selected = box.sel === it.id;
+                  return (
+                    <div
+                      key={it.id}
+                      className={cn(
+                        "flex items-center justify-between gap-1.5 px-2 py-0.5 text-xs",
+                        selected
+                          ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                          : "hover:bg-accent/50",
+                      )}
                     >
-                      <X className="h-3 w-3" />
-                    </Button>
-                  </div>
-                ))}
+                      <button
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => box.setSel(it.id)}
+                        className={cn(
+                          "min-w-0 flex-1 flex items-center gap-1.5 rounded-xs px-1 py-0.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          selected && "font-semibold",
+                        )}
+                      >
+                        <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
+                          #{it.id}
+                        </span>
+                        <span className="shrink-0 font-medium text-foreground max-w-[140px] truncate">
+                          {it.label}
+                        </span>
+                        <span className="font-mono text-muted-foreground truncate">
+                          {it.data.replace(/\s+/g, " ").slice(0, 64)}
+                        </span>
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`${t("common.remove")} #${it.id}`}
+                        title={t("common.remove")}
+                        onClick={() => onRemoveItem(it.id)}
+                      >
+                        <X className="h-3 w-3" />
+                      </Button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           ))}
         </div>
+
+        {diffError && (
+          <div
+            role="alert"
+            className="flex shrink-0 items-center justify-between gap-2 rounded-md border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-2 text-xs text-[var(--err-fg)]"
+          >
+            <div className="min-w-0 flex-1">
+              <span className="font-semibold">{t("comparer.diffFailed")}</span>{" "}
+              <span className="opacity-90">{diffError}</span>
+            </div>
+            <Button
+              variant="outline"
+              size="xs"
+              disabled={!canCompare}
+              onClick={() => void runCompareWithIds(leftId, rightId, diffMode)}
+            >
+              {t("comparer.compareNow")}
+            </Button>
+          </div>
+        )}
+
+        {!hasCompared && !diffError && (
+          <div className="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 rounded-md border border-dashed border-border bg-card/60 p-6 text-center">
+            <p className="max-w-md text-xs text-muted-foreground">
+              {t("comparer.comparePrompt")}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                variant="default"
+                size="sm"
+                disabled={!canCompare}
+                onClick={() => void runCompareWithIds(leftId, rightId, diffMode)}
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" /> {t("comparer.compareNow")}
+              </Button>
+              {items.length < 2 && (
+                <Button variant="outline" size="sm" onClick={() => setComposerOpen(true)}>
+                  <Plus className="h-3.5 w-3.5" /> {t("common.add")}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         {hasCompared && diffMode === "semantic" && leftItem && rightItem && (
           <div className="flex flex-1 flex-col min-h-0 rounded-md border border-border bg-card overflow-hidden">
@@ -816,13 +924,13 @@ export function ComparerView({
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
-                <Badge className="border-[var(--diff-mod-border)] bg-[var(--hl-orange)] text-[var(--warn-fg)]">
+                <Badge variant="warning">
                   {t("comparer.modified")}: {modifiedCount}
                 </Badge>
-                <Badge className="border-[var(--diff-add-border)] bg-[var(--hl-green)] text-[var(--ok-fg)]">
+                <Badge variant="success">
                   {t("comparer.added")}: {addedCount}
                 </Badge>
-                <Badge className="border-[var(--diff-del-border)] bg-[var(--hl-red)] text-[var(--err-fg)]">
+                <Badge variant="destructive">
                   {t("comparer.deleted")}: {deletedCount}
                 </Badge>
                 <Badge variant="secondary">
@@ -831,7 +939,7 @@ export function ComparerView({
               </div>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-auto">
+            <div className="flex-1 min-h-0 overflow-auto overscroll-contain scroll-pt-8">
               {visibleSemanticSections.length === 0 ? (
                 <div className="flex h-full flex-col items-center justify-center gap-1 p-6 text-center text-xs text-muted-foreground">
                   <span className="font-medium text-foreground">
@@ -894,17 +1002,17 @@ export function ComparerView({
                             >
                               <td className="px-3 py-1.5">
                                 {row.kind === "modified" && (
-                                  <Badge className="border-[var(--diff-mod-border)] bg-card text-[var(--warn-fg)]">
+                                  <Badge variant="warning">
                                     {t("comparer.modified")}
                                   </Badge>
                                 )}
                                 {row.kind === "added" && (
-                                  <Badge className="border-[var(--diff-add-border)] bg-card text-[var(--ok-fg)]">
+                                  <Badge variant="success">
                                     {t("comparer.added")}
                                   </Badge>
                                 )}
                                 {row.kind === "deleted" && (
-                                  <Badge className="border-[var(--diff-del-border)] bg-card text-[var(--err-fg)]">
+                                  <Badge variant="destructive">
                                     {t("comparer.deleted")}
                                   </Badge>
                                 )}
@@ -937,13 +1045,18 @@ export function ComparerView({
           </div>
         )}
 
-        {hasCompared && diffMode !== "semantic" && blocks && (
+        {hasCompared && diffMode !== "semantic" && (blocks || comparing) && (
           <div className="flex flex-1 flex-col min-h-0 rounded-md border border-border bg-card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-xs">
               <div className="flex items-center gap-3">
                 <span className="font-semibold">
                   {t("nav.comparer")} ({diffMode === "words" ? t("comparer.words") : t("comparer.bytes")})
                 </span>
+                {comparing && (
+                  <span role="status" className="text-xs text-muted-foreground">
+                    {t("common.loading")}
+                  </span>
+                )}
                 <label
                   htmlFor="comparer-sync-scroll"
                   className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none"
@@ -957,13 +1070,13 @@ export function ComparerView({
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 tabular-nums">
-                <Badge className="border-[var(--diff-mod-border)] bg-[var(--hl-orange)] text-[var(--warn-fg)]">
+                <Badge variant="warning">
                   {t("comparer.modified")}: {modifiedCount}
                 </Badge>
-                <Badge className="border-[var(--diff-del-border)] bg-[var(--hl-red)] text-[var(--err-fg)]">
+                <Badge variant="destructive">
                   {t("comparer.deleted")}: {deletedCount}
                 </Badge>
-                <Badge className="border-[var(--diff-add-border)] bg-[var(--hl-green)] text-[var(--ok-fg)]">
+                <Badge variant="success">
                   {t("comparer.added")}: {addedCount}
                 </Badge>
                 <Badge variant="secondary">
@@ -971,50 +1084,70 @@ export function ComparerView({
                 </Badge>
               </div>
             </div>
-            <div className="grid flex-1 min-h-0 grid-cols-2 divide-x divide-border overflow-hidden">
+            <div className={cn("grid flex-1 min-h-0 grid-cols-2 divide-x divide-border overflow-hidden transition-opacity", comparing && "opacity-70")}>
               <div
                 ref={leftPaneRef}
                 onScroll={() => handlePaneScroll("left")}
                 className={cn(
-                  "h-full min-h-0 min-w-0 overflow-auto p-3 http-editor-text",
+                  "h-full min-h-0 min-w-0 overflow-auto overscroll-contain p-3 http-editor-text",
                   prefs.editorWordWrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
                 )}
               >
-                {blocks.map((b, i) => (
-                  <span
-                    key={i}
-                    className={cn(
-                      b.kind === "modified" &&
-                        "bg-[var(--hl-orange)] border-b border-[var(--diff-mod-border)] rounded-xs",
-                      b.kind === "deleted" &&
-                        "bg-[var(--hl-red)] border-b border-[var(--diff-del-border)] rounded-xs",
-                    )}
-                  >
-                    {b.left}
-                  </span>
-                ))}
+                {(blocks ?? []).map((b, i) => {
+                  if (b.kind === "deleted") {
+                    return (
+                      <del
+                        key={i}
+                        className="bg-[var(--hl-red)] text-foreground line-through decoration-[var(--err-fg)]/80 border-b border-[var(--diff-del-border)] rounded-xs"
+                      >
+                        {b.left}
+                      </del>
+                    );
+                  }
+                  if (b.kind === "modified") {
+                    return (
+                      <mark
+                        key={i}
+                        className="bg-[var(--hl-orange)] text-foreground border-b border-dashed border-[var(--diff-mod-border)] rounded-xs"
+                      >
+                        {b.left}
+                      </mark>
+                    );
+                  }
+                  return <span key={i}>{b.left}</span>;
+                })}
               </div>
               <div
                 ref={rightPaneRef}
                 onScroll={() => handlePaneScroll("right")}
                 className={cn(
-                  "h-full min-h-0 min-w-0 overflow-auto p-3 http-editor-text",
+                  "h-full min-h-0 min-w-0 overflow-auto overscroll-contain p-3 http-editor-text",
                   prefs.editorWordWrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
                 )}
               >
-                {blocks.map((b, i) => (
-                  <span
-                    key={i}
-                    className={cn(
-                      b.kind === "modified" &&
-                        "bg-[var(--hl-orange)] border-b border-[var(--diff-mod-border)] rounded-xs",
-                      b.kind === "inserted" &&
-                        "bg-[var(--hl-green)] border-b border-[var(--diff-add-border)] rounded-xs",
-                    )}
-                  >
-                    {b.right}
-                  </span>
-                ))}
+                {(blocks ?? []).map((b, i) => {
+                  if (b.kind === "inserted") {
+                    return (
+                      <ins
+                        key={i}
+                        className="bg-[var(--hl-green)] text-foreground underline decoration-[var(--ok-fg)] underline-offset-2 border-b border-[var(--diff-add-border)] rounded-xs"
+                      >
+                        {b.right}
+                      </ins>
+                    );
+                  }
+                  if (b.kind === "modified") {
+                    return (
+                      <mark
+                        key={i}
+                        className="bg-[var(--hl-orange)] text-foreground border-b border-dashed border-[var(--diff-mod-border)] rounded-xs"
+                      >
+                        {b.right}
+                      </mark>
+                    );
+                  }
+                  return <span key={i}>{b.right}</span>;
+                })}
               </div>
             </div>
           </div>
@@ -1022,6 +1155,20 @@ export function ComparerView({
         </div>
       </div>
       {composerDialog}
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        onOpenChange={setClearConfirmOpen}
+        title={t("confirm.clearComparerTitle", { count: items.length })}
+        description={t("confirm.clearComparerDesc")}
+        confirmLabel={t("common.clear")}
+        destructive
+        onConfirm={() => {
+          onClearItems();
+          setBlocks(null);
+          setHasCompared(false);
+          setDiffError(null);
+        }}
+      />
     </>
   );
 }

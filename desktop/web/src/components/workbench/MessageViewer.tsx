@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
+import { formatShortcut } from "@/lib/platform";
 import {
   buildRequestFromUrl,
   changeBodyEncoding,
@@ -474,7 +475,7 @@ const subTriggerClass =
   "flex cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1 text-xs outline-none focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50";
 
 const subContentClass =
-  "z-50 min-w-[12rem] max-h-72 overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
+  "z-50 min-w-[12rem] max-h-72 overflow-y-auto overscroll-contain rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
 
 /**
  * Rust Suite MessageEditor / MessageViewer:
@@ -581,6 +582,8 @@ export function MessageViewer({
   }
 
   const lineRefs = React.useRef<Record<number, HTMLElement | null>>({});
+  const modeTabRefs = React.useRef<Record<string, HTMLButtonElement | null>>({});
+  const regexErrorId = `${viewerId}-regex-err`;
   const surfaceRef = React.useRef<HTMLDivElement | null>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -656,6 +659,17 @@ export function MessageViewer({
 
   const modes = React.useMemo<{ id: MessageMode; label: string }[]>(() => {
     const configured = isResponse ? prefs.responseViews : prefs.requestViews;
+    const labelMap: Record<MessageMode, string> = {
+      pretty: t("editor.pretty"),
+      raw: t("editor.raw"),
+      hex: t("editor.hex"),
+      render: t("editor.render"),
+      headers: t("editor.headers"),
+      query: t("editor.queryParams"),
+      body: t("editor.bodyParams"),
+      cookies: t("editor.cookies"),
+      attributes: t("editor.attributes"),
+    };
     const validIds = new Set<MessageMode>([
       "pretty",
       "raw",
@@ -672,19 +686,47 @@ export function MessageViewer({
       if (!view.enabled) continue;
       if (view.id === "render" && !allowRender) continue;
       if (validIds.has(view.id as MessageMode)) {
-        list.push({ id: view.id as MessageMode, label: view.label });
+        const id = view.id as MessageMode;
+        list.push({ id, label: labelMap[id] ?? view.label });
       }
     }
     if (list.length === 0) {
       return [
-        { id: "pretty", label: "Pretty" },
-        { id: "raw", label: "Raw" },
-        { id: "hex", label: "Hex" },
-        ...(allowRender ? [{ id: "render" as const, label: "Render" }] : []),
+        { id: "pretty", label: t("editor.pretty") },
+        { id: "raw", label: t("editor.raw") },
+        { id: "hex", label: t("editor.hex") },
+        ...(allowRender ? [{ id: "render" as const, label: t("editor.render") }] : []),
       ];
     }
     return list;
-  }, [isResponse, prefs.requestViews, prefs.responseViews, allowRender]);
+  }, [isResponse, prefs.requestViews, prefs.responseViews, allowRender, t]);
+
+  const handleModeTabKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (modes.length === 0) return;
+      const curIdx = Math.max(
+        0,
+        modes.findIndex((m) => m.id === mode),
+      );
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") {
+        nextIdx = (curIdx + 1) % modes.length;
+      } else if (e.key === "ArrowLeft") {
+        nextIdx = (curIdx - 1 + modes.length) % modes.length;
+      } else if (e.key === "Home") {
+        nextIdx = 0;
+      } else if (e.key === "End") {
+        nextIdx = modes.length - 1;
+      }
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        const nextMode = modes[nextIdx].id;
+        setMode(nextMode);
+        modeTabRefs.current[nextMode]?.focus();
+      }
+    },
+    [modes, mode],
+  );
 
   React.useEffect(() => {
     if (prevPrettyDefaultRef.current !== prefs.editorPrettyByDefault) {
@@ -1612,7 +1654,7 @@ export function MessageViewer({
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          Edited
+          {t("editor.edited")}
         </button>
         <button
           type="button"
@@ -1625,7 +1667,7 @@ export function MessageViewer({
               : "text-muted-foreground hover:text-foreground",
           )}
         >
-          Original
+          {t("editor.original")}
         </button>
       </div>
     );
@@ -1646,7 +1688,7 @@ export function MessageViewer({
       aria-hidden="true"
       className="pointer-events-none inline-block w-0 overflow-visible whitespace-nowrap select-none align-baseline"
     >
-      <span className="ml-1 inline-flex items-center rounded-xs border border-border/70 bg-secondary/80 px-1 font-mono text-[10px] leading-none text-muted-foreground">
+      <span className="ml-1 inline-flex items-center rounded-xs border border-border/70 bg-secondary/80 px-1 font-mono text-xs leading-none text-muted-foreground">
         {"\\r\\n"}
       </span>
     </span>
@@ -1971,10 +2013,10 @@ export function MessageViewer({
           <thead>
             <tr>
               <th className="w-10 px-2 py-1.5 tabular-nums">#</th>
-              <th className="w-1/3 px-2 py-1.5">Name</th>
-              <th className="px-2 py-1.5">Value</th>
+              <th className="w-1/3 px-2 py-1.5">{t("common.name")}</th>
+              <th className="px-2 py-1.5">{t("common.value")}</th>
               <th className="w-10 px-2 py-1.5 text-right">
-                <span className="sr-only">Copy</span>
+                <span className="sr-only">{t("common.copy")}</span>
               </th>
             </tr>
           </thead>
@@ -2134,11 +2176,11 @@ export function MessageViewer({
         const sel = selectedText || window.getSelection()?.toString() || "";
         if (sel) pushClipboardHistory(sel);
       }}
-      className="flex-1 min-h-0 overflow-auto bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="flex-1 min-h-0 overflow-auto bg-card focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-within:ring-2 focus-within:ring-inset focus-within:ring-ring"
     >
       {!displayedValue && !effectiveEditable ? (
         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-          No {title.toLowerCase()}
+          {t("editor.noMessage")}
         </div>
       ) : mode === "hex" ? (
         <HexEditor
@@ -2270,7 +2312,7 @@ export function MessageViewer({
         </div>
       ) : !displayedValue ? (
         <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-          Empty {title.toLowerCase()}
+          {t("editor.noMessage")}
         </div>
       ) : (
         <div className="py-1" style={{ tabSize: prefs.editorTabSize }}>
@@ -2295,9 +2337,9 @@ export function MessageViewer({
         aria-hidden="true"
       />
 
-      {/* Unified Single-Row Sleek Pane Header (Title + Segmented View Tabs + Tools) */}
-      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
-        <div className="rs-scrollbar-slim flex min-w-0 items-center gap-2 overflow-x-auto">
+      {/* Unified Pane Header (Title + Segmented View Tabs + Tools; wraps cleanly when narrow) */}
+      <div className="flex min-h-9 h-auto shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 border-b border-border bg-[var(--chrome)] px-2 py-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {!hideTitleBar && (
             <>
               <span className="shrink-0 text-xs font-semibold tracking-tight text-foreground">
@@ -2308,20 +2350,26 @@ export function MessageViewer({
           )}
           {renderVariantToggle()}
           <div
-            className="inline-flex shrink-0 items-center rounded-md border border-border/70 bg-secondary/80 p-0.5"
+            className="rs-scrollbar-slim inline-flex max-w-full shrink-0 items-center overflow-x-auto rounded-md border border-border/70 bg-secondary/80 p-0.5"
             role="tablist"
+            aria-label={t("editor.messageViews")}
+            onKeyDown={handleModeTabKeyDown}
           >
             {modes.map((m) => {
               const active = mode === m.id;
               return (
                 <button
                   key={m.id}
+                  ref={(el) => {
+                    modeTabRefs.current[m.id] = el;
+                  }}
                   type="button"
                   role="tab"
+                  tabIndex={active ? 0 : -1}
                   aria-selected={active}
                   onClick={() => setMode(m.id)}
                   className={cn(
-                    "inline-flex h-5 shrink-0 items-center rounded-sm px-2 text-xs cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-5 shrink-0 items-center rounded-sm px-1.5 text-xs cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     active
                       ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
                       : "font-medium text-muted-foreground hover:text-foreground",
@@ -2334,7 +2382,7 @@ export function MessageViewer({
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
           {statusNotice && (
             <span role="status" className="mr-1 text-xs font-medium text-[var(--ok-fg)]">
               {statusNotice}
@@ -2348,11 +2396,11 @@ export function MessageViewer({
             disabled={isHexOrRender}
             onClick={() => setHideHeadersActive((v) => !v)}
             aria-pressed={hideHeadersActive}
-            aria-label="Hide noisy headers"
+            aria-label={t("editor.hideHeaders")}
             title={
               hideHeadersActive
-                ? `Hiding ${hiddenHeaderCount} configured headers`
-                : "Hide configured noisy headers"
+                ? `${t("editor.hideHeaders")} (${hiddenHeaderCount})`
+                : t("editor.hideHeaders")
             }
             className={cn(
               hideHeadersActive &&
@@ -2373,8 +2421,8 @@ export function MessageViewer({
             disabled={isHexOrRender}
             onClick={() => setWrap((w) => !w)}
             aria-pressed={wrap}
-            aria-label="Toggle word wrap"
-            title="Wrap text"
+            aria-label={t("editor.wrapText")}
+            title={t("editor.wrapText")}
             className={cn(
               wrap &&
                 !isHexOrRender &&
@@ -2391,8 +2439,8 @@ export function MessageViewer({
             disabled={isHexOrRender}
             onClick={() => setShowInvisibles((s) => !s)}
             aria-pressed={showInvisibles}
-            aria-label="Show non-printable characters"
-            title="Show non-printable characters"
+            aria-label={t("editor.showCrlf")}
+            title={t("editor.showCrlf")}
             className={cn(
               showInvisibles &&
                 !isHexOrRender &&
@@ -2408,34 +2456,34 @@ export function MessageViewer({
               <Button
                 variant="ghost"
                 size="icon-xs"
-                aria-label={`${title} actions menu`}
-                title="Message actions"
+                aria-label={`${title} ${t("editor.actions")}`}
+                title={t("editor.actions")}
               >
                 <Menu className="h-3.5 w-3.5" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[14rem]">
               <DropdownMenuItem disabled={!displayedValue} onClick={handleCopyFull}>
-                <Copy /> Copy
+                <Copy /> {t("common.copy")}
               </DropdownMenuItem>
               <DropdownMenuItem disabled={!displayedValue} onClick={handleCopyPrettified}>
-                <Copy /> Copy prettified
+                <Copy /> {t("editor.copyPrettified")}
               </DropdownMenuItem>
               <DropdownMenuItem
                 disabled={!displayedValue}
                 onClick={() => saveTextAsFile(displayedValue)}
               >
-                <Download /> Save to file
+                <Download /> {t("common.save")}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem disabled={!displayedValue} onClick={handleCopyUrl}>
-                <Link2 /> Copy URL
+                <Link2 /> {t("mindmap.copyUrl")}
               </DropdownMenuItem>
               <DropdownMenuItem disabled={!displayedValue} onClick={handleCopyCurl}>
-                <Terminal /> Copy as curl (bash)
+                <Terminal /> {t("proxy.copyCurlBash")}
               </DropdownMenuItem>
               <DropdownMenuItem disabled={!displayedValue} onClick={handleCopyLinksInResponse}>
-                <Link2 /> Copy links in response
+                <Link2 /> {t("editor.copyLinks")}
               </DropdownMenuItem>
 
               {hasAnySendAction && (
@@ -2443,32 +2491,32 @@ export function MessageViewer({
                   <DropdownMenuSeparator />
                   {canSendRepeater && (
                     <DropdownMenuItem onClick={() => dispatchSendTo("repeater")}>
-                      <Send /> Send to Repeater
+                      <Send /> {t("common.sendToRepeater")}
                     </DropdownMenuItem>
                   )}
                   {canSendIntruder && (
                     <DropdownMenuItem onClick={() => dispatchSendTo("intruder")}>
-                      Send to Intruder
+                      {t("common.sendToIntruder")}
                     </DropdownMenuItem>
                   )}
                   {canSendSequencer && (
                     <DropdownMenuItem onClick={() => dispatchSendTo("sequencer")}>
-                      Send to Sequencer
+                      {t("common.sendToSequencer")}
                     </DropdownMenuItem>
                   )}
                   {canSendComparer && (
                     <DropdownMenuItem onClick={() => dispatchSendTo("comparer")}>
-                      Send to Comparer
+                      {t("common.sendToComparer")}
                     </DropdownMenuItem>
                   )}
                   {canSendDecoder && (
                     <DropdownMenuItem onClick={() => dispatchSendTo("decoder")}>
-                      Send to Decoder
+                      {t("common.sendToDecoder")}
                     </DropdownMenuItem>
                   )}
                   {canSendOrganizer && (
                     <DropdownMenuItem onClick={() => dispatchSendTo("organizer")}>
-                      Send to Organizer
+                      {t("common.sendToOrganizer")}
                     </DropdownMenuItem>
                   )}
                 </>
@@ -2484,7 +2532,7 @@ export function MessageViewer({
                     Change body encoding
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => void handlePasteUrlAsRequest()}>
-                    <ClipboardPaste /> Paste host / URL as request
+                    <ClipboardPaste /> {t("editor.pasteUrlAsRequest")}
                   </DropdownMenuItem>
                 </>
               )}
@@ -2575,37 +2623,37 @@ export function MessageViewer({
           <ContextMenuContent className="min-w-[15rem]">
             {canSendIntruder && (
               <ContextMenuItem onClick={() => dispatchSendTo("intruder")}>
-                Send to Intruder
+                {t("common.sendToIntruder")}
               </ContextMenuItem>
             )}
             {canSendRepeater && (
               <ContextMenuItem onClick={() => dispatchSendTo("repeater")}>
-                <Send /> Send to Repeater
+                <Send /> {t("common.sendToRepeater")}
               </ContextMenuItem>
             )}
             {canSendSequencer && (
               <ContextMenuItem onClick={() => dispatchSendTo("sequencer")}>
-                Send to Sequencer
+                {t("common.sendToSequencer")}
               </ContextMenuItem>
             )}
             {canSendComparer && (
               <ContextMenuItem onClick={() => dispatchSendTo("comparer")}>
-                Send to Comparer
+                {t("common.sendToComparer")}
               </ContextMenuItem>
             )}
             {canSendDecoder && (
               <ContextMenuItem onClick={() => dispatchSendTo("decoder")}>
-                Send to Decoder
+                {t("common.sendToDecoder")}
               </ContextMenuItem>
             )}
             {canSendDecoder && selectedText.length > 0 && (
               <ContextMenuItem onClick={() => dispatchSendTo("decoder", selectedText)}>
-                Send selection to Decoder
+                {t("decoder.decodeSelection")}
               </ContextMenuItem>
             )}
             {canSendOrganizer && (
               <ContextMenuItem onClick={() => dispatchSendTo("organizer")}>
-                Send to Organizer
+                {t("common.sendToOrganizer")}
               </ContextMenuItem>
             )}
             {hasAnySendAction && <ContextMenuSeparator />}
@@ -2619,7 +2667,7 @@ export function MessageViewer({
                   Change body encoding
                 </ContextMenuItem>
                 <ContextMenuItem onClick={() => void handlePasteUrlAsRequest()}>
-                  <ClipboardPaste /> Paste host / URL as request
+                  <ClipboardPaste /> {t("editor.pasteUrlAsRequest")}
                 </ContextMenuItem>
                 <ContextMenuSeparator />
               </>
@@ -2634,12 +2682,12 @@ export function MessageViewer({
               </ContextMenuItem>
             )}
             <ContextMenuItem disabled={!displayedValue} onClick={handleCopySelectionOrFull}>
-              <Copy /> Copy
+              <Copy /> {t("common.copy")}
             </ContextMenuItem>
             <ContextMenuItem disabled={!displayedValue} onClick={handleCopyPrettified}>
               <Copy />
-              <span className="flex-1">Copy prettified</span>
-              <span className="text-xs text-muted-foreground">Cmd+Opt+C</span>
+              <span className="flex-1">{t("editor.copyPrettified")}</span>
+              <span className="text-xs text-muted-foreground">{formatShortcut("Mod+Alt+C")}</span>
             </ContextMenuItem>
             <ContextMenuItem
               disabled={!displayedValue}
@@ -2650,13 +2698,13 @@ export function MessageViewer({
                 )
               }
             >
-              <Download /> Save selected text to file
+              <Download /> {t("common.save")}
             </ContextMenuItem>
 
             {effectiveEditable && (
               <>
                 <ContextMenuItem onClick={() => void handlePasteFromClipboard()}>
-                  <ClipboardPaste /> Paste
+                  <ClipboardPaste /> {t("common.paste")}
                 </ContextMenuItem>
                 <ContextMenuItem onClick={() => fileInputRef.current?.click()}>
                   <FileUp /> Paste text from file
@@ -2672,19 +2720,19 @@ export function MessageViewer({
                       <Check className="h-3.5 w-3.5" />
                     </ContextMenuPrimitive.ItemIndicator>
                   </span>
-                  URL-encode as you type
+                  {t("editor.urlEncodeAsYouType")}
                 </ContextMenuPrimitive.CheckboxItem>
 
                 {/* Paste from history submenu */}
                 <ContextMenuPrimitive.Sub>
                   <ContextMenuPrimitive.SubTrigger className={subTriggerClass}>
-                    <span>Paste from history</span>
+                    <span>{t("editor.pasteFromHistory")}</span>
                     <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
                   </ContextMenuPrimitive.SubTrigger>
                   <ContextMenuPrimitive.Portal>
                     <ContextMenuPrimitive.SubContent className={subContentClass}>
                       {prefs.clipboardHistory.length === 0 ? (
-                        <ContextMenuItem disabled>History is empty</ContextMenuItem>
+                        <ContextMenuItem disabled>{t("common.empty")}</ContextMenuItem>
                       ) : (
                         prefs.clipboardHistory.map((item, idx) => (
                           <ContextMenuItem
@@ -2710,7 +2758,7 @@ export function MessageViewer({
                 disabled={!selectedText}
                 className={subTriggerClass}
               >
-                <span>Convert selection</span>
+                <span>{t("editor.convertSelection")}</span>
                 <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
               </ContextMenuPrimitive.SubTrigger>
               <ContextMenuPrimitive.Portal>
@@ -2737,25 +2785,25 @@ export function MessageViewer({
 
             <ContextMenuSeparator />
             <ContextMenuItem disabled={!displayedValue} onClick={handleCopyUrl}>
-              <Link2 /> Copy URL
+              <Link2 /> {t("mindmap.copyUrl")}
             </ContextMenuItem>
             <ContextMenuItem disabled={!displayedValue} onClick={handleCopyCurl}>
-              <Terminal /> Copy as curl (bash)
+              <Terminal /> {t("proxy.copyCurlBash")}
             </ContextMenuItem>
             <ContextMenuItem disabled={!displayedValue} onClick={handleCopyLinksInResponse}>
-              <Link2 /> Copy links in response
+              <Link2 /> {t("editor.copyLinks")}
             </ContextMenuItem>
             <ContextMenuItem
               disabled={!displayedValue}
               onClick={() => saveTextAsFile(displayedValue)}
             >
-              <Download /> Save item
+              <Download /> {t("common.save")}
             </ContextMenuItem>
             {contextActions?.onAddToScope && (
               <>
                 <ContextMenuSeparator />
                 <ContextMenuItem onClick={contextActions.onAddToScope}>
-                  Add host to scope
+                  {t("mindmap.addToScope")}
                 </ContextMenuItem>
               </>
             )}
@@ -2777,8 +2825,8 @@ export function MessageViewer({
         </div>
       )}
 
-      {/* Search footer with Settings gear popover, Prev/Next, N highlights, and Selection: N (0xH) */}
-      <div className="flex h-8 shrink-0 items-center gap-1 border-t border-border bg-background/60 px-2">
+      {/* Search footer with Settings gear popover, Prev/Next, compact tabular match count, and Selection */}
+      <div className="flex min-h-8 h-auto shrink-0 flex-wrap items-center gap-1.5 border-t border-border bg-background/60 px-2 py-1">
         <PopoverPrimitive.Root>
           <PopoverPrimitive.Trigger asChild>
             <Button
@@ -2798,22 +2846,28 @@ export function MessageViewer({
               className="z-50 w-64 rounded-md border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
             >
               <div className="flex flex-col gap-2">
-                <div className="font-semibold text-foreground">Search options</div>
+                <div className="font-semibold text-foreground">{t("common.search")}</div>
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Case sensitive</span>
+                  <span>{t("filter.caseSensitive")}</span>
                   <Switch
                     checked={caseSensitive}
+                    aria-label={t("filter.caseSensitive")}
                     onCheckedChange={(v) => setCaseSensitive(Boolean(v))}
                   />
                 </label>
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Regex</span>
-                  <Switch checked={regexMode} onCheckedChange={(v) => setRegexMode(Boolean(v))} />
+                  <span>{t("filter.regex")}</span>
+                  <Switch
+                    checked={regexMode}
+                    aria-label={t("filter.regex")}
+                    onCheckedChange={(v) => setRegexMode(Boolean(v))}
+                  />
                 </label>
                 <label className="flex items-center justify-between gap-2 cursor-pointer">
-                  <span>Auto-scroll to match when text changes</span>
+                  <span>{t("editor.autoScroll")}</span>
                   <Switch
                     checked={autoScroll}
+                    aria-label={t("editor.autoScroll")}
                     onCheckedChange={(v) => {
                       const next = Boolean(v);
                       setAutoScroll(next);
@@ -2831,8 +2885,8 @@ export function MessageViewer({
           size="icon-xs"
           onClick={jumpPrev}
           disabled={matches.length === 0}
-          aria-label="Previous match"
-          title="Previous match (Ctrl+,)"
+          aria-label={t("common.prev")}
+          title={`${t("common.prev")} (Ctrl+,)`}
         >
           <ArrowLeft className="h-3.5 w-3.5" />
         </Button>
@@ -2841,13 +2895,13 @@ export function MessageViewer({
           size="icon-xs"
           onClick={jumpNext}
           disabled={matches.length === 0}
-          aria-label="Next match"
-          title="Next match (Ctrl+.)"
+          aria-label={t("common.next")}
+          title={`${t("common.next")} (Ctrl+.)`}
         >
           <ArrowRight className="h-3.5 w-3.5" />
         </Button>
 
-        <div className="relative flex-1 max-w-sm">
+        <div className="relative min-w-[96px] flex-1 max-w-sm">
           <input
             ref={searchInputRef}
             type="search"
@@ -2860,36 +2914,43 @@ export function MessageViewer({
                 else jumpNext();
               }
             }}
-            placeholder={regexMode ? "Regex search" : "Search"}
-            aria-label={`Search ${title}`}
+            placeholder={regexMode ? t("filter.regex") : t("common.search")}
+            aria-label={`${t("common.search")} ${title}`}
+            aria-invalid={Boolean(regexError)}
+            aria-describedby={regexError ? regexErrorId : undefined}
             className={cn(
-              "h-6 w-full rounded-sm border bg-card pl-2 pr-6 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring",
-              regexError ? "border-destructive" : "border-input",
+              "h-6 w-full min-w-0 rounded-sm border bg-card pl-2 pr-6 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring",
+              regexError ? "border-[var(--err-fg)]" : "border-input",
             )}
           />
           <Search className="pointer-events-none absolute right-2 top-1.5 h-3 w-3 text-muted-foreground" />
         </div>
 
-        <span
-          className={cn(
-            "shrink-0 text-xs tabular-nums whitespace-nowrap",
-            regexError ? "text-destructive" : "text-muted-foreground",
-          )}
-          title={regexError ?? undefined}
-        >
-          {regexError
-            ? "Invalid regex"
-            : matches.length > 0
-              ? `${safeActiveIdx + 1} / ${matches.length} ${matches.length === 1 ? "highlight" : "highlights"}`
-              : "0 highlights"}
-        </span>
+        {regexError ? (
+          <span
+            id={regexErrorId}
+            role="alert"
+            className="shrink-0 text-xs font-medium text-[var(--err-fg)] whitespace-nowrap"
+            title={regexError}
+          >
+            {t("editor.invalidRegex")}
+          </span>
+        ) : (
+          <span
+            className="shrink-0 text-xs text-muted-foreground tabular-nums whitespace-nowrap"
+            title={t("common.matchesCount", { count: matches.length })}
+            aria-label={t("common.matchesCount", { count: matches.length })}
+          >
+            {matches.length > 0 ? `${safeActiveIdx + 1}/${matches.length}` : search ? "0/0" : "0"}
+          </span>
+        )}
 
         {effectiveEditable && urlEncodeAsYouType && (
           <Button
             variant="secondary"
             size="xs"
             onClick={() => setUrlEncodeAsYouType(false)}
-            title="Click to disable URL-encode as you type"
+            title={t("editor.urlEncodeAsYouType")}
           >
             URL-encode on
           </Button>
@@ -2899,7 +2960,7 @@ export function MessageViewer({
           {selectionByteCount > 0 && (
             <div className="flex items-center gap-1 shrink-0">
               <span className="inline-flex h-6 items-center rounded-sm border border-border bg-secondary px-2 font-mono text-xs text-foreground tabular-nums whitespace-nowrap">
-                Selection: {selectionByteCount} (0x{selectionByteCount.toString(16)})
+                {t("editor.selection")}: {selectionByteCount} (0x{selectionByteCount.toString(16)})
               </span>
               {canSendDecoder && selectedText.length > 0 && (
                 <Button
@@ -2907,9 +2968,9 @@ export function MessageViewer({
                   size="xs"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => dispatchSendTo("decoder", selectedText)}
-                  title="Send selection to Decoder"
+                  title={t("common.sendToDecoder")}
                 >
-                  Decoder
+                  {t("nav.decoder")}
                 </Button>
               )}
             </div>
