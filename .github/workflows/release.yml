@@ -7,44 +7,93 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. v0.1.0)"
+        description: "Release tag name (e.g. v0.2.1)"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.1"
       draft:
         description: "Create as draft release"
         type: boolean
-        default: true
+        default: false
+      only_platform:
+        description: "Platform(s) to build and attach"
+        type: choice
+        default: "all"
+        options:
+          - all
+          - macos
+          - windows
+          - linux
+      macos_runner:
+        description: "GitHub-hosted macOS runner pool"
+        type: choice
+        default: "macos-15-intel"
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-latest
 
 permissions:
   contents: write
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        shell: bash
+        env:
+          ONLY_PLATFORM: ${{ github.event_name == 'workflow_dispatch' && inputs.only_platform || 'all' }}
+          MACOS_RUNNER: ${{ github.event_name == 'workflow_dispatch' && inputs.macos_runner || 'macos-15-intel' }}
+        run: |
+          node - <<'JS'
+          const fs = require("node:fs");
+          const only = process.env.ONLY_PLATFORM || "all";
+          const macRunner = process.env.MACOS_RUNNER || "macos-15-intel";
+          const all = [
+            {
+              os_key: "macos",
+              platform: macRunner,
+              target: "aarch64-apple-darwin",
+              args: "--target aarch64-apple-darwin --bundles dmg,app",
+              label: "macOS (Apple Silicon arm64)",
+            },
+            {
+              os_key: "windows",
+              platform: "windows-latest",
+              target: "x86_64-pc-windows-msvc",
+              args: "--target x86_64-pc-windows-msvc --bundles msi",
+              label: "Windows (x64 MSI)",
+            },
+            {
+              os_key: "linux",
+              platform: "ubuntu-22.04",
+              target: "x86_64-unknown-linux-gnu",
+              args: "--target x86_64-unknown-linux-gnu --bundles appimage,deb",
+              label: "Linux (x64 AppImage & deb)",
+            },
+          ];
+          const include = only === "all" ? all : all.filter((item) => item.os_key === only);
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
+          JS
+
   build-and-release:
+    needs: prepare
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-            args: "--target aarch64-apple-darwin --bundles dmg,app"
-            label: "macOS (Apple Silicon arm64)"
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
-            args: "--target x86_64-pc-windows-msvc --bundles msi"
-            label: "Windows (x64 MSI)"
-          - platform: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            args: "--target x86_64-unknown-linux-gnu --bundles appimage,deb"
-            label: "Linux (x64 AppImage & deb)"
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     runs-on: ${{ matrix.platform }}
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Install Linux Tauri system libraries
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.os_key == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
@@ -77,7 +126,7 @@ jobs:
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
       - name: Configure macOS code signing & notarization
-        if: matrix.platform == 'macos-latest'
+        if: matrix.os_key == 'macos'
         env:
           SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -180,7 +229,7 @@ jobs:
           args: ${{ matrix.args }}
 
       - name: Verify macOS bundle code signature
-        if: matrix.platform == 'macos-latest'
+        if: matrix.os_key == 'macos'
         run: |
           APP="desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Rust Suite.app"
           codesign -dv --verbose=4 "$APP"
