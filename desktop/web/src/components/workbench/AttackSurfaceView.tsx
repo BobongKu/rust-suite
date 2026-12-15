@@ -248,6 +248,7 @@ function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
   bg: string;
   border: string;
   fg: string;
+  dot: string;
   borderStyle: "solid" | "dashed";
   kind: "5xx" | "4xx" | "3xx" | "2xx" | "other";
 } {
@@ -257,6 +258,7 @@ function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
       bg: "var(--err-bg)",
       border: "var(--err-border)",
       fg: "var(--err-fg)",
+      dot: "var(--err-fg)",
       borderStyle: "solid",
       kind: "5xx",
     };
@@ -267,15 +269,17 @@ function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
       bg: "var(--warn-bg)",
       border: "var(--warn-border)",
       fg: "var(--warn-fg)",
+      dot: "var(--warn-fg)",
       borderStyle: "solid",
       kind: "4xx",
     };
   }
   if (cell.has2xx) {
     return {
-      bg: "var(--ok-bg)",
-      border: "var(--ok-border)",
-      fg: "var(--ok-fg)",
+      bg: "var(--muted)",
+      border: "var(--border)",
+      fg: "var(--foreground)",
+      dot: "var(--ok-fg)",
       borderStyle: "solid",
       kind: "2xx",
     };
@@ -285,6 +289,7 @@ function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
       bg: "var(--warn-bg)",
       border: "var(--warn-border)",
       fg: "var(--warn-fg)",
+      dot: "var(--warn-fg)",
       borderStyle: "solid",
       kind: "4xx",
     };
@@ -292,9 +297,10 @@ function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
   const has3xx = cell.statuses.some((s) => s >= 300 && s < 400);
   if (has3xx) {
     return {
-      bg: "var(--info-bg)",
-      border: "var(--info-border)",
-      fg: "var(--info-fg)",
+      bg: "transparent",
+      border: "var(--border)",
+      fg: "var(--muted-foreground)",
+      dot: "var(--muted-foreground)",
       borderStyle: "dashed",
       kind: "3xx",
     };
@@ -303,6 +309,7 @@ function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
     bg: "var(--muted)",
     border: "var(--border)",
     fg: "var(--foreground)",
+    dot: "var(--muted-foreground)",
     borderStyle: "solid",
     kind: "other",
   };
@@ -349,19 +356,8 @@ function categoryLabel(cat: SurfaceCategory, observed: boolean): string {
   }
 }
 
-function flowKindStyle(kind: string): { bg: string; fg: string; border: string } {
-  switch (kind) {
-    case "jwt":
-      return { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" };
-    case "cookie":
-      return { bg: "var(--info-bg)", fg: "var(--info-fg)", border: "var(--info-border)" };
-    case "csrf":
-      return { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" };
-    case "entity_id":
-      return { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)" };
-    default:
-      return { bg: "var(--info-bg)", fg: "var(--info-fg)", border: "var(--info-border)" };
-  }
+function flowKindStyle(_kind: string): { bg: string; fg: string; border: string } {
+  return { bg: "var(--muted)", fg: "var(--foreground)", border: "var(--border)" };
 }
 
 function severityBadgeStyle(sev: string): { bg: string; fg: string } {
@@ -391,7 +387,7 @@ function renderCanonicalPathTokens(path: string): React.ReactNode {
       return (
         <span
           key={idx}
-          className="rounded-[3px] bg-[var(--warn-bg)] px-1 py-0 text-[var(--warn-fg)] font-semibold"
+          className="rounded-[3px] border border-border bg-muted px-1 py-0 text-foreground font-semibold"
         >
           {part}
         </span>
@@ -401,7 +397,7 @@ function renderCanonicalPathTokens(path: string): React.ReactNode {
       return (
         <span
           key={idx}
-          className="rounded-[3px] bg-[var(--info-bg)] px-1 py-0 text-[var(--info-fg)] font-medium"
+          className="rounded-[3px] bg-muted/80 px-1 py-0 text-muted-foreground font-medium"
         >
           {part}
         </span>
@@ -637,7 +633,7 @@ const TickStrip = React.memo(function TickStrip({
           key={i}
           style={{
             backgroundColor: i < filled ? color : "var(--border)",
-            opacity: i < filled ? 0.88 : 0.45,
+            opacity: i < filled ? 0.62 : 0.32,
           }}
         />
       ))}
@@ -679,10 +675,10 @@ const RadialTickGauge = React.memo(function RadialTickGauge({
             y1={y1.toFixed(1)}
             x2={x2.toFixed(1)}
             y2={y2.toFixed(1)}
-            stroke={active ? "var(--brand-accent)" : "var(--border)"}
+            stroke={active ? "var(--foreground)" : "var(--border)"}
             strokeWidth={4}
             strokeLinecap="round"
-            opacity={active ? 0.92 : 0.45}
+            opacity={active ? 0.82 : 0.35}
           />
         );
       })}
@@ -823,7 +819,7 @@ const OverviewLens = React.memo(function OverviewLens({
                   metrics.inScopeHosts > 0
                     ? `${metrics.inScopeHosts} in-scope`
                     : `${hostBoards.length} total`,
-                color: "var(--brand-accent)",
+                color: "var(--foreground)",
                 ratio: hostBoards.length > 0 ? Math.min(1, 0.35 + hostBoards.length / 20) : 0,
               },
               {
@@ -831,7 +827,7 @@ const OverviewLens = React.memo(function OverviewLens({
                 val: metrics.paramEpCount,
                 label: t("surface.segParams"),
                 badge: `${metrics.totalParams} ${metrics.totalParams === 1 ? "param" : "params"}`,
-                color: "var(--warn-fg)",
+                color: "var(--foreground)",
                 ratio: metrics.paramEpCount / totalEps,
               },
               {
@@ -839,7 +835,7 @@ const OverviewLens = React.memo(function OverviewLens({
                 val: metrics.authDiffCount,
                 label: t("surface.segAuthDiff"),
                 badge: `${principalsCount} ${principalsCount === 1 ? "principal" : "principals"}`,
-                color: "var(--ok-fg)",
+                color: "var(--foreground)",
                 ratio: metrics.authDiffCount / totalEps,
               },
               {
@@ -847,7 +843,7 @@ const OverviewLens = React.memo(function OverviewLens({
                 val: metrics.unvisitedCount,
                 label: t("surface.segUnvisited"),
                 badge: "passive",
-                color: "var(--info-fg)",
+                color: "var(--foreground)",
                 ratio: metrics.unvisitedCount / totalEps,
               },
             ].map((seg, idx) => {
@@ -932,18 +928,18 @@ const OverviewLens = React.memo(function OverviewLens({
                   key={hb.host}
                   type="button"
                   onClick={() => onJumpHost(hb.host)}
-                  className="group flex flex-col justify-between gap-3.5 rounded-2xl border border-border bg-[var(--card)] p-4 text-left shadow-2xs transition-colors hover:border-[var(--brand-accent)]/70 hover:bg-[var(--grid-hover)]/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="group flex flex-col justify-between gap-3.5 rounded-2xl border border-border bg-[var(--card)] p-4 text-left shadow-2xs transition-colors hover:border-foreground/35 hover:bg-[var(--grid-hover)]/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-[var(--background)] font-mono text-xs font-bold text-[var(--info-fg)]">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border bg-[var(--background)] font-mono text-xs font-bold text-foreground">
                           {hb.shortLabel.slice(0, 2).toUpperCase()}
                         </span>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             {hb.summary.secure ? (
-                              <Lock className="h-3 w-3 shrink-0 text-[var(--ok-fg)]" aria-hidden="true" />
+                              <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                             ) : (
                               <LockOpen className="h-3 w-3 shrink-0 text-[var(--warn-fg)]" aria-hidden="true" />
                             )}
@@ -1237,7 +1233,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
           className={cn(
             "shrink-0 rounded-full border px-2.5 py-1 tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             !hostFilter
-              ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+              ? "border-foreground/40 bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
               : "border-border bg-[var(--background)] text-muted-foreground hover:text-foreground",
           )}
         >
@@ -1255,7 +1251,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
               className={cn(
                 "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 active
-                  ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                  ? "border-foreground/40 bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
                   : "border-border bg-[var(--background)] text-foreground hover:bg-accent",
               )}
             >
@@ -1285,7 +1281,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
           <button
             type="button"
             onClick={() => setShowAllHostPills((v) => !v)}
-            className="shrink-0 rounded-full border border-dashed border-border px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted-foreground hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="shrink-0 rounded-full border border-dashed border-border px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted-foreground hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {showAllHostPills ? t("surface.collapseZone") : `+${hiddenPillCount}`}
           </button>
@@ -1322,7 +1318,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2">
                         {hb.summary.secure ? (
-                          <Lock className="h-3 w-3 shrink-0 text-[var(--ok-fg)]" aria-hidden="true" />
+                          <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                         ) : (
                           <LockOpen className="h-3 w-3 shrink-0 text-[var(--warn-fg)]" aria-hidden="true" />
                         )}
@@ -1360,7 +1356,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                     )}
 
                     {hb.outFlows.length > 0 && (
-                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 border-t border-border pt-1.5 font-mono text-[10.5px] text-[var(--info-fg)]">
+                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 border-t border-border pt-1.5 font-mono text-[10.5px] text-muted-foreground">
                         {hb.outFlows.slice(0, 2).map((fl) => (
                           <span
                             key={`${fl.toHost}:${fl.field}`}
@@ -1392,7 +1388,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                           className={cn(
                             "overflow-hidden rounded-xl border bg-[var(--card)] shadow-2xs transition-colors",
                             isFocused
-                              ? "border-[var(--brand-accent)] ring-1 ring-[var(--brand-accent)]"
+                              ? "border-foreground/45 ring-1 ring-foreground/20"
                               : "border-border hover:border-muted-foreground/45",
                           )}
                         >
@@ -1411,7 +1407,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                             <div className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground tabular-nums">
                               {cl.paramCount > 0 && <span>{cl.paramCount}p</span>}
                               {cl.unvisitedCount > 0 && (
-                                <span className="text-[var(--info-fg)]">
+                                <span className="text-foreground">
                                   +{cl.unvisitedCount}
                                 </span>
                               )}
@@ -1547,7 +1543,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                       <button
                         type="button"
                         onClick={() => toggleColumn(hb.host)}
-                        className="w-full rounded-xl border border-dashed border-border bg-[var(--card)]/70 py-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="w-full rounded-xl border border-dashed border-border bg-[var(--card)]/70 py-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {colExpanded
                           ? t("surface.collapseZone")
@@ -1563,7 +1559,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
               <button
                 type="button"
                 onClick={() => setVisibleHostCap((n) => n + 16)}
-                className="flex h-36 w-[220px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border bg-[var(--card)]/70 text-xs font-medium text-muted-foreground transition-colors hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex h-36 w-[220px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border bg-[var(--card)]/70 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span>{t("surface.showMoreDomains", { count: hiddenBoardCount })}</span>
               </button>
@@ -1872,7 +1868,7 @@ const EndpointsLens = React.memo(function EndpointsLens({
                             </span>
                           )}
                           {ep.annotation.hypotheses.length > 0 && (
-                            <span className="inline-flex items-center gap-0.5 rounded-xs bg-[var(--info-bg)] px-1 text-[10px] font-medium tabular-nums text-[var(--info-fg)]">
+                            <span className="inline-flex items-center gap-0.5 rounded-xs border border-border bg-secondary px-1 text-[10px] font-medium tabular-nums text-foreground">
                               <Bot className="h-2.5 w-2.5" aria-hidden="true" />
                               {ep.annotation.hypotheses.length}
                             </span>
@@ -2204,8 +2200,8 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                   className={cn(
                     "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     diffsOnly
-                      ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] text-[var(--selection-fg)]"
-                      : "border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)] hover:brightness-95",
+                      ? "border-foreground/45 bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                      : "border-border bg-secondary text-foreground hover:bg-accent",
                   )}
                   title={t("surface.onlyStatusDiffs")}
                 >
@@ -2220,7 +2216,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                 <button
                   type="button"
                   onClick={() => setPrinCap((c) => c + 10)}
-                  className="rounded-md border border-border bg-[var(--background)] px-2 py-0.5 text-[11px] tabular-nums text-foreground hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="rounded-md border border-border bg-[var(--background)] px-2 py-0.5 text-[11px] tabular-nums text-foreground hover:border-foreground/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   +{hiddenPrincipalCount} principals
                 </button>
@@ -2308,7 +2304,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                             {ep.statusDiffSummary && (
                               <span
                                 title={ep.statusDiffSummary}
-                                className="ml-auto shrink-0 rounded-xs bg-[var(--info-bg)] px-1 font-mono text-[10px] font-semibold text-[var(--info-fg)]"
+                                className="ml-auto shrink-0 rounded-xs border border-border bg-secondary px-1 font-mono text-[10px] font-semibold text-foreground"
                               >
                                 ≠
                               </span>
@@ -2366,7 +2362,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                                   <span
                                     aria-hidden="true"
                                     className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                    style={{ backgroundColor: tone.fg }}
+                                    style={{ backgroundColor: tone.dot }}
                                   />
                                   <span>{statusLabel}</span>
                                 </span>
@@ -2421,7 +2417,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                   className={cn(
                     "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     flowKind === k
-                      ? "border-[var(--brand-accent)] bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                      ? "border-foreground/40 bg-[var(--selection-bg)] text-[var(--selection-fg)]"
                       : "border-border text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -2452,7 +2448,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                     <button
                       type="button"
                       onClick={() => onSelectEndpoint(flow.fromEndpointId)}
-                      className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+                      className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-foreground/40 cursor-pointer"
                     >
                       {flow.fromLabel}
                     </button>
@@ -2470,7 +2466,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                     <button
                       type="button"
                       onClick={() => onSelectEndpoint(flow.toEndpointId)}
-                      className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+                      className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-foreground/40 cursor-pointer"
                     >
                       {flow.toLabel}
                     </button>
@@ -3499,7 +3495,7 @@ export function AttackSurfaceView({
               {copiedBrief ? (
                 <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" aria-hidden="true" />
               ) : (
-                <Bot className="h-3.5 w-3.5 text-[var(--info-fg)]" aria-hidden="true" />
+                <Bot className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               )}
               <span>{copiedBrief ? t("surface.copiedAiBrief") : t("surface.copyAiBrief")}</span>
             </Button>
@@ -3686,7 +3682,7 @@ export function AttackSurfaceView({
             <button
               type="button"
               onClick={() => setSegmentFilter(null)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex items-center gap-1.5 rounded-full border border-foreground/35 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>
                 {segmentFilter === "params"
@@ -3704,7 +3700,7 @@ export function AttackSurfaceView({
             <button
               type="button"
               onClick={() => setStackFilter(null)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex items-center gap-1.5 rounded-full border border-foreground/35 bg-[var(--selection-bg)] px-2.5 py-0.5 text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>
                 {t("surface.hostStack")}: {stackFilter}
@@ -3716,7 +3712,7 @@ export function AttackSurfaceView({
             <button
               type="button"
               onClick={() => setHostFilter(null)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--brand-accent)]/40 bg-[var(--selection-bg)] px-2.5 py-0.5 font-mono text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex items-center gap-1.5 rounded-full border border-foreground/35 bg-[var(--selection-bg)] px-2.5 py-0.5 font-mono text-[var(--selection-fg)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <span>{hostFilter}</span>
               <X className="h-3 w-3 opacity-75" />
@@ -3745,7 +3741,7 @@ export function AttackSurfaceView({
       ) : isEmpty ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
-            <Crosshair className="h-5 w-5 text-[var(--info-fg)]" />
+            <Crosshair className="h-5 w-5 text-muted-foreground" />
           </div>
           <h2 className="text-sm font-semibold text-foreground">
             {t("surface.emptyTitle")}
@@ -3880,7 +3876,7 @@ export function AttackSurfaceView({
                           </div>
                           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                             {activeDossier.endpoint.secure ? (
-                              <Lock className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
+                              <Lock className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
                             ) : (
                               <LockOpen className="h-3 w-3 text-[var(--warn-fg)]" aria-hidden="true" />
                             )}
@@ -4133,7 +4129,7 @@ export function AttackSurfaceView({
                                         <span className="font-mono text-[11px] font-semibold text-foreground">
                                           {p.name}
                                         </span>
-                                        <span className="ml-auto font-mono text-[10px] text-[var(--syn-number)]">
+                                        <span className="ml-auto font-mono text-[10px] text-muted-foreground">
                                           {p.inferredType}
                                         </span>
                                       </div>
@@ -4187,7 +4183,7 @@ export function AttackSurfaceView({
                             {t("surface.authBehavior")}
                           </h3>
                           {activeDossier.endpoint.statusDiffSummary && (
-                            <div className="rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] px-2.5 py-1.5 text-[11px] text-[var(--info-fg)]">
+                            <div className="rounded-lg border border-border bg-secondary/70 px-2.5 py-1.5 text-[11px] text-foreground">
                               {activeDossier.endpoint.statusDiffSummary}
                             </div>
                           )}
@@ -4210,7 +4206,7 @@ export function AttackSurfaceView({
                                       <span
                                         aria-hidden="true"
                                         className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                        style={{ backgroundColor: tone.fg }}
+                                        style={{ backgroundColor: tone.dot }}
                                       />
                                       {c.statuses.join("/") || "—"}
                                     </span>
@@ -4240,7 +4236,7 @@ export function AttackSurfaceView({
                                   key={f.id}
                                   type="button"
                                   onClick={() => handleSelectEndpoint(f.fromEndpointId)}
-                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-foreground/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
                                   <span className="text-[10px] font-semibold text-muted-foreground">
                                     IN
@@ -4268,9 +4264,9 @@ export function AttackSurfaceView({
                                   key={f.id}
                                   type="button"
                                   onClick={() => handleSelectEndpoint(f.toEndpointId)}
-                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-foreground/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
-                                  <span className="text-[10px] font-semibold text-[var(--info-fg)]">
+                                  <span className="text-[10px] font-semibold text-foreground">
                                     OUT
                                   </span>
                                   <span className="truncate font-mono text-[10.5px] text-foreground">
@@ -4386,7 +4382,7 @@ export function AttackSurfaceView({
                               <div className="flex items-start justify-between gap-1.5">
                                 <div className="flex items-center gap-1.5">
                                   {h.author === "ai" ? (
-                                    <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--info-fg)]" />
+                                    <Bot className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                   ) : (
                                     <User className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                                   )}
@@ -4529,7 +4525,7 @@ export function AttackSurfaceView({
                                     key={rel.id}
                                     type="button"
                                     onClick={() => handleSelectEndpoint(rel.id)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-border bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10.5px] hover:border-[var(--brand-accent)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    className="inline-flex items-center gap-1 rounded-md border border-border bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10.5px] hover:border-foreground/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                   >
                                     <span
                                       className="font-bold"

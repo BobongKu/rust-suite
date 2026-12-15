@@ -853,12 +853,12 @@ export function LoggerView({
                                       className="px-2.5 py-1 text-right tabular-nums whitespace-nowrap"
                                     >
                                       {e.paramCount > 0 ? (
-                                        <span className="inline-flex items-center justify-end gap-1 font-semibold text-[var(--info-fg)]">
-                                          <Check className="h-3 w-3" />
+                                        <span className="inline-flex items-center justify-end gap-1 font-medium text-foreground">
+                                          <Check className="h-3 w-3 text-muted-foreground" />
                                           {e.paramCount}
                                         </span>
                                       ) : e.hasParams ? (
-                                        <span className="inline-flex items-center justify-end text-[var(--info-fg)]">
+                                        <span className="inline-flex items-center justify-end text-muted-foreground">
                                           <Check className="h-3 w-3" />
                                         </span>
                                       ) : (

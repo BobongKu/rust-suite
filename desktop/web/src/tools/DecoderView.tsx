@@ -2602,7 +2602,7 @@ function DecoderEditorPane({
             {selectionBadge && (
               <Badge
                 variant="outline"
-                className="border-[var(--info-border)] text-[var(--info-fg)] font-mono tabular-nums"
+                className="border-border bg-secondary text-foreground font-mono tabular-nums"
               >
                 {selectionBadge}
               </Badge>
@@ -5125,7 +5125,7 @@ export function DecoderView({
                       onClick={() => setDecodingSelection((v) => !v)}
                       className={cn(
                         decodingSelection &&
-                          "border border-[var(--info-border)] text-[var(--info-fg)]",
+                          "border border-foreground/35 text-foreground",
                       )}
                     >
                       <TextCursorInput className="h-3.5 w-3.5" />
@@ -5188,7 +5188,7 @@ export function DecoderView({
                       size="xs"
                       onClick={applySuggestedSteps}
                       title={analysisDto.recognizedEncoding.join(" → ")}
-                      className="border-[var(--info-border)] text-[var(--info-fg)]"
+                      className="border-border bg-secondary text-foreground"
                     >
                       <Plus className="h-3 w-3" /> {analysisDto.recognizedEncoding[0]}
                     </Button>
@@ -5249,9 +5249,9 @@ export function DecoderView({
                   {decodingSelection && (
                     <div
                       role="status"
-                      className="flex items-center justify-between gap-2 rounded-sm border border-[var(--info-border)] bg-secondary/60 px-2.5 py-1.5 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-sm border border-border bg-secondary/60 px-2.5 py-1.5 text-xs"
                     >
-                      <span className="text-[var(--info-fg)] font-medium">
+                      <span className="text-foreground font-medium">
                         {t("decoder.decodeSelection")}
                       </span>
                       <span className="font-mono text-muted-foreground tabular-nums">
@@ -5797,7 +5797,7 @@ export function DecoderView({
                           <Badge
                             key={enc}
                             variant="outline"
-                            className="border-[var(--info-border)] text-[var(--info-fg)]"
+                            className="border-border bg-secondary text-foreground"
                           >
                             {enc}
                           </Badge>

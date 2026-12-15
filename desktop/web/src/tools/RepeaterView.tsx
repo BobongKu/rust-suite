@@ -1629,7 +1629,7 @@ export function RepeaterView({
                         <div className="inline-flex h-full items-center gap-1.5 pl-2.5 pr-1">
                           {isActive && (
                             <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-foreground/65"
                               aria-hidden="true"
                             />
                           )}
@@ -1682,7 +1682,7 @@ export function RepeaterView({
                         >
                           {isActive && (
                             <span
-                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                              className="h-1.5 w-1.5 shrink-0 rounded-full bg-foreground/65"
                               aria-hidden="true"
                             />
                           )}
@@ -1914,7 +1914,7 @@ export function RepeaterView({
                   disabled={sending}
                   aria-label="Send mode"
                   title="Send mode"
-                  className="rounded-l-none border-l border-[var(--brand-accent-fg)]/25 w-6"
+                  className="rounded-l-none border-l border-primary-foreground/25 w-6"
                 >
                   <ChevronDown className="h-3 w-3" />
                 </Button>
@@ -2398,7 +2398,7 @@ export function RepeaterView({
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="inline-flex h-5 shrink-0 items-center rounded-sm border border-[var(--info-border)] bg-[var(--info-bg)] px-2 font-mono text-xs font-medium text-[var(--info-fg)] hover:opacity-90 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-5 shrink-0 items-center rounded-sm border border-border bg-secondary px-2 font-mono text-xs font-medium text-foreground hover:bg-accent cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title={`Request encoding: ${opts.requestCharset} (click to change)`}
               aria-label={`Request encoding: ${opts.requestCharset}`}
             >

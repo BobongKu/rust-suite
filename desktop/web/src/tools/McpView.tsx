@@ -608,22 +608,18 @@ function CategoryPill({
           : t("mcp.riskSystem");
 
   const colorClass =
-    category === "read"
-      ? "bg-[var(--ok-bg)] text-[var(--ok-fg)] border-[var(--ok-border)]"
-      : category === "write"
-        ? "bg-[var(--warn-bg)] text-[var(--warn-fg)] border-[var(--warn-border)]"
-        : category === "active"
-          ? "bg-[var(--err-bg)] text-[var(--err-fg)] border-[var(--err-border)]"
-          : "bg-secondary text-muted-foreground border-border";
+    category === "system"
+      ? "bg-secondary/60 text-muted-foreground border-border"
+      : "bg-secondary/70 text-foreground border-border";
 
   const dotClass =
     category === "read"
-      ? "bg-[var(--ok-fg)]"
+      ? "bg-muted-foreground/75"
       : category === "write"
         ? "bg-[var(--warn-fg)]"
         : category === "active"
           ? "bg-[var(--err-fg)]"
-          : "bg-muted-foreground";
+          : "bg-muted-foreground/45";
 
   return (
     <span className="inline-flex items-center gap-1.5">
@@ -1001,7 +997,7 @@ export function McpView({
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none",
                 status.running
-                  ? "border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)]"
+                  ? "border-border bg-background text-foreground"
                   : "border-border bg-secondary text-muted-foreground",
               )}
             >

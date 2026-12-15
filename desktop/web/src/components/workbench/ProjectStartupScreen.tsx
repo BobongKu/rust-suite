@@ -501,7 +501,7 @@ export function ProjectStartupScreen({
                     className={cn(
                       "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
                       selected
-                        ? "border-[var(--selection-border)] bg-[var(--selection-bg)] text-[var(--brand-accent)]"
+                        ? "border-[var(--selection-border)] bg-[var(--selection-bg)] text-foreground"
                         : "border-border bg-card text-muted-foreground",
                     )}
                   >
@@ -575,7 +575,7 @@ export function ProjectStartupScreen({
             <div className="flex flex-1 flex-col gap-4">
               <div className="rounded-xl border border-border bg-[var(--chrome)]/50 p-4">
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <Zap className="h-4 w-4 text-[var(--brand-accent)]" aria-hidden="true" />
+                  <Zap className="h-4 w-4 text-foreground" aria-hidden="true" />
                   <span>{t("project.temporaryHintTitle")}</span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
@@ -615,7 +615,7 @@ export function ProjectStartupScreen({
                           onClick={() => void openSpecificPath(item.filePath)}
                           className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer disabled:cursor-not-allowed disabled:opacity-55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
                         >
-                          <FolderOpen className="h-4 w-4 shrink-0 text-[var(--brand-accent)]" aria-hidden="true" />
+                          <FolderOpen className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="truncate text-xs font-semibold text-foreground">
@@ -705,7 +705,7 @@ export function ProjectStartupScreen({
 
               <div className="rounded-xl border border-border bg-[var(--chrome)]/50 p-4">
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                  <HardDrive className="h-4 w-4 text-[var(--brand-accent)]" />
+                  <HardDrive className="h-4 w-4 text-foreground" />
                   <span>{t("project.diskIncludesTitle")}</span>
                 </div>
                 <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">

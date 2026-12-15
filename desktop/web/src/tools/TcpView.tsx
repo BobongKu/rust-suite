@@ -173,14 +173,6 @@ function fieldsToEdits(fields: ProtobufFieldDto[]): ProtobufFieldEditDto[] {
 }
 
 function ProtocolBadge({ protocol }: { protocol: string }) {
-  const styles =
-    protocol === "mqtt"
-      ? "border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)]"
-      : protocol === "grpc" || protocol === "protobuf"
-        ? "border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)]"
-        : protocol === "binary"
-          ? "border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]"
-          : "border-border bg-secondary text-secondary-foreground";
   const label =
     protocol === "mqtt"
       ? "MQTT"
@@ -192,12 +184,7 @@ function ProtocolBadge({ protocol }: { protocol: string }) {
             ? "Binary"
             : "Text";
   return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs font-medium leading-none whitespace-nowrap",
-        styles,
-      )}
-    >
+    <span className="inline-flex items-center rounded-sm border border-border bg-secondary/75 px-1.5 py-0.5 font-mono text-xs font-medium leading-none text-foreground whitespace-nowrap">
       {label}
     </span>
   );
@@ -208,8 +195,8 @@ function DirectionBadge({ direction }: { direction: "C->S" | "S->C" }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 font-mono text-xs font-semibold whitespace-nowrap",
-        isOut ? "text-[var(--info-fg)]" : "text-[var(--ok-fg)]",
+        "inline-flex items-center gap-1 font-mono text-xs whitespace-nowrap",
+        isOut ? "font-semibold text-foreground" : "font-medium text-muted-foreground",
       )}
     >
       {isOut ? (
@@ -247,7 +234,7 @@ function ProtobufTree({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <span className="font-mono font-semibold text-[var(--info-fg)] tabular-nums">
+              <span className="font-mono font-semibold text-foreground tabular-nums">
                 #{field.fieldNumber}
               </span>
               <span className="rounded-sm border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-secondary-foreground">
@@ -414,7 +401,7 @@ function PacketInspectionPane({
           className="flex h-full flex-col gap-3 overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2 py-0.5 font-mono font-medium text-[var(--ok-fg)]">
+            <span className="rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono font-medium text-foreground">
               {(decryptedAlgorithm || "decrypted").toUpperCase()}
             </span>
             <span className="font-mono text-muted-foreground tabular-nums">
@@ -1208,7 +1195,7 @@ export function TcpView({
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none tabular-nums",
                 status.runningListeners > 0
-                  ? "border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)]"
+                  ? "border-border bg-background text-foreground"
                   : "border-border bg-secondary text-muted-foreground",
               )}
             >
@@ -1512,7 +1499,7 @@ export function TcpView({
                                         <span className="flex items-center gap-1.5 min-w-0">
                                           {pkt.tls && (
                                             <Lock
-                                              className="h-3 w-3 shrink-0 text-[var(--ok-fg)]"
+                                              className="h-3 w-3 shrink-0 text-muted-foreground"
                                               aria-label="TLS"
                                             />
                                           )}
@@ -1533,7 +1520,7 @@ export function TcpView({
                                             protocol={pkt.protocol}
                                           />
                                           {pkt.decryptedBase64 && (
-                                            <span className="whitespace-nowrap rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 text-xs font-medium leading-none text-[var(--ok-fg)]">
+                                            <span className="whitespace-nowrap rounded-sm border border-border bg-secondary px-1.5 py-0.5 text-xs font-medium leading-none text-foreground">
                                               {t("tcp.decryptedBadge")}
                                             </span>
                                           )}
@@ -1611,7 +1598,7 @@ export function TcpView({
                                 className={cn(
                                   "max-w-[180px] gap-1",
                                   selectedPacket.decryptedBase64 &&
-                                    "border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)] hover:brightness-95",
+                                    "border-foreground/35 bg-secondary text-foreground",
                                 )}
                               >
                                 <KeyRound className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -2684,7 +2671,7 @@ export function TcpView({
                       className={cn(
                         "gap-1.5",
                         lCodec.enabled &&
-                          "border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)] hover:brightness-95",
+                          "border-foreground/35 bg-secondary text-foreground",
                       )}
                     >
                       <KeyRound className="h-3 w-3" />
@@ -2780,8 +2767,8 @@ export function TcpView({
                             </td>
                             <td className="whitespace-nowrap px-2 font-mono text-xs">
                               {l.clientTls || l.upstreamTls ? (
-                                <span className="inline-flex items-center gap-1 text-[var(--ok-fg)]">
-                                  <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                <span className="inline-flex items-center gap-1 text-foreground">
+                                  <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
                                   <span>
                                     {l.clientTls && l.upstreamTls
                                       ? "MITM"
@@ -2810,7 +2797,7 @@ export function TcpView({
                                 className={cn(
                                   "h-6 max-w-[148px] gap-1.5 px-2 font-mono text-xs",
                                   l.codec?.enabled &&
-                                    "border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-fg)] hover:brightness-95",
+                                    "border-foreground/35 bg-secondary text-foreground",
                                 )}
                               >
                                 <KeyRound className="h-3 w-3 shrink-0" aria-hidden="true" />

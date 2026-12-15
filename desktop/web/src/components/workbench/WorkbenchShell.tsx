@@ -159,7 +159,7 @@ function EventLevelBadge({ level }: { level: EventLevel }) {
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 font-medium text-[var(--info-fg)]">
+    <span className="inline-flex items-center gap-1 font-medium text-muted-foreground">
       <Info className="h-3.5 w-3.5 shrink-0" />
       <span>{label}</span>
     </span>
@@ -703,7 +703,7 @@ export function WorkbenchShell({
                   )}
                 >
                   {!isTextOnly && (
-                    <span className={cn("shrink-0", active && "text-[var(--brand-accent)]")}>
+                    <span className={cn("shrink-0", active ? "text-foreground" : "text-muted-foreground")}>
                       {item.icon}
                     </span>
                   )}
@@ -712,8 +712,8 @@ export function WorkbenchShell({
                     <>
                       <span
                         className={cn(
-                          "h-2 w-2 rounded-full shrink-0",
-                          isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-[var(--brand-accent)]",
+                          "h-1.5 w-1.5 rounded-full shrink-0",
+                          isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
                           isIconOnly ? "absolute right-1 top-1" : "ml-0.5",
                         )}
                         aria-hidden="true"
@@ -778,7 +778,7 @@ export function WorkbenchShell({
                         : "text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
                     )}
                   >
-                    <span className={cn("shrink-0", active && "text-[var(--brand-accent)]")}>
+                    <span className={cn("shrink-0", active ? "text-foreground" : "text-muted-foreground")}>
                       {item.icon}
                     </span>
                     {!isCompact && <span className="truncate">{label}</span>}
@@ -787,7 +787,7 @@ export function WorkbenchShell({
                         <span
                           className={cn(
                             "h-1.5 w-1.5 rounded-full shrink-0",
-                            isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-[var(--brand-accent)]",
+                            isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
                             isCompact ? "absolute right-1.5 top-1.5" : "ml-auto",
                           )}
                           aria-hidden="true"
@@ -1212,7 +1212,7 @@ export function WorkbenchShell({
             aria-valuemax={100}
           >
             <div
-              className="h-full rounded-full bg-[var(--selection-solid)] transition-[width]"
+              className="h-full rounded-full bg-foreground/55 transition-[width]"
               style={{
                 width: `${Math.max(6, Math.min(100, Math.round(memory.fraction * 100)))}%`,
               }}

@@ -9,7 +9,7 @@ const buttonVariants = cva(
     variants: {
       variant: {
         default:
-          "bg-[var(--brand-accent)] text-[var(--brand-accent-fg)] shadow-xs hover:bg-[var(--brand-accent)]/90 active:bg-[var(--brand-accent)]/85",
+          "bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 active:bg-primary/85",
         destructive:
           "bg-destructive text-destructive-foreground shadow-xs hover:bg-destructive/90 active:bg-destructive/85",
         outline:

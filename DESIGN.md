@@ -27,13 +27,15 @@ Authoritative tokens live in `desktop/web/src/index.css` and synchronize with `d
 - Never hardcode hex colors or raw Tailwind palette utilities (`bg-green-500`, `text-red-400`, `#...`) in components.
 - Never use `text-destructive` as body/error text ink — always use `text-[var(--err-fg)]`.
 - Never borrow `--hl-*` row-highlight tints or `--diff-*-border` for status badges — always use semantic triads (`--ok-*`, `--warn-*`, `--err-*`, `--info-*`) or `<Badge variant="success|warning|info|destructive">`.
-- Standardize HTTP status rendering across all tables on `.rs-status-pill` (`rs-status-2xx` .. `rs-status-5xx`).
+- **Monochrome-first restraint**: Default Light (`rust-light`) and Dark (`rust-dark`) palettes keep ~95% of chrome achromatic (cool slate / obsidian / crisp graphite) so hierarchy comes from typography, weight, hairlines, and spacing rather than saturated fills.
+- **Semantic ink discipline**: Reserve muted desaturated semantic tints (`--ok-*`, `--warn-*`, `--err-*`) strictly for live connection dots, warnings, 4xx/5xx HTTP errors, and destructive actions; keep routine protocol labels, HTTP methods, switches, active tabs, KPI tick strips, and table selections monochrome neutral.
+- Standardize HTTP status rendering across all tables on `.rs-status-pill` (crisp neutral code + muted semantic 6px dot for 2xx/3xx; desaturated ochre/crimson for 4xx/5xx).
 
 ## 3. Unified Chrome & Primary CTA Hierarchy
 
 - **Top bars**: Every tool opens with a 40px (`h-10`) `bg-[var(--chrome)] border-b border-border` chrome strip (`SubTabStrip`, `DynamicTabStrip`, `ToolHeader`, or Attack Surface's aligned 2-tier header).
 - **Secondary filter toolbars**: `min-h-9` / `min-h-10`, `bg-[var(--chrome)]/50`, `flex-wrap`, zero horizontal clipping at 1120px and 1440px in both EN and KO.
-- **One primary action per view**: Reserve `Button variant="default"` (`--brand-accent`) for the single primary action per view (e.g., `Forward`, `Send`, `Start attack`, `Smart decode`, `Open sitemap board`). Side-panel actions and secondary generators use `variant="secondary"` or `variant="outline"`.
+- **One primary action per view**: Reserve `Button variant="default"` (high-contrast monochrome `bg-primary text-primary-foreground`) for the single primary action per view (e.g., `Forward`, `Send`, `Start attack`, `Smart decode`, `Open sitemap board`). Side-panel actions and secondary generators use `variant="secondary"` or `variant="outline"`.
 - **Standardized modals**: `bg-[var(--chrome)] border-b/border-t border-border px-5 py-3` headers/footers, `<DialogTitle className="text-sm font-semibold">`, `<DialogDescription>`, `overscroll-contain` scrollable body, and `--overlay-scrim` backdrop.
 
 ## 4. Typography & Numeric Precision

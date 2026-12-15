@@ -943,7 +943,7 @@ export function ProxyView({
 
   const renderSortIndicator = (col: typeof sortCol) =>
     sortCol === col ? (
-      <span className="ml-0.5 text-[var(--info-fg)]" aria-hidden="true">
+      <span className="ml-0.5 text-foreground" aria-hidden="true">
         {sortDesc ? "↓" : "↑"}
       </span>
     ) : null;
@@ -1019,7 +1019,7 @@ export function ProxyView({
                   className={cn(
                     "min-w-[126px] gap-1.5",
                     proxyStatus.interceptEnabled
-                      ? "border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)] hover:brightness-95"
+                      ? "border-foreground/40 bg-[var(--selection-bg)] text-foreground font-semibold"
                       : "text-muted-foreground",
                   )}
                 >
@@ -1028,7 +1028,7 @@ export function ProxyView({
                     className={cn(
                       "h-2 w-2 shrink-0 rounded-full",
                       proxyStatus.interceptEnabled
-                        ? "bg-[var(--info-fg)]"
+                        ? "bg-[var(--warn-fg)]"
                         : "bg-muted-foreground/50",
                     )}
                   />
@@ -1067,7 +1067,7 @@ export function ProxyView({
                         size="icon"
                         disabled={interceptQueue.length === 0}
                         aria-label="Forward options"
-                        className="rounded-l-none border-l border-[var(--brand-accent-fg)]/25 w-[24px]"
+                        className="rounded-l-none border-l border-primary-foreground/25 w-[24px]"
                       >
                         <ChevronDown className="h-3 w-3" aria-hidden="true" />
                       </Button>
@@ -1929,7 +1929,7 @@ export function ProxyView({
                                           >
                                             {e.hasParams || e.paramCount > 0 ? (
                                               <Check
-                                                className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
+                                                className="mx-auto h-3.5 w-3.5 text-foreground/75"
                                                 aria-label="Has parameters"
                                               />
                                             ) : null}
@@ -1953,7 +1953,7 @@ export function ProxyView({
                                           >
                                             {isEdited ? (
                                               <Check
-                                                className="mx-auto h-3.5 w-3.5 text-[var(--info-fg)]"
+                                                className="mx-auto h-3.5 w-3.5 text-foreground/75"
                                                 aria-label="Edited"
                                               />
                                             ) : null}

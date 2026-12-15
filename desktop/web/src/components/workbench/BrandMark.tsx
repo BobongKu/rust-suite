@@ -68,7 +68,7 @@ export function BrandMark({ className }: BrandMarkProps) {
       >
         RS
       </text>
-      <rect x="26" y="74" width="48" height="6" rx="3" fill="var(--tab-indicator)" />
+      <rect x="26" y="74" width="48" height="5" rx="2.5" fill="#9ca3af" opacity="0.85" />
     </svg>
   );
 }

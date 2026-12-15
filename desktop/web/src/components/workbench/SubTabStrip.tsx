@@ -150,7 +150,7 @@ export function SubTabStrip({
               {tab.dot && (
                 <>
                   <span
-                    className="h-1.5 w-1.5 rounded-full bg-[var(--brand-accent)]"
+                    className="h-1.5 w-1.5 rounded-full bg-[var(--warn-fg)]"
                     aria-hidden="true"
                   />
                   <span className="sr-only">{t("tabs.activeIndicator")}</span>
@@ -323,7 +323,7 @@ export function DynamicTabStrip({
                   <div className="inline-flex items-center gap-1.5 px-2">
                     {active && (
                       <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-foreground/65"
                         aria-hidden="true"
                       />
                     )}
@@ -372,7 +372,7 @@ export function DynamicTabStrip({
                   >
                     {active && (
                       <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--brand-accent)]"
+                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-foreground/65"
                         aria-hidden="true"
                       />
                     )}

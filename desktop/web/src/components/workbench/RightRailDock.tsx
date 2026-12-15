@@ -124,7 +124,7 @@ export function RightRailDock({
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >
-                <span className={cn("[&_svg]:size-3.5", active && "text-[var(--brand-accent)]")}>
+                <span className={cn("[&_svg]:size-3.5", active && "text-foreground")}>
                   {tab.icon}
                 </span>
                 <span className="vertical-rail-text select-none tracking-tight">

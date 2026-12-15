@@ -9,7 +9,7 @@
    resolved across 8 VS Code-inspired single-accent color themes.
    ========================================================================== */
 
-/* 1. Rust Suite Light (Default): Cool tinted outer shell + crisp white inset canvas + Rust accent */
+/* 1. Rust Suite Light (Default): Monochrome-first cool slate shell + crisp white inset canvas */
 :root,
 :root[data-color-theme="rust-light"] {
   --radius: 0.5rem;
@@ -17,7 +17,7 @@
   /* 3-Step Tonal Architecture: Outer Shell -> Inset Canvas -> Elevated Chrome */
   --sidebar: #f3f4f6;
   --sidebar-foreground: #27272a;
-  --sidebar-primary: #c2410c;
+  --sidebar-primary: #18181b;
   --sidebar-primary-foreground: #ffffff;
   --sidebar-accent: #e8eaee;
   --sidebar-accent-foreground: #111318;
@@ -40,23 +40,23 @@
   --muted-foreground: #525866;
   --accent: #f1f3f6;
   --accent-foreground: #111318;
-  --destructive: #b91c1c;
+  --destructive: #992e2e;
   --destructive-foreground: #ffffff;
   --border: #e4e6eb;
   --input: #838a9b;
-  --ring: #c2410c;
+  --ring: #3f3f46;
   --overlay-scrim: rgba(15, 23, 42, 0.45);
 
-  /* Single Theme Accent Family (Rust) */
-  --brand-accent: #c2410c;
+  /* Monochrome-first focal accent (whisper-quiet graphite & understated rust) */
+  --brand-accent: #52525b;
   --brand-accent-fg: #ffffff;
-  --brand-accent-tint: rgba(194, 65, 12, 0.08);
-  --tab-indicator: #c2410c;
+  --brand-accent-tint: rgba(24, 24, 27, 0.06);
+  --tab-indicator: #18181b;
 
-  --selection-bg: #fff2ec;
-  --selection-border: rgba(194, 65, 12, 0.34);
-  --selection-fg: #7c2d12;
-  --selection-solid: #c2410c;
+  --selection-bg: #eef0f4;
+  --selection-border: #cfd4de;
+  --selection-fg: #111318;
+  --selection-solid: #18181b;
   --selection-solid-fg: #ffffff;
 
   /* Precision DataGrid tokens (crisp hairline boundaries, zero cage weight) */
@@ -67,44 +67,44 @@
   --grid-zebra: #fafbfc;
   --grid-hover: #f5f7fa;
 
-  /* Restrained semantic ink (strictly for HTTP status / errors / live indicators) */
-  --ok-fg: #046c4e;
-  --ok-bg: rgba(4, 120, 87, 0.08);
-  --ok-border: rgba(4, 120, 87, 0.25);
-  --warn-fg: #92400e;
-  --warn-bg: rgba(180, 83, 9, 0.09);
-  --warn-border: rgba(180, 83, 9, 0.28);
-  --err-fg: #b91c1c;
-  --err-bg: rgba(185, 28, 28, 0.09);
-  --err-border: rgba(185, 28, 28, 0.28);
-  --info-fg: #9a3412;
-  --info-bg: rgba(194, 65, 12, 0.09);
-  --info-border: rgba(194, 65, 12, 0.28);
+  /* Restrained desaturated semantic ink (strictly for status dots / warnings / errors) */
+  --ok-fg: #2b634b;
+  --ok-bg: rgba(43, 99, 75, 0.07);
+  --ok-border: rgba(43, 99, 75, 0.22);
+  --warn-fg: #7d5318;
+  --warn-bg: rgba(125, 83, 24, 0.07);
+  --warn-border: rgba(125, 83, 24, 0.22);
+  --err-fg: #992e2e;
+  --err-bg: rgba(153, 46, 46, 0.07);
+  --err-border: rgba(153, 46, 46, 0.22);
+  --info-fg: #3b4a62;
+  --info-bg: rgba(59, 74, 98, 0.07);
+  --info-border: rgba(59, 74, 98, 0.2);
 
-  /* Typography-first HTTP method inks */
-  --method-get-fg: #3f3f46;
-  --method-post-fg: #c2410c;
-  --method-put-fg: #9a3412;
-  --method-delete-fg: #b91c1c;
-  --method-other-fg: #525866;
+  /* Typography-first monochrome HTTP method inks */
+  --method-get-fg: #525866;
+  --method-post-fg: #111318;
+  --method-put-fg: #3f4654;
+  --method-delete-fg: #992e2e;
+  --method-other-fg: #646b7a;
 
-  /* HTTP/JSON syntax tokens */
-  --syn-method: #1d4ed8;
-  --syn-header: #1e40af;
-  --syn-key: #9a3412;
-  --syn-string: #047857;
-  --syn-number: #1d4ed8;
-  --syn-bool: #7c3aed;
-  --syn-null: #be123c;
-  --syn-escape: #b45309;
-  --syn-punc: #64748b;
-  --syn-tag: #0369a1;
-  --syn-cookie-key: #1d4ed8;
-  --syn-cookie-val: #b91c1c;
-  --syn-query-key: #6d28d9;
-  --syn-query-val: #b91c1c;
-  --syn-payload-bg: rgba(220, 38, 38, 0.12);
-  --syn-payload-fg: #b91c1c;
+  /* Restrained low-saturation HTTP/JSON syntax tokens */
+  --syn-method: #111318;
+  --syn-header: #3b4a62;
+  --syn-key: #27272a;
+  --syn-string: #2b634b;
+  --syn-number: #475569;
+  --syn-bool: #52525b;
+  --syn-null: #992e2e;
+  --syn-escape: #7d5318;
+  --syn-punc: #71717a;
+  --syn-tag: #3b4a62;
+  --syn-cookie-key: #3b4a62;
+  --syn-cookie-val: #7d5318;
+  --syn-query-key: #3b4a62;
+  --syn-query-val: #2b634b;
+  --syn-payload-bg: rgba(153, 46, 46, 0.1);
+  --syn-payload-fg: #992e2e;
   --syn-dim: #71717a;
 
   /* Diff borders */
@@ -301,13 +301,13 @@
   --syn-dim: #586e75;
 }
 
-/* 4. Rust Suite Dark: Linear near-black outer shell (#090a0d) + elevated #101217 workspace + Rust accent */
+/* 4. Rust Suite Dark: Monochrome-first obsidian shell (#090a0d) + elevated #101217 workspace */
 .dark,
 :root[data-theme="dark"],
 :root[data-color-theme="rust-dark"] {
   --sidebar: #090a0d;
   --sidebar-foreground: #d0d5df;
-  --sidebar-primary: #f97316;
+  --sidebar-primary: #eceef2;
   --sidebar-primary-foreground: #090a0d;
   --sidebar-accent: #161820;
   --sidebar-accent-foreground: #f5f7fa;
@@ -330,22 +330,22 @@
   --muted-foreground: #8f97a8;
   --accent: #1b202b;
   --accent-foreground: #f5f7fa;
-  --destructive: #dc2626;
+  --destructive: #a63434;
   --destructive-foreground: #ffffff;
   --border: #222733;
   --input: #5a647a;
-  --ring: #f97316;
+  --ring: #9aa3b4;
   --overlay-scrim: rgba(0, 0, 0, 0.62);
 
-  --brand-accent: #f97316;
+  --brand-accent: #b8beca;
   --brand-accent-fg: #090a0d;
-  --brand-accent-tint: rgba(249, 115, 22, 0.16);
-  --tab-indicator: #f97316;
+  --brand-accent-tint: rgba(236, 238, 242, 0.06);
+  --tab-indicator: #eceef2;
 
-  --selection-bg: #2a1d17;
-  --selection-border: rgba(249, 115, 22, 0.42);
-  --selection-fg: #fed7aa;
-  --selection-solid: #f97316;
+  --selection-bg: #1c202a;
+  --selection-border: #32394a;
+  --selection-fg: #f3f5f8;
+  --selection-solid: #e4e7ee;
   --selection-solid-fg: #090a0d;
 
   --grid-header: #151820;
@@ -355,41 +355,41 @@
   --grid-zebra: #13161d;
   --grid-hover: #171b24;
 
-  --ok-fg: #6ee7b7;
-  --ok-bg: rgba(16, 185, 129, 0.14);
-  --ok-border: rgba(52, 211, 153, 0.35);
-  --warn-fg: #fcd34d;
-  --warn-bg: rgba(245, 158, 11, 0.14);
-  --warn-border: rgba(251, 191, 36, 0.35);
-  --err-fg: #fca5a5;
-  --err-bg: rgba(239, 68, 68, 0.16);
-  --err-border: rgba(248, 113, 113, 0.38);
-  --info-fg: #fb923c;
-  --info-bg: rgba(249, 115, 22, 0.16);
-  --info-border: rgba(251, 146, 60, 0.38);
+  --ok-fg: #7fb99b;
+  --ok-bg: rgba(127, 185, 155, 0.09);
+  --ok-border: rgba(127, 185, 155, 0.24);
+  --warn-fg: #ccb07a;
+  --warn-bg: rgba(204, 176, 122, 0.09);
+  --warn-border: rgba(204, 176, 122, 0.24);
+  --err-fg: #d68a8a;
+  --err-bg: rgba(214, 138, 138, 0.1);
+  --err-border: rgba(214, 138, 138, 0.26);
+  --info-fg: #9aa7bd;
+  --info-bg: rgba(154, 167, 189, 0.09);
+  --info-border: rgba(154, 167, 189, 0.22);
 
-  --method-get-fg: #b4bcc9;
-  --method-post-fg: #fb923c;
-  --method-put-fg: #fdba74;
-  --method-delete-fg: #fca5a5;
+  --method-get-fg: #8f97a8;
+  --method-post-fg: #eceef2;
+  --method-put-fg: #c6cdd9;
+  --method-delete-fg: #d68a8a;
   --method-other-fg: #8f97a8;
 
-  --syn-method: #93c5fd;
-  --syn-header: #60a5fa;
-  --syn-key: #fbbf24;
-  --syn-string: #34d399;
-  --syn-number: #7dd3fc;
-  --syn-bool: #c084fc;
-  --syn-null: #fb7185;
-  --syn-escape: #fb923c;
-  --syn-punc: #8b95a8;
-  --syn-tag: #60a5fa;
-  --syn-cookie-key: #93c5fd;
-  --syn-cookie-val: #fca5a5;
-  --syn-query-key: #c4b5fd;
-  --syn-query-val: #fca5a5;
-  --syn-payload-bg: rgba(248, 113, 113, 0.22);
-  --syn-payload-fg: #fecaca;
+  --syn-method: #eceef2;
+  --syn-header: #9aa7bd;
+  --syn-key: #d8dde8;
+  --syn-string: #8ab89f;
+  --syn-number: #b3bed0;
+  --syn-bool: #b8b5c8;
+  --syn-null: #d68a8a;
+  --syn-escape: #ccb07a;
+  --syn-punc: #747d8f;
+  --syn-tag: #9aa7bd;
+  --syn-cookie-key: #9aa7bd;
+  --syn-cookie-val: #ccb07a;
+  --syn-query-key: #b3bed0;
+  --syn-query-val: #8ab89f;
+  --syn-payload-bg: rgba(214, 138, 138, 0.18);
+  --syn-payload-fg: #f0c2c2;
   --syn-dim: #7c8596;
 
   --diff-add-border: rgba(52, 211, 153, 0.45);
@@ -1149,28 +1149,45 @@ table:not(.rs-grid) tbody td {
   font-family: var(--editor-font-family);
   font-size: calc(var(--editor-font-size) * var(--ui-scale));
   line-height: 1;
+  color: var(--foreground);
 }
 
 .rs-status-pill::before {
   content: "";
   @apply h-1.5 w-1.5 shrink-0 rounded-full;
-  background-color: currentColor;
+  background-color: var(--muted-foreground);
 }
 
 .rs-status-2xx {
-  color: var(--ok-fg);
+  color: var(--foreground);
+}
+
+.rs-status-2xx::before {
+  background-color: var(--ok-fg);
 }
 
 .rs-status-3xx {
-  color: var(--info-fg);
+  color: var(--muted-foreground);
+}
+
+.rs-status-3xx::before {
+  background-color: var(--muted-foreground);
 }
 
 .rs-status-4xx {
   color: var(--warn-fg);
 }
 
+.rs-status-4xx::before {
+  background-color: var(--warn-fg);
+}
+
 .rs-status-5xx {
   color: var(--err-fg);
+}
+
+.rs-status-5xx::before {
+  background-color: var(--err-fg);
 }
 
 /* ==========================================================================
