@@ -215,6 +215,7 @@ pub struct TcpProxyManager {
     next_packet_id: AtomicU64,
     next_intercept_id: AtomicU64,
     history: Mutex<Vec<TcpPacketDto>>,
+    history_revision: AtomicU64,
     intercept_enabled: AtomicBool,
     intercept_c2s: AtomicBool,
     intercept_s2c: AtomicBool,
@@ -244,6 +245,7 @@ impl TcpProxyManager {
             next_packet_id: AtomicU64::new(1),
             next_intercept_id: AtomicU64::new(1),
             history: Mutex::new(Vec::new()),
+            history_revision: AtomicU64::new(1),
             intercept_enabled: AtomicBool::new(false),
             intercept_c2s: AtomicBool::new(true),
             intercept_s2c: AtomicBool::new(false),
@@ -406,6 +408,7 @@ fn redecrypt_history_chronological(
             pkt.decrypted_algorithm = None;
         }
     }
+    state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
     hist.clone()
 }
 
@@ -450,6 +453,7 @@ pub fn save_tcp_codec_and_redecrypt(
         state
             .tcp
             .emit_event("tcp-history-updated", updated_packets.clone());
+        state.attack_surface.bump_and_emit("tcp_redecrypted");
     }
     TcpCodecSaveResultDto {
         listener_id,
@@ -546,6 +550,7 @@ pub fn set_tcp_connection_keys(
     let packets = if redecrypt_history {
         let p = redecrypt_history_chronological(state, None, Some(connection_id));
         state.tcp.emit_event("tcp-history-updated", p.clone());
+        state.attack_surface.bump_and_emit("tcp_redecrypted");
         p
     } else {
         list_tcp_history(state)
@@ -606,6 +611,34 @@ pub fn list_tcp_listeners(state: &AppState) -> Vec<TcpListenerDto> {
 
 pub fn list_tcp_history(state: &AppState) -> Vec<TcpPacketDto> {
     state.tcp.history.lock().unwrap().clone()
+}
+
+pub fn tcp_cache_meta(state: &AppState) -> (usize, u64, u64) {
+    let hist = state.tcp.history.lock().unwrap();
+    let len = hist.len();
+    let last_id = hist.last().map(|p| p.id).unwrap_or(0);
+    let rev = state.tcp.history_revision.load(Ordering::SeqCst);
+    (len, last_id, rev)
+}
+
+pub fn get_tcp_packets_by_ids(
+    state: &AppState,
+    wanted: &HashSet<u64>,
+) -> Vec<TcpPacketDto> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let hist = state.tcp.history.lock().unwrap();
+    let mut out = Vec::with_capacity(wanted.len());
+    for pkt in hist.iter() {
+        if wanted.contains(&pkt.id) {
+            out.push(pkt.clone());
+            if out.len() >= wanted.len() {
+                break;
+            }
+        }
+    }
+    out
 }
 
 fn push_tcp_packet(
@@ -689,6 +722,7 @@ fn push_tcp_packet(
         let excess = hist.len() - MAX_TCP_HISTORY;
         hist.drain(0..excess);
     }
+    state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
     drop(hist);
     state.tcp.emit_event("tcp-packet-added", dto.clone());
     crate::project::mark_project_dirty(state);
@@ -1575,6 +1609,7 @@ pub fn clear_tcp_session(state: &AppState) {
     state.tcp.next_listener_id.store(1, Ordering::SeqCst);
     state.tcp.next_conn_id.store(1, Ordering::SeqCst);
     state.tcp.next_packet_id.store(1, Ordering::SeqCst);
+    state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
     state.tcp.emit_event("tcp-listeners-updated", Vec::<TcpListenerDto>::new());
     state.tcp.emit_event("tcp-history-updated", Vec::<TcpPacketDto>::new());
     state.tcp.emit_event("tcp-status-changed", current_tcp_status(state));
@@ -1618,6 +1653,7 @@ pub fn restore_tcp_session(state: &AppState, saved: &SavedTcpSessionDto) {
         *entry = (*entry).max(p.packet_seq);
     }
     *state.tcp.history.lock().unwrap() = saved.packets.clone();
+    state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
     *state.tcp.conn_seq.lock().unwrap() = seq_map;
     state
         .tcp
@@ -2015,9 +2051,11 @@ pub fn tcp_history_list(state: State<'_, Arc<AppState>>) -> Vec<TcpPacketDto> {
 #[tauri::command]
 pub fn tcp_history_clear(state: State<'_, Arc<AppState>>) {
     state.tcp.history.lock().unwrap().clear();
+    state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
     state
         .tcp
         .emit_event("tcp-status-changed", current_tcp_status(&state));
+    state.attack_surface.bump_and_emit("tcp_cleared");
 }
 
 #[tauri::command]

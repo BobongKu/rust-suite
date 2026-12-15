@@ -21,7 +21,6 @@ import type { HighlightColor, HttpEntry, LoggerConfigDto } from "@/bridge/types"
 
 export type HttpFilterVariant =
   | "proxy"
-  | "target"
   | "logger-view"
   | "logger-capture";
 
@@ -63,9 +62,6 @@ export interface HttpFilterState {
   inScopeOnly: boolean;
   hideNoResponse: boolean;
   parameterizedOnly: boolean;
-  requestedOnly: boolean;
-  hideNotFound: boolean;
-  hideEmptyFolders: boolean;
 
   // Filter by MIME type (8 checkboxes in 2 columns)
   mimeHtml: boolean;
@@ -121,9 +117,6 @@ export const DEFAULT_PROXY_FILTER: HttpFilterState = {
   inScopeOnly: false,
   hideNoResponse: false,
   parameterizedOnly: false,
-  requestedOnly: false,
-  hideNotFound: false,
-  hideEmptyFolders: false,
   mimeHtml: true,
   mimeScript: true,
   mimeXml: true,
@@ -153,11 +146,6 @@ export const DEFAULT_PROXY_FILTER: HttpFilterState = {
   captureRequestMax: "1MB",
   captureResponseMax: "1MB",
   ignoreSessionHandling: false,
-};
-
-export const DEFAULT_TARGET_FILTER: HttpFilterState = {
-  ...DEFAULT_PROXY_FILTER,
-  tools: [...ALL_LOGGER_TOOLS],
 };
 
 export const DEFAULT_LOGGER_VIEW_FILTER: HttpFilterState = {
@@ -512,18 +500,6 @@ export function applyHttpFilter(
       return false;
     }
 
-    if (
-      filter.requestedOnly &&
-      entry.requestRaw.length === 0 &&
-      !entry.statusCode
-    ) {
-      return false;
-    }
-
-    if (filter.hideNotFound && entry.statusCode === 404) {
-      return false;
-    }
-
     // MIME type check
     if (!anyMimeEnabled) return false;
     const mimeKey = classifyMimeKey(entry);
@@ -602,11 +578,6 @@ export function summarizeHttpFilter(
   if (filter.inScopeOnly) parts.push("In-scope items only");
   if (filter.hideNoResponse) parts.push("Hiding items without responses");
   if (filter.parameterizedOnly) parts.push("Parameterized requests only");
-  if (variant === "target") {
-    if (filter.requestedOnly) parts.push("Requested items only");
-    if (filter.hideNotFound) parts.push("Hiding not-found items");
-    if (filter.hideEmptyFolders) parts.push("Hiding empty folders");
-  }
 
   const hiddenMimes = MIME_ITEMS.filter((m) => !filter[m.key]).map(
     (m) => m.label,
@@ -703,8 +674,6 @@ function getDialogTitleKey(variant: HttpFilterVariant): TranslationKey {
   switch (variant) {
     case "proxy":
       return "filter.httpHistoryTitle";
-    case "target":
-      return "filter.siteMapTitle";
     case "logger-view":
       return "filter.loggerViewTitle";
     case "logger-capture":
@@ -716,8 +685,6 @@ function getDialogDescription(variant: HttpFilterVariant): string {
   switch (variant) {
     case "proxy":
       return "Configure which proxied HTTP items appear in the Proxy HTTP history table.";
-    case "target":
-      return "Configure which discovered hosts, paths, and responses appear in the Target Site map.";
     case "logger-view":
       return "Configure which captured entries are visible in the Logger table.";
     case "logger-capture":
@@ -751,7 +718,7 @@ function CheckboxRow({ checked, onChange, label, className }: CheckboxRowProps) 
   );
 }
 
-/** Shared HTTP filter dialog used by Proxy HTTP history, Target Site map, and Logger Capture/View filters. */
+/** Shared HTTP filter dialog used by Proxy HTTP history and Logger Capture/View filters. */
 export function HttpFilterDialog({
   open,
   onOpenChange,
@@ -799,9 +766,6 @@ export function HttpFilterDialog({
       inScopeOnly: false,
       hideNoResponse: false,
       parameterizedOnly: false,
-      requestedOnly: false,
-      hideNotFound: false,
-      hideEmptyFolders: false,
       mimeHtml: true,
       mimeScript: true,
       mimeXml: true,
@@ -916,25 +880,6 @@ export function HttpFilterDialog({
                     onChange={(v) => updateDraft({ parameterizedOnly: v })}
                     label={t("filter.parameterizedOnly")}
                   />
-                  {variant === "target" && (
-                    <>
-                      <CheckboxRow
-                        checked={draft.requestedOnly}
-                        onChange={(v) => updateDraft({ requestedOnly: v })}
-                        label={t("filter.requestedOnly")}
-                      />
-                      <CheckboxRow
-                        checked={draft.hideNotFound}
-                        onChange={(v) => updateDraft({ hideNotFound: v })}
-                        label={t("filter.hideNotFound")}
-                      />
-                      <CheckboxRow
-                        checked={draft.hideEmptyFolders}
-                        onChange={(v) => updateDraft({ hideEmptyFolders: v })}
-                        label={t("filter.hideEmptyFolders")}
-                      />
-                    </>
-                  )}
                 </div>
               </fieldset>
 
@@ -999,7 +944,6 @@ export function HttpFilterDialog({
                 className={cn(
                   "rounded-md border border-border bg-background/40 p-3",
                   variant === "proxy" && "md:col-span-3",
-                  variant === "target" && "md:col-span-4",
                   variant === "logger-view" && "md:col-span-4",
                 )}
               >
@@ -1043,7 +987,6 @@ export function HttpFilterDialog({
                   className={cn(
                     "rounded-md border border-border bg-background/40 p-3",
                     variant === "proxy" && "md:col-span-4",
-                    variant === "target" && "md:col-span-5",
                     variant === "logger-view" && "md:col-span-4",
                   )}
                 >
@@ -1095,7 +1038,6 @@ export function HttpFilterDialog({
                   className={cn(
                     "rounded-md border border-border bg-background/40 p-3",
                     variant === "proxy" && "md:col-span-3",
-                    variant === "target" && "md:col-span-3",
                     variant === "logger-view" && "md:col-span-4",
                   )}
                 >

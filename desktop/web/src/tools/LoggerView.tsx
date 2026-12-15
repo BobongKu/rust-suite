@@ -9,7 +9,6 @@ import {
   ExternalLink,
   Filter,
   Globe,
-  HelpCircle,
   Link2,
   MoreVertical,
   Palette,
@@ -335,15 +334,6 @@ export function LoggerView({
 
   const active =
     filtered.find((e) => e.id === selectedId) ?? filtered[0] ?? null;
-
-  const visibleColCount = React.useMemo(
-    () =>
-      Math.max(
-        1,
-        LOGGER_COLUMNS.filter((c) => visibleCols[c.key]).length,
-      ),
-    [visibleCols],
-  );
 
   const handleToggleLogging = async (checked: boolean) => {
     setLoggingOn(checked);

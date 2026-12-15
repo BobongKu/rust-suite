@@ -764,15 +764,6 @@ export function ProxyView({
     [filteredEntries, selectedId],
   );
 
-  const visibleColCount = React.useMemo(
-    () =>
-      Math.max(
-        1,
-        HISTORY_COLUMNS.filter((c) => visibleCols[c.key]).length,
-      ),
-    [visibleCols],
-  );
-
   const filteredWsFrames = React.useMemo(() => {
     const q = wsSearch.trim().toLowerCase();
     if (!q) return wsFrames;

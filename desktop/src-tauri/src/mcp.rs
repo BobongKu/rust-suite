@@ -180,17 +180,12 @@ fn persist_mcp_config(state: &AppState, cfg: &McpConfigDto) {
 }
 
 pub fn generate_auth_token() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let pid = std::process::id();
-    let stack_hint = &nanos as *const u128 as usize;
-    let seed = format!("rust-suite-mcp:{}:{}:{}", nanos, pid, stack_hint);
-    let digest = Sha256::digest(seed.as_bytes());
-    let mut out = String::with_capacity(40);
+    use rand::RngCore;
+    let mut bytes = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(6 + bytes.len() * 2);
     out.push_str("rsmcp_");
-    for b in digest.iter().take(17) {
+    for b in bytes {
         out.push_str(&format!("{:02x}", b));
     }
     out
@@ -3179,7 +3174,7 @@ pub(crate) fn execute_tool(
                 .or_else(|| args.get("anomalies_only"))
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let rows: Vec<serde_json::Value> = snap
+            let matched_eps: Vec<&crate::attack_surface::SurfaceEndpointDto> = snap
                 .endpoints
                 .iter()
                 .filter(|ep| {
@@ -3199,6 +3194,24 @@ pub(crate) fn execute_tool(
                     }
                     !ep.auth_cells.is_empty()
                 })
+                .collect();
+            let matched_ep_ids: HashSet<&str> = matched_eps.iter().map(|ep| ep.id.as_str()).collect();
+            let matched_prin_ids: HashSet<&str> = matched_eps
+                .iter()
+                .flat_map(|ep| ep.auth_cells.iter().map(|c| c.principal_id.as_str()))
+                .collect();
+            let scoped_principals: Vec<&crate::attack_surface::SurfacePrincipalDto> = snap
+                .principals
+                .iter()
+                .filter(|p| matched_prin_ids.contains(p.id.as_str()))
+                .collect();
+            let scoped_diffs: Vec<&crate::attack_surface::SurfaceStatusDiffDto> = snap
+                .status_diffs
+                .iter()
+                .filter(|d| matched_ep_ids.contains(d.endpoint_id.as_str()))
+                .collect();
+            let rows: Vec<serde_json::Value> = matched_eps
+                .iter()
                 .map(|ep| {
                     serde_json::json!({
                         "endpointId": ep.id,
@@ -3212,16 +3225,17 @@ pub(crate) fn execute_tool(
                 })
                 .collect();
             let count = rows.len();
-            let diff_count = snap.status_diffs.len();
+            let diff_count = scoped_diffs.len();
+            let prin_count = scoped_principals.len();
             Ok((
                 serde_json::json!({
-                    "principals": snap.principals,
+                    "principals": scoped_principals,
                     "statusDiffCount": diff_count,
-                    "statusDiffs": snap.status_diffs,
+                    "statusDiffs": scoped_diffs,
                     "rowCount": count,
                     "rows": rows,
                 }),
-                format!("{} endpoints x {} principals ({} status diffs)", count, snap.principals.len(), diff_count),
+                format!("{} endpoints x {} principals ({} status diffs)", count, prin_count, diff_count),
             ))
         }
 
@@ -3260,37 +3274,71 @@ pub(crate) fn execute_tool(
         }
 
         "annotate_attack_surface" => {
-            let mut renamed_principal: Option<serde_json::Value> = None;
-            if let (Some(pid), Some(lbl)) = (
+            let principal_req = match (
                 args.get("principal_id").and_then(|v| v.as_str()),
                 args.get("principal_label").and_then(|v| v.as_str()),
             ) {
-                let saved = crate::attack_surface::set_principal_label(state, pid, lbl)
-                    .map_err(|e| (e, false))?;
-                renamed_principal = Some(serde_json::json!({
-                    "principalId": pid,
-                    "label": saved,
-                }));
-            }
+                (Some(pid), Some(lbl)) => {
+                    let pid_trim = pid.trim();
+                    if pid_trim.is_empty() {
+                        return Err(("principal_id cannot be empty.".to_string(), false));
+                    }
+                    Some((pid_trim.to_string(), lbl.to_string()))
+                }
+                (Some(_), None) => {
+                    return Err((
+                        "When 'principal_id' is specified, 'principal_label' (string) must also be provided.".to_string(),
+                        false,
+                    ));
+                }
+                _ => None,
+            };
 
-            let mut updated_ann: Option<crate::attack_surface::SurfaceAnnotationDto> = None;
-            if let Some(ep_id) = args
+            let endpoint_patch = if let Some(ep_id) = args
                 .get("endpoint_id")
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                let hypothesis = args.get("hypothesis").and_then(|h| {
-                    let title = h.get("title").and_then(|v| v.as_str())?.to_string();
-                    Some(crate::attack_surface::SurfaceHypothesisInputDto {
-                        title,
-                        category: h.get("category").and_then(|v| v.as_str()).map(str::to_string),
-                        severity: h.get("severity").and_then(|v| v.as_str()).map(str::to_string),
-                        status: h.get("status").and_then(|v| v.as_str()).map(str::to_string),
-                        detail: h.get("detail").and_then(|v| v.as_str()).map(str::to_string),
-                    })
-                });
-                let patch = crate::attack_surface::SurfaceAnnotationPatchDto {
+                let hypothesis = match args.get("hypothesis") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(h) => {
+                        let title = h
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                (
+                                    "Malformed 'hypothesis': expected object with non-empty string 'title'.".to_string(),
+                                    false,
+                                )
+                            })?;
+                        Some(crate::attack_surface::SurfaceHypothesisInputDto {
+                            title: title.to_string(),
+                            category: h.get("category").and_then(|v| v.as_str()).map(str::to_string),
+                            severity: h.get("severity").and_then(|v| v.as_str()).map(str::to_string),
+                            status: h.get("status").and_then(|v| v.as_str()).map(str::to_string),
+                            detail: h.get("detail").and_then(|v| v.as_str()).map(str::to_string),
+                        })
+                    }
+                };
+                if let Some(status) = args.get("coverage_status").and_then(|v| v.as_str()) {
+                    let norm = status.trim().to_ascii_lowercase();
+                    if !matches!(
+                        norm.as_str(),
+                        "untested" | "in_progress" | "needs_review" | "vulnerable" | "safe" | "ignored"
+                    ) {
+                        return Err((
+                            format!(
+                                "Invalid coverage_status '{}'. Expected one of: untested, in_progress, needs_review, vulnerable, safe, ignored.",
+                                status
+                            ),
+                            false,
+                        ));
+                    }
+                }
+                Some(crate::attack_surface::SurfaceAnnotationPatchDto {
                     endpoint_id: ep_id.to_string(),
                     coverage_status: args
                         .get("coverage_status")
@@ -3313,19 +3361,38 @@ pub(crate) fn execute_tool(
                     update_hypothesis_status: None,
                     remove_hypothesis_id: None,
                     author: Some("ai".to_string()),
-                };
-                updated_ann = Some(
-                    crate::attack_surface::apply_annotation_patch(state, patch)
-                        .map_err(|e| (e, false))?,
-                );
-            }
+                })
+            } else {
+                None
+            };
 
-            if updated_ann.is_none() && renamed_principal.is_none() {
+            if endpoint_patch.is_none() && principal_req.is_none() {
                 return Err((
                     "Specify 'endpoint_id' (with annotation fields) or 'principal_id' + 'principal_label'.".to_string(),
                     false,
                 ));
             }
+
+            let updated_ann = if let Some(patch) = endpoint_patch {
+                Some(
+                    crate::attack_surface::apply_annotation_patch(state, patch)
+                        .map_err(|e| (e, false))?,
+                )
+            } else {
+                None
+            };
+
+            let renamed_principal = if let Some((pid, lbl)) = principal_req {
+                let saved = crate::attack_surface::set_principal_label(state, &pid, &lbl)
+                    .map_err(|e| (e, false))?;
+                Some(serde_json::json!({
+                    "principalId": pid,
+                    "label": saved,
+                }))
+            } else {
+                None
+            };
+
             let sum = if let Some(ref a) = updated_ann {
                 format!(
                     "annotated {} [{}] ({} hypotheses)",
@@ -3349,21 +3416,84 @@ pub(crate) fn execute_tool(
     }
 }
 
-fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Value, String> {
+struct McpResourceSpec {
+    uri: &'static str,
+    name: &'static str,
+    description: &'static str,
+    backing_tool: &'static str,
+}
+
+fn mcp_resource_catalog() -> &'static [McpResourceSpec] {
+    &[
+        McpResourceSpec {
+            uri: "rustsuite://project/status",
+            name: "Project & Proxy Status",
+            description: "Active Rust Suite project session, proxy listener address, and capture counts.",
+            backing_tool: "get_proxy_status",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://target/sitemap",
+            name: "Target Site Map",
+            description: "Aggregated target hosts, endpoints, methods, and status codes.",
+            backing_tool: "get_site_map",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://target/scope",
+            name: "Target Scope Rules",
+            description: "Current include and exclude scope prefix rules.",
+            backing_tool: "list_scope_rules",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://proxy/history/recent",
+            name: "Recent Proxy HTTP History",
+            description: "Latest 25 captured HTTP requests and responses.",
+            backing_tool: "list_proxy_history",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://browser/tabs",
+            name: "Proxied Browser Tabs",
+            description: "Open tabs and active page state in Rust Suite's proxied Chromium browser.",
+            backing_tool: "browser_list_tabs",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://surface/overview",
+            name: "Attack Surface Overview",
+            description: "Structured summary of canonical endpoints, principals, structural traits, unvisited routes, and testing coverage.",
+            backing_tool: "get_attack_surface_overview",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://surface/endpoints",
+            name: "Canonical Attack Surface Endpoints",
+            description: "Normalized non-static endpoints across HTTP, WebSocket, gRPC, MQTT, and TCP with structural traits and parameter names.",
+            backing_tool: "query_attack_surface",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://surface/auth-matrix",
+            name: "Attack Surface Auth Matrix",
+            description: "Principal x Endpoint authorization matrix and observed cross-principal status diffs.",
+            backing_tool: "get_auth_matrix",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://surface/flows",
+            name: "Attack Surface Data Flows",
+            description: "Producer -> Consumer token, cookie, CSRF, and entity-ID data lineage edges.",
+            backing_tool: "get_data_flows",
+        },
+    ]
+}
+
+fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Value, (String, bool)> {
     match uri {
         "rustsuite://project/status" => {
-            let (val, _) = execute_tool(state, "get_proxy_status", &serde_json::json!({}))
-                .map_err(|(e, _)| e)?;
+            let (val, _) = execute_tool(state, "get_proxy_status", &serde_json::json!({}))?;
             Ok(val)
         }
         "rustsuite://target/sitemap" => {
-            let (val, _) = execute_tool(state, "get_site_map", &serde_json::json!({}))
-                .map_err(|(e, _)| e)?;
+            let (val, _) = execute_tool(state, "get_site_map", &serde_json::json!({}))?;
             Ok(val)
         }
         "rustsuite://target/scope" => {
-            let (val, _) = execute_tool(state, "list_scope_rules", &serde_json::json!({}))
-                .map_err(|(e, _)| e)?;
+            let (val, _) = execute_tool(state, "list_scope_rules", &serde_json::json!({}))?;
             Ok(val)
         }
         "rustsuite://proxy/history/recent" => {
@@ -3371,11 +3501,17 @@ fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Val
                 state,
                 "list_proxy_history",
                 &serde_json::json!({ "limit": 25 }),
-            )
-            .map_err(|(e, _)| e)?;
+            )?;
             Ok(val)
         }
         "rustsuite://browser/tabs" => {
+            let cfg = state.mcp.config.read().unwrap().clone();
+            if cfg.disabled_tools.iter().any(|t| t == "browser_list_tabs") {
+                return Err((
+                    "MCP tool 'browser_list_tabs' is disabled in MCP Permissions.".to_string(),
+                    true,
+                ));
+            }
             if let Some(port) = state.browser_cdp.port() {
                 let active_id = state.browser_cdp.active_tab();
                 let tabs = crate::browser_cdp::list_tabs(port, active_id.as_deref())
@@ -3395,26 +3531,30 @@ fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Val
             }
         }
         "rustsuite://surface/overview" => {
-            Ok(crate::attack_surface::build_ai_overview_json(state, None, false, false))
+            let (val, _) = execute_tool(
+                state,
+                "get_attack_surface_overview",
+                &serde_json::json!({ "include_static": false }),
+            )?;
+            Ok(val)
         }
         "rustsuite://surface/endpoints" => {
-            let (val, _) = crate::attack_surface::query_attack_surface_json(
+            let (val, _) = execute_tool(
                 state,
+                "query_attack_surface",
                 &serde_json::json!({ "limit": 200, "include_static": false }),
-            );
+            )?;
             Ok(val)
         }
         "rustsuite://surface/auth-matrix" => {
-            let (val, _) = execute_tool(state, "get_auth_matrix", &serde_json::json!({}))
-                .map_err(|(e, _)| e)?;
+            let (val, _) = execute_tool(state, "get_auth_matrix", &serde_json::json!({}))?;
             Ok(val)
         }
         "rustsuite://surface/flows" => {
-            let (val, _) = execute_tool(state, "get_data_flows", &serde_json::json!({ "limit": 200 }))
-                .map_err(|(e, _)| e)?;
+            let (val, _) = execute_tool(state, "get_data_flows", &serde_json::json!({ "limit": 200 }))?;
             Ok(val)
         }
-        _ => Err(format!("Unknown resource URI: {}", uri)),
+        _ => Err((format!("Unknown resource URI: {}", uri), false)),
     }
 }
 
@@ -3551,67 +3691,26 @@ pub fn dispatch_jsonrpc(
         }
 
         "resources/list" => {
-            let resources = serde_json::json!([
-                {
-                    "uri": "rustsuite://project/status",
-                    "name": "Project & Proxy Status",
-                    "description": "Active Rust Suite project session, proxy listener address, and capture counts.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://target/sitemap",
-                    "name": "Target Site Map",
-                    "description": "Aggregated target hosts, endpoints, methods, and status codes.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://target/scope",
-                    "name": "Target Scope Rules",
-                    "description": "Current include and exclude scope prefix rules.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://proxy/history/recent",
-                    "name": "Recent Proxy HTTP History",
-                    "description": "Latest 25 captured HTTP requests and responses.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://browser/tabs",
-                    "name": "Proxied Browser Tabs",
-                    "description": "Open tabs and active page state in Rust Suite's proxied Chromium browser.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://surface/overview",
-                    "name": "Attack Surface Overview",
-                    "description": "Structured summary of canonical endpoints, principals, risk signals, unvisited routes, and testing coverage.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://surface/endpoints",
-                    "name": "Canonical Attack Surface Endpoints",
-                    "description": "Normalized non-static endpoints across HTTP, WebSocket, gRPC, MQTT, and TCP with risk tags and parameter names.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://surface/auth-matrix",
-                    "name": "Attack Surface Auth Matrix",
-                    "description": "Principal x Endpoint authorization matrix and detected Broken Access Control anomalies.",
-                    "mimeType": "application/json"
-                },
-                {
-                    "uri": "rustsuite://surface/flows",
-                    "name": "Attack Surface Data Flows",
-                    "description": "Producer -> Consumer token, cookie, CSRF, and entity-ID data lineage edges.",
-                    "mimeType": "application/json"
-                }
-            ]);
+            let cfg = state.mcp.config.read().unwrap().clone();
+            let disabled: HashSet<String> = cfg.disabled_tools.iter().cloned().collect();
+            let resources: Vec<serde_json::Value> = mcp_resource_catalog()
+                .iter()
+                .filter(|r| !disabled.contains(r.backing_tool))
+                .map(|r| {
+                    serde_json::json!({
+                        "uri": r.uri,
+                        "name": r.name,
+                        "description": r.description,
+                        "mimeType": "application/json"
+                    })
+                })
+                .collect();
+            let n = resources.len();
             (
                 rpc_ok(req_id, serde_json::json!({ "resources": resources })),
                 None,
                 "ok",
-                "listed 9 resources".to_string(),
+                format!("listed {} enabled resources", n),
             )
         }
 
@@ -3638,10 +3737,10 @@ pub fn dispatch_jsonrpc(
                         format!("read {}", uri),
                     )
                 }
-                Err(msg) => (
-                    rpc_err(req_id, -32602, &msg),
+                Err((msg, blocked)) => (
+                    rpc_err(req_id, if blocked { -32003 } else { -32602 }, &msg),
                     None,
-                    "error",
+                    if blocked { "blocked" } else { "error" },
                     msg,
                 ),
             }
@@ -3750,21 +3849,60 @@ fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
     })
 }
 
+fn is_allowed_mcp_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(url) = tauri::Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https" | "tauri") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]" | "tauri.localhost"
+    )
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let len_diff = a.len() ^ b.len();
+    let max_len = a.len().max(b.len());
+    let mut diff = len_diff;
+    for i in 0..max_len {
+        let ba = if i < a.len() { a[i] } else { 0 };
+        let bb = if i < b.len() { b[i] } else { 0 };
+        diff |= (ba ^ bb) as usize;
+    }
+    diff == 0
+}
+
 fn write_http_response(
     stream: &mut TcpStream,
     status: u16,
     reason: &str,
     content_type: &str,
+    cors_origin: Option<&str>,
     extra_headers: &[(&str, &str)],
     body: &[u8],
 ) {
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Accept\r\nConnection: close\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         status,
         reason,
         content_type,
         body.len()
     );
+    if let Some(origin) = cors_origin {
+        head.push_str(&format!(
+            "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Accept\r\n",
+            origin
+        ));
+    }
     for (k, v) in extra_headers {
         head.push_str(&format!("{}: {}\r\n", k, v));
     }
@@ -3781,11 +3919,15 @@ fn check_bearer_auth(state: &AppState, headers: &HashMap<String, String>) -> boo
     if !cfg.require_auth {
         return true;
     }
-    let expected = format!("Bearer {}", cfg.auth_token);
-    headers
-        .get("authorization")
-        .map(|v| v.trim() == expected)
-        .unwrap_or(false)
+    let Some(raw) = headers.get("authorization") else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed.len() <= 7 || !trimmed[..7].eq_ignore_ascii_case("bearer ") {
+        return false;
+    }
+    let token = trimmed[7..].trim();
+    constant_time_eq(token.as_bytes(), cfg.auth_token.as_bytes())
 }
 
 fn parse_query_param(target: &str, name: &str) -> Option<String> {
@@ -3806,10 +3948,36 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
         None => return,
     };
 
+    let validated_origin: Option<String> = match req.headers.get("origin") {
+        Some(origin) if !origin.trim().is_empty() => {
+            if !is_allowed_mcp_origin(origin) {
+                let err = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": { "code": -32003, "message": "Forbidden: cross-origin MCP requests are restricted to loopback origins." }
+                })
+                .to_string();
+                write_http_response(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    "application/json",
+                    None,
+                    &[],
+                    err.as_bytes(),
+                );
+                return;
+            }
+            Some(origin.trim().to_string())
+        }
+        _ => None,
+    };
+    let cors_origin = validated_origin.as_deref();
+
     let path = req.target.split('?').next().unwrap_or(&req.target);
 
     if req.method == "OPTIONS" {
-        write_http_response(&mut stream, 204, "No Content", "text/plain", &[], b"");
+        write_http_response(&mut stream, 204, "No Content", "text/plain", cors_origin, &[], b"");
         return;
     }
 
@@ -3822,7 +3990,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
             "tools": tool_catalog().len()
         })
         .to_string();
-        write_http_response(&mut stream, 200, "OK", "application/json", &[], body.as_bytes());
+        write_http_response(&mut stream, 200, "OK", "application/json", cors_origin, &[], body.as_bytes());
         return;
     }
 
@@ -3838,6 +4006,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
             401,
             "Unauthorized",
             "application/json",
+            cors_origin,
             &[("WWW-Authenticate", "Bearer")],
             err.as_bytes(),
         );
@@ -3860,10 +4029,17 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
             .insert(session_id.clone(), tx);
 
         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-        let head = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\nMcp-Session-Id: {}\r\n\r\n",
+        let mut head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nMcp-Session-Id: {}\r\n",
             session_id
         );
+        if let Some(origin) = cors_origin {
+            head.push_str(&format!(
+                "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\n",
+                origin
+            ));
+        }
+        head.push_str("\r\n");
         if stream.write_all(head.as_bytes()).is_err() {
             state.mcp.sse_sessions.lock().unwrap().remove(&session_id);
             return;
@@ -3902,12 +4078,32 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
         if let Some(sid) = req.headers.get("mcp-session-id") {
             state.mcp.sse_sessions.lock().unwrap().remove(sid);
         }
-        write_http_response(&mut stream, 200, "OK", "application/json", &[], b"{\"closed\":true}");
+        write_http_response(&mut stream, 200, "OK", "application/json", cors_origin, &[], b"{\"closed\":true}");
         return;
     }
 
     // Streamable HTTP POST /mcp OR Legacy SSE POST /messages?sessionId=...
     if req.method == "POST" && (path == "/mcp" || path == "/" || path == "/messages") {
+        let is_legacy_sse = path == "/messages";
+        let sse_tx = if is_legacy_sse {
+            let tx = parse_query_param(&req.target, "sessionId").and_then(|sid| {
+                state.mcp.sse_sessions.lock().unwrap().get(&sid).cloned()
+            });
+            if tx.is_none() {
+                let err = rpc_err(
+                    serde_json::Value::Null,
+                    -32001,
+                    "Unknown or expired SSE sessionId.",
+                )
+                .to_string();
+                write_http_response(&mut stream, 404, "Not Found", "application/json", cors_origin, &[], err.as_bytes());
+                return;
+            }
+            tx
+        } else {
+            None
+        };
+
         let parsed: serde_json::Value = match serde_json::from_slice(&req.body) {
             Ok(v) => v,
             Err(e) => {
@@ -3917,12 +4113,11 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
                     &format!("Parse error: {}", e),
                 )
                 .to_string();
-                write_http_response(&mut stream, 400, "Bad Request", "application/json", &[], err.as_bytes());
+                write_http_response(&mut stream, 400, "Bad Request", "application/json", cors_origin, &[], err.as_bytes());
                 return;
             }
         };
 
-        let is_legacy_sse = path == "/messages";
         let transport = if is_legacy_sse { "sse" } else { "http" };
 
         let response_val: Option<serde_json::Value> = if let Some(arr) = parsed.as_array() {
@@ -3942,14 +4137,10 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
         };
 
         if is_legacy_sse {
-            if let Some(ref resp) = response_val {
-                if let Some(sid) = parse_query_param(&req.target, "sessionId") {
-                    if let Some(tx) = state.mcp.sse_sessions.lock().unwrap().get(&sid) {
-                        let _ = tx.send(resp.to_string());
-                    }
-                }
+            if let (Some(ref resp), Some(tx)) = (response_val, sse_tx) {
+                let _ = tx.send(resp.to_string());
             }
-            write_http_response(&mut stream, 202, "Accepted", "application/json", &[], b"{\"accepted\":true}");
+            write_http_response(&mut stream, 202, "Accepted", "application/json", cors_origin, &[], b"{\"accepted\":true}");
             return;
         }
 
@@ -3966,6 +4157,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
                     200,
                     "OK",
                     "application/json",
+                    cors_origin,
                     &[("Mcp-Session-Id", &sid)],
                     body.as_bytes(),
                 );
@@ -3976,6 +4168,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
                     202,
                     "Accepted",
                     "application/json",
+                    cors_origin,
                     &[("Mcp-Session-Id", &sid)],
                     b"",
                 );
@@ -3989,6 +4182,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
         404,
         "Not Found",
         "application/json",
+        cors_origin,
         &[],
         b"{\"error\":\"Not found. Use POST /mcp or GET /sse.\"}",
     );
@@ -4150,26 +4344,6 @@ pub fn mcp_logs_list(state: State<'_, Arc<AppState>>) -> Vec<McpLogEntryDto> {
 #[tauri::command]
 pub fn mcp_logs_clear(state: State<'_, Arc<AppState>>) {
     state.mcp.logs.lock().unwrap().clear();
-}
-
-#[tauri::command]
-pub async fn mcp_test_call(
-    state: State<'_, Arc<AppState>>,
-    method: String,
-    params: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    let st = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || {
-        let req = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": method,
-            "params": params
-        });
-        Ok(dispatch_jsonrpc(&st, "local", &req).unwrap_or_else(|| serde_json::json!({ "ok": true })))
-    })
-    .await
-    .map_err(|e| format!("MCP test task failed: {}", e))?
 }
 
 #[cfg(test)]
@@ -4998,5 +5172,78 @@ mod mcp_tests {
         assert!(!blocked);
         assert!(msg.contains("no longer running"));
         assert_eq!(state.browser_cdp.port(), None);
+    }
+
+    #[test]
+    fn attack_surface_mcp_policies_origin_and_atomic_validation() {
+        let state = make_mcp_test_state();
+
+        // 1. annotate_attack_surface must be blocked in read-only mode
+        state.mcp.config.write().unwrap().read_only = true;
+        let err = execute_tool(
+            &state,
+            "annotate_attack_surface",
+            &serde_json::json!({ "endpoint_id": "ep_test", "coverage_status": "safe" }),
+        )
+        .unwrap_err();
+        assert!(err.1, "annotate_attack_surface must be blocked under read_only");
+        state.mcp.config.write().unwrap().read_only = false;
+
+        // 2. Malformed hypothesis without title must error and NOT commit principal rename
+        let err = execute_tool(
+            &state,
+            "annotate_attack_surface",
+            &serde_json::json!({
+                "principal_id": "prin_1",
+                "principal_label": "ShouldNotCommit",
+                "endpoint_id": "ep_test",
+                "hypothesis": { "detail": "missing title" }
+            }),
+        )
+        .unwrap_err();
+        assert!(!err.1);
+        assert!(err.0.contains("title"));
+        let saved = state.attack_surface.snapshot_saved();
+        assert!(!saved.principal_labels.contains_key("prin_1"));
+
+        // 3. Disabling surface tools must block resources/read AND hide them from resources/list
+        {
+            let mut cfg = state.mcp.config.write().unwrap();
+            cfg.disabled_tools.push("get_attack_surface_overview".to_string());
+            cfg.disabled_tools.push("query_attack_surface".to_string());
+        }
+        let list_resp = dispatch_jsonrpc(
+            &state,
+            "local",
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 10, "method": "resources/list", "params": {} }),
+        )
+        .unwrap();
+        let uris: Vec<&str> = list_resp["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["uri"].as_str())
+            .collect();
+        assert!(!uris.contains(&"rustsuite://surface/overview"));
+        assert!(!uris.contains(&"rustsuite://surface/endpoints"));
+
+        for blocked_uri in ["rustsuite://surface/overview", "rustsuite://surface/endpoints"] {
+            let res = dispatch_jsonrpc(
+                &state,
+                "local",
+                &serde_json::json!({ "jsonrpc": "2.0", "id": 11, "method": "resources/read", "params": { "uri": blocked_uri } }),
+            )
+            .unwrap();
+            assert!(res["error"].is_object());
+            let latest_log = state.mcp.logs.lock().unwrap().first().unwrap().clone();
+            assert_eq!(latest_log.status, "blocked");
+        }
+
+        // 4. Origin validation restricts cross-origin browser requests to loopback
+        assert!(is_allowed_mcp_origin("http://127.0.0.1:1420"));
+        assert!(is_allowed_mcp_origin("http://localhost:5173"));
+        assert!(is_allowed_mcp_origin("tauri://localhost"));
+        assert!(!is_allowed_mcp_origin("https://evil.example.com"));
+        assert!(!is_allowed_mcp_origin("http://127.0.0.1.evil.com"));
     }
 }

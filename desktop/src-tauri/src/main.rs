@@ -3515,6 +3515,7 @@ fn proxy_history(state: State<'_, Arc<AppState>>) -> Vec<HttpEntryDto> {
 #[tauri::command]
 fn proxy_delete_item(state: State<'_, Arc<AppState>>, id: u64) {
     state.deleted_ids.write().unwrap().insert(id);
+    state.attack_surface.bump_and_emit("entry_deleted");
 }
 
 #[tauri::command]
@@ -3537,6 +3538,7 @@ fn proxy_clear_history(state: State<'_, Arc<AppState>>) {
     state.deleted_ids.write().unwrap().clear();
     state.highlights.write().unwrap().clear();
     state.ctx.store().clear();
+    state.attack_surface.bump_and_emit("history_cleared");
 }
 
 #[tauri::command]
@@ -3724,6 +3726,7 @@ fn scope_save(state: State<'_, Arc<AppState>>, rules: Vec<ScopeRuleDto>) {
     *scope.exclude().write().unwrap() = exc;
     state.ctx.scope_changed();
     project::mark_project_dirty(&state);
+    state.attack_surface.bump_and_emit("scope_changed");
 }
 
 // ---- Repeater & Rhai Custom Actions ----
@@ -11916,7 +11919,6 @@ fn main() {
             mcp::mcp_rotate_token,
             mcp::mcp_logs_list,
             mcp::mcp_logs_clear,
-            mcp::mcp_test_call,
             tcp_proxy::tcp_status,
             tcp_proxy::tcp_listeners_list,
             tcp_proxy::tcp_listener_add,

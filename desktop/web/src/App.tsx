@@ -70,13 +70,56 @@ interface MinimalExchange {
 }
 
 function normalizeHostName(host: string): string {
-  return host.replace(/^https?:\/\//, "").replace(/:\d+$/, "");
+  const cleaned = host.trim().replace(/^https?:\/\//i, "");
+  if (cleaned.startsWith("[")) {
+    const closeIdx = cleaned.indexOf("]");
+    if (closeIdx > 0) return cleaned.slice(0, closeIdx + 1);
+    return cleaned;
+  }
+  // Only strip :port when there is a single colon (IPv4 / hostname), never bare IPv6 like "::1".
+  const firstColon = cleaned.indexOf(":");
+  const lastColon = cleaned.lastIndexOf(":");
+  if (firstColon > 0 && firstColon === lastColon && /^\d+$/.test(cleaned.slice(lastColon + 1))) {
+    return cleaned.slice(0, lastColon);
+  }
+  return cleaned;
+}
+
+function hostHasExplicitPort(hostWithoutScheme: string): boolean {
+  if (hostWithoutScheme.startsWith("[")) {
+    return /\]:\d+$/.test(hostWithoutScheme);
+  }
+  const firstColon = hostWithoutScheme.indexOf(":");
+  const lastColon = hostWithoutScheme.lastIndexOf(":");
+  return (
+    firstColon > 0 &&
+    firstColon === lastColon &&
+    /^\d+$/.test(hostWithoutScheme.slice(lastColon + 1))
+  );
 }
 
 function normalizeHostUrl(host: string, secure: boolean): string {
-  if (/^https?:\/\//i.test(host)) return host;
-  return `${secure ? "https" : "http"}://${host}`;
+  const trimmed = host.trim();
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  const isBareIpv6 = trimmed.includes(":") && !trimmed.startsWith("[") && trimmed.indexOf(":") !== trimmed.lastIndexOf(":");
+  const formatted = isBareIpv6 ? `[${trimmed}]` : trimmed;
+  return `${secure ? "https" : "http"}://${formatted}`;
 }
+
+function buildIntruderTargetUrl(host: string, port: number, secure: boolean): string {
+  const scheme = secure ? "https" : "http";
+  const withoutScheme = host.trim().replace(/^https?:\/\//i, "");
+  if (hostHasExplicitPort(withoutScheme)) {
+    return `${scheme}://${withoutScheme}`;
+  }
+  const isBareIpv6 = withoutScheme.includes(":") && !withoutScheme.startsWith("[");
+  const formattedHost = isBareIpv6 ? `[${withoutScheme}]` : withoutScheme;
+  const resolvedPort = port > 0 ? port : secure ? 443 : 80;
+  return `${scheme}://${formattedHost}:${resolvedPort}`;
+}
+
+const MAX_FRONTEND_HTTP_ENTRIES = 10000;
+const MAX_FRONTEND_WS_FRAMES = 5000;
 
 function parseFirstLine(raw: string): { method: string; url: string } {
   const first = raw.split(/\r?\n/, 1)[0] ?? "";
@@ -132,6 +175,7 @@ export default function App() {
   const [wsFrames, setWsFrames] = React.useState<WsFrameItem[]>([]);
   const [matchReplaceRules, setMatchReplaceRules] = React.useState<MatchReplaceRuleDto[]>([]);
   const [scopeRules, setScopeRules] = React.useState<ScopeRuleDto[]>([]);
+  const [scopeRevision, setScopeRevision] = React.useState(0);
   const [organizerItems, setOrganizerItems] = React.useState<OrganizerItemDto[]>([]);
   const [alerts, setAlerts] = React.useState<AlertItem[]>([]);
   const [issues, setIssues] = React.useState<IssueItem[]>([]);
@@ -582,208 +626,281 @@ export default function App() {
     setTcpCodecProfiles(tcpP);
   }, []);
 
-  React.useEffect(() => {
-    void refreshAll();
-    let stopTraffic = () => {};
-    let stopWs = () => {};
-    let stopIntercept = () => {};
-    let stopAlert = () => {};
-    let stopProxyStatus = () => {};
-    let stopMcpStatus = () => {};
-    let stopMcpLog = () => {};
-    let stopMcpRepeater = () => {};
-    let stopMcpIntruder = () => {};
-    let stopMcpState = () => {};
-    let stopTcpPacket = () => {};
-    let stopTcpStatus = () => {};
-    let stopTcpIntercept = () => {};
-    let stopTcpCodec = () => {};
-    let stopTcpHistUpd = () => {};
-    let stopTcpListenersUpd = () => {};
+  const entriesRef = React.useRef<HttpEntry[]>(entries);
+  entriesRef.current = entries;
+  const scopeRulesRef = React.useRef<ScopeRuleDto[]>(scopeRules);
+  scopeRulesRef.current = scopeRules;
+  const activeToolRef = React.useRef<ToolId>(activeTool);
+  activeToolRef.current = activeTool;
 
-    let trafficBatch: HttpEntry[] = [];
-    let trafficFlushTimer: number | null = null;
+  const trafficBatchRef = React.useRef<HttpEntry[]>([]);
+  const trafficFlushTimerRef = React.useRef<number | null>(null);
+  const wsBatchRef = React.useRef<WsFrameItem[]>([]);
+  const wsFlushTimerRef = React.useRef<number | null>(null);
+  const tcpBatchRef = React.useRef<TcpPacketDto[]>([]);
+  const tcpFlushTimerRef = React.useRef<number | null>(null);
+
+  const resetLiveBatches = React.useCallback(() => {
+    trafficBatchRef.current = [];
+    if (trafficFlushTimerRef.current !== null) {
+      window.clearTimeout(trafficFlushTimerRef.current);
+      trafficFlushTimerRef.current = null;
+    }
+    wsBatchRef.current = [];
+    if (wsFlushTimerRef.current !== null) {
+      window.clearTimeout(wsFlushTimerRef.current);
+      wsFlushTimerRef.current = null;
+    }
+    tcpBatchRef.current = [];
+    if (tcpFlushTimerRef.current !== null) {
+      window.clearTimeout(tcpFlushTimerRef.current);
+      tcpFlushTimerRef.current = null;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    resetLiveBatches();
+    void refreshAll();
+    let disposed = false;
+    const unsubs: Array<() => void> = [];
+    const register = (p: Promise<() => void>) => {
+      void p.then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unsubs.push(fn);
+        }
+      });
+    };
+
     const flushTrafficBatch = () => {
-      trafficFlushTimer = null;
-      if (trafficBatch.length === 0) return;
-      const incoming = trafficBatch.reverse();
+      trafficFlushTimerRef.current = null;
+      if (disposed || trafficBatchRef.current.length === 0) return;
+      const incomingRaw = trafficBatchRef.current.reverse();
+      trafficBatchRef.current = [];
+      let addedCount = 0;
+      setEntries((prev) => {
+        const seen = new Set<number>();
+        const dedupIncoming: HttpEntry[] = [];
+        for (const item of incomingRaw) {
+          if (!seen.has(item.id)) {
+            seen.add(item.id);
+            dedupIncoming.push(item);
+          }
+        }
+        const filteredPrev = prev.filter((e) => !seen.has(e.id));
+        addedCount = dedupIncoming.length - (prev.length - filteredPrev.length);
+        const merged = [...dedupIncoming, ...filteredPrev];
+        return merged.length > MAX_FRONTEND_HTTP_ENTRIES
+          ? merged.slice(0, MAX_FRONTEND_HTTP_ENTRIES)
+          : merged;
+      });
+      if (addedCount > 0) {
+        setProjectSession((prev) =>
+          prev ? { ...prev, dirty: true, entryCount: prev.entryCount + addedCount } : prev,
+        );
+      }
+    };
+
+    const flushWsBatch = () => {
+      wsFlushTimerRef.current = null;
+      if (disposed || wsBatchRef.current.length === 0) return;
+      const incoming = wsBatchRef.current.reverse();
       const addedCount = incoming.length;
-      trafficBatch = [];
-      setEntries((prev) => [...incoming, ...prev]);
+      wsBatchRef.current = [];
+      setWsFrames((prev) => {
+        const merged = [...incoming, ...prev];
+        return merged.length > MAX_FRONTEND_WS_FRAMES
+          ? merged.slice(0, MAX_FRONTEND_WS_FRAMES)
+          : merged;
+      });
       setProjectSession((prev) =>
-        prev ? { ...prev, dirty: true, entryCount: prev.entryCount + addedCount } : prev,
+        prev ? { ...prev, dirty: true, wsCount: prev.wsCount + addedCount } : prev,
       );
     };
 
-    void listenEvent<HttpEntry>("traffic-added", (entry) => {
-      trafficBatch.push(entry);
-      if (trafficFlushTimer === null) {
-        trafficFlushTimer = window.setTimeout(flushTrafficBatch, 80);
-      }
-    }).then((fn) => {
-      stopTraffic = () => {
-        if (trafficFlushTimer !== null) {
-          window.clearTimeout(trafficFlushTimer);
-          trafficFlushTimer = null;
+    const flushTcpBatch = () => {
+      tcpFlushTimerRef.current = null;
+      if (disposed || tcpBatchRef.current.length === 0) return;
+      const incoming = tcpBatchRef.current;
+      tcpBatchRef.current = [];
+      setTcpPackets((prev) => [...prev, ...incoming].slice(-2000));
+    };
+
+    register(
+      listenEvent<HttpEntry>("traffic-added", (entry) => {
+        if (disposed) return;
+        trafficBatchRef.current.push(entry);
+        if (trafficFlushTimerRef.current === null) {
+          trafficFlushTimerRef.current = window.setTimeout(flushTrafficBatch, 80);
         }
-        fn();
-      };
-    });
+      }),
+    );
 
-    void listenEvent<WsFrameItem>("ws-added", (frame) => {
-      setWsFrames((prev) => [frame, ...prev]);
-      setProjectSession((prev) => (prev ? { ...prev, dirty: true, wsCount: prev.wsCount + 1 } : prev));
-    }).then((fn) => {
-      stopWs = fn;
-    });
+    register(
+      listenEvent<WsFrameItem>("ws-added", (frame) => {
+        if (disposed) return;
+        wsBatchRef.current.push(frame);
+        if (wsFlushTimerRef.current === null) {
+          wsFlushTimerRef.current = window.setTimeout(flushWsBatch, 100);
+        }
+      }),
+    );
 
-    void listenEvent<InterceptItem[]>("intercept-updated", (queue) => {
-      setInterceptQueue(queue);
-    }).then((fn) => {
-      stopIntercept = fn;
-    });
+    register(
+      listenEvent<InterceptItem[]>("intercept-updated", (queue) => {
+        if (!disposed) setInterceptQueue(queue);
+      }),
+    );
 
-    void listenEvent<AlertItem>("alert-added", (alert) => {
-      setAlerts((prev) => [alert, ...prev]);
-    }).then((fn) => {
-      stopAlert = fn;
-    });
+    register(
+      listenEvent<AlertItem>("alert-added", (alert) => {
+        if (!disposed) setAlerts((prev) => [alert, ...prev]);
+      }),
+    );
 
-    void listenEvent<ProxyStatusDto>("proxy-status-changed", (st) => {
-      setProxyStatus(st);
-    }).then((fn) => {
-      stopProxyStatus = fn;
-    });
+    register(
+      listenEvent<ProxyStatusDto>("proxy-status-changed", (st) => {
+        if (!disposed) setProxyStatus(st);
+      }),
+    );
 
-    void listenEvent<McpStatusDto>("mcp-status-changed", (st) => {
-      setMcpStatus(st);
-    }).then((fn) => {
-      stopMcpStatus = fn;
-    });
+    register(
+      listenEvent<McpStatusDto>("mcp-status-changed", (st) => {
+        if (!disposed) setMcpStatus(st);
+      }),
+    );
 
-    void listenEvent<McpLogEntryDto>("mcp-log-added", (entry) => {
-      setMcpLogs((prev) => [...prev, entry].slice(-500));
-    }).then((fn) => {
-      stopMcpLog = fn;
-    });
+    register(
+      listenEvent<McpLogEntryDto>("mcp-log-added", (entry) => {
+        if (!disposed) setMcpLogs((prev) => [...prev, entry].slice(-500));
+      }),
+    );
 
-    void listenEvent<McpSendToRepeaterEvent>("mcp-send-to-repeater", (ev) => {
-      repSeq.current += 1;
-      const id = `rep-${repSeq.current}`;
-      setRepeaterTabs((prev) => [
-        ...prev,
-        {
-          id,
-          title: ev.title?.trim() || `MCP ${repSeq.current}`,
-          host: normalizeHostName(ev.host),
-          port: ev.port || (ev.secure ? 443 : 80),
-          secure: ev.secure,
-          http2: Boolean(ev.http2),
-          requestRaw: ev.requestRaw,
-          responseRaw: "",
-          notes: "Created by MCP client",
-          statusLine: "Loaded from MCP send_to_repeater",
-          history: [],
-          historyIdx: -1,
-        },
-      ]);
-      setActiveRepId(id);
-      setUnreadTools((prev) => ({ ...prev, repeater: true }));
-    }).then((fn) => {
-      stopMcpRepeater = fn;
-    });
+    register(
+      listenEvent<McpSendToRepeaterEvent>("mcp-send-to-repeater", (ev) => {
+        if (disposed) return;
+        repSeq.current += 1;
+        const id = `rep-${repSeq.current}`;
+        setRepeaterTabs((prev) => [
+          ...prev,
+          {
+            id,
+            title: ev.title?.trim() || `MCP ${repSeq.current}`,
+            host: normalizeHostName(ev.host),
+            port: ev.port || (ev.secure ? 443 : 80),
+            secure: ev.secure,
+            http2: Boolean(ev.http2),
+            requestRaw: ev.requestRaw,
+            responseRaw: "",
+            notes: "Created by MCP client",
+            statusLine: "Loaded from MCP send_to_repeater",
+            history: [],
+            historyIdx: -1,
+          },
+        ]);
+        setActiveRepId(id);
+        setUnreadTools((prev) => ({ ...prev, repeater: true }));
+      }),
+    );
 
-    void listenEvent<McpSendToIntruderEvent>("mcp-send-to-intruder", (ev) => {
-      intSeq.current += 1;
-      const id = `int-${intSeq.current}`;
-      setIntruderTabs((prev) => [
-        ...prev,
-        {
-          id,
-          title: ev.title?.trim() || `MCP ${intSeq.current}`,
-          attackType: (ev.attackType as IntruderTabModel["attackType"]) || "Sniper",
-          target: ev.target,
-          updateHostHeader: true,
-          markedRequest: ev.markedRequest,
-          payloads: Array.isArray(ev.payloads) ? ev.payloads : [],
-          threads: 8,
-          delayMs: 0,
-          http2: false,
-          grepRegex: "",
-        },
-      ]);
-      setActiveIntId(id);
-      setUnreadTools((prev) => ({ ...prev, intruder: true }));
-    }).then((fn) => {
-      stopMcpIntruder = fn;
-    });
+    register(
+      listenEvent<McpSendToIntruderEvent>("mcp-send-to-intruder", (ev) => {
+        if (disposed) return;
+        intSeq.current += 1;
+        const id = `int-${intSeq.current}`;
+        setIntruderTabs((prev) => [
+          ...prev,
+          {
+            id,
+            title: ev.title?.trim() || `MCP ${intSeq.current}`,
+            attackType: (ev.attackType as IntruderTabModel["attackType"]) || "Sniper",
+            target: ev.target,
+            updateHostHeader: true,
+            markedRequest: ev.markedRequest,
+            payloads: Array.isArray(ev.payloads) ? ev.payloads : [],
+            threads: 8,
+            delayMs: 0,
+            http2: false,
+            grepRegex: "",
+          },
+        ]);
+        setActiveIntId(id);
+        setUnreadTools((prev) => ({ ...prev, intruder: true }));
+      }),
+    );
 
-    void listenEvent<Record<string, unknown>>("mcp-state-changed", () => {
-      void refreshAll();
-    }).then((fn) => {
-      stopMcpState = fn;
-    });
+    register(
+      listenEvent<Record<string, unknown>>("mcp-state-changed", () => {
+        if (!disposed) {
+          resetLiveBatches();
+          void refreshAll();
+        }
+      }),
+    );
 
-    void listenEvent<TcpPacketDto>("tcp-packet-added", (pkt) => {
-      setTcpPackets((prev) => [...prev, pkt].slice(-2000));
-    }).then((fn) => {
-      stopTcpPacket = fn;
-    });
+    register(
+      listenEvent<TcpPacketDto>("tcp-packet-added", (pkt) => {
+        if (disposed) return;
+        tcpBatchRef.current.push(pkt);
+        if (tcpFlushTimerRef.current === null) {
+          tcpFlushTimerRef.current = window.setTimeout(flushTcpBatch, 100);
+        }
+      }),
+    );
 
-    void listenEvent<TcpStatusDto>("tcp-status-changed", (st) => {
-      setTcpStatus(st);
-    }).then((fn) => {
-      stopTcpStatus = fn;
-    });
+    register(
+      listenEvent<TcpStatusDto>("tcp-status-changed", (st) => {
+        if (!disposed) setTcpStatus(st);
+      }),
+    );
 
-    void listenEvent<TcpInterceptItemDto[]>("tcp-intercept-updated", (queue) => {
-      setTcpInterceptQueue(queue);
-    }).then((fn) => {
-      stopTcpIntercept = fn;
-    });
+    register(
+      listenEvent<TcpInterceptItemDto[]>("tcp-intercept-updated", (queue) => {
+        if (!disposed) setTcpInterceptQueue(queue);
+      }),
+    );
 
-    void listenEvent<TcpCodecConfigDto>("tcp-codec-changed", (cfg) => {
-      setTcpCodec(cfg);
-    }).then((fn) => {
-      stopTcpCodec = fn;
-    });
+    register(
+      listenEvent<TcpCodecConfigDto>("tcp-codec-changed", (cfg) => {
+        if (!disposed) setTcpCodec(cfg);
+      }),
+    );
 
-    void listenEvent<TcpPacketDto[]>("tcp-history-updated", (all) => {
-      setTcpPackets(all);
-    }).then((fn) => {
-      stopTcpHistUpd = fn;
-    });
+    register(
+      listenEvent<TcpPacketDto[]>("tcp-history-updated", (all) => {
+        if (!disposed) {
+          tcpBatchRef.current = [];
+          setTcpPackets(all);
+        }
+      }),
+    );
 
-    void listenEvent<TcpListenerDto[]>("tcp-listeners-updated", (all) => {
-      setTcpListeners(all);
-    }).then((fn) => {
-      stopTcpListenersUpd = fn;
-    });
+    register(
+      listenEvent<TcpListenerDto[]>("tcp-listeners-updated", (all) => {
+        if (!disposed) setTcpListeners(all);
+      }),
+    );
 
     const timer = window.setInterval(() => {
-      void backend.memoryStats().then(setMemory);
+      void backend.memoryStats().then((m) => {
+        if (!disposed) setMemory(m);
+      });
     }, 3000);
 
     return () => {
-      stopTraffic();
-      stopWs();
-      stopIntercept();
-      stopAlert();
-      stopProxyStatus();
-      stopMcpStatus();
-      stopMcpLog();
-      stopMcpRepeater();
-      stopMcpIntruder();
-      stopMcpState();
-      stopTcpPacket();
-      stopTcpStatus();
-      stopTcpIntercept();
-      stopTcpCodec();
-      stopTcpHistUpd();
-      stopTcpListenersUpd();
+      disposed = true;
+      resetLiveBatches();
+      for (const unsub of unsubs) {
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+      }
       window.clearInterval(timer);
     };
-  }, [refreshAll]);
+  }, [refreshAll, resetLiveBatches]);
 
   const selectTool = (tool: ToolId) => {
     setActiveTool(tool);
@@ -838,6 +955,7 @@ export default function App() {
 
   const handleProjectOpened = React.useCallback(
     (result: ProjectOpenResultDto) => {
+      resetLiveBatches();
       skipNextSyncRef.current = true;
       setProjectSession(result.session);
       setRecentProjects(result.recentProjects);
@@ -852,7 +970,7 @@ export default function App() {
           : `Opened project ${result.session.name} (${result.session.filePath ?? ""})`,
       );
     },
-    [applyWorkspaceSnapshot, refreshAll, pushAlert],
+    [applyWorkspaceSnapshot, refreshAll, pushAlert, resetLiveBatches],
   );
 
   const handleSaveProject = React.useCallback(async () => {
@@ -947,139 +1065,159 @@ export default function App() {
   };
 
   const handleClearHistory = () => {
+    resetLiveBatches();
     setEntries([]);
     void backend.clearHistory();
     pushAlert("proxy", "Cleared HTTP history and Logger buffer");
   };
 
-  const makeContextActionsFromExchange = (entry: MinimalExchange): MessageContextActions => {
-    const hostName = normalizeHostName(entry.host);
-    const hostUrl = normalizeHostUrl(entry.host, entry.secure);
-    const parsedLine = parseFirstLine(entry.requestRaw);
-    const method = entry.method || parsedLine.method;
-    const url = entry.url || parsedLine.url;
-    const labelPrefix = entry.id ? `#${entry.id}` : "Item";
+  const handleSaveScope = React.useCallback((rules: ScopeRuleDto[]) => {
+    setScopeRules(rules);
+    setScopeRevision((n) => n + 1);
+    void backend.saveScope(rules);
+  }, []);
 
-    return {
-      host: hostUrl,
-      onSendToRepeater: () => {
-        repSeq.current += 1;
-        const id = `rep-${repSeq.current}`;
-        const tab: RepeaterTabModel = {
-          id,
-          title: String(repSeq.current),
-          host: hostName,
-          port: entry.port,
-          secure: entry.secure,
-          http2: entry.protocol.includes("2"),
-          requestRaw: entry.requestRaw,
-          responseRaw: entry.responseRaw,
-          notes: entry.notes,
-          statusLine: entry.id ? `Loaded from #${entry.id}` : "Loaded into Repeater",
-          history: [],
-          historyIdx: -1,
-        };
-        setRepeaterTabs((prev) => [...prev, tab]);
-        setActiveRepId(id);
-        setUnreadTools((prev) => ({ ...prev, repeater: activeTool !== "repeater" }));
-      },
-      onSendToIntruder: () => {
-        intSeq.current += 1;
-        const id = `int-${intSeq.current}`;
-        setIntruderTabs((prev) => [
-          ...prev,
-          {
+  const getEntryById = React.useCallback(
+    (id: number): HttpEntry | undefined => entriesRef.current.find((e) => e.id === id),
+    [],
+  );
+
+  const makeContextActionsFromExchange = React.useCallback(
+    (entry: MinimalExchange): MessageContextActions => {
+      const hostName = normalizeHostName(entry.host);
+      const hostUrl = normalizeHostUrl(entry.host, entry.secure);
+      const parsedLine = parseFirstLine(entry.requestRaw);
+      const method = entry.method || parsedLine.method;
+      const url = entry.url || parsedLine.url;
+      const labelPrefix = entry.id ? `#${entry.id}` : "Item";
+
+      return {
+        host: hostUrl,
+        onSendToRepeater: () => {
+          repSeq.current += 1;
+          const id = `rep-${repSeq.current}`;
+          const tab: RepeaterTabModel = {
             id,
-            title: String(intSeq.current),
-            attackType: "Sniper",
-            target: `${hostUrl}:${entry.port}`,
-            updateHostHeader: true,
-            markedRequest: entry.requestRaw,
-            payloads: [],
-            threads: 8,
-            delayMs: 0,
-            http2: entry.protocol.includes("2"),
-            grepRegex: "",
-          },
-        ]);
-        setActiveIntId(id);
-        setUnreadTools((prev) => ({ ...prev, intruder: activeTool !== "intruder" }));
-      },
-      onSendToSequencer: () => {
-        seqReqCounter.current += 1;
-        const id = `seq-${seqReqCounter.current}`;
-        setSequencerRequests((prev) => [
-          ...prev,
-          {
-            id,
+            title: String(repSeq.current),
             host: hostName,
             port: entry.port,
             secure: entry.secure,
-            method,
-            url,
-            rawRequest: entry.requestRaw,
-          },
-        ]);
-        setUnreadTools((prev) => ({ ...prev, sequencer: activeTool !== "sequencer" }));
-      },
-      onSendToDecoder: (text) => {
-        decSeq.current += 1;
-        const id = `dec-${decSeq.current}`;
-        setDecoderTabs((prev) => [
-          ...prev,
-          { id, title: String(decSeq.current), input: text, steps: [] },
-        ]);
-        setActiveDecId(id);
-        setUnreadTools((prev) => ({ ...prev, decoder: activeTool !== "decoder" }));
-      },
-      onSendToComparer: (text) => {
-        cmpSeq.current += 1;
-        setComparerItems((prev) => [
-          ...prev,
-          { id: cmpSeq.current, label: `${labelPrefix} ${method} ${url}`, data: text },
-        ]);
-        setUnreadTools((prev) => ({ ...prev, comparer: activeTool !== "comparer" }));
-      },
-      onSendToOrganizer: () => {
-        void backend
-          .addOrganizer({
-            collection: "Inbox",
-            tool: entry.tool ?? activeTool,
-            status: "New",
-            host: hostUrl,
-            method,
-            url,
-            statusCode: entry.statusCode ?? 0,
-            length: entry.length ?? entry.responseRaw.length,
-            notes: entry.notes,
+            http2: entry.protocol.includes("2"),
             requestRaw: entry.requestRaw,
             responseRaw: entry.responseRaw,
-          })
-          .then((added) => {
-            setOrganizerItems((prev) => [added, ...prev]);
-            setUnreadTools((prev) => ({ ...prev, organizer: activeTool !== "organizer" }));
-          });
-      },
-      onAddToScope: () => {
-        const next: ScopeRuleDto[] = [
-          ...scopeRules,
-          {
-            id: `sc-${Date.now()}`,
-            enabled: true,
-            kind: "include",
-            prefix: hostUrl,
-            includeSubdomains: true,
-          },
-        ];
-        setScopeRules(next);
-        void backend.saveScope(next);
-        pushAlert("scope", `Added ${hostUrl} to target scope`);
-      },
-    };
-  };
+            notes: entry.notes,
+            statusLine: entry.id ? `Loaded from #${entry.id}` : "Loaded into Repeater",
+            history: [],
+            historyIdx: -1,
+          };
+          setRepeaterTabs((prev) => [...prev, tab]);
+          setActiveRepId(id);
+          setUnreadTools((prev) => ({ ...prev, repeater: activeToolRef.current !== "repeater" }));
+        },
+        onSendToIntruder: () => {
+          intSeq.current += 1;
+          const id = `int-${intSeq.current}`;
+          setIntruderTabs((prev) => [
+            ...prev,
+            {
+              id,
+              title: String(intSeq.current),
+              attackType: "Sniper",
+              target: buildIntruderTargetUrl(entry.host, entry.port, entry.secure),
+              updateHostHeader: true,
+              markedRequest: entry.requestRaw,
+              payloads: [],
+              threads: 8,
+              delayMs: 0,
+              http2: entry.protocol.includes("2"),
+              grepRegex: "",
+            },
+          ]);
+          setActiveIntId(id);
+          setUnreadTools((prev) => ({ ...prev, intruder: activeToolRef.current !== "intruder" }));
+        },
+        onSendToSequencer: () => {
+          seqReqCounter.current += 1;
+          const id = `seq-${seqReqCounter.current}`;
+          setSequencerRequests((prev) => [
+            ...prev,
+            {
+              id,
+              host: hostName,
+              port: entry.port,
+              secure: entry.secure,
+              method,
+              url,
+              rawRequest: entry.requestRaw,
+            },
+          ]);
+          setUnreadTools((prev) => ({ ...prev, sequencer: activeToolRef.current !== "sequencer" }));
+        },
+        onSendToDecoder: (text) => {
+          decSeq.current += 1;
+          const id = `dec-${decSeq.current}`;
+          setDecoderTabs((prev) => [
+            ...prev,
+            { id, title: String(decSeq.current), input: text, steps: [] },
+          ]);
+          setActiveDecId(id);
+          setUnreadTools((prev) => ({ ...prev, decoder: activeToolRef.current !== "decoder" }));
+        },
+        onSendToComparer: (text) => {
+          cmpSeq.current += 1;
+          setComparerItems((prev) => [
+            ...prev,
+            { id: cmpSeq.current, label: `${labelPrefix} ${method} ${url}`, data: text },
+          ]);
+          setUnreadTools((prev) => ({ ...prev, comparer: activeToolRef.current !== "comparer" }));
+        },
+        onSendToOrganizer: () => {
+          void backend
+            .addOrganizer({
+              collection: "Inbox",
+              tool: entry.tool ?? activeToolRef.current,
+              status: "New",
+              host: hostUrl,
+              method,
+              url,
+              statusCode: entry.statusCode ?? 0,
+              length: entry.length ?? entry.responseRaw.length,
+              notes: entry.notes,
+              requestRaw: entry.requestRaw,
+              responseRaw: entry.responseRaw,
+            })
+            .then((added) => {
+              setOrganizerItems((prev) => [added, ...prev]);
+              setUnreadTools((prev) => ({ ...prev, organizer: activeToolRef.current !== "organizer" }));
+            });
+        },
+        onAddToScope: () => {
+          const next: ScopeRuleDto[] = [
+            ...scopeRulesRef.current,
+            {
+              id: `sc-${Date.now()}`,
+              enabled: true,
+              kind: "include",
+              prefix: hostUrl,
+              includeSubdomains: true,
+            },
+          ];
+          setScopeRules(next);
+          setScopeRevision((n) => n + 1);
+          void backend.saveScope(next);
+          pushAlert("scope", `Added ${hostUrl} to target scope`);
+        },
+      };
+    },
+    [pushAlert],
+  );
 
-  const makeContextActions = (entry: HttpEntry): MessageContextActions =>
-    makeContextActionsFromExchange(entry);
+  const makeContextActions = React.useCallback(
+    (entry: HttpEntry): MessageContextActions => makeContextActionsFromExchange(entry),
+    [makeContextActionsFromExchange],
+  );
+
+  const surfaceTrafficSignal = `${entries.length}:${entries[0]?.id ?? 0}|${wsFrames.length}:${wsFrames[0]?.id ?? 0}|${tcpPackets.length}:${tcpPackets[tcpPackets.length - 1]?.id ?? 0}|${scopeRevision}`;
 
   const makeOrganizerContextActions = (item: OrganizerItemDto): MessageContextActions => {
     const secure = !item.host.toLowerCase().startsWith("http://");
@@ -1231,7 +1369,10 @@ export default function App() {
 
         {activeTool === "target" && (
           <TargetView
-            entries={entries}
+            surfaceTrafficSignal={surfaceTrafficSignal}
+            getEntryById={getEntryById}
+            scopeRules={scopeRules}
+            onSaveScope={handleSaveScope}
             makeContextActions={makeContextActions}
           />
         )}

@@ -28,6 +28,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
+  Dialog,
+  DialogContent,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -38,18 +43,23 @@ import type { MessageContextActions } from "@/components/workbench/MessageViewer
 import type {
   AttackSurfaceSnapshotDto,
   HttpEntry,
+  ScopeRuleDto,
   SurfaceCategory,
   SurfaceCoverageStatus,
   SurfaceDataFlowDto,
   SurfaceEndpointDossierDto,
   SurfaceEndpointDto,
   SurfaceHostSummaryDto,
+  SurfacePrincipalDto,
   SurfaceProtocol,
   SurfaceRiskLevel,
 } from "@/bridge/types";
 
 export interface AttackSurfaceViewProps {
-  entries: HttpEntry[];
+  surfaceTrafficSignal: string;
+  getEntryById: (id: number) => HttpEntry | undefined;
+  scopeRules: ScopeRuleDto[];
+  onSaveScope: (rules: ScopeRuleDto[]) => void;
   makeContextActions: (entry: HttpEntry) => MessageContextActions;
 }
 
@@ -93,16 +103,36 @@ const MULTI_PART_TLDS = new Set([
   "co.id",
 ]);
 
+function splitHostAndPort(host: string): { bare: string; portSuffix: string; portNum: number | null } {
+  const trimmed = host.trim();
+  if (trimmed.startsWith("[")) {
+    const end = trimmed.indexOf("]");
+    if (end >= 0) {
+      const rest = trimmed.slice(end + 1);
+      const m = rest.match(/^:(\d+)$/);
+      return {
+        bare: trimmed.slice(0, end + 1),
+        portSuffix: m ? rest : "",
+        portNum: m ? Number.parseInt(m[1], 10) : null,
+      };
+    }
+    return { bare: trimmed, portSuffix: "", portNum: null };
+  }
+  // Only split :port when there is a single colon (not bare IPv6 like "::1" or "::ffff:192.0.2.128")
+  const first = trimmed.indexOf(":");
+  const last = trimmed.lastIndexOf(":");
+  if (first > 0 && first === last && /^\d+$/.test(trimmed.slice(last + 1))) {
+    return {
+      bare: trimmed.slice(0, last),
+      portSuffix: trimmed.slice(last),
+      portNum: Number.parseInt(trimmed.slice(last + 1), 10),
+    };
+  }
+  return { bare: trimmed, portSuffix: "", portNum: null };
+}
+
 function stripPort(host: string): string {
-  if (host.startsWith("[")) {
-    const end = host.indexOf("]");
-    return end >= 0 ? host.slice(0, end + 1) : host;
-  }
-  const idx = host.lastIndexOf(":");
-  if (idx > 0 && /^\d+$/.test(host.slice(idx + 1))) {
-    return host.slice(0, idx);
-  }
-  return host;
+  return splitHostAndPort(host).bare;
 }
 
 function extractRootDomain(host: string): string {
@@ -110,6 +140,7 @@ function extractRootDomain(host: string): string {
   if (
     bare === "localhost" ||
     bare.startsWith("[") ||
+    bare.includes(":") ||
     /^\d{1,3}(\.\d{1,3}){3}$/.test(bare)
   ) {
     return bare;
@@ -124,17 +155,31 @@ function extractRootDomain(host: string): string {
 }
 
 function shortHostLabel(host: string, rootDomain: string): string {
-  const bare = stripPort(host).toLowerCase();
-  if (bare === rootDomain) return host;
-  if (bare.endsWith(`.${rootDomain}`)) {
-    return bare.slice(0, bare.length - rootDomain.length - 1);
+  const { bare, portSuffix } = splitHostAndPort(host);
+  const lowerBare = bare.toLowerCase();
+  if (lowerBare === rootDomain) return host;
+  if (lowerBare.endsWith(`.${rootDomain}`)) {
+    return `${lowerBare.slice(0, lowerBare.length - rootDomain.length - 1)}${portSuffix}`;
   }
   return host;
 }
 
+function formatMethodBadge(method: string): string {
+  const u = method.toUpperCase();
+  if (u === "DISCOVERED") return "NEW";
+  if (u === "MQTT PUBLISH") return "PUB";
+  if (u === "MQTT SUBSCRIBE") return "SUB";
+  if (u === "MQTT UNSUBSCRIBE") return "UNSUB";
+  if (u === "MQTT CONNECT") return "CONN";
+  if (u === "MQTT PUBACK") return "PACK";
+  if (u.startsWith("MQTT ")) return u.slice(5, 11);
+  return u.slice(0, 6);
+}
+
 function derivePathCluster(ep: SurfaceEndpointDto): string {
   if (ep.protocol !== "http") {
-    const first = ep.canonicalPath.split("/").filter(Boolean)[0];
+    const cleanPath = ep.canonicalPath.replace(/^topic:/i, "");
+    const first = cleanPath.split("/").filter(Boolean)[0];
     return first ? `${ep.protocol.toUpperCase()} /${first}` : `${ep.protocol.toUpperCase()} stream`;
   }
   if (ep.canonicalPath.toLowerCase().includes("graphql")) {
@@ -221,19 +266,39 @@ function categoryLabel(cat: SurfaceCategory, observed: boolean): string {
   }
 }
 
-function flowKindColor(kind: string): string {
+function flowKindStyle(kind: string): { bg: string; fg: string; border: string } {
   switch (kind) {
     case "jwt":
-      return "#d97706";
+      return { bg: "var(--warn-bg)", fg: "var(--warn-fg)", border: "var(--warn-border)" };
     case "cookie":
-      return "#0284c7";
+      return { bg: "var(--info-bg)", fg: "var(--info-fg)", border: "var(--info-border)" };
     case "csrf":
-      return "#7c3aed";
+      return { bg: "var(--err-bg)", fg: "var(--err-fg)", border: "var(--err-border)" };
     case "entity_id":
-      return "#0d9488";
+      return { bg: "var(--ok-bg)", fg: "var(--ok-fg)", border: "var(--ok-border)" };
     default:
-      return "#2563eb";
+      return { bg: "var(--info-bg)", fg: "var(--info-fg)", border: "var(--info-border)" };
   }
+}
+
+function severityBadgeStyle(sev: string): { bg: string; fg: string } {
+  switch (sev.toLowerCase()) {
+    case "high":
+      return { bg: "var(--err-bg)", fg: "var(--err-fg)" };
+    case "medium":
+      return { bg: "var(--warn-bg)", fg: "var(--warn-fg)" };
+    case "low":
+      return { bg: "var(--ok-bg)", fg: "var(--ok-fg)" };
+    default:
+      return { bg: "var(--info-bg)", fg: "var(--info-fg)" };
+  }
+}
+
+function isEndpointPathPinned(ep: SurfaceEndpointDto, pinnedPaths: string[] | undefined): boolean {
+  const rawPath = ep.rawPathsSample[0];
+  if (!rawPath || !pinnedPaths || pinnedPaths.length === 0) return false;
+  const pinKey = `${ep.host}|${ep.method}|${rawPath}`;
+  return pinnedPaths.includes(pinKey) || pinnedPaths.includes(rawPath);
 }
 
 function renderCanonicalPathTokens(path: string): React.ReactNode {
@@ -265,27 +330,44 @@ function renderCanonicalPathTokens(path: string): React.ReactNode {
 
 function makeSyntheticEntryForEndpoint(
   ep: SurfaceEndpointDto,
-  entriesById: Map<number, HttpEntry>,
+  getEntryById: (id: number) => HttpEntry | undefined,
 ): HttpEntry {
   const targetId = ep.sampleEntryIds[0];
-  if (targetId !== undefined && entriesById.has(targetId)) {
-    return entriesById.get(targetId)!;
+  if (targetId !== undefined) {
+    const existing = getEntryById(targetId);
+    if (existing) return existing;
   }
-  const probePath =
+  const baseCanonical = ep.canonicalPath.split("#")[0] || "/";
+  const rawProbe =
     ep.rawPathsSample[0] ||
-    ep.canonicalPath
+    baseCanonical
       .replace(/\{int\}/g, "1")
-      .replace(/\{uuid\}/g, "00000000-0000-0000-0000-000000000000");
+      .replace(/\{uuid\}/g, "00000000-0000-0000-0000-000000000000")
+      .replace(/\{date\}/g, "2026-01-01")
+      .replace(/\{hex_id\}/g, "507f1f77bcf86cd799439011")
+      .replace(/\{email\}/g, "user@example.com")
+      .replace(/\{token\}/g, "sample_token_value")
+      .replace(/\{param\}/g, "1");
+  const probePath = rawProbe.startsWith("/") ? rawProbe : `/${rawProbe}`;
   const probeMethod = ep.method === "DISCOVERED" ? "GET" : ep.method;
-  const reqRaw = `${probeMethod} ${probePath} HTTP/1.1\r\nHost: ${ep.host}\r\nUser-Agent: RustSuite-Probe/1.0\r\nAccept: application/json, */*\r\n\r\n`;
+  const { bare, portNum } = splitHostAndPort(ep.host);
+  const resolvedPort = portNum ?? (ep.port > 0 ? ep.port : ep.secure ? 443 : 80);
+  const isBareIpv6 = bare.includes(":") && !bare.startsWith("[");
+  const formattedHostHeader = isBareIpv6
+    ? portNum
+      ? `[${bare}]:${portNum}`
+      : `[${bare}]`
+    : ep.host;
+  const reqRaw = `${probeMethod} ${probePath} HTTP/1.1\r\nHost: ${formattedHostHeader}\r\nUser-Agent: RustSuite-Probe/1.0\r\nAccept: application/json, */*\r\n\r\n`;
+  const scheme = ep.secure ? "https" : "http";
   return {
     id: 0,
     tool: "Target",
-    host: `${ep.secure ? "https" : "http"}://${ep.host}`,
-    port: ep.port || (ep.secure ? 443 : 80),
+    host: `${scheme}://${formattedHostHeader}`,
+    port: resolvedPort,
     secure: ep.secure,
     method: probeMethod,
-    url: `${ep.secure ? "https" : "http"}://${ep.host}${probePath}`,
+    url: `${scheme}://${formattedHostHeader}${probePath}`,
     path: probePath,
     query: "",
     hasParams: ep.params.length > 0,
@@ -554,6 +636,7 @@ interface OverviewLensProps {
   principalsCount: number;
   flowsCount: number;
   segmentFilter: SegmentFilter;
+  inspectorOpen: boolean;
   onSelectSegment: (seg: SegmentFilter) => void;
   onJumpHost: (host: string) => void;
   onJumpStack: (stack: string) => void;
@@ -567,6 +650,7 @@ const OverviewLens = React.memo(function OverviewLens({
   principalsCount,
   flowsCount,
   segmentFilter,
+  inspectorOpen,
   onSelectSegment,
   onJumpHost,
   onJumpStack,
@@ -611,7 +695,12 @@ const OverviewLens = React.memo(function OverviewLens({
   const pctReviewed = Math.round((metrics.reviewedCount / totalEps) * 100);
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto p-5 md:p-6">
+    <div
+      className={cn(
+        "flex-1 min-h-0 overflow-y-auto p-5 md:p-6 transition-[padding]",
+        inspectorOpen && "pr-[396px]",
+      )}
+    >
       <div className="mx-auto max-w-6xl space-y-5">
         {/* HERO SURFACE CARD + 4-SEGMENT VERTICAL TICK-STRIP */}
         <section className="rounded-2xl border border-border bg-[var(--card)] p-5 space-y-4">
@@ -748,7 +837,7 @@ const OverviewLens = React.memo(function OverviewLens({
                 >
                   <div className="space-y-1.5">
                     <div className="flex items-center gap-2.5">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border bg-[var(--card)] font-mono text-[11px] font-bold text-[var(--brand-accent)]">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border bg-[var(--card)] font-mono text-[11px] font-bold text-[var(--info-fg)]">
                         {hb.shortLabel.slice(0, 2).toUpperCase()}
                       </span>
                       <div className="min-w-0">
@@ -922,6 +1011,7 @@ interface SitemapBoardLensProps {
   hostFilter: string | null;
   selectedEndpointId: string | null;
   selectedClusterKey: string | null;
+  inspectorOpen: boolean;
   onSelectHostFilter: (host: string | null) => void;
   onSelectEndpoint: (id: string) => void;
   onSelectCluster: (key: string) => void;
@@ -934,6 +1024,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
   hostFilter,
   selectedEndpointId,
   selectedClusterKey,
+  inspectorOpen,
   onSelectHostFilter,
   onSelectEndpoint,
   onSelectCluster,
@@ -942,10 +1033,10 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
   const { t } = useI18n();
   const [boardZoom, setBoardZoom] = React.useState(1);
   const [visibleHostCap, setVisibleHostCap] = React.useState(16);
+  const [showAllHostPills, setShowAllHostPills] = React.useState(false);
   const [expandedClusters, setExpandedClusters] = React.useState<Record<string, boolean>>({});
   const [expandedColumns, setExpandedColumns] = React.useState<Record<string, boolean>>({});
 
-  // Reset host cap when host list changes significantly
   React.useEffect(() => {
     setVisibleHostCap(16);
   }, [hostFilter]);
@@ -960,6 +1051,18 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
 
   const visibleBoards = hostBoards.slice(0, visibleHostCap);
   const hiddenBoardCount = Math.max(0, hostBoards.length - visibleBoards.length);
+
+  // Always include the active hostFilter pill even if it ranks past #28
+  const quickJumpPills = React.useMemo(() => {
+    if (showAllHostPills) return allScopedHostBoards;
+    const top = allScopedHostBoards.slice(0, 28);
+    if (hostFilter && !top.some((hb) => hb.host === hostFilter)) {
+      const activeBoard = allScopedHostBoards.find((hb) => hb.host === hostFilter);
+      if (activeBoard) return [activeBoard, ...top];
+    }
+    return top;
+  }, [allScopedHostBoards, hostFilter, showAllHostPills]);
+  const hiddenPillCount = Math.max(0, allScopedHostBoards.length - quickJumpPills.length);
 
   return (
     <div className="rs-dot-grid relative flex flex-1 flex-col min-h-0 overflow-hidden bg-[var(--background)]">
@@ -977,7 +1080,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
         >
           {t("surface.allDomains")} ({allScopedHostBoards.length})
         </button>
-        {allScopedHostBoards.slice(0, 28).map((hb) => {
+        {quickJumpPills.map((hb) => {
           const active = hostFilter === hb.host;
           return (
             <button
@@ -995,37 +1098,49 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
               <span className="max-w-[130px] truncate font-mono text-[11.5px]">
                 {hb.shortLabel}
               </span>
-              <span className="font-mono text-[10.5px] opacity-70 tabular-nums">
+              <span className="font-mono text-[10.5px] opacity-75 tabular-nums">
                 {hb.endpoints.length}
               </span>
             </button>
           );
         })}
         {allScopedHostBoards.length > 28 && (
-          <span className="shrink-0 px-1.5 font-mono text-[11px] text-muted-foreground">
-            +{allScopedHostBoards.length - 28}
-          </span>
+          <button
+            type="button"
+            onClick={() => setShowAllHostPills((v) => !v)}
+            className="shrink-0 rounded-full border border-dashed border-border px-2.5 py-1 font-mono text-[11px] text-muted-foreground hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer"
+          >
+            {showAllHostPills ? t("surface.collapseZone") : `+${hiddenPillCount}`}
+          </button>
         )}
       </div>
 
       {/* Airy Horizontal Domain Columns Canvas */}
-      <div className="flex-1 min-h-0 overflow-auto p-6 pr-20">
+      <div
+        className={cn(
+          "flex-1 min-h-0 overflow-auto p-6 transition-[padding]",
+          inspectorOpen ? "pr-[444px]" : "pr-20",
+        )}
+      >
         {visibleBoards.length === 0 ? (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
             {t("surface.noMatchingEndpoints")}
           </div>
         ) : (
           <div
-            style={{
-              transform: boardZoom === 1 ? undefined : `scale(${boardZoom})`,
-              transformOrigin: "top left",
-              width: boardZoom === 1 ? undefined : `${Math.round(100 / boardZoom)}%`,
-            }}
+            style={
+              boardZoom === 1
+                ? undefined
+                : ({ zoom: boardZoom } as React.CSSProperties)
+            }
             className="flex items-start gap-5 pb-12"
           >
             {visibleBoards.map((hb) => {
-              const colExpanded = Boolean(expandedColumns[hb.host]) || Boolean(hostFilter);
-              const visibleClusters = colExpanded ? hb.clusters : hb.clusters.slice(0, 8);
+              const defaultClusterCap = hostFilter ? 12 : 8;
+              const colExpanded = Boolean(expandedColumns[hb.host]);
+              const visibleClusters = colExpanded
+                ? hb.clusters
+                : hb.clusters.slice(0, defaultClusterCap);
               const hiddenClusterCount = hb.clusters.length - visibleClusters.length;
 
               return (
@@ -1073,7 +1188,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                     )}
 
                     {hb.outFlows.length > 0 && (
-                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 border-t border-border pt-1.5 font-mono text-[10.5px] text-[var(--brand-accent)]">
+                      <div className="flex flex-wrap gap-x-2 gap-y-0.5 border-t border-border pt-1.5 font-mono text-[10.5px] text-[var(--info-fg)]">
                         {hb.outFlows.slice(0, 2).map((fl) => (
                           <span
                             key={`${fl.toHost}:${fl.field}`}
@@ -1090,12 +1205,14 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                   {/* Path Group Cards Stacked Inside Column */}
                   <div className="space-y-2.5">
                     {visibleClusters.map((cl) => {
+                      const defaultEpCap = hostFilter ? 8 : 3;
                       const isExpanded =
                         Boolean(expandedClusters[cl.key]) ||
-                        cl.endpoints.length <= 3 ||
-                        Boolean(hostFilter);
+                        cl.endpoints.length <= defaultEpCap;
                       const isFocused = selectedClusterKey === cl.key;
-                      const shownEps = isExpanded ? cl.endpoints : cl.endpoints.slice(0, 3);
+                      const shownEps = isExpanded
+                        ? cl.endpoints
+                        : cl.endpoints.slice(0, defaultEpCap);
 
                       return (
                         <div
@@ -1159,14 +1276,19 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                     />
                                     <span
                                       className="w-11 shrink-0 font-mono text-[11px] font-bold"
-                                      style={{ color: methodColor(ep.method) }}
+                                      style={{
+                                        color: epSel
+                                          ? "var(--selection-fg)"
+                                          : methodColor(ep.method),
+                                      }}
                                     >
-                                      {ep.method === "DISCOVERED"
-                                        ? "NEW"
-                                        : ep.method.slice(0, 6)}
+                                      {formatMethodBadge(ep.method)}
                                     </span>
                                     <span
-                                      className="min-w-0 flex-1 truncate font-mono text-xs text-foreground"
+                                      className={cn(
+                                        "min-w-0 flex-1 truncate font-mono text-xs",
+                                        epSel ? "text-[var(--selection-fg)]" : "text-foreground",
+                                      )}
                                       title={ep.canonicalPath}
                                     >
                                       {renderCanonicalPathTokens(sub)}
@@ -1175,11 +1297,25 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                       <Star className="h-3 w-3 shrink-0 fill-[#d97706] text-[#d97706]" />
                                     )}
                                     {!ep.observed ? (
-                                      <span className="shrink-0 rounded-xs border border-dashed border-border px-1 font-mono text-[10px] text-muted-foreground">
+                                      <span
+                                        className={cn(
+                                          "shrink-0 rounded-xs border border-dashed px-1 font-mono text-[10px]",
+                                          epSel
+                                            ? "border-[var(--selection-fg)]/45 text-[var(--selection-fg)]/90"
+                                            : "border-border text-muted-foreground",
+                                        )}
+                                      >
                                         JS
                                       </span>
                                     ) : (
-                                      <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                                      <span
+                                        className={cn(
+                                          "shrink-0 font-mono text-[10.5px] tabular-nums",
+                                          epSel
+                                            ? "text-[var(--selection-fg)]/85"
+                                            : "text-muted-foreground",
+                                        )}
+                                      >
                                         {ep.statuses[0] ?? ""}
                                       </span>
                                     )}
@@ -1191,13 +1327,25 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                         <span
                                           key={`${p.location}:${p.name}`}
                                           title={`${p.location} · ${p.inferredType}`}
-                                          className="rounded-xs border border-border bg-[var(--background)] px-1.5 py-0 font-mono text-[10px] text-muted-foreground"
+                                          className={cn(
+                                            "rounded-xs border px-1.5 py-0 font-mono text-[10px]",
+                                            epSel
+                                              ? "border-[var(--selection-fg)]/30 bg-[var(--selection-fg)]/10 text-[var(--selection-fg)]"
+                                              : "border-border bg-[var(--background)] text-muted-foreground",
+                                          )}
                                         >
                                           {p.name}
                                         </span>
                                       ))}
                                       {ep.params.length > 3 && (
-                                        <span className="font-mono text-[10px] text-muted-foreground">
+                                        <span
+                                          className={cn(
+                                            "font-mono text-[10px]",
+                                            epSel
+                                              ? "text-[var(--selection-fg)]/80"
+                                              : "text-muted-foreground",
+                                          )}
+                                        >
                                           +{ep.params.length - 3}
                                         </span>
                                       )}
@@ -1208,7 +1356,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                             })}
                           </div>
 
-                          {cl.endpoints.length > 3 && !hostFilter && (
+                          {cl.endpoints.length > defaultEpCap && (
                             <button
                               type="button"
                               onClick={() => toggleCluster(cl.key)}
@@ -1217,7 +1365,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                               {isExpanded
                                 ? t("surface.collapseZone")
                                 : t("surface.showMoreInZone", {
-                                    count: cl.endpoints.length - 3,
+                                    count: cl.endpoints.length - defaultEpCap,
                                   })}
                             </button>
                           )}
@@ -1225,13 +1373,15 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                       );
                     })}
 
-                    {hiddenClusterCount > 0 && (
+                    {(hiddenClusterCount > 0 || colExpanded) && hb.clusters.length > defaultClusterCap && (
                       <button
                         type="button"
                         onClick={() => toggleColumn(hb.host)}
                         className="w-full rounded-xl border border-dashed border-border bg-[var(--card)]/70 py-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-[var(--brand-accent)] hover:text-foreground cursor-pointer"
                       >
-                        {t("surface.showMoreItems", { count: hiddenClusterCount })}
+                        {colExpanded
+                          ? t("surface.collapseZone")
+                          : t("surface.showMoreItems", { count: hiddenClusterCount })}
                       </button>
                     )}
                   </div>
@@ -1291,8 +1441,10 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
 
 interface EndpointsLensProps {
   endpoints: SurfaceEndpointDto[];
+  filterKey: string;
   hostTechByHost: Map<string, string[]>;
   selectedEndpointId: string | null;
+  inspectorOpen: boolean;
   coverageLabel: (st: SurfaceCoverageStatus) => string;
   onSelectEndpoint: (id: string) => void;
   onToggleFocus: (ep: SurfaceEndpointDto) => void;
@@ -1300,8 +1452,10 @@ interface EndpointsLensProps {
 
 const EndpointsLens = React.memo(function EndpointsLens({
   endpoints,
+  filterKey,
   hostTechByHost,
   selectedEndpointId,
+  inspectorOpen,
   coverageLabel,
   onSelectEndpoint,
   onToggleFocus,
@@ -1311,14 +1465,19 @@ const EndpointsLens = React.memo(function EndpointsLens({
 
   React.useEffect(() => {
     setLimit(150);
-  }, [endpoints.length]);
+  }, [filterKey]);
 
   const visible = endpoints.slice(0, limit);
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto p-5">
-      <div className="mx-auto max-w-6xl overflow-hidden rounded-2xl border border-border bg-[var(--card)]">
-        <table className="w-full border-collapse text-left text-xs">
+    <div
+      className={cn(
+        "flex flex-1 flex-col min-h-0 p-5 transition-[padding]",
+        inspectorOpen && "pr-[396px]",
+      )}
+    >
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col min-h-0 rounded-2xl border border-border bg-[var(--card)] overflow-auto">
+        <table className="w-full min-w-[780px] border-collapse text-left text-xs">
           <thead className="sticky top-0 z-10 border-b border-border bg-[var(--grid-header)] text-[11px] font-medium text-[var(--grid-header-fg)]">
             <tr>
               <th className="w-9 px-2.5 py-2.5 text-center">★</th>
@@ -1339,6 +1498,7 @@ const EndpointsLens = React.memo(function EndpointsLens({
               return (
                 <tr
                   key={ep.id}
+                  data-selected={isSel ? "true" : undefined}
                   onClick={() => onSelectEndpoint(ep.id)}
                   className={cn(
                     "cursor-pointer transition-colors",
@@ -1359,23 +1519,39 @@ const EndpointsLens = React.memo(function EndpointsLens({
                         "mx-auto h-3.5 w-3.5 transition-colors",
                         ep.annotation.humanPriority
                           ? "fill-[#d97706] text-[#d97706]"
-                          : "text-muted-foreground/35 hover:text-muted-foreground",
+                          : isSel
+                            ? "text-[var(--selection-fg)]/50 hover:text-[var(--selection-fg)]"
+                            : "text-muted-foreground/35 hover:text-muted-foreground",
                       )}
                     />
                   </td>
                   <td
                     className="px-2.5 py-2 font-mono text-[11px] font-bold"
-                    style={{ color: methodColor(ep.method) }}
+                    style={{
+                      color: isSel ? "var(--selection-fg)" : methodColor(ep.method),
+                    }}
                   >
                     {ep.method}
                   </td>
                   <td className="px-2.5 py-2">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-xs text-foreground">
+                      <span
+                        className={cn(
+                          "font-mono text-xs",
+                          isSel ? "text-[var(--selection-fg)]" : "text-foreground",
+                        )}
+                      >
                         {renderCanonicalPathTokens(ep.canonicalPath)}
                       </span>
                       {!ep.observed && (
-                        <span className="rounded-xs border border-dashed border-border px-1 font-mono text-[10px] text-muted-foreground">
+                        <span
+                          className={cn(
+                            "rounded-xs border border-dashed px-1 font-mono text-[10px]",
+                            isSel
+                              ? "border-[var(--selection-fg)]/45 text-[var(--selection-fg)]/90"
+                              : "border-border text-muted-foreground",
+                          )}
+                        >
                           JS
                         </span>
                       )}
@@ -1386,39 +1562,76 @@ const EndpointsLens = React.memo(function EndpointsLens({
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 font-mono text-[10.5px] text-muted-foreground">
+                    <div
+                      className={cn(
+                        "mt-0.5 font-mono text-[10.5px]",
+                        isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
+                      )}
+                    >
                       {ep.host} · {ep.protocol.toUpperCase()}
                     </div>
                   </td>
-                  <td className="px-2.5 py-2 text-[11px] text-muted-foreground">
+                  <td
+                    className={cn(
+                      "px-2.5 py-2 text-[11px]",
+                      isSel ? "text-[var(--selection-fg)]/85" : "text-muted-foreground",
+                    )}
+                  >
                     {stack.slice(0, 2).join(" · ") || "—"}
                   </td>
                   <td className="px-2.5 py-2">
                     {ep.params.length === 0 ? (
-                      <span className="text-[11px] text-muted-foreground">—</span>
+                      <span
+                        className={cn(
+                          "text-[11px]",
+                          isSel ? "text-[var(--selection-fg)]/75" : "text-muted-foreground",
+                        )}
+                      >
+                        —
+                      </span>
                     ) : (
                       <div className="flex flex-wrap items-center gap-1">
                         {ep.params.slice(0, 4).map((p) => (
                           <span
                             key={`${p.location}:${p.name}`}
                             title={`${p.location} · ${p.inferredType}`}
-                            className="rounded-xs border border-border bg-[var(--background)] px-1.5 py-0 font-mono text-[10px] text-foreground"
+                            className={cn(
+                              "rounded-xs border px-1.5 py-0 font-mono text-[10px]",
+                              isSel
+                                ? "border-[var(--selection-fg)]/30 bg-[var(--selection-fg)]/10 text-[var(--selection-fg)]"
+                                : "border-border bg-[var(--background)] text-foreground",
+                            )}
                           >
                             {p.name}
                           </span>
                         ))}
                         {ep.params.length > 4 && (
-                          <span className="font-mono text-[10px] text-muted-foreground">
+                          <span
+                            className={cn(
+                              "font-mono text-[10px]",
+                              isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
+                            )}
+                          >
                             +{ep.params.length - 4}
                           </span>
                         )}
                       </div>
                     )}
                   </td>
-                  <td className="px-2.5 py-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+                  <td
+                    className={cn(
+                      "px-2.5 py-2 font-mono text-[11px] tabular-nums",
+                      isSel ? "text-[var(--selection-fg)]/90" : "text-muted-foreground",
+                    )}
+                  >
                     {ep.observed ? ep.statuses.slice(0, 2).join("/") || "—" : t("surface.unvisitedBadge")}
                   </td>
-                  <td className="px-2.5 py-2 text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+                  <td
+                    className={cn(
+                      "px-2.5 py-2 text-right font-mono text-[11px] tabular-nums",
+                      isSel ? "text-[var(--selection-fg)]/90" : "text-muted-foreground",
+                    )}
+                  >
                     {ep.observed ? ep.requestCount : "—"}
                   </td>
                   <td className="px-3 py-2">
@@ -1443,7 +1656,7 @@ const EndpointsLens = React.memo(function EndpointsLens({
           <button
             type="button"
             onClick={() => setLimit((n) => n + 200)}
-            className="w-full border-t border-border bg-[var(--chrome)]/50 py-2.5 text-center text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+            className="w-full shrink-0 border-t border-border bg-[var(--chrome)]/50 py-2.5 text-center text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
           >
             {t("surface.showMoreItems", { count: endpoints.length - limit })}
           </button>
@@ -1453,12 +1666,105 @@ const EndpointsLens = React.memo(function EndpointsLens({
   );
 });
 
+// ---- Isolated Principal Header Cell (keeps rename keystrokes out of O(E x P) matrix) ----
+
+const PrincipalHeaderCell = React.memo(function PrincipalHeaderCell({
+  principal,
+  onRenamePrincipal,
+}: {
+  principal: SurfacePrincipalDto;
+  onRenamePrincipal: (principalId: string, label: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [editing, setEditing] = React.useState(false);
+  const [draft, setDraft] = React.useState(principal.label);
+  const [saving, setSaving] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!editing) setDraft(principal.label);
+  }, [principal.label, editing]);
+
+  return (
+    <th className="min-w-[144px] border-r border-[var(--grid-col-line)] px-3 py-2 font-medium text-foreground">
+      {editing ? (
+        <form
+          className="flex items-center gap-1"
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            if (saving) return;
+            setSaving(true);
+            void onRenamePrincipal(principal.id, draft)
+              .then(() => setEditing(false))
+              .catch(() => {
+                // error surfaced by parent
+              })
+              .finally(() => setSaving(false));
+          }}
+        >
+          <Input
+            autoFocus
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setEditing(false);
+                setDraft(principal.label);
+              }
+            }}
+            placeholder={t("surface.principalNamePlaceholder")}
+            className="h-6 text-[11px]"
+          />
+          <Button type="submit" size="icon-xs" variant="ghost" disabled={saving}>
+            <Check className="h-3 w-3" />
+          </Button>
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            onClick={() => {
+              setEditing(false);
+              setDraft(principal.label);
+            }}
+          >
+            <X className="h-3 w-3" />
+          </Button>
+        </form>
+      ) : (
+        <div className="flex items-start justify-between gap-1">
+          <div className="min-w-0">
+            <div className="truncate font-semibold" title={principal.label}>
+              {principal.label}
+            </div>
+            <div className="truncate text-[10px] font-normal text-muted-foreground">
+              {principal.authKind} · {principal.requestCount} req
+            </div>
+          </div>
+          <button
+            type="button"
+            title={t("surface.renamePrincipal")}
+            onClick={() => {
+              setDraft(principal.label);
+              setEditing(true);
+            }}
+            className="shrink-0 rounded-xs p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+    </th>
+  );
+});
+
 // ---- VIEW 4: AUTH MATRIX + DATA FLOWS LENS ----
 
 interface AuthFlowsLensProps {
   snapshot: AttackSurfaceSnapshotDto;
   endpoints: SurfaceEndpointDto[];
   selectedEndpointId: string | null;
+  inspectorOpen: boolean;
   onSelectEndpoint: (id: string) => void;
   onRenamePrincipal: (principalId: string, label: string) => Promise<void>;
 }
@@ -1467,28 +1773,65 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
   snapshot,
   endpoints,
   selectedEndpointId,
+  inspectorOpen,
   onSelectEndpoint,
   onRenamePrincipal,
 }: AuthFlowsLensProps) {
   const { t } = useI18n();
-  const [renamingId, setRenamingId] = React.useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = React.useState("");
   const [flowKind, setFlowKind] = React.useState("all");
   const [authLimit, setAuthLimit] = React.useState(80);
   const [flowLimit, setFlowLimit] = React.useState(80);
+  const [prinCap, setPrinCap] = React.useState(10);
 
   const authEndpoints = React.useMemo(
     () => endpoints.filter((ep) => ep.observed && ep.authCells.length > 0),
     [endpoints],
   );
 
+  // Scope principals, status diffs, and data flows to active filtered endpoints
+  const { scopedPrincipals, scopedDiffCount, cellLookupByEp, scopedFlows } = React.useMemo(() => {
+    const epIdSet = new Set(endpoints.map((e) => e.id));
+    const prinIdSet = new Set<string>();
+    const cellLookup = new Map<string, Map<string, SurfaceEndpointDto["authCells"][number]>>();
+    let diffs = 0;
+
+    for (const ep of authEndpoints) {
+      if (ep.statusDiffSummary) diffs += 1;
+      const m = new Map<string, SurfaceEndpointDto["authCells"][number]>();
+      for (const c of ep.authCells) {
+        prinIdSet.add(c.principalId);
+        m.set(c.principalId, c);
+      }
+      cellLookup.set(ep.id, m);
+    }
+
+    const prins = snapshot.principals.filter((p) => prinIdSet.has(p.id));
+    const flows = snapshot.dataFlows.filter(
+      (f) => epIdSet.has(f.fromEndpointId) || epIdSet.has(f.toEndpointId),
+    );
+    return {
+      scopedPrincipals: prins,
+      scopedDiffCount: diffs,
+      cellLookupByEp: cellLookup,
+      scopedFlows: flows,
+    };
+  }, [endpoints, authEndpoints, snapshot.principals, snapshot.dataFlows]);
+
+  const visiblePrincipals = scopedPrincipals.slice(0, prinCap);
+  const hiddenPrincipalCount = Math.max(0, scopedPrincipals.length - visiblePrincipals.length);
+
   const visibleFlows = React.useMemo(() => {
-    if (flowKind === "all") return snapshot.dataFlows;
-    return snapshot.dataFlows.filter((f) => f.valueKind === flowKind);
-  }, [snapshot.dataFlows, flowKind]);
+    if (flowKind === "all") return scopedFlows;
+    return scopedFlows.filter((f) => f.valueKind === flowKind);
+  }, [scopedFlows, flowKind]);
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto p-5">
+    <div
+      className={cn(
+        "flex-1 min-h-0 overflow-y-auto p-5 transition-[padding]",
+        inspectorOpen && "pr-[396px]",
+      )}
+    >
       <div className="mx-auto max-w-6xl space-y-5">
         {/* Auth Matrix Card */}
         <section className="overflow-hidden rounded-2xl border border-border bg-[var(--card)]">
@@ -1501,17 +1844,26 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                 {t("surface.authMatrixSubtitle")}
               </p>
             </div>
-            <div className="flex items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
-              {snapshot.statusDiffs.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-muted-foreground tabular-nums">
+              {scopedDiffCount > 0 && (
                 <span className="rounded-md border border-[var(--info-border)] bg-[var(--info-bg)] px-2 py-0.5 font-medium text-[var(--info-fg)]">
-                  ≠ {t("surface.statusDiffsCount", { count: snapshot.statusDiffs.length })}
+                  ≠ {t("surface.statusDiffsCount", { count: scopedDiffCount })}
                 </span>
               )}
               <span>{authEndpoints.length} endpoints</span>
+              {hiddenPrincipalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setPrinCap((c) => c + 10)}
+                  className="rounded-md border border-border bg-[var(--background)] px-2 py-0.5 text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+                >
+                  +{hiddenPrincipalCount} principals
+                </button>
+              )}
             </div>
           </div>
 
-          {snapshot.principals.length === 0 || authEndpoints.length === 0 ? (
+          {visiblePrincipals.length === 0 || authEndpoints.length === 0 ? (
             <div className="p-8 text-center text-xs text-muted-foreground">
               {t("surface.noAuthData")}
             </div>
@@ -1520,88 +1872,46 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
               <table className="w-full border-collapse text-left text-xs">
                 <thead className="border-b border-border bg-[var(--grid-header)] text-[11px]">
                   <tr>
-                    <th className="min-w-[260px] border-r border-[var(--grid-col-line)] px-4 py-2.5 font-medium text-[var(--grid-header-fg)]">
+                    <th className="sticky left-0 z-10 min-w-[260px] border-r border-[var(--grid-col-line)] bg-[var(--grid-header)] px-4 py-2.5 font-medium text-[var(--grid-header-fg)]">
                       Canonical Endpoint
                     </th>
-                    {snapshot.principals.map((p) => (
-                      <th
+                    {visiblePrincipals.map((p) => (
+                      <PrincipalHeaderCell
                         key={p.id}
-                        className="min-w-[144px] border-r border-[var(--grid-col-line)] px-3 py-2 font-medium text-foreground"
-                      >
-                        {renamingId === p.id ? (
-                          <form
-                            className="flex items-center gap-1"
-                            onSubmit={(ev) => {
-                              ev.preventDefault();
-                              void onRenamePrincipal(p.id, renameDraft).then(() =>
-                                setRenamingId(null),
-                              );
-                            }}
-                          >
-                            <Input
-                              autoFocus
-                              value={renameDraft}
-                              onChange={(e) => setRenameDraft(e.target.value)}
-                              placeholder={t("surface.principalNamePlaceholder")}
-                              className="h-6 text-[11px]"
-                            />
-                            <Button type="submit" size="icon-xs" variant="ghost">
-                              <Check className="h-3 w-3" />
-                            </Button>
-                            <Button
-                              type="button"
-                              size="icon-xs"
-                              variant="ghost"
-                              onClick={() => setRenamingId(null)}
-                            >
-                              <X className="h-3 w-3" />
-                            </Button>
-                          </form>
-                        ) : (
-                          <div className="flex items-start justify-between gap-1">
-                            <div className="min-w-0">
-                              <div className="truncate font-semibold" title={p.label}>
-                                {p.label}
-                              </div>
-                              <div className="truncate text-[10px] font-normal text-muted-foreground">
-                                {p.authKind} · {p.requestCount} req
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              title={t("surface.renamePrincipal")}
-                              onClick={() => {
-                                setRenamingId(p.id);
-                                setRenameDraft(p.label);
-                              }}
-                              className="shrink-0 rounded-xs p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                          </div>
-                        )}
-                      </th>
+                        principal={p}
+                        onRenamePrincipal={onRenamePrincipal}
+                      />
                     ))}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--grid-line)]">
                   {authEndpoints.slice(0, authLimit).map((ep) => {
-                    const cellMap = new Map(ep.authCells.map((c) => [c.principalId, c]));
+                    const cellMap = cellLookupByEp.get(ep.id);
                     const isSel = selectedEndpointId === ep.id;
                     return (
                       <tr
                         key={ep.id}
+                        data-selected={isSel ? "true" : undefined}
                         onClick={() => onSelectEndpoint(ep.id)}
                         className={cn(
                           "cursor-pointer",
-                          isSel ? "bg-[var(--selection-bg)]" : "hover:bg-[var(--grid-hover)]",
+                          isSel
+                            ? "bg-[var(--selection-bg)] text-[var(--selection-fg)]"
+                            : "hover:bg-[var(--grid-hover)]",
                         )}
                       >
-                        <td className="border-r border-[var(--grid-col-line)] px-4 py-2">
+                        <td
+                          className={cn(
+                            "sticky left-0 z-10 border-r border-[var(--grid-col-line)] px-4 py-2",
+                            isSel ? "bg-[var(--selection-bg)]" : "bg-[var(--card)]",
+                          )}
+                        >
                           <div className="flex items-center gap-1.5">
                             <span
                               className="font-mono text-[11px] font-bold"
-                              style={{ color: methodColor(ep.method) }}
+                              style={{
+                                color: isSel ? "var(--selection-fg)" : methodColor(ep.method),
+                              }}
                             >
                               {ep.method}
                             </span>
@@ -1617,12 +1927,17 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                               </span>
                             )}
                           </div>
-                          <div className="mt-0.5 font-mono text-[10px] text-muted-foreground">
+                          <div
+                            className={cn(
+                              "mt-0.5 font-mono text-[10px]",
+                              isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
+                            )}
+                          >
                             {ep.host}
                           </div>
                         </td>
-                        {snapshot.principals.map((p) => {
-                          const cell = cellMap.get(p.id);
+                        {visiblePrincipals.map((p) => {
+                          const cell = cellMap?.get(p.id);
                           if (!cell) {
                             return (
                               <td
@@ -1661,7 +1976,12 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
                                 >
                                   {cell.statuses.join("/") || "OK"}
                                 </span>
-                                <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                                <span
+                                  className={cn(
+                                    "font-mono text-[10px] tabular-nums",
+                                    isSel ? "text-[var(--selection-fg)]/80" : "text-muted-foreground",
+                                  )}
+                                >
                                   ×{cell.requestCount}
                                 </span>
                               </div>
@@ -1722,37 +2042,44 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
             </div>
           ) : (
             <div className="divide-y divide-[var(--grid-line)]">
-              {visibleFlows.slice(0, flowLimit).map((flow) => (
-                <div
-                  key={flow.id}
-                  className="flex flex-wrap items-center gap-2 px-5 py-2.5 text-xs hover:bg-[var(--grid-hover)]"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onSelectEndpoint(flow.fromEndpointId)}
-                    className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+              {visibleFlows.slice(0, flowLimit).map((flow) => {
+                const fst = flowKindStyle(flow.valueKind);
+                return (
+                  <div
+                    key={flow.id}
+                    className="flex flex-wrap items-center gap-2 px-5 py-2.5 text-xs hover:bg-[var(--grid-hover)]"
                   >
-                    {flow.fromLabel}
-                  </button>
-                  <span
-                    className="rounded-full px-2 py-0.5 font-mono text-[10.5px] font-semibold text-white"
-                    style={{ backgroundColor: flowKindColor(flow.valueKind) }}
-                  >
-                    {flow.fieldName}
-                  </span>
-                  <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
-                  <button
-                    type="button"
-                    onClick={() => onSelectEndpoint(flow.toEndpointId)}
-                    className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
-                  >
-                    {flow.toLabel}
-                  </button>
-                  <span className="ml-auto font-mono text-[10.5px] text-muted-foreground tabular-nums">
-                    {flow.sourceLocation} → {flow.sinkLocation} · ×{flow.count}
-                  </span>
-                </div>
-              ))}
+                    <button
+                      type="button"
+                      onClick={() => onSelectEndpoint(flow.fromEndpointId)}
+                      className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+                    >
+                      {flow.fromLabel}
+                    </button>
+                    <span
+                      className="rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-semibold"
+                      style={{
+                        backgroundColor: fst.bg,
+                        color: fst.fg,
+                        borderColor: fst.border,
+                      }}
+                    >
+                      {flow.fieldName}
+                    </span>
+                    <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
+                    <button
+                      type="button"
+                      onClick={() => onSelectEndpoint(flow.toEndpointId)}
+                      className="rounded-lg border border-border bg-[var(--background)] px-2.5 py-1 font-mono text-[11px] text-foreground hover:border-[var(--brand-accent)] cursor-pointer"
+                    >
+                      {flow.toLabel}
+                    </button>
+                    <span className="ml-auto font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                      {flow.sourceLocation} → {flow.sinkLocation} · ×{flow.count}
+                    </span>
+                  </div>
+                );
+              })}
               {visibleFlows.length > flowLimit && (
                 <button
                   type="button"
@@ -1770,15 +2097,177 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
   );
 });
 
+// ---- Lightweight Target Scope Rules Modal ----
+
+function ScopeRulesDialog({
+  open,
+  onOpenChange,
+  rules,
+  onSaveScope,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  rules: ScopeRuleDto[];
+  onSaveScope: (next: ScopeRuleDto[]) => void;
+}) {
+  const { t } = useI18n();
+  const [prefixInput, setPrefixInput] = React.useState("");
+  const [kind, setKind] = React.useState<"include" | "exclude">("include");
+  const [subdomains, setSubdomains] = React.useState(true);
+
+  const addRule = (rawPrefix?: string) => {
+    const clean = (rawPrefix ?? prefixInput).trim();
+    if (!clean) return;
+    const next: ScopeRuleDto[] = [
+      ...rules,
+      {
+        id: `sc-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        enabled: true,
+        kind,
+        prefix: clean,
+        includeSubdomains: subdomains,
+      },
+    ];
+    onSaveScope(next);
+    setPrefixInput("");
+  };
+
+  const handlePasteUrl = async () => {
+    try {
+      const txt = await navigator.clipboard?.readText();
+      if (txt?.trim()) addRule(txt.trim());
+    } catch {
+      // clipboard permission denied
+    }
+  };
+
+  const toggleRule = (id: string) => {
+    onSaveScope(rules.map((r) => (r.id === id ? { ...r, enabled: !r.enabled } : r)));
+  };
+
+  const removeRule = (id: string) => {
+    onSaveScope(rules.filter((r) => r.id !== id));
+  };
+
+  const includeRules = rules.filter((r) => r.kind === "include");
+  const excludeRules = rules.filter((r) => r.kind === "exclude");
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-xl p-0 overflow-hidden">
+        <div className="border-b border-border bg-[var(--chrome)] px-4 py-3">
+          <DialogTitle className="text-sm font-semibold text-foreground">
+            {t("target.scopeSettings")}
+          </DialogTitle>
+        </div>
+
+        <div className="space-y-4 p-4 text-xs max-h-[70vh] overflow-y-auto">
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              addRule();
+            }}
+          >
+            <Select value={kind} onValueChange={(v) => setKind(v as "include" | "exclude")}>
+              <SelectTrigger className="h-7 w-[112px] text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="include">{t("target.includeInScope")}</SelectItem>
+                <SelectItem value="exclude">{t("target.excludeFromScope")}</SelectItem>
+              </SelectContent>
+            </Select>
+            <Input
+              value={prefixInput}
+              onChange={(e) => setPrefixInput(e.target.value)}
+              placeholder={`${t("target.prefix")} (e.g. https://api.example.com)`}
+              className="h-7 flex-1 min-w-[180px] font-mono text-xs"
+            />
+            <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground select-none cursor-pointer">
+              <Switch checked={subdomains} onCheckedChange={setSubdomains} />
+              <span>*.sub</span>
+            </label>
+            <Button type="submit" size="xs" className="gap-1">
+              <Plus className="h-3 w-3" />
+              <span>{t("target.addRule")}</span>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              onClick={() => void handlePasteUrl()}
+            >
+              {t("target.pasteUrl")}
+            </Button>
+          </form>
+
+          {(
+            [
+              { label: t("target.includeInScope"), items: includeRules, tone: "var(--ok-fg)" },
+              { label: t("target.excludeFromScope"), items: excludeRules, tone: "var(--warn-fg)" },
+            ] as const
+          ).map((group) => (
+            <div key={group.label} className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
+                <span style={{ color: group.tone }}>
+                  {group.label} ({group.items.length})
+                </span>
+              </div>
+              {group.items.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground">
+                  —
+                </div>
+              ) : (
+                <div className="divide-y divide-border rounded-lg border border-border bg-[var(--background)]">
+                  {group.items.map((r) => (
+                    <div key={r.id} className="flex items-center gap-2 px-2.5 py-1.5">
+                      <Switch
+                        checked={r.enabled}
+                        onCheckedChange={() => toggleRule(r.id)}
+                      />
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                        {r.prefix}
+                      </span>
+                      {r.includeSubdomains && (
+                        <span className="rounded-xs bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                          *.sub
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        title={t("target.removeFromScope")}
+                        onClick={() => removeRule(r.id)}
+                        className="rounded-xs p-1 text-muted-foreground hover:text-[var(--err-fg)] cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ---- Main AttackSurfaceView Component ----
 
 export function AttackSurfaceView({
-  entries,
+  surfaceTrafficSignal,
+  getEntryById,
+  scopeRules,
+  onSaveScope,
   makeContextActions,
 }: AttackSurfaceViewProps) {
   const { t } = useI18n();
   const [snapshot, setSnapshot] = React.useState<AttackSurfaceSnapshotDto | null>(null);
-  const [loading, setLoading] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
+  const [actionError, setActionError] = React.useState<string | null>(null);
+  const [scopeDialogOpen, setScopeDialogOpen] = React.useState(false);
 
   // Navigation & Filters
   const [tab, setTab] = React.useState<SurfaceTab>("overview");
@@ -1799,96 +2288,202 @@ export function AttackSurfaceView({
   const [selectedClusterKey, setSelectedClusterKey] = React.useState<string | null>(null);
   const [dossier, setDossier] = React.useState<SurfaceEndpointDossierDto | null>(null);
   const [notesDraft, setNotesDraft] = React.useState("");
+  const [notesDirty, setNotesDirty] = React.useState(false);
+  const notesDirtyRef = React.useRef(false);
+  notesDirtyRef.current = notesDirty;
+  const lastDossierEndpointIdRef = React.useRef<string | null>(null);
+
   const [hypOpen, setHypOpen] = React.useState(false);
   const [hypTitle, setHypTitle] = React.useState("");
   const [hypCategory, setHypCategory] = React.useState("AuthZ");
   const [hypSeverity, setHypSeverity] = React.useState<SurfaceRiskLevel>("info");
   const [hypDetail, setHypDetail] = React.useState("");
 
-  // Clipboard feedback
+  // Inspector pagination limits
+  const [inspectorParamLimit, setInspectorParamLimit] = React.useState(24);
+  const [clusterEpLimit, setClusterEpLimit] = React.useState(30);
+
+  // Clipboard feedback + timer refs
   const [copiedBrief, setCopiedBrief] = React.useState(false);
   const [copiedDossier, setCopiedDossier] = React.useState(false);
+  const copiedBriefTimerRef = React.useRef<number | null>(null);
+  const copiedDossierTimerRef = React.useRef<number | null>(null);
 
-  const entriesById = React.useMemo(() => {
-    const m = new Map<number, HttpEntry>();
-    for (const e of entries) m.set(e.id, e);
-    return m;
-  }, [entries]);
-
-  const inFlightRef = React.useRef(false);
+  // Coalesced snapshot loading & lifecycle refs
+  const mountedRef = React.useRef(true);
+  const inFlightPromiseRef = React.useRef<Promise<AttackSurfaceSnapshotDto | null> | null>(null);
   const pendingReloadRef = React.useRef(false);
+  const retryTimerRef = React.useRef<number | null>(null);
+  const lastFetchAtRef = React.useRef(0);
+  const throttleTimerRef = React.useRef<number | null>(null);
 
-  const loadSnapshot = React.useCallback(async () => {
-    if (inFlightRef.current) {
-      pendingReloadRef.current = true;
-      return;
-    }
-    inFlightRef.current = true;
-    setLoading(true);
-    try {
-      const snap = await backend.attackSurfaceSnapshot();
-      setSnapshot(snap);
-    } catch {
-      // ignore transient startup errors
-    } finally {
-      inFlightRef.current = false;
-      setLoading(false);
-      if (pendingReloadRef.current) {
-        pendingReloadRef.current = false;
-        window.setTimeout(() => {
-          void loadSnapshot();
-        }, 250);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
       }
-    }
+      if (throttleTimerRef.current !== null) {
+        window.clearTimeout(throttleTimerRef.current);
+        throttleTimerRef.current = null;
+      }
+      if (copiedBriefTimerRef.current !== null) {
+        window.clearTimeout(copiedBriefTimerRef.current);
+      }
+      if (copiedDossierTimerRef.current !== null) {
+        window.clearTimeout(copiedDossierTimerRef.current);
+      }
+    };
   }, []);
 
-  React.useEffect(() => {
-    const delay = snapshot === null ? 0 : 450;
-    const timer = window.setTimeout(() => {
-      void loadSnapshot();
-    }, delay);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries.length, loadSnapshot]);
+  const loadSnapshot = React.useCallback((): Promise<AttackSurfaceSnapshotDto | null> => {
+    if (inFlightPromiseRef.current) {
+      pendingReloadRef.current = true;
+      return inFlightPromiseRef.current;
+    }
+    if (mountedRef.current) setLoading(true);
+    lastFetchAtRef.current = Date.now();
+    const promise = (async () => {
+      try {
+        const snap = await backend.attackSurfaceSnapshot();
+        if (mountedRef.current) {
+          setSnapshot(snap);
+        }
+        return snap;
+      } catch {
+        return null;
+      } finally {
+        inFlightPromiseRef.current = null;
+        if (mountedRef.current) {
+          setLoading(false);
+          if (pendingReloadRef.current) {
+            pendingReloadRef.current = false;
+            if (retryTimerRef.current !== null) {
+              window.clearTimeout(retryTimerRef.current);
+            }
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              if (mountedRef.current) void loadSnapshot();
+            }, 200);
+          }
+        }
+      }
+    })();
+    inFlightPromiseRef.current = promise;
+    return promise;
+  }, []);
 
+  // Leading + trailing throttle (maxWait 1200ms) across HTTP/WS/TCP/Scope signal changes
   React.useEffect(() => {
+    if (throttleTimerRef.current !== null) {
+      window.clearTimeout(throttleTimerRef.current);
+      throttleTimerRef.current = null;
+    }
+    const elapsed = Date.now() - lastFetchAtRef.current;
+    if (lastFetchAtRef.current === 0 || elapsed >= 1200) {
+      void loadSnapshot();
+      return;
+    }
+    const delay = Math.max(200, Math.min(450, 1200 - elapsed));
+    throttleTimerRef.current = window.setTimeout(() => {
+      throttleTimerRef.current = null;
+      if (mountedRef.current) void loadSnapshot();
+    }, delay);
+  }, [surfaceTrafficSignal, loadSnapshot]);
+
+  // Listen for explicit backend invalidation events with StrictMode disposed guard
+  React.useEffect(() => {
+    let disposed = false;
     let unlisten: (() => void) | null = null;
     void listenEvent("attack-surface-updated", () => {
-      void loadSnapshot();
+      if (!disposed) void loadSnapshot();
     }).then((fn) => {
-      unlisten = fn;
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
     });
     return () => {
+      disposed = true;
       unlisten?.();
     };
   }, [loadSnapshot]);
 
-  // Escape closes the floating right inspector
+  // Reset per-endpoint draft/pagination state whenever selectedEndpointId changes
+  React.useEffect(() => {
+    setHypOpen(false);
+    setHypTitle("");
+    setHypCategory("AuthZ");
+    setHypSeverity("info");
+    setHypDetail("");
+    setCopiedDossier(false);
+    setInspectorParamLimit(24);
+    setNotesDirty(false);
+    if (!selectedEndpointId) {
+      setDossier(null);
+      setNotesDraft("");
+      lastDossierEndpointIdRef.current = null;
+    }
+  }, [selectedEndpointId]);
+
+  React.useEffect(() => {
+    setClusterEpLimit(30);
+  }, [selectedClusterKey]);
+
+  // Escape closes hyp form first, then floating right inspector, without interfering with modals/popovers/inputs
   React.useEffect(() => {
     if (!selectedEndpointId && !selectedClusterKey) return;
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") {
-        setSelectedEndpointId(null);
-        setSelectedClusterKey(null);
+      if (ev.key !== "Escape" || ev.defaultPrevented) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === "INPUT" ||
+          active.tagName === "TEXTAREA" ||
+          active.tagName === "SELECT" ||
+          active.isContentEditable)
+      ) {
+        return;
       }
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="listbox"], [data-radix-popper-content-wrapper]',
+        )
+      ) {
+        return;
+      }
+      if (hypOpen) {
+        setHypOpen(false);
+        return;
+      }
+      setSelectedEndpointId(null);
+      setSelectedClusterKey(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedEndpointId, selectedClusterKey]);
+  }, [selectedEndpointId, selectedClusterKey, hypOpen]);
 
-  // Load detailed dossier on demand
+  // Load detailed dossier on demand and refresh on live traffic updates without clobbering unsaved notes
+  const dossierRefreshKey = `${snapshot?.version ?? 0}:${snapshot?.totalHttpEntries ?? 0}:${snapshot?.totalWsFrames ?? 0}:${snapshot?.totalTcpPackets ?? 0}`;
   React.useEffect(() => {
     if (!selectedEndpointId) {
-      setDossier(null);
       return;
     }
     let cancelled = false;
+    const targetId = selectedEndpointId;
     void backend
-      .attackSurfaceDossier(selectedEndpointId)
+      .attackSurfaceDossier(targetId)
       .then((d) => {
-        if (!cancelled) {
-          setDossier(d);
+        if (cancelled) return;
+        setDossier(d);
+        const switchedEndpoint = lastDossierEndpointIdRef.current !== d.endpoint.id;
+        lastDossierEndpointIdRef.current = d.endpoint.id;
+        if (switchedEndpoint || !notesDirtyRef.current) {
           setNotesDraft(d.endpoint.annotation.notes || "");
+          setNotesDirty(false);
         }
       })
       .catch(() => {
@@ -1897,7 +2492,7 @@ export function AttackSurfaceView({
     return () => {
       cancelled = true;
     };
-  }, [selectedEndpointId, snapshot?.version]);
+  }, [selectedEndpointId, dossierRefreshKey]);
 
   // Single-pass O(H) lookup maps
   const { hostTechByHost, rootDomainOptions } = React.useMemo(() => {
@@ -1913,6 +2508,35 @@ export function AttackSurfaceView({
     const opts = [...rootCount.entries()].sort((a, b) => b[1] - a[1]);
     return { hostTechByHost: techMap, rootDomainOptions: opts };
   }, [snapshot]);
+
+  // Reset stale filters & selections when snapshot changes (e.g. Clear History or project switch)
+  React.useEffect(() => {
+    if (!snapshot) return;
+    if (rootFilter !== "all" && !rootDomainOptions.some(([r]) => r === rootFilter)) {
+      setRootFilter("all");
+    }
+    if (hostFilter && !snapshot.hosts.some((h) => h.host === hostFilter)) {
+      setHostFilter(null);
+    }
+    if (
+      stackFilter &&
+      !snapshot.hosts.some((h) => h.technologies.includes(stackFilter))
+    ) {
+      setStackFilter(null);
+    }
+    if (
+      selectedEndpointId &&
+      !snapshot.endpoints.some((e) => e.id === selectedEndpointId)
+    ) {
+      setSelectedEndpointId(null);
+    }
+    if (
+      selectedClusterKey &&
+      !snapshot.hosts.some((h) => selectedClusterKey.startsWith(`${h.host}::`))
+    ) {
+      setSelectedClusterKey(null);
+    }
+  }, [snapshot, rootDomainOptions, rootFilter, hostFilter, stackFilter, selectedEndpointId, selectedClusterKey]);
 
   // Base endpoints (after global hideStatic, inScopeOnly, protocolFilter, rootFilter — before facet filters)
   const baseEndpoints = React.useMemo(() => {
@@ -2046,85 +2670,120 @@ export function AttackSurfaceView({
 
   const handleToggleFocus = React.useCallback(
     async (ep: SurfaceEndpointDto) => {
-      await backend.attackSurfaceAnnotate({
-        endpointId: ep.id,
-        humanPriority: !ep.annotation.humanPriority,
-        author: "human",
-      });
-      await loadSnapshot();
+      try {
+        setActionError(null);
+        await backend.attackSurfaceAnnotate({
+          endpointId: ep.id,
+          humanPriority: !ep.annotation.humanPriority,
+          author: "human",
+        });
+        await loadSnapshot();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
     },
     [loadSnapshot],
   );
 
   const handleChangeCoverage = React.useCallback(
     async (endpointId: string, status: SurfaceCoverageStatus) => {
-      await backend.attackSurfaceAnnotate({
-        endpointId,
-        coverageStatus: status,
-        author: "human",
-      });
-      await loadSnapshot();
+      try {
+        setActionError(null);
+        await backend.attackSurfaceAnnotate({
+          endpointId,
+          coverageStatus: status,
+          author: "human",
+        });
+        await loadSnapshot();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
     },
     [loadSnapshot],
   );
 
-  const handleSaveNotes = async () => {
-    if (!selectedEndpointId) return;
-    await backend.attackSurfaceAnnotate({
-      endpointId: selectedEndpointId,
-      notes: notesDraft,
-      author: "human",
-    });
-    await loadSnapshot();
+  const handleSaveNotes = async (endpointId: string) => {
+    try {
+      setActionError(null);
+      await backend.attackSurfaceAnnotate({
+        endpointId,
+        notes: notesDraft,
+        author: "human",
+      });
+      setNotesDirty(false);
+      await loadSnapshot();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
-  const handleAddHypothesis = async (e: React.FormEvent) => {
+  const handleAddHypothesis = async (e: React.FormEvent, endpointId: string) => {
     e.preventDefault();
-    if (!selectedEndpointId || !hypTitle.trim()) return;
-    await backend.attackSurfaceAnnotate({
-      endpointId: selectedEndpointId,
-      addHypothesis: {
-        title: hypTitle.trim(),
-        category: hypCategory,
-        severity: hypSeverity,
-        status: "open",
-        detail: hypDetail.trim(),
-      },
-      author: "human",
-    });
-    setHypTitle("");
-    setHypDetail("");
-    setHypOpen(false);
-    await loadSnapshot();
+    if (!hypTitle.trim()) return;
+    try {
+      setActionError(null);
+      await backend.attackSurfaceAnnotate({
+        endpointId,
+        addHypothesis: {
+          title: hypTitle.trim(),
+          category: hypCategory,
+          severity: hypSeverity,
+          status: "open",
+          detail: hypDetail.trim(),
+        },
+        author: "human",
+      });
+      setHypTitle("");
+      setHypDetail("");
+      setHypOpen(false);
+      await loadSnapshot();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleUpdateHypothesisStatus = async (
+    endpointId: string,
     hypId: string,
     status: "open" | "confirmed" | "rejected",
   ) => {
-    if (!selectedEndpointId) return;
-    await backend.attackSurfaceAnnotate({
-      endpointId: selectedEndpointId,
-      updateHypothesisStatus: { id: hypId, status },
-      author: "human",
-    });
-    await loadSnapshot();
+    try {
+      setActionError(null);
+      await backend.attackSurfaceAnnotate({
+        endpointId,
+        updateHypothesisStatus: { id: hypId, status },
+        author: "human",
+      });
+      await loadSnapshot();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
-  const handleDeleteHypothesis = async (hypId: string) => {
-    if (!selectedEndpointId) return;
-    await backend.attackSurfaceAnnotate({
-      endpointId: selectedEndpointId,
-      removeHypothesisId: hypId,
-      author: "human",
-    });
-    await loadSnapshot();
+  const handleDeleteHypothesis = async (endpointId: string, hypId: string) => {
+    try {
+      setActionError(null);
+      await backend.attackSurfaceAnnotate({
+        endpointId,
+        removeHypothesisId: hypId,
+        author: "human",
+      });
+      await loadSnapshot();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleRenamePrincipal = React.useCallback(
     async (principalId: string, label: string) => {
-      await backend.attackSurfaceRenamePrincipal(principalId, label);
-      await loadSnapshot();
+      try {
+        setActionError(null);
+        await backend.attackSurfaceRenamePrincipal(principalId, label);
+        await loadSnapshot();
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+        throw err;
+      }
     },
     [loadSnapshot],
   );
@@ -2133,25 +2792,74 @@ export function AttackSurfaceView({
     const rawPath = ep.rawPathsSample[0];
     if (!rawPath) return;
     const pinKey = `${ep.host}|${ep.method}|${rawPath}`;
-    const alreadyPinned = Boolean(
-      snapshot?.pinnedPaths.includes(pinKey) || snapshot?.pinnedPaths.includes(rawPath),
-    );
-    await backend.attackSurfaceTogglePin(pinKey, !alreadyPinned);
-    await loadSnapshot();
+    const hasScopedPin = Boolean(snapshot?.pinnedPaths.includes(pinKey));
+    const hasBarePin = Boolean(snapshot?.pinnedPaths.includes(rawPath));
+    const alreadyPinned = hasScopedPin || hasBarePin;
+    try {
+      setActionError(null);
+      if (alreadyPinned) {
+        if (hasScopedPin) await backend.attackSurfaceTogglePin(pinKey, false);
+        if (hasBarePin) await backend.attackSurfaceTogglePin(rawPath, false);
+      } else {
+        await backend.attackSurfaceTogglePin(pinKey, true);
+      }
+      const nextSnap = await loadSnapshot();
+      if (nextSnap) {
+        const matched = nextSnap.endpoints.find(
+          (cand) =>
+            cand.host === ep.host &&
+            cand.method === ep.method &&
+            (cand.rawPathsSample.includes(rawPath) || cand.canonicalPath === rawPath),
+        );
+        setSelectedEndpointId(matched ? matched.id : null);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleCopyAiBrief = async () => {
-    const brief = await backend.attackSurfaceAiExport({ inScopeOnly });
-    await navigator.clipboard?.writeText(JSON.stringify(brief, null, 2));
-    setCopiedBrief(true);
-    window.setTimeout(() => setCopiedBrief(false), 2000);
+    try {
+      setActionError(null);
+      if (!navigator.clipboard?.writeText) {
+        setActionError("Clipboard API unavailable in this environment.");
+        return;
+      }
+      const brief = await backend.attackSurfaceAiExport({
+        inScopeOnly,
+        host: hostFilter ?? undefined,
+      });
+      await navigator.clipboard.writeText(JSON.stringify(brief, null, 2));
+      setCopiedBrief(true);
+      if (copiedBriefTimerRef.current !== null) {
+        window.clearTimeout(copiedBriefTimerRef.current);
+      }
+      copiedBriefTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedBrief(false);
+      }, 2000);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
-  const handleCopyDossierJson = async () => {
-    if (!dossier) return;
-    await navigator.clipboard?.writeText(JSON.stringify(dossier, null, 2));
-    setCopiedDossier(true);
-    window.setTimeout(() => setCopiedDossier(false), 2000);
+  const handleCopyDossierJson = async (target: SurfaceEndpointDossierDto) => {
+    try {
+      setActionError(null);
+      if (!navigator.clipboard?.writeText) {
+        setActionError("Clipboard API unavailable in this environment.");
+        return;
+      }
+      await navigator.clipboard.writeText(JSON.stringify(target, null, 2));
+      setCopiedDossier(true);
+      if (copiedDossierTimerRef.current !== null) {
+        window.clearTimeout(copiedDossierTimerRef.current);
+      }
+      copiedDossierTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedDossier(false);
+      }, 2000);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const coverageLabel = React.useCallback(
@@ -2174,15 +2882,29 @@ export function AttackSurfaceView({
     [t],
   );
 
+  const isInitialLoading = snapshot === null && loading;
   const isEmpty =
-    !snapshot ||
-    (snapshot.endpoints.length === 0 &&
-      snapshot.totalHttpEntries === 0 &&
-      snapshot.totalTcpPackets === 0 &&
-      snapshot.totalWsFrames === 0);
+    snapshot !== null &&
+    snapshot.endpoints.length === 0 &&
+    snapshot.totalHttpEntries === 0 &&
+    snapshot.totalTcpPackets === 0 &&
+    snapshot.totalWsFrames === 0;
+  const staticOnlyHidden =
+    snapshot !== null &&
+    !isEmpty &&
+    hideStatic &&
+    baseEndpoints.length === 0 &&
+    snapshot.endpoints.length > 0;
+
+  const activeDossier =
+    dossier && selectedEndpointId && dossier.endpoint.id === selectedEndpointId
+      ? dossier
+      : null;
 
   const hasActiveFacetPills = Boolean(segmentFilter || stackFilter || hostFilter);
   const inspectorVisible = Boolean(selectedEndpointId || selectedClusterData);
+  const endpointsFilterKey = `${rootFilter}|${protocolFilter}|${hideStatic}|${inScopeOnly}|${segmentFilter ?? ""}|${stackFilter ?? ""}|${hostFilter ?? ""}|${deferredSearch}`;
+  const enabledScopeCount = scopeRules.filter((r) => r.enabled).length;
 
   return (
     <div className="relative flex flex-1 flex-col min-h-0 overflow-hidden bg-[var(--background)]">
@@ -2293,6 +3015,42 @@ export function AttackSurfaceView({
 
           <Button
             type="button"
+            variant={segmentFilter === "focused" ? "default" : "outline"}
+            size="xs"
+            onClick={() => {
+              const next = segmentFilter === "focused" ? null : "focused";
+              setSegmentFilter(next);
+              if (next && tab === "overview") setTab("endpoints");
+            }}
+            className="gap-1"
+            title={t("surface.focusedOnly")}
+          >
+            <Star
+              className={cn(
+                "h-3 w-3",
+                segmentFilter === "focused" && "fill-current",
+              )}
+            />
+            <span>{t("surface.focusedOnly")}</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => setScopeDialogOpen(true)}
+            className="gap-1"
+            title={t("target.scopeSettings")}
+          >
+            <Crosshair className="h-3 w-3 text-muted-foreground" />
+            <span>
+              {t("target.scope")}
+              {enabledScopeCount > 0 ? ` (${enabledScopeCount})` : ""}
+            </span>
+          </Button>
+
+          <Button
+            type="button"
             variant="outline"
             size="xs"
             onClick={() => void handleCopyAiBrief()}
@@ -2301,7 +3059,7 @@ export function AttackSurfaceView({
             {copiedBrief ? (
               <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
             ) : (
-              <Bot className="h-3.5 w-3.5 text-[var(--brand-accent)]" />
+              <Bot className="h-3.5 w-3.5 text-[var(--info-fg)]" />
             )}
             <span>{copiedBrief ? t("surface.copiedAiBrief") : t("surface.copyAiBrief")}</span>
           </Button>
@@ -2318,8 +3076,22 @@ export function AttackSurfaceView({
         </div>
       </header>
 
-      {/* ACTIVE FACET FILTER BAR (shown only when a facet pill is active) */}
-      {hasActiveFacetPills && (
+      {/* Inline Action Error Banner */}
+      {actionError && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--err-border)] bg-[var(--err-bg)] px-4 py-1.5 text-xs text-[var(--err-fg)]">
+          <span className="truncate">{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="shrink-0 rounded-xs p-0.5 hover:opacity-80 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* ACTIVE FACET FILTER BAR (shown only on filtered lenses, not Overview) */}
+      {hasActiveFacetPills && tab !== "overview" && (
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-[var(--card)] px-4 py-1.5 text-xs">
           <span className="text-muted-foreground">{t("surface.activeFilters")}</span>
           {segmentFilter && (
@@ -2377,10 +3149,15 @@ export function AttackSurfaceView({
       )}
 
       {/* MAIN STAGE */}
-      {isEmpty ? (
+      {isInitialLoading ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+          <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
+          <p className="text-xs text-muted-foreground">{t("surface.refresh")}…</p>
+        </div>
+      ) : isEmpty ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
-            <Crosshair className="h-5 w-5 text-[var(--brand-accent)]" />
+            <Crosshair className="h-5 w-5 text-[var(--info-fg)]" />
           </div>
           <h2 className="text-sm font-semibold text-foreground">
             {t("surface.emptyTitle")}
@@ -2388,6 +3165,23 @@ export function AttackSurfaceView({
           <p className="max-w-lg text-xs leading-relaxed text-muted-foreground">
             {t("surface.emptyDesc")}
           </p>
+        </div>
+      ) : staticOnlyHidden && snapshot ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+          <div className="text-sm font-semibold text-foreground">
+            {t("surface.noMatchingEndpoints")}
+          </div>
+          <p className="max-w-md text-xs text-muted-foreground">
+            {snapshot.endpoints.length} static endpoints are currently hidden by "{t("surface.hideStatic")}".
+          </p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setHideStatic(false)}
+          >
+            Show {snapshot.endpoints.length} hidden static endpoints
+          </Button>
         </div>
       ) : (
         <div className="relative flex flex-1 flex-col min-h-0 overflow-hidden">
@@ -2399,6 +3193,7 @@ export function AttackSurfaceView({
               principalsCount={snapshot.principals.length}
               flowsCount={snapshot.dataFlows.length}
               segmentFilter={segmentFilter}
+              inspectorOpen={inspectorVisible}
               onSelectSegment={handleSelectSegment}
               onJumpHost={handleJumpHost}
               onJumpStack={handleJumpStack}
@@ -2413,6 +3208,7 @@ export function AttackSurfaceView({
               hostFilter={hostFilter}
               selectedEndpointId={selectedEndpointId}
               selectedClusterKey={selectedClusterKey}
+              inspectorOpen={inspectorVisible}
               onSelectHostFilter={setHostFilter}
               onSelectEndpoint={handleSelectEndpoint}
               onSelectCluster={handleSelectCluster}
@@ -2423,8 +3219,10 @@ export function AttackSurfaceView({
           {tab === "endpoints" && snapshot && (
             <EndpointsLens
               endpoints={filteredEndpoints}
+              filterKey={endpointsFilterKey}
               hostTechByHost={hostTechByHost}
               selectedEndpointId={selectedEndpointId}
+              inspectorOpen={inspectorVisible}
               coverageLabel={coverageLabel}
               onSelectEndpoint={handleSelectEndpoint}
               onToggleFocus={handleToggleFocus}
@@ -2436,18 +3234,25 @@ export function AttackSurfaceView({
               snapshot={snapshot}
               endpoints={filteredEndpoints}
               selectedEndpointId={selectedEndpointId}
+              inspectorOpen={inspectorVisible}
               onSelectEndpoint={handleSelectEndpoint}
               onRenamePrincipal={handleRenamePrincipal}
             />
           )}
 
-          {/* FLOATING DETACHED RIGHT INSPECTOR CARD (SiteAI #7 signature) */}
+          {/* FLOATING DETACHED RIGHT INSPECTOR CARD (SiteAI #7 signature — offset clear of zoom rail) */}
           {inspectorVisible && (
-            <aside className="absolute right-14 top-3 bottom-4 z-30 flex w-[364px] max-w-[calc(100%-4.5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xl">
+            <aside
+              className={cn(
+                "absolute top-3 bottom-4 z-30 flex w-[364px] max-w-[calc(100%-5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xl",
+                tab === "sitemap" ? "right-[68px]" : "right-4",
+              )}
+            >
               {selectedEndpointId ? (
-                !dossier ? (
-                  <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
-                    {t("surface.dossierSelectHint")}
+                !activeDossier ? (
+                  <div className="flex flex-1 items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    <span>{t("surface.dossierSelectHint")}</span>
                   </div>
                 ) : (
                   <>
@@ -2458,38 +3263,38 @@ export function AttackSurfaceView({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span
                               className="font-mono text-xs font-bold"
-                              style={{ color: methodColor(dossier.endpoint.method) }}
+                              style={{ color: methodColor(activeDossier.endpoint.method) }}
                             >
-                              {dossier.endpoint.method}
+                              {activeDossier.endpoint.method}
                             </span>
                             <Badge
                               variant="outline"
                               className="h-4 px-1.5 font-mono text-[10px] uppercase"
                             >
-                              {dossier.endpoint.protocol}
+                              {activeDossier.endpoint.protocol}
                             </Badge>
                             <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
                               {categoryLabel(
-                                dossier.endpoint.category,
-                                dossier.endpoint.observed,
+                                activeDossier.endpoint.category,
+                                activeDossier.endpoint.observed,
                               )}
                             </Badge>
-                            {dossier.endpoint.codecAlgorithm && (
+                            {activeDossier.endpoint.codecAlgorithm && (
                               <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                                {dossier.endpoint.codecAlgorithm}
+                                {activeDossier.endpoint.codecAlgorithm}
                               </Badge>
                             )}
                           </div>
                           <div className="break-all font-mono text-xs font-semibold text-foreground">
-                            {renderCanonicalPathTokens(dossier.endpoint.canonicalPath)}
+                            {renderCanonicalPathTokens(activeDossier.endpoint.canonicalPath)}
                           </div>
                           <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                            {dossier.endpoint.secure ? (
+                            {activeDossier.endpoint.secure ? (
                               <Lock className="h-3 w-3 text-[var(--ok-fg)]" />
                             ) : (
                               <LockOpen className="h-3 w-3 text-[var(--warn-fg)]" />
                             )}
-                            <span className="truncate font-mono">{dossier.endpoint.host}</span>
+                            <span className="truncate font-mono">{activeDossier.endpoint.host}</span>
                           </div>
                         </div>
 
@@ -2512,31 +3317,31 @@ export function AttackSurfaceView({
                           type="button"
                           size="xs"
                           variant={
-                            dossier.endpoint.annotation.humanPriority
+                            activeDossier.endpoint.annotation.humanPriority
                               ? "default"
                               : "outline"
                           }
-                          onClick={() => void handleToggleFocus(dossier.endpoint)}
+                          onClick={() => void handleToggleFocus(activeDossier.endpoint)}
                           className="gap-1"
                         >
                           <Star
                             className={cn(
                               "h-3 w-3",
-                              dossier.endpoint.annotation.humanPriority && "fill-current",
+                              activeDossier.endpoint.annotation.humanPriority && "fill-current",
                             )}
                           />
                           <span>
-                            {dossier.endpoint.annotation.humanPriority
+                            {activeDossier.endpoint.annotation.humanPriority
                               ? t("surface.unfocusStar")
                               : t("surface.focusStar")}
                           </span>
                         </Button>
 
                         <Select
-                          value={dossier.endpoint.annotation.coverageStatus}
+                          value={activeDossier.endpoint.annotation.coverageStatus}
                           onValueChange={(v) =>
                             void handleChangeCoverage(
-                              dossier.endpoint.id,
+                              activeDossier.endpoint.id,
                               v as SurfaceCoverageStatus,
                             )
                           }
@@ -2553,29 +3358,37 @@ export function AttackSurfaceView({
                           </SelectContent>
                         </Select>
 
-                        {dossier.endpoint.protocol === "http" &&
-                          dossier.endpoint.rawPathsSample[0] && (
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => void handleTogglePin(dossier.endpoint)}
-                              title={t("surface.pinLiteralPath")}
-                            >
-                              {snapshot?.pinnedPaths.some((p) =>
-                                p.endsWith(dossier.endpoint.rawPathsSample[0]),
-                              ) ? (
-                                <PinOff className="h-3.5 w-3.5" />
-                              ) : (
-                                <Pin className="h-3.5 w-3.5" />
-                              )}
-                            </Button>
-                          )}
+                        {activeDossier.endpoint.protocol === "http" &&
+                          activeDossier.endpoint.rawPathsSample[0] && (() => {
+                            const pinned = isEndpointPathPinned(
+                              activeDossier.endpoint,
+                              snapshot?.pinnedPaths,
+                            );
+                            return (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => void handleTogglePin(activeDossier.endpoint)}
+                                title={
+                                  pinned
+                                    ? t("surface.unpinLiteralPath")
+                                    : t("surface.pinLiteralPath")
+                                }
+                              >
+                                {pinned ? (
+                                  <PinOff className="h-3.5 w-3.5" />
+                                ) : (
+                                  <Pin className="h-3.5 w-3.5" />
+                                )}
+                              </Button>
+                            );
+                          })()}
                       </div>
 
                       {/* Quick Actions: Repeater / Intruder / Copy JSON */}
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {dossier.endpoint.protocol === "http" && (
+                        {activeDossier.endpoint.protocol === "http" && (
                           <>
                             <Button
                               type="button"
@@ -2584,8 +3397,8 @@ export function AttackSurfaceView({
                               className="gap-1"
                               onClick={() => {
                                 const synthetic = makeSyntheticEntryForEndpoint(
-                                  dossier.endpoint,
-                                  entriesById,
+                                  activeDossier.endpoint,
+                                  getEntryById,
                                 );
                                 makeContextActions(synthetic).onSendToRepeater?.();
                               }}
@@ -2600,8 +3413,8 @@ export function AttackSurfaceView({
                               className="gap-1"
                               onClick={() => {
                                 const synthetic = makeSyntheticEntryForEndpoint(
-                                  dossier.endpoint,
-                                  entriesById,
+                                  activeDossier.endpoint,
+                                  getEntryById,
                                 );
                                 makeContextActions(synthetic).onSendToIntruder?.();
                               }}
@@ -2616,7 +3429,7 @@ export function AttackSurfaceView({
                           size="xs"
                           variant="outline"
                           className="ml-auto gap-1"
-                          onClick={() => void handleCopyDossierJson()}
+                          onClick={() => void handleCopyDossierJson(activeDossier)}
                         >
                           {copiedDossier ? (
                             <Check className="h-3 w-3 text-[var(--ok-fg)]" />
@@ -2635,17 +3448,17 @@ export function AttackSurfaceView({
                     {/* Endpoint Dossier Body (100% Pure Structural Facts + Notes) */}
                     <div className="flex-1 min-h-0 divide-y divide-border overflow-y-auto text-xs">
                       {/* 1. Host Stack + Observed Paths + Structure Traits */}
-                      {(dossier.hostTechnologies.length > 0 ||
-                        dossier.endpoint.rawPathsSample.length > 0 ||
-                        dossier.endpoint.traits.length > 0) && (
+                      {(activeDossier.hostTechnologies.length > 0 ||
+                        activeDossier.endpoint.rawPathsSample.length > 0 ||
+                        activeDossier.endpoint.traits.length > 0) && (
                         <section className="space-y-2.5 p-3.5">
-                          {dossier.hostTechnologies.length > 0 && (
+                          {activeDossier.hostTechnologies.length > 0 && (
                             <div className="space-y-1">
                               <h3 className="text-[11px] font-semibold text-muted-foreground">
                                 {t("surface.hostStack")}
                               </h3>
                               <div className="flex flex-wrap gap-1">
-                                {dossier.hostTechnologies.map((tech) => (
+                                {activeDossier.hostTechnologies.map((tech) => (
                                   <span
                                     key={tech}
                                     className="rounded-md border border-border bg-[var(--background)] px-2 py-0.5 text-[11px] text-foreground"
@@ -2657,13 +3470,13 @@ export function AttackSurfaceView({
                             </div>
                           )}
 
-                          {dossier.endpoint.rawPathsSample.length > 0 && (
+                          {activeDossier.endpoint.rawPathsSample.length > 0 && (
                             <div className="space-y-1">
                               <h3 className="text-[11px] font-semibold text-muted-foreground">
                                 {t("surface.observedPaths")}
                               </h3>
                               <div className="space-y-0.5 rounded-lg border border-border bg-[var(--background)] p-2 font-mono text-[10.5px] text-muted-foreground">
-                                {dossier.endpoint.rawPathsSample.map((raw) => (
+                                {activeDossier.endpoint.rawPathsSample.map((raw) => (
                                   <div key={raw} className="truncate" title={raw}>
                                     {raw}
                                   </div>
@@ -2672,13 +3485,13 @@ export function AttackSurfaceView({
                             </div>
                           )}
 
-                          {dossier.endpoint.traits.length > 0 && (
+                          {activeDossier.endpoint.traits.length > 0 && (
                             <div className="space-y-1">
                               <h3 className="text-[11px] font-semibold text-muted-foreground">
                                 {t("surface.traitsHeading")}
                               </h3>
                               <div className="flex flex-wrap gap-1">
-                                {dossier.endpoint.traits.map((tr) => (
+                                {activeDossier.endpoint.traits.map((tr) => (
                                   <span
                                     key={tr.key}
                                     title={tr.detail}
@@ -2693,50 +3506,64 @@ export function AttackSurfaceView({
                         </section>
                       )}
 
-                      {/* 2. Input Parameters & Response Fields */}
-                      {(dossier.endpoint.params.length > 0 ||
-                        dossier.endpoint.responseFields.length > 0) && (
+                      {/* 2. Input Parameters & Response Fields (paginated) */}
+                      {(activeDossier.endpoint.params.length > 0 ||
+                        activeDossier.endpoint.responseFields.length > 0) && (
                         <section className="space-y-2.5 p-3.5">
-                          {dossier.endpoint.params.length > 0 && (
+                          {activeDossier.endpoint.params.length > 0 && (
                             <div className="space-y-1.5">
                               <h3 className="text-[11px] font-semibold text-muted-foreground">
-                                {t("surface.inputSchema")} ({dossier.endpoint.params.length})
+                                {t("surface.inputSchema")} ({activeDossier.endpoint.params.length})
                               </h3>
                               <div className="divide-y divide-[var(--grid-line)] rounded-lg border border-border bg-[var(--background)]">
-                                {dossier.endpoint.params.map((p) => (
-                                  <div
-                                    key={`${p.location}:${p.name}`}
-                                    className="flex flex-col gap-0.5 px-2.5 py-1.5"
-                                  >
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="rounded-xs bg-muted px-1 font-mono text-[10px] text-muted-foreground">
-                                        {p.location}
-                                      </span>
-                                      <span className="font-mono text-[11px] font-semibold text-foreground">
-                                        {p.name}
-                                      </span>
-                                      <span className="ml-auto font-mono text-[10px] text-[var(--syn-number)]">
-                                        {p.inferredType}
-                                      </span>
-                                    </div>
-                                    {p.samples.length > 0 && (
-                                      <div className="truncate font-mono text-[10px] text-muted-foreground">
-                                        {p.samples.join(" , ")}
+                                {activeDossier.endpoint.params
+                                  .slice(0, inspectorParamLimit)
+                                  .map((p) => (
+                                    <div
+                                      key={`${p.location}:${p.name}`}
+                                      className="flex flex-col gap-0.5 px-2.5 py-1.5"
+                                    >
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="rounded-xs bg-muted px-1 font-mono text-[10px] text-muted-foreground">
+                                          {p.location}
+                                        </span>
+                                        <span className="font-mono text-[11px] font-semibold text-foreground">
+                                          {p.name}
+                                        </span>
+                                        <span className="ml-auto font-mono text-[10px] text-[var(--syn-number)]">
+                                          {p.inferredType}
+                                        </span>
                                       </div>
-                                    )}
-                                  </div>
-                                ))}
+                                      {p.samples.length > 0 && (
+                                        <div className="truncate font-mono text-[10px] text-muted-foreground">
+                                          {p.samples.join(" , ")}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ))}
+                                {activeDossier.endpoint.params.length > inspectorParamLimit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setInspectorParamLimit((n) => n + 32)}
+                                    className="w-full py-1.5 text-center text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                                  >
+                                    {t("surface.showMoreItems", {
+                                      count:
+                                        activeDossier.endpoint.params.length - inspectorParamLimit,
+                                    })}
+                                  </button>
+                                )}
                               </div>
                             </div>
                           )}
 
-                          {dossier.endpoint.responseFields.length > 0 && (
+                          {activeDossier.endpoint.responseFields.length > 0 && (
                             <div className="space-y-1.5">
                               <h4 className="text-[11px] font-semibold text-muted-foreground">
                                 {t("surface.responseFields")}
                               </h4>
                               <div className="flex flex-wrap gap-1">
-                                {dossier.endpoint.responseFields.slice(0, 24).map((f) => (
+                                {activeDossier.endpoint.responseFields.slice(0, 24).map((f) => (
                                   <span
                                     key={f}
                                     className="rounded-xs border border-border bg-[var(--background)] px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
@@ -2751,18 +3578,18 @@ export function AttackSurfaceView({
                       )}
 
                       {/* 3. Observed Responses by Principal */}
-                      {dossier.endpoint.authCells.length > 0 && (
+                      {activeDossier.endpoint.authCells.length > 0 && (
                         <section className="space-y-1.5 p-3.5">
                           <h3 className="text-[11px] font-semibold text-muted-foreground">
                             {t("surface.authBehavior")}
                           </h3>
-                          {dossier.endpoint.statusDiffSummary && (
+                          {activeDossier.endpoint.statusDiffSummary && (
                             <div className="rounded-lg border border-[var(--info-border)] bg-[var(--info-bg)] px-2.5 py-1.5 text-[11px] text-[var(--info-fg)]">
-                              {dossier.endpoint.statusDiffSummary}
+                              {activeDossier.endpoint.statusDiffSummary}
                             </div>
                           )}
                           <div className="space-y-1">
-                            {dossier.endpoint.authCells.map((c) => (
+                            {activeDossier.endpoint.authCells.map((c) => (
                               <div
                                 key={c.principalId}
                                 className="flex items-center justify-between gap-2 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5"
@@ -2793,55 +3620,69 @@ export function AttackSurfaceView({
                       )}
 
                       {/* 4. Data Lineage */}
-                      {(dossier.incomingFlows.length > 0 ||
-                        dossier.outgoingFlows.length > 0) && (
+                      {(activeDossier.incomingFlows.length > 0 ||
+                        activeDossier.outgoingFlows.length > 0) && (
                         <section className="space-y-1.5 p-3.5">
                           <h3 className="text-[11px] font-semibold text-muted-foreground">
                             {t("surface.dataLineage")}
                           </h3>
                           <div className="space-y-1">
-                            {dossier.incomingFlows.map((f) => (
-                              <button
-                                key={f.id}
-                                type="button"
-                                onClick={() => handleSelectEndpoint(f.fromEndpointId)}
-                                className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer"
-                              >
-                                <span className="text-[10px] font-semibold text-muted-foreground">
-                                  IN
-                                </span>
-                                <span className="truncate font-mono text-[10.5px] text-foreground">
-                                  {f.fromLabel}
-                                </span>
-                                <span
-                                  className="ml-auto shrink-0 font-mono text-[10px] font-semibold"
-                                  style={{ color: flowKindColor(f.valueKind) }}
+                            {activeDossier.incomingFlows.map((f) => {
+                              const fst = flowKindStyle(f.valueKind);
+                              return (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  onClick={() => handleSelectEndpoint(f.fromEndpointId)}
+                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer"
                                 >
-                                  {f.fieldName}
-                                </span>
-                              </button>
-                            ))}
-                            {dossier.outgoingFlows.map((f) => (
-                              <button
-                                key={f.id}
-                                type="button"
-                                onClick={() => handleSelectEndpoint(f.toEndpointId)}
-                                className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer"
-                              >
-                                <span className="text-[10px] font-semibold text-[var(--brand-accent)]">
-                                  OUT
-                                </span>
-                                <span className="truncate font-mono text-[10.5px] text-foreground">
-                                  {f.toLabel}
-                                </span>
-                                <span
-                                  className="ml-auto shrink-0 font-mono text-[10px] font-semibold"
-                                  style={{ color: flowKindColor(f.valueKind) }}
+                                  <span className="text-[10px] font-semibold text-muted-foreground">
+                                    IN
+                                  </span>
+                                  <span className="truncate font-mono text-[10.5px] text-foreground">
+                                    {f.fromLabel}
+                                  </span>
+                                  <span
+                                    className="ml-auto shrink-0 rounded-sm border px-1 py-0 font-mono text-[10px] font-semibold"
+                                    style={{
+                                      backgroundColor: fst.bg,
+                                      color: fst.fg,
+                                      borderColor: fst.border,
+                                    }}
+                                  >
+                                    {f.fieldName}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            {activeDossier.outgoingFlows.map((f) => {
+                              const fst = flowKindStyle(f.valueKind);
+                              return (
+                                <button
+                                  key={f.id}
+                                  type="button"
+                                  onClick={() => handleSelectEndpoint(f.toEndpointId)}
+                                  className="flex w-full items-center gap-1.5 rounded-lg border border-border bg-[var(--background)] px-2.5 py-1.5 text-left hover:border-[var(--brand-accent)] cursor-pointer"
                                 >
-                                  {f.fieldName}
-                                </span>
-                              </button>
-                            ))}
+                                  <span className="text-[10px] font-semibold text-[var(--info-fg)]">
+                                    OUT
+                                  </span>
+                                  <span className="truncate font-mono text-[10.5px] text-foreground">
+                                    {f.toLabel}
+                                  </span>
+                                  <span
+                                    className="ml-auto shrink-0 rounded-sm border px-1 py-0 font-mono text-[10px] font-semibold"
+                                    style={{
+                                      backgroundColor: fst.bg,
+                                      color: fst.fg,
+                                      borderColor: fst.border,
+                                    }}
+                                  >
+                                    {f.fieldName}
+                                  </span>
+                                </button>
+                              );
+                            })}
                           </div>
                         </section>
                       )}
@@ -2851,7 +3692,7 @@ export function AttackSurfaceView({
                         <div className="flex items-center justify-between">
                           <h3 className="text-[11px] font-semibold text-muted-foreground">
                             {t("surface.hypotheses")} (
-                            {dossier.endpoint.annotation.hypotheses.length})
+                            {activeDossier.endpoint.annotation.hypotheses.length})
                           </h3>
                           <Button
                             type="button"
@@ -2867,7 +3708,9 @@ export function AttackSurfaceView({
 
                         {hypOpen && (
                           <form
-                            onSubmit={(e) => void handleAddHypothesis(e)}
+                            onSubmit={(e) =>
+                              void handleAddHypothesis(e, activeDossier.endpoint.id)
+                            }
                             className="space-y-1.5 rounded-lg border border-border bg-[var(--background)] p-2.5"
                           >
                             <Input
@@ -2921,79 +3764,104 @@ export function AttackSurfaceView({
                           </form>
                         )}
 
-                        {dossier.endpoint.annotation.hypotheses.map((h) => (
-                          <div
-                            key={h.id}
-                            className="space-y-1 rounded-lg border border-border bg-[var(--background)] p-2.5"
-                          >
-                            <div className="flex items-start justify-between gap-1.5">
-                              <div className="flex items-center gap-1.5">
-                                {h.author === "ai" ? (
-                                  <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--brand-accent)]" />
-                                ) : (
-                                  <User className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                                )}
-                                <span className="font-semibold text-foreground">{h.title}</span>
+                        {activeDossier.endpoint.annotation.hypotheses.map((h) => {
+                          const sevStyle = severityBadgeStyle(h.severity);
+                          return (
+                            <div
+                              key={h.id}
+                              className="space-y-1 rounded-lg border border-border bg-[var(--background)] p-2.5"
+                            >
+                              <div className="flex items-start justify-between gap-1.5">
+                                <div className="flex items-center gap-1.5">
+                                  {h.author === "ai" ? (
+                                    <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--info-fg)]" />
+                                  ) : (
+                                    <User className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                  )}
+                                  <span className="font-semibold text-foreground">{h.title}</span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDeleteHypothesis(activeDossier.endpoint.id, h.id)
+                                  }
+                                  className="text-muted-foreground hover:text-[var(--err-fg)] cursor-pointer"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => void handleDeleteHypothesis(h.id)}
-                                className="text-muted-foreground hover:text-[var(--err-fg)] cursor-pointer"
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </div>
-                            {h.detail && (
-                              <p className="text-[11px] text-muted-foreground">{h.detail}</p>
-                            )}
-                            <div className="flex items-center gap-1.5 pt-0.5">
-                              <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
-                                {h.category}
-                              </Badge>
-                              <div className="ml-auto inline-flex rounded-sm border border-border">
-                                {(["open", "confirmed", "rejected"] as const).map((st) => (
-                                  <button
-                                    key={st}
-                                    type="button"
-                                    onClick={() => void handleUpdateHypothesisStatus(h.id, st)}
-                                    className={cn(
-                                      "px-1.5 py-0.5 text-[10px] capitalize cursor-pointer",
-                                      h.status === st
-                                        ? st === "confirmed"
-                                          ? "bg-[var(--err-bg)] font-semibold text-[var(--err-fg)]"
-                                          : st === "rejected"
-                                            ? "bg-muted font-semibold text-muted-foreground"
-                                            : "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
-                                        : "text-muted-foreground hover:text-foreground",
-                                    )}
-                                  >
-                                    {st}
-                                  </button>
-                                ))}
+                              {h.detail && (
+                                <p className="text-[11px] text-muted-foreground">{h.detail}</p>
+                              )}
+                              <div className="flex items-center gap-1.5 pt-0.5">
+                                <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                                  {h.category}
+                                </Badge>
+                                <span
+                                  className="rounded-sm px-1.5 py-0 font-mono text-[10px] font-semibold uppercase"
+                                  style={{
+                                    backgroundColor: sevStyle.bg,
+                                    color: sevStyle.fg,
+                                  }}
+                                >
+                                  {h.severity}
+                                </span>
+                                <div className="ml-auto inline-flex rounded-sm border border-border">
+                                  {(["open", "confirmed", "rejected"] as const).map((st) => (
+                                    <button
+                                      key={st}
+                                      type="button"
+                                      onClick={() =>
+                                        void handleUpdateHypothesisStatus(
+                                          activeDossier.endpoint.id,
+                                          h.id,
+                                          st,
+                                        )
+                                      }
+                                      className={cn(
+                                        "px-1.5 py-0.5 text-[10px] capitalize cursor-pointer",
+                                        h.status === st
+                                          ? st === "confirmed"
+                                            ? "bg-[var(--err-bg)] font-semibold text-[var(--err-fg)]"
+                                            : st === "rejected"
+                                              ? "bg-muted font-semibold text-muted-foreground"
+                                              : "bg-[var(--selection-bg)] font-semibold text-[var(--selection-fg)]"
+                                          : "text-muted-foreground hover:text-foreground",
+                                      )}
+                                    >
+                                      {st}
+                                    </button>
+                                  ))}
+                                </div>
                               </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
 
                         <div className="space-y-1.5 pt-1">
                           <textarea
                             value={notesDraft}
-                            onChange={(e) => setNotesDraft(e.target.value)}
+                            onChange={(e) => {
+                              setNotesDraft(e.target.value);
+                              setNotesDirty(true);
+                            }}
                             placeholder={t("surface.notesPlaceholder")}
                             rows={2}
                             className="w-full rounded-lg border border-input bg-[var(--background)] px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--ring)]"
                           />
                           <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                             <span>
-                              {dossier.endpoint.annotation.updatedBy
-                                ? `${dossier.endpoint.annotation.updatedBy} · ${dossier.endpoint.annotation.updatedAt}`
-                                : ""}
+                              {notesDirty
+                                ? "Unsaved edits"
+                                : activeDossier.endpoint.annotation.updatedBy
+                                  ? `${activeDossier.endpoint.annotation.updatedBy} · ${activeDossier.endpoint.annotation.updatedAt}`
+                                  : ""}
                             </span>
                             <Button
                               type="button"
                               size="xs"
-                              variant="outline"
-                              onClick={() => void handleSaveNotes()}
+                              variant={notesDirty ? "default" : "outline"}
+                              onClick={() => void handleSaveNotes(activeDossier.endpoint.id)}
                               className="h-6 px-2 text-[11px]"
                             >
                               {t("surface.saveNotes")}
@@ -3003,16 +3871,16 @@ export function AttackSurfaceView({
                       </section>
 
                       {/* 6. Referenced In & Sibling Endpoints */}
-                      {(dossier.endpoint.discoveredFrom.length > 0 ||
-                        dossier.relatedEndpoints.length > 0) && (
+                      {(activeDossier.endpoint.discoveredFrom.length > 0 ||
+                        activeDossier.relatedEndpoints.length > 0) && (
                         <section className="space-y-2.5 p-3.5">
-                          {dossier.endpoint.discoveredFrom.length > 0 && (
+                          {activeDossier.endpoint.discoveredFrom.length > 0 && (
                             <div className="space-y-1">
                               <h4 className="text-[11px] font-semibold text-muted-foreground">
                                 {t("surface.discoveredFrom")}
                               </h4>
                               <div className="space-y-0.5 font-mono text-[10.5px] text-muted-foreground">
-                                {dossier.endpoint.discoveredFrom.map((src) => (
+                                {activeDossier.endpoint.discoveredFrom.map((src) => (
                                   <div key={src} className="truncate">
                                     {src}
                                   </div>
@@ -3021,13 +3889,13 @@ export function AttackSurfaceView({
                             </div>
                           )}
 
-                          {dossier.relatedEndpoints.length > 0 && (
+                          {activeDossier.relatedEndpoints.length > 0 && (
                             <div className="space-y-1">
                               <h4 className="text-[11px] font-semibold text-muted-foreground">
                                 {t("surface.relatedEndpoints")}
                               </h4>
                               <div className="flex flex-wrap gap-1">
-                                {dossier.relatedEndpoints.map((rel) => (
+                                {activeDossier.relatedEndpoints.map((rel) => (
                                   <button
                                     key={rel.id}
                                     type="button"
@@ -3038,7 +3906,7 @@ export function AttackSurfaceView({
                                       className="font-bold"
                                       style={{ color: methodColor(rel.method) }}
                                     >
-                                      {rel.method}
+                                      {formatMethodBadge(rel.method)}
                                     </span>
                                     <span className="max-w-[160px] truncate text-foreground">
                                       {rel.canonicalPath}
@@ -3054,7 +3922,7 @@ export function AttackSurfaceView({
                   </>
                 )
               ) : (
-                /* Path Group Inspector (when clicking a Path Group Card header on Sitemap Board) */
+                /* Path Group Inspector (paginated) */
                 selectedClusterData && (
                   <>
                     <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border bg-[var(--chrome)]/70 p-3.5">
@@ -3090,41 +3958,54 @@ export function AttackSurfaceView({
                       </Button>
                     </div>
                     <div className="flex-1 min-h-0 divide-y divide-[var(--grid-line)] overflow-y-auto">
-                      {selectedClusterData.cluster.endpoints.map((ep) => (
-                        <button
-                          key={ep.id}
-                          type="button"
-                          onClick={() => handleSelectEndpoint(ep.id)}
-                          className="w-full space-y-1 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--grid-hover)] cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2">
-                            <span
-                              className="w-12 shrink-0 font-mono text-[11px] font-bold"
-                              style={{ color: methodColor(ep.method) }}
-                            >
-                              {ep.method}
-                            </span>
-                            <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
-                              {renderCanonicalPathTokens(ep.canonicalPath)}
-                            </span>
-                            <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
-                              {ep.observed ? ep.statuses[0] ?? "" : "JS"}
-                            </span>
-                          </div>
-                          {ep.params.length > 0 && (
-                            <div className="flex flex-wrap gap-1 pl-14">
-                              {ep.params.slice(0, 5).map((p) => (
-                                <span
-                                  key={`${p.location}:${p.name}`}
-                                  className="rounded-xs border border-border bg-[var(--background)] px-1.5 py-0 font-mono text-[10px] text-muted-foreground"
-                                >
-                                  {p.name}
-                                </span>
-                              ))}
+                      {selectedClusterData.cluster.endpoints
+                        .slice(0, clusterEpLimit)
+                        .map((ep) => (
+                          <button
+                            key={ep.id}
+                            type="button"
+                            onClick={() => handleSelectEndpoint(ep.id)}
+                            className="w-full space-y-1 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--grid-hover)] cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="w-12 shrink-0 font-mono text-[11px] font-bold"
+                                style={{ color: methodColor(ep.method) }}
+                              >
+                                {formatMethodBadge(ep.method)}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">
+                                {renderCanonicalPathTokens(ep.canonicalPath)}
+                              </span>
+                              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                                {ep.observed ? ep.statuses[0] ?? "" : "JS"}
+                              </span>
                             </div>
-                          )}
+                            {ep.params.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pl-14">
+                                {ep.params.slice(0, 5).map((p) => (
+                                  <span
+                                    key={`${p.location}:${p.name}`}
+                                    className="rounded-xs border border-border bg-[var(--background)] px-1.5 py-0 font-mono text-[10px] text-muted-foreground"
+                                  >
+                                    {p.name}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </button>
+                        ))}
+                      {selectedClusterData.cluster.endpoints.length > clusterEpLimit && (
+                        <button
+                          type="button"
+                          onClick={() => setClusterEpLimit((n) => n + 40)}
+                          className="w-full py-2 text-center text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          {t("surface.showMoreItems", {
+                            count: selectedClusterData.cluster.endpoints.length - clusterEpLimit,
+                          })}
                         </button>
-                      ))}
+                      )}
                     </div>
                   </>
                 )
@@ -3133,6 +4014,13 @@ export function AttackSurfaceView({
           )}
         </div>
       )}
+
+      <ScopeRulesDialog
+        open={scopeDialogOpen}
+        onOpenChange={setScopeDialogOpen}
+        rules={scopeRules}
+        onSaveScope={onSaveScope}
+      />
     </div>
   );
 }

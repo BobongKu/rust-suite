@@ -4424,14 +4424,6 @@ export const backend = {
     previewMcpLogs = [];
   },
 
-  async mcpTestCall(
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    if (isTauri()) return tauriInvoke("mcp_test_call", { method, params });
-    return runPreviewMcpCall(method, params);
-  },
-
   // ---- Non-HTTP TCP / TLS / SOCKS5, MQTT & gRPC / Protobuf ----
 
   async tcpStatus(): Promise<TcpStatusDto> {
@@ -4836,16 +4828,38 @@ export const backend = {
       updatedAt: formatPreviewClock(Date.now()),
     };
     if (patch.addHypothesis) {
-      next.hypotheses.push({
-        id: `hyp_${Date.now().toString(16)}`,
-        author: patch.author ?? "human",
-        title: patch.addHypothesis.title,
-        category: patch.addHypothesis.category ?? "General",
-        severity: patch.addHypothesis.severity ?? "medium",
-        status: patch.addHypothesis.status ?? "open",
-        detail: patch.addHypothesis.detail ?? "",
-        updatedAt: formatPreviewClock(Date.now()),
-      });
+      const title = patch.addHypothesis.title.trim();
+      if (!title) {
+        throw new Error("Hypothesis title cannot be empty.");
+      }
+      const severity = patch.addHypothesis.severity ?? "info";
+      const status = patch.addHypothesis.status ?? "open";
+      const existingIdx = next.hypotheses.findIndex(
+        (h) => h.title.toLowerCase() === title.toLowerCase(),
+      );
+      if (existingIdx >= 0) {
+        const cur = next.hypotheses[existingIdx];
+        next.hypotheses[existingIdx] = {
+          ...cur,
+          author: patch.author ?? "human",
+          category: patch.addHypothesis.category ?? cur.category,
+          severity,
+          status,
+          detail: patch.addHypothesis.detail ?? cur.detail,
+          updatedAt: formatPreviewClock(Date.now()),
+        };
+      } else {
+        next.hypotheses.push({
+          id: `hyp_${Date.now().toString(16)}_${next.hypotheses.length + 1}`,
+          author: patch.author ?? "human",
+          title,
+          category: patch.addHypothesis.category ?? "General",
+          severity,
+          status,
+          detail: patch.addHypothesis.detail ?? "",
+          updatedAt: formatPreviewClock(Date.now()),
+        });
+      }
     }
     if (patch.updateHypothesisStatus) {
       next.hypotheses = next.hypotheses.map((h) =>
@@ -4902,18 +4916,125 @@ export const backend = {
       });
     }
     const snap = buildPreviewAttackSurfaceSnapshot();
+    const inScopeOnly = opts?.inScopeOnly ?? false;
+    const hq = opts?.host ? opts.host.toLowerCase() : null;
+    const filteredEps = snap.endpoints.filter((ep) => {
+      if (ep.isStatic) return false;
+      if (inScopeOnly && !ep.inScope) return false;
+      if (hq && !ep.host.toLowerCase().includes(hq)) return false;
+      return true;
+    });
+    const filteredIds = new Set(filteredEps.map((ep) => ep.id));
+    const filteredPrinIds = new Set(filteredEps.flatMap((ep) => ep.principalIds));
+    const hosts = snap.hosts.filter((h) => {
+      if (inScopeOnly && !h.inScope) return false;
+      if (hq && !h.host.toLowerCase().includes(hq)) return false;
+      return true;
+    });
+    const principals =
+      hq || inScopeOnly
+        ? snap.principals.filter((p) => filteredPrinIds.has(p.id))
+        : snap.principals;
+    const statusDiffs = snap.statusDiffs.filter((d) => filteredIds.has(d.endpointId));
+    const dataFlowsCount = snap.dataFlows.filter(
+      (f) => filteredIds.has(f.fromEndpointId) || filteredIds.has(f.toEndpointId),
+    ).length;
+    const protocolCounts: Record<string, number> = {};
+    const categoryCounts: Record<string, number> = {};
+    const traitCounts: Record<string, number> = {};
+    const coverage = {
+      total: 0,
+      untested: 0,
+      inProgress: 0,
+      needsReview: 0,
+      vulnerable: 0,
+      safe: 0,
+      ignored: 0,
+      focused: 0,
+    };
+    for (const ep of filteredEps) {
+      protocolCounts[ep.protocol] = (protocolCounts[ep.protocol] ?? 0) + 1;
+      categoryCounts[ep.category] = (categoryCounts[ep.category] ?? 0) + 1;
+      for (const tr of ep.traits) {
+        traitCounts[tr.key] = (traitCounts[tr.key] ?? 0) + 1;
+      }
+      if (!ep.isStatic) {
+        coverage.total += 1;
+        switch (ep.annotation.coverageStatus) {
+          case "in_progress":
+            coverage.inProgress += 1;
+            break;
+          case "needs_review":
+            coverage.needsReview += 1;
+            break;
+          case "vulnerable":
+            coverage.vulnerable += 1;
+            break;
+          case "safe":
+            coverage.safe += 1;
+            break;
+          case "ignored":
+            coverage.ignored += 1;
+            break;
+          default:
+            coverage.untested += 1;
+            break;
+        }
+        if (ep.annotation.humanPriority) coverage.focused += 1;
+      }
+    }
+    const endpointsCompact = filteredEps
+      .filter((ep) => ep.observed)
+      .slice(0, 40)
+      .map((ep) => ({
+        id: ep.id,
+        protocol: ep.protocol,
+        host: ep.host,
+        method: ep.method,
+        canonicalPath: ep.canonicalPath,
+        category: ep.category,
+        requestCount: ep.requestCount,
+        statuses: ep.statuses,
+        traits: ep.traits.map((t) => t.key),
+        params: ep.params.map((p) => `${p.location}:${p.name}(${p.inferredType})`),
+        principals: ep.authCells.map((c) => c.principalLabel),
+        coverageStatus: ep.annotation.coverageStatus,
+        humanPriority: ep.annotation.humanPriority,
+        sampleEntryId: ep.sampleEntryIds[0] ?? null,
+      }));
+    const unvisitedEndpoints = filteredEps
+      .filter((ep) => !ep.observed)
+      .slice(0, 25)
+      .map((ep) => ({
+        id: ep.id,
+        host: ep.host,
+        canonicalPath: ep.canonicalPath,
+        category: ep.category,
+        discoveredFrom: ep.discoveredFrom,
+      }));
     return {
       generatedAt: snap.generatedAt,
       version: snap.version,
       totals: {
         httpEntries: snap.totalHttpEntries,
+        wsFrames: snap.totalWsFrames,
         tcpPackets: snap.totalTcpPackets,
-        canonicalEndpoints: snap.endpoints.filter((e) => !e.isStatic).length,
-        principals: snap.principals.length,
+        canonicalEndpoints: filteredEps.length,
+        observedEndpoints: filteredEps.filter((e) => e.observed).length,
+        unvisitedDiscovered: filteredEps.filter((e) => !e.observed).length,
+        principals: principals.length,
+        dataFlows: dataFlowsCount,
+        statusDiffs: statusDiffs.length,
       },
-      hosts: snap.hosts,
-      principals: snap.principals,
-      topPriorityEndpoints: snap.endpoints.filter((e) => !e.isStatic).slice(0, 20),
+      coverage,
+      protocolCounts,
+      categoryCounts,
+      traitCounts,
+      hosts,
+      principals,
+      statusDiffs: statusDiffs.slice(0, 15),
+      endpoints: endpointsCompact,
+      unvisitedEndpoints,
     };
   },
 };
@@ -4923,9 +5044,16 @@ const previewPrincipalLabels: Record<string, string> = {};
 const previewPinnedPaths = new Set<string>();
 let previewSurfaceVersion = 1;
 
-function previewCanonicalizePath(rawPath: string): { canonical: string; samples: string[] } {
+function previewCanonicalizePath(
+  rawPath: string,
+  host: string,
+  method: string,
+): { canonical: string; samples: string[] } {
   const base = rawPath.split("?")[0] || "/";
-  if (previewPinnedPaths.has(base)) return { canonical: base, samples: [] };
+  const pinKey = `${host}|${method.toUpperCase()}|${base}`;
+  if (previewPinnedPaths.has(pinKey) || previewPinnedPaths.has(base)) {
+    return { canonical: base, samples: [] };
+  }
   const samples: string[] = [];
   const segs = base
     .split("/")
@@ -4947,12 +5075,15 @@ function previewCanonicalizePath(rawPath: string): { canonical: string; samples:
 function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
   const epMap = new Map<string, SurfaceEndpointDto>();
   const principalsMap = new Map<string, SurfacePrincipalDto>();
+  const activeEntries = previewEntries.filter((e) => !localDeletedIds.has(e.id));
 
-  for (const e of previewEntries) {
+  for (const e of activeEntries) {
     const host = e.host.replace(/^https?:\/\//i, "");
-    const { canonical, samples } = previewCanonicalizePath(e.path || "/");
-    const id = `ep_prev_${host}_${e.method}_${canonical}`.replace(/[^a-zA-Z0-9_]/g, "_");
-    const isMut = ["POST", "PUT", "PATCH", "DELETE"].includes(e.method.toUpperCase());
+    const method = e.method.toUpperCase();
+    const rawPath = e.path || "/";
+    const { canonical, samples } = previewCanonicalizePath(rawPath, host, method);
+    const id = `ep_prev_${host}_${method}_${canonical}`.replace(/[^a-zA-Z0-9_]/g, "_");
+    const isMut = ["POST", "PUT", "PATCH", "DELETE"].includes(method);
     const hasAuth = /authorization:|cookie:.*(session|sid|token|auth)/i.test(e.requestRaw);
     const pid = hasAuth ? "prin_preview_user" : "prin_anon";
     const autoLbl = hasAuth ? "Cookie: session#a1b2" : "Anonymous";
@@ -4971,6 +5102,7 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
     }
     const pRef = principalsMap.get(pid)!;
     pRef.requestCount += 1;
+    if (!pRef.hosts.includes(host)) pRef.hosts.push(host);
 
     let ep = epMap.get(id);
     if (!ep) {
@@ -4987,7 +5119,7 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
         traits.push({
           key: "mutating",
           label: "write",
-          detail: `${e.method} ${canonical}`,
+          detail: `${method} ${canonical}`,
         });
       }
       const ann = previewSurfaceAnnotations[id] ?? {
@@ -5007,9 +5139,9 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
         port: e.port,
         secure: e.secure,
         inScope: e.inScope,
-        method: e.method,
+        method,
         canonicalPath: canonical,
-        rawPathsSample: [e.path || "/"],
+        rawPathsSample: [rawPath],
         pathParamSamples: [...samples],
         category: isStatic ? "static" : isMut || canonical.includes("/api") ? "core_api" : "page",
         isStatic,
@@ -5036,10 +5168,20 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
       epMap.set(id, ep);
     }
     ep.requestCount += 1;
+    ep.lastSeen = e.time;
+    if (!ep.rawPathsSample.includes(rawPath) && ep.rawPathsSample.length < 6) {
+      ep.rawPathsSample.push(rawPath);
+    }
+    for (const s of samples) {
+      if (!ep.pathParamSamples.includes(s) && ep.pathParamSamples.length < 8) {
+        ep.pathParamSamples.push(s);
+      }
+    }
     if (e.statusCode > 0 && !ep.statuses.includes(e.statusCode)) ep.statuses.push(e.statusCode);
     if (e.mimeType && !ep.mimeTypes.includes(e.mimeType)) ep.mimeTypes.push(e.mimeType);
     if (!ep.sampleEntryIds.includes(e.id) && ep.sampleEntryIds.length < 6) ep.sampleEntryIds.push(e.id);
-    if (!ep.principalIds.includes(pid)) {
+    const existingCell = ep.authCells.find((c) => c.principalId === pid);
+    if (!existingCell) {
       ep.principalIds.push(pid);
       ep.authCells.push({
         principalId: pid,
@@ -5051,10 +5193,23 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
         has2xx: e.statusCode >= 200 && e.statusCode < 300,
         hasAuthError: e.statusCode === 401 || e.statusCode === 403,
       });
+    } else {
+      const prevTotal = existingCell.avgLength * existingCell.requestCount;
+      existingCell.requestCount += 1;
+      existingCell.avgLength = Math.round((prevTotal + e.length) / existingCell.requestCount);
+      existingCell.sampleEntryId = e.id;
+      if (e.statusCode > 0 && !existingCell.statuses.includes(e.statusCode)) {
+        existingCell.statuses.push(e.statusCode);
+      }
+      if (e.statusCode >= 200 && e.statusCode < 300) existingCell.has2xx = true;
+      if (e.statusCode === 401 || e.statusCode === 403) existingCell.hasAuthError = true;
     }
   }
 
   const endpoints = [...epMap.values()];
+  for (const p of principalsMap.values()) {
+    p.endpointCount = endpoints.filter((ep) => ep.principalIds.includes(p.id)).length;
+  }
   const principals = [...principalsMap.values()];
   const hostMap = new Map<string, AttackSurfaceSnapshotDto["hosts"][number]>();
   const traitCounts: Record<string, number> = {};
@@ -5085,8 +5240,8 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
   return {
     generatedAt: formatPreviewClock(Date.now()),
     version: previewSurfaceVersion,
-    totalHttpEntries: previewEntries.length,
-    totalWsFrames: 0,
+    totalHttpEntries: activeEntries.length,
+    totalWsFrames: previewWsFrames.length,
     totalTcpPackets: previewTcpPackets.length,
     hosts: [...hostMap.values()],
     principals,
@@ -5106,7 +5261,7 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
       ignored: nonStatic.filter((e) => e.annotation.coverageStatus === "ignored").length,
       focused: nonStatic.filter((e) => e.annotation.humanPriority).length,
     },
-    pinnedPaths: [...previewPinnedPaths],
+    pinnedPaths: [...previewPinnedPaths].sort(),
   };
 }
 
@@ -5739,6 +5894,42 @@ const PREVIEW_MCP_TOOLS: PreviewMcpToolDef[] = [
     description: "Evaluate an arbitrary JavaScript expression inside a Chromium tab via CDP Runtime.evaluate. Disabled by default in MCP Permissions.",
     inputSchema: { type: "object", required: ["expression"], properties: { expression: { type: "string" }, tab_id: { type: "string" }, await_promise: { type: "boolean" } } },
   },
+  {
+    name: "get_attack_surface_overview",
+    risk: "read",
+    description: "Return a compact, structured overview of the unified Attack Surface across HTTP, WebSocket, gRPC, MQTT, and TCP.",
+    inputSchema: { type: "object", properties: { host: { type: "string" }, in_scope_only: { type: "boolean" }, include_static: { type: "boolean" } } },
+  },
+  {
+    name: "query_attack_surface",
+    risk: "read",
+    description: "Query normalized Attack Surface endpoints by host, protocol, category, structural trait, auth principal, coverage status, or keyword.",
+    inputSchema: { type: "object", properties: { host: { type: "string" }, protocol: { type: "string" }, category: { type: "string" }, trait: { type: "string" }, principal_id: { type: "string" }, coverage_status: { type: "string" }, search: { type: "string" }, in_scope_only: { type: "boolean" }, include_static: { type: "boolean" }, has_params_only: { type: "boolean" }, unvisited_only: { type: "boolean" }, mutating_only: { type: "boolean" }, human_priority_only: { type: "boolean" }, limit: { type: "integer" }, offset: { type: "integer" } } },
+  },
+  {
+    name: "get_endpoint_dossier",
+    risk: "read",
+    description: "Fetch the complete structured dossier for one canonical Attack Surface endpoint.",
+    inputSchema: { type: "object", required: ["endpoint_id"], properties: { endpoint_id: { type: "string" } } },
+  },
+  {
+    name: "get_auth_matrix",
+    risk: "read",
+    description: "Return the Principal x Endpoint authorization matrix and observed cross-principal status diffs.",
+    inputSchema: { type: "object", properties: { host: { type: "string" }, in_scope_only: { type: "boolean" }, diffs_only: { type: "boolean" } } },
+  },
+  {
+    name: "get_data_flows",
+    risk: "read",
+    description: "Return tracked Producer -> Consumer token, cookie, CSRF, and entity-ID data flow edges.",
+    inputSchema: { type: "object", properties: { endpoint_id: { type: "string" }, value_kind: { type: "string" }, limit: { type: "integer" } } },
+  },
+  {
+    name: "annotate_attack_surface",
+    risk: "write",
+    description: "Update shared Human + AI annotations on an Attack Surface endpoint or rename an auth principal.",
+    inputSchema: { type: "object", properties: { endpoint_id: { type: "string" }, coverage_status: { type: "string" }, human_priority: { type: "boolean" }, notes: { type: "string" }, add_tags: { type: "array" }, remove_tags: { type: "array" }, hypothesis: { type: "object" }, principal_id: { type: "string" }, principal_label: { type: "string" } } },
+  },
 ];
 
 function randomPreviewMcpToken(): string {
@@ -5753,7 +5944,6 @@ function randomPreviewMcpToken(): string {
 let previewMcpRunning = true;
 let previewMcpLastError: string | null = null;
 let previewMcpTotalCalls = 6;
-let previewMcpLogSeq = 8;
 const previewMcpToolCounts: Record<string, number> = {
   list_proxy_history: 1,
   get_http_message: 1,
@@ -6129,169 +6319,6 @@ function buildPreviewMcpStatus(): McpStatusDto {
     },
     tools,
   };
-}
-
-async function runPreviewMcpCall(
-  method: string,
-  params: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const started = performance.now();
-  const reqObj = { jsonrpc: "2.0", id: previewMcpLogSeq, method, params };
-  let respObj: Record<string, unknown>;
-  let status: "ok" | "blocked" | "error" = "ok";
-  let toolName: string | null = null;
-  let summary = "ok";
-
-  if (method === "ping") {
-    respObj = { jsonrpc: "2.0", id: reqObj.id, result: {} };
-    summary = "pong";
-  } else if (method === "tools/list") {
-    const st = buildPreviewMcpStatus();
-    respObj = {
-      jsonrpc: "2.0",
-      id: reqObj.id,
-      result: {
-        tools: st.tools
-          .filter((t) => t.enabled && !t.blockedByReadOnly)
-          .map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema })),
-      },
-    };
-    summary = `${st.tools.length} tools`;
-  } else if (method === "tools/call") {
-    toolName = String(params.name ?? "");
-    const args = (params.arguments ?? {}) as Record<string, unknown>;
-    const spec = PREVIEW_MCP_TOOLS.find((t) => t.name === toolName);
-    if (!spec) {
-      status = "error";
-      summary = `Unknown tool: ${toolName}`;
-      respObj = {
-        jsonrpc: "2.0",
-        id: reqObj.id,
-        result: { isError: true, content: [{ type: "text", text: summary }] },
-      };
-    } else if (previewMcpConfig.disabledTools.includes(toolName)) {
-      status = "blocked";
-      summary = `Tool '${toolName}' is disabled`;
-      respObj = {
-        jsonrpc: "2.0",
-        id: reqObj.id,
-        result: { isError: true, content: [{ type: "text", text: summary }] },
-      };
-    } else if (previewMcpConfig.readOnly && spec.risk !== "read") {
-      status = "blocked";
-      summary = `Blocked by read-only mode (${spec.risk})`;
-      respObj = {
-        jsonrpc: "2.0",
-        id: reqObj.id,
-        result: { isError: true, content: [{ type: "text", text: summary }] },
-      };
-    } else {
-      previewMcpTotalCalls += 1;
-      previewMcpToolCounts[toolName] = (previewMcpToolCounts[toolName] ?? 0) + 1;
-      let payload: unknown = { ok: true };
-      if (toolName === "get_proxy_status") {
-        payload = {
-          proxy: { listening: true, address: "127.0.0.1:8080", port: 8080, interceptEnabled: false },
-          project: previewSession,
-          mcp: { readOnly: previewMcpConfig.readOnly, maxBodyBytes: previewMcpConfig.maxBodyBytes },
-        };
-        summary = `${previewEntries.length} entries`;
-      } else if (toolName === "list_proxy_history") {
-        const hostFilter = String(args.host ?? "").toLowerCase();
-        const methodFilter = String(args.method ?? "").toUpperCase();
-        const limit = Number(args.limit ?? 50);
-        const filtered = previewEntries.filter(
-          (e) =>
-            (!hostFilter || e.host.toLowerCase().includes(hostFilter)) &&
-            (!methodFilter || e.method.toUpperCase() === methodFilter),
-        );
-        payload = {
-          totalMatched: filtered.length,
-          returned: Math.min(filtered.length, limit),
-          items: filtered.slice(0, limit).map((e) => ({
-            id: e.id,
-            method: e.method,
-            url: e.url,
-            host: e.host,
-            statusCode: e.statusCode,
-            length: e.length,
-            mimeType: e.mimeType,
-            inScope: e.inScope,
-            notes: e.notes,
-          })),
-        };
-        summary = `${filtered.length} entries`;
-      } else if (toolName === "get_http_message") {
-        const id = Number(args.id ?? previewEntries[0]?.id ?? 1);
-        const found = previewEntries.find((e) => e.id === id) ?? previewEntries[0];
-        payload = found ?? { error: "Not found" };
-        summary = found ? `${found.method} ${found.host}` : "not found";
-      } else if (toolName === "search_http_traffic") {
-        const q = String(args.query ?? "").toLowerCase();
-        const hits = previewEntries
-          .filter((e) => `${e.url}\n${e.requestRaw}\n${e.responseRaw}`.toLowerCase().includes(q))
-          .map((e) => ({ id: e.id, method: e.method, url: e.url, statusCode: e.statusCode }));
-        payload = { query: q, count: hits.length, matches: hits };
-        summary = `${hits.length} matches`;
-      } else if (toolName === "get_site_map") {
-        const hosts = Array.from(new Set(previewEntries.map((e) => `${e.secure ? "https" : "http"}://${e.host}`)));
-        payload = { hostCount: hosts.length, hosts };
-        summary = `${hosts.length} hosts`;
-      } else if (toolName === "list_scope_rules") {
-        payload = { count: previewScopeRules.length, rules: previewScopeRules };
-        summary = `${previewScopeRules.length} rules`;
-      } else if (toolName === "decoder_transform") {
-        const input = String(args.input ?? "");
-        const op = String(args.op ?? "from_base64");
-        const out = await backend.decoderPipeline(input, [{ id: "mcp-preview-step", enabled: true, kind: "decode", format: op, op }]);
-        payload = { op, output: out };
-        summary = `op=${op} (${out.length} bytes)`;
-      } else if (toolName === "send_to_repeater") {
-        emitLocal("mcp-send-to-repeater", {
-          title: args.title ? String(args.title) : null,
-          host: String(args.host ?? "api.openbank.test"),
-          port: Number(args.port ?? 443),
-          secure: args.secure !== false,
-          http2: Boolean(args.http2),
-          requestRaw: String(args.raw_request ?? "GET / HTTP/1.1\r\nHost: api.openbank.test\r\n\r\n"),
-        });
-        payload = { sent: true, host: args.host ?? "api.openbank.test" };
-        summary = `sent to Repeater`;
-      } else {
-        payload = { ok: true, tool: toolName, args };
-        summary = `executed ${toolName}`;
-      }
-      respObj = {
-        jsonrpc: "2.0",
-        id: reqObj.id,
-        result: {
-          content: [{ type: "text", text: JSON.stringify(payload, null, 2) }],
-          structuredContent: payload,
-        },
-      };
-    }
-  } else {
-    status = "error";
-    summary = `Unknown method: ${method}`;
-    respObj = { jsonrpc: "2.0", id: reqObj.id, error: { code: -32601, message: summary } };
-  }
-
-  const entry: McpLogEntryDto = {
-    id: previewMcpLogSeq++,
-    time: formatPreviewClock(Date.now()),
-    transport: "local",
-    method,
-    toolName,
-    status,
-    durationMs: Math.max(1, Math.round(performance.now() - started)),
-    summary,
-    requestJson: JSON.stringify(reqObj, null, 2),
-    responseJson: JSON.stringify(respObj, null, 2),
-  };
-  previewMcpLogs = [...previewMcpLogs, entry].slice(-500);
-  emitLocal("mcp-log-added", entry);
-  emitLocal("mcp-status-changed", buildPreviewMcpStatus());
-  return respObj;
 }
 
 // ---- Browser preview simulation for Non-HTTP TCP / TLS / MQTT / gRPC ----

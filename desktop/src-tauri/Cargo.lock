@@ -3581,7 +3581,6 @@ dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
  "brotli",
- "cfb-mode",
  "chrono",
  "crc32fast",
  "ctr 0.9.2",

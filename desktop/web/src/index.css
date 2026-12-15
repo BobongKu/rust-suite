@@ -810,8 +810,7 @@
   svg tspan {
     font-family: var(--ui-font-family);
   }
-  svg .font-mono,
-  svg .mm-mono {
+  svg .font-mono {
     font-family: var(--editor-font-family);
   }
 }
@@ -1038,8 +1037,17 @@ table.rs-grid tbody tr[data-selected="true"] .text-muted-foreground {
   color: color-mix(in srgb, var(--selection-fg) 84%, transparent);
 }
 
-:root[data-zebra="true"] table:not(.rs-grid) tbody tr:nth-child(even) {
+:root[data-zebra="true"] table:not(.rs-grid) tbody tr:nth-child(even):not([data-selected="true"]):not(:hover) {
   background-color: color-mix(in srgb, var(--muted) 42%, transparent);
+}
+
+table:not(.rs-grid) tbody tr[data-selected="true"] {
+  background-color: var(--selection-bg);
+  color: var(--selection-fg);
+}
+
+table:not(.rs-grid) tbody tr[data-selected="true"] .text-muted-foreground {
+  color: color-mix(in srgb, var(--selection-fg) 84%, transparent);
 }
 
 table:not(.rs-grid) tbody td {
@@ -1200,16 +1208,17 @@ table:not(.rs-grid) tbody td {
 }
 
 .rs-tick-bar {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
+  display: grid;
+  grid-template-columns: repeat(28, 2px);
+  justify-content: space-between;
+  align-items: end;
+  gap: 1px;
   height: 18px;
-  overflow: hidden;
+  width: 100%;
 }
 
 .rs-tick-bar > span {
   width: 2px;
   height: 100%;
   border-radius: 1px;
-  flex-shrink: 0;
 }

@@ -380,10 +380,16 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
     }
     case "query_attack_surface": {
       const parts: string[] = [];
-      if (args.trait) parts.push(String(args.trait));
-      if (args.category) parts.push(String(args.category));
+      if (args.host) parts.push(`host=${String(args.host)}`);
       if (args.protocol) parts.push(String(args.protocol).toUpperCase());
+      if (args.category) parts.push(String(args.category));
+      if (args.trait || args.trait_key) parts.push(String(args.trait ?? args.trait_key));
+      if (args.principal_id) parts.push(`principal=${String(args.principal_id)}`);
+      if (args.coverage_status) parts.push(`[${String(args.coverage_status)}]`);
+      if (args.in_scope_only) parts.push("in-scope");
+      if (args.include_static) parts.push("+static");
       if (args.has_params_only) parts.push("has-params");
+      if (args.mutating_only) parts.push("mutating");
       if (args.unvisited_only) parts.push("unvisited");
       if (args.human_priority_only) parts.push("starred");
       if (args.search) parts.push(`"${String(args.search)}"`);
@@ -391,15 +397,46 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
     }
     case "get_endpoint_dossier":
       return args.endpoint_id ? String(args.endpoint_id) : "-";
-    case "get_auth_matrix":
-      return args.diffs_only ? "status diffs only" : args.host ? `host=${String(args.host)}` : "all principals";
-    case "get_data_flows":
-      return args.value_kind ? String(args.value_kind).toUpperCase() : args.endpoint_id ? String(args.endpoint_id) : "all flows";
+    case "get_auth_matrix": {
+      const parts: string[] = [];
+      if (args.host) parts.push(`host=${String(args.host)}`);
+      if (args.in_scope_only) parts.push("in-scope");
+      if (args.diffs_only || args.anomalies_only) parts.push("status diffs only");
+      return parts.length ? parts.join(", ") : "all principals";
+    }
+    case "get_data_flows": {
+      const parts: string[] = [];
+      if (args.value_kind) parts.push(String(args.value_kind).toUpperCase());
+      if (args.endpoint_id) parts.push(String(args.endpoint_id));
+      return parts.length ? parts.join(", ") : "all flows";
+    }
     case "annotate_attack_surface": {
       const parts: string[] = [];
       if (args.endpoint_id) parts.push(String(args.endpoint_id));
       if (args.coverage_status) parts.push(`[${String(args.coverage_status)}]`);
-      if (args.principal_label) parts.push(`label="${String(args.principal_label)}"`);
+      if (args.human_priority === true) parts.push("★");
+      if (args.human_priority === false) parts.push("☆");
+      if (typeof args.notes === "string" && args.notes.trim()) {
+        const n = args.notes.trim();
+        parts.push(`"${n.length > 20 ? `${n.slice(0, 20)}...` : n}"`);
+      }
+      if (Array.isArray(args.add_tags) && args.add_tags.length > 0) {
+        parts.push(`+${args.add_tags.length} tags`);
+      }
+      if (Array.isArray(args.remove_tags) && args.remove_tags.length > 0) {
+        parts.push(`-${args.remove_tags.length} tags`);
+      }
+      const hyp = args.hypothesis as Record<string, unknown> | undefined;
+      if (hyp && typeof hyp.title === "string" && hyp.title.trim()) {
+        parts.push(`hyp="${hyp.title.trim().slice(0, 24)}"`);
+      }
+      if (args.principal_id && typeof args.principal_label === "string") {
+        parts.push(
+          args.principal_label.trim()
+            ? `label="${args.principal_label.trim()}"`
+            : `clear label (${String(args.principal_id)})`,
+        );
+      }
       return parts.join(" ") || "-";
     }
     case "list_ws_history":
@@ -1449,27 +1486,70 @@ export function McpView({
                                         typeof v === "number" ||
                                         typeof v === "boolean"),
                                   );
+                                  const totalsObj =
+                                    data.totals &&
+                                    typeof data.totals === "object" &&
+                                    !Array.isArray(data.totals)
+                                      ? (data.totals as Record<string, unknown>)
+                                      : null;
+                                  const totalsScalars = totalsObj
+                                    ? Object.entries(totalsObj).filter(
+                                        ([, v]) =>
+                                          typeof v === "string" ||
+                                          typeof v === "number" ||
+                                          typeof v === "boolean",
+                                      )
+                                    : [];
                                   const itemsList = Array.isArray(data.capturedRequests)
                                     ? (data.capturedRequests as Array<Record<string, unknown>>)
-                                    : Array.isArray(data.tabs)
-                                      ? (data.tabs as Array<Record<string, unknown>>)
-                                      : Array.isArray(data.cookies)
-                                        ? (data.cookies as Array<Record<string, unknown>>)
-                                        : Array.isArray(data.items)
-                                          ? (data.items as Array<Record<string, unknown>>)
-                                          : Array.isArray(data.entries)
-                                            ? (data.entries as Array<Record<string, unknown>>)
-                                            : Array.isArray(data.packets)
-                                              ? (data.packets as Array<Record<string, unknown>>)
-                                              : Array.isArray(data.matches)
-                                                ? (data.matches as Array<Record<string, unknown>>)
-                                                : Array.isArray(data.hosts)
-                                                  ? (data.hosts as Array<Record<string, unknown>>)
-                                                  : Array.isArray(data.rules)
-                                                    ? (data.rules as Array<Record<string, unknown>>)
-                                                    : Array.isArray(data.listeners)
-                                                      ? (data.listeners as Array<Record<string, unknown>>)
-                                                      : null;
+                                    : Array.isArray(data.endpoints)
+                                      ? (data.endpoints as Array<Record<string, unknown>>)
+                                      : Array.isArray(data.rows)
+                                        ? (data.rows as Array<Record<string, unknown>>)
+                                        : Array.isArray(data.flows)
+                                          ? (data.flows as Array<Record<string, unknown>>)
+                                          : Array.isArray(data.statusDiffs)
+                                            ? (data.statusDiffs as Array<Record<string, unknown>>)
+                                            : Array.isArray(data.tabs)
+                                              ? (data.tabs as Array<Record<string, unknown>>)
+                                              : Array.isArray(data.cookies)
+                                                ? (data.cookies as Array<Record<string, unknown>>)
+                                                : Array.isArray(data.items)
+                                                  ? (data.items as Array<Record<string, unknown>>)
+                                                  : Array.isArray(data.entries)
+                                                    ? (data.entries as Array<Record<string, unknown>>)
+                                                    : Array.isArray(data.packets)
+                                                      ? (data.packets as Array<Record<string, unknown>>)
+                                                      : Array.isArray(data.matches)
+                                                        ? (data.matches as Array<Record<string, unknown>>)
+                                                        : Array.isArray(data.hosts)
+                                                          ? (data.hosts as Array<Record<string, unknown>>)
+                                                          : Array.isArray(data.rules)
+                                                            ? (data.rules as Array<Record<string, unknown>>)
+                                                            : Array.isArray(data.listeners)
+                                                              ? (data.listeners as Array<Record<string, unknown>>)
+                                                              : null;
+                                  const hasUnrenderedComplexFields = Object.entries(data).some(
+                                    ([k, v]) =>
+                                      v !== null &&
+                                      typeof v === "object" &&
+                                      k !== "dialog" &&
+                                      k !== "totals" &&
+                                      k !== "capturedRequests" &&
+                                      k !== "endpoints" &&
+                                      k !== "rows" &&
+                                      k !== "flows" &&
+                                      k !== "statusDiffs" &&
+                                      k !== "tabs" &&
+                                      k !== "cookies" &&
+                                      k !== "items" &&
+                                      k !== "entries" &&
+                                      k !== "packets" &&
+                                      k !== "matches" &&
+                                      k !== "hosts" &&
+                                      k !== "rules" &&
+                                      k !== "listeners",
+                                  );
                                   const outputText =
                                     typeof data.output === "string" ? data.output : null;
                                   const reqRaw =
@@ -1492,11 +1572,22 @@ export function McpView({
                                         </div>
                                       )}
 
-                                      {scalarEntries.length > 0 && (
+                                      {(scalarEntries.length > 0 || totalsScalars.length > 0) && (
                                         <div className="flex flex-wrap gap-1.5">
                                           {scalarEntries.map(([k, v]) => (
                                             <span
                                               key={k}
+                                              className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs"
+                                            >
+                                              <span className="text-muted-foreground">{k}</span>
+                                              <span className="font-medium text-foreground">
+                                                {String(v)}
+                                              </span>
+                                            </span>
+                                          ))}
+                                          {totalsScalars.map(([k, v]) => (
+                                            <span
+                                              key={`totals.${k}`}
                                               className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-1 font-mono text-xs"
                                             >
                                               <span className="text-muted-foreground">{k}</span>
@@ -1566,11 +1657,11 @@ export function McpView({
                                                 className="flex items-center justify-between gap-2 bg-card px-2.5 py-1.5 text-xs"
                                               >
                                                 <div className="flex min-w-0 items-center gap-2">
-                                                  {entry.id != null && (
+                                                  {(entry.id != null || entry.endpointId != null) && (
                                                     <span className="font-mono text-muted-foreground tabular-nums">
                                                       {typeof entry.id === "number"
                                                         ? `#${entry.id}`
-                                                        : String(entry.id).slice(0, 8)}
+                                                        : String(entry.id ?? entry.endpointId).slice(0, 10)}
                                                     </span>
                                                   )}
                                                   {typeof entry.method === "string" && (
@@ -1579,21 +1670,32 @@ export function McpView({
                                                     </span>
                                                   )}
                                                   <span className="truncate font-mono text-foreground">
-                                                    {typeof entry.name === "string" && "domain" in entry
-                                                      ? `${entry.name}=${String(entry.value ?? "").slice(0, 36)} (${String(entry.domain ?? "")})${entry.httpOnly ? " [HttpOnly]" : ""}`
-                                                      : String(
-                                                          entry.url ??
-                                                            entry.summary ??
-                                                            entry.prefix ??
-                                                            entry.host ??
-                                                            JSON.stringify(entry),
-                                                        )}
+                                                    {typeof entry.fromLabel === "string" &&
+                                                    typeof entry.toLabel === "string"
+                                                      ? `${entry.fromLabel} → ${entry.toLabel} (${String(entry.fieldName ?? "")})`
+                                                      : typeof entry.canonicalPath === "string"
+                                                        ? `${typeof entry.host === "string" ? `${entry.host}` : ""}${entry.canonicalPath}`
+                                                        : typeof entry.name === "string" && "domain" in entry
+                                                          ? `${entry.name}=${String(entry.value ?? "").slice(0, 36)} (${String(entry.domain ?? "")})${entry.httpOnly ? " [HttpOnly]" : ""}`
+                                                          : String(
+                                                              entry.url ??
+                                                                entry.summary ??
+                                                                entry.prefix ??
+                                                                entry.host ??
+                                                                JSON.stringify(entry),
+                                                            )}
                                                   </span>
                                                 </div>
                                                 <div className="flex shrink-0 items-center gap-2">
                                                   {typeof entry.statusCode === "number" &&
                                                     entry.statusCode > 0 &&
                                                     renderHttpStatusDot(entry.statusCode)}
+                                                  {Array.isArray(entry.statuses) &&
+                                                    entry.statuses.length > 0 && (
+                                                      <span className="font-mono text-muted-foreground tabular-nums">
+                                                        {(entry.statuses as unknown[]).slice(0, 3).join("/")}
+                                                      </span>
+                                                    )}
                                                   {typeof entry.length === "number" && (
                                                     <span className="font-mono text-muted-foreground tabular-nums">
                                                       {entry.length} B
@@ -1633,7 +1735,7 @@ export function McpView({
                                         !reqRaw &&
                                         !respRaw &&
                                         !selectedParsedResult.image &&
-                                        scalarEntries.length === 0 && (
+                                        (scalarEntries.length === 0 || hasUnrenderedComplexFields) && (
                                           <pre className="http-editor-text overflow-auto rounded-md border border-border bg-[var(--chrome)] p-2.5 text-foreground">
                                             {JSON.stringify(data, null, 2)}
                                           </pre>

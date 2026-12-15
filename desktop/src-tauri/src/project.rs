@@ -852,6 +852,8 @@ pub fn load_project_from_path(
     }
     if let Some(ref surface_saved) = parsed.attack_surface {
         state.attack_surface.restore_saved(surface_saved);
+    } else {
+        state.attack_surface.bump_and_emit("project_loaded");
     }
 
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());

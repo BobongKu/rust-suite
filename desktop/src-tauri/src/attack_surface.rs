@@ -8,9 +8,12 @@ const MAX_SAMPLES_PER_PARAM: usize = 4;
 const MAX_PATH_SAMPLES: usize = 6;
 const MAX_PATH_PARAM_SAMPLES: usize = 8;
 const MAX_SAMPLE_VALUE_CHARS: usize = 96;
+const MAX_FLOW_VALUE_BYTES: usize = 2048;
+const MAX_PARAMS_PER_ENDPOINT: usize = 120;
 const MAX_RESPONSE_FIELDS: usize = 36;
 const MAX_REQ_BODY_INSPECT_BYTES: usize = 64 * 1024;
 const MAX_RESP_BODY_INSPECT_BYTES: usize = 128 * 1024;
+const MAX_OPENAPI_INSPECT_BYTES: usize = 1024 * 1024;
 const MAX_PASSIVE_SCAN_BYTES: usize = 128 * 1024;
 const MAX_PASSIVE_CACHE_ENTRIES: usize = 2000;
 const MAX_FLOW_PRODUCERS: usize = 4000;
@@ -103,7 +106,10 @@ struct SnapshotCacheKey {
     last_http_id: u64,
     deleted_len: usize,
     ws_len: usize,
+    last_ws_id: u64,
     tcp_len: usize,
+    last_tcp_id: u64,
+    tcp_revision: u64,
     scope_sig: u64,
     surface_version: u64,
 }
@@ -113,6 +119,7 @@ pub struct AttackSurfaceManager {
     principal_labels: RwLock<HashMap<String, String>>,
     pinned_paths: RwLock<HashSet<String>>,
     snapshot_cache: RwLock<Option<(SnapshotCacheKey, Arc<AttackSurfaceSnapshotDto>)>>,
+    rebuild_lock: Mutex<()>,
     passive_links_cache: RwLock<HashMap<u64, Vec<String>>>,
     version: AtomicU64,
     app_handle: RwLock<Option<AppHandle>>,
@@ -131,6 +138,7 @@ impl AttackSurfaceManager {
             principal_labels: RwLock::new(HashMap::new()),
             pinned_paths: RwLock::new(HashSet::new()),
             snapshot_cache: RwLock::new(None),
+            rebuild_lock: Mutex::new(()),
             passive_links_cache: RwLock::new(HashMap::new()),
             version: AtomicU64::new(1),
             app_handle: RwLock::new(None),
@@ -481,11 +489,259 @@ fn short_fingerprint(raw: &str) -> String {
 
 fn clip_utf8(s: &str, max_chars: usize) -> String {
     let trimmed = s.trim();
-    if trimmed.chars().count() <= max_chars {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if trimmed.char_indices().nth(max_chars).is_none() {
         return trimmed.to_string();
     }
-    let prefix: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{}…", prefix)
+    let keep = max_chars.saturating_sub(1);
+    let end_byte = trimmed
+        .char_indices()
+        .nth(keep)
+        .map(|(idx, _)| idx)
+        .unwrap_or(trimmed.len());
+    format!("{}…", &trimmed[..end_byte])
+}
+
+fn bound_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn format_epoch_ms_hms(ms: i64) -> String {
+    if ms <= 0 {
+        return String::new();
+    }
+    let st = UNIX_EPOCH + Duration::from_millis(ms as u64);
+    format_time_hms(st)
+}
+
+fn strip_brackets(host: &str) -> &str {
+    let t = host.trim();
+    if t.starts_with('[') && t.ends_with(']') && t.len() >= 2 {
+        &t[1..t.len() - 1]
+    } else {
+        t
+    }
+}
+
+fn format_host_with_port(host: &str, port: i32, default_port: Option<i32>) -> String {
+    let bare = strip_brackets(host).to_ascii_lowercase();
+    let is_ipv6 = bare.contains(':');
+    let include_port = port > 0 && default_port.map(|d| d != port).unwrap_or(true);
+    if include_port {
+        if is_ipv6 {
+            format!("[{}]:{}", bare, port)
+        } else {
+            format!("{}:{}", bare, port)
+        }
+    } else if is_ipv6 {
+        format!("[{}]", bare)
+    } else {
+        bare
+    }
+}
+
+fn split_host_port(target: &str) -> (String, i32) {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return (String::new(), 0);
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some((inside, after)) = rest.split_once(']') {
+            let port = after
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<i32>().ok())
+                .unwrap_or(0);
+            return (inside.to_ascii_lowercase(), port);
+        }
+    }
+    // Bare IPv6 has multiple colons without brackets; do not split as host:port.
+    let first_colon = trimmed.find(':');
+    let last_colon = trimmed.rfind(':');
+    if first_colon.is_some() && first_colon == last_colon {
+        if let Some((h, p)) = trimmed.rsplit_once(':') {
+            if let Ok(port_num) = p.parse::<i32>() {
+                return (h.to_ascii_lowercase(), port_num);
+            }
+        }
+    }
+    (trimmed.to_ascii_lowercase(), 0)
+}
+
+fn host_has_explicit_port(host: &str) -> bool {
+    let t = host.trim();
+    if let Some(rest) = t.strip_prefix('[') {
+        return rest
+            .split_once("]:")
+            .map(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or(false);
+    }
+    let first = t.find(':');
+    let last = t.rfind(':');
+    if first.is_some() && first == last {
+        if let Some((_, p)) = t.rsplit_once(':') {
+            return !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+    false
+}
+
+/// Zero-copy single-pass HTTP header table parsed once per request/response message.
+struct ParsedHeaders<'a> {
+    entries: Vec<(&'a str, &'a str)>,
+}
+
+impl<'a> ParsedHeaders<'a> {
+    fn parse(msg: &'a HttpMessage) -> Self {
+        let raw = msg.raw();
+        let head_end = (msg.body_offset().max(0) as usize).min(raw.len());
+        let head = &raw[..head_end];
+        let mut entries = Vec::with_capacity(16);
+        let mut iter = head.split(|&b| b == b'\n');
+        // Skip start line (request line or status line)
+        let _ = iter.next();
+        for line in iter {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line.is_empty() {
+                break;
+            }
+            if let Some(colon) = line.iter().position(|&b| b == b':') {
+                if let (Ok(name), Ok(val)) = (
+                    std::str::from_utf8(&line[..colon]),
+                    std::str::from_utf8(&line[colon + 1..]),
+                ) {
+                    let n = name.trim();
+                    if !n.is_empty() {
+                        entries.push((n, val.trim()));
+                    }
+                }
+            }
+        }
+        Self { entries }
+    }
+
+    fn first(&self, name: &str) -> Option<&'a str> {
+        self.entries
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| *v)
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.entries.iter().any(|(k, _)| k.eq_ignore_ascii_case(name))
+    }
+
+    fn all(&self, name: &'a str) -> impl Iterator<Item = &'a str> + '_ {
+        self.entries
+            .iter()
+            .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| *v)
+    }
+}
+
+fn percent_decode_form(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hi, lo) {
+                    out.push(((h << 4) | l) as u8);
+                    i += 3;
+                } else {
+                    out.push(b'%');
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_kv_pairs(encoded: &str, max_pairs: usize) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for pair in encoded.split('&') {
+        if out.len() >= max_pairs {
+            break;
+        }
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (percent_decode_form(k), percent_decode_form(v)),
+            None => (percent_decode_form(pair), String::new()),
+        };
+        if !k.trim().is_empty() {
+            out.push((k, v));
+        }
+    }
+    out
+}
+
+fn infer_mime_fast(resp_ct: &str, body_bytes: &[u8]) -> String {
+    let ct = resp_ct.split(';').next().unwrap_or("").trim();
+    if !ct.is_empty() {
+        if ct.contains("json") {
+            return "JSON".to_string();
+        }
+        if ct.contains("html") {
+            return "HTML".to_string();
+        }
+        if ct.contains("javascript") || ct.contains("ecmascript") {
+            return "script".to_string();
+        }
+        if ct.contains("css") {
+            return "CSS".to_string();
+        }
+        if ct.contains("xml") {
+            return "XML".to_string();
+        }
+        if ct.starts_with("image/") {
+            return "images".to_string();
+        }
+        if ct.starts_with("font/") || ct.contains("woff") {
+            return "font".to_string();
+        }
+        if ct.starts_with("text/") {
+            return "text".to_string();
+        }
+        if ct.contains("grpc") {
+            return "gRPC".to_string();
+        }
+        return ct.to_string();
+    }
+    let sample = &body_bytes[..body_bytes.len().min(256)];
+    let trimmed = String::from_utf8_lossy(sample);
+    let t = trimmed.trim_start();
+    if t.starts_with('{') || t.starts_with('[') {
+        return "JSON".to_string();
+    }
+    if t.starts_with("<!DOCTYPE") || t.starts_with("<!doctype") || t.starts_with("<html") {
+        return "HTML".to_string();
+    }
+    if t.starts_with("<?xml") {
+        return "XML".to_string();
+    }
+    String::new()
 }
 
 fn redact_secret(val: &str) -> String {
@@ -578,11 +834,35 @@ fn is_opaque_token(seg: &str) -> bool {
     if classes < 2 {
         return false;
     }
+    let has_sep = seg.contains('-') || seg.contains('_') || seg.contains('~');
+    // Pure alphabetic camelCase/PascalCase identifiers like `verifyTwoFactorAuthCode` are route names, not opaque tokens.
+    if !has_digit {
+        if !(seg.len() >= 32 && has_sep && shannon_entropy(seg.as_bytes()) >= 4.3) {
+            return false;
+        }
+    }
     let hyphen_count = seg.bytes().filter(|&b| b == b'-').count();
     if hyphen_count >= 3 && !has_digit {
         return false;
     }
     shannon_entropy(seg.as_bytes()) >= 3.6
+}
+
+fn is_email_segment(seg: &str) -> bool {
+    if seg.len() > 120 || seg.contains(' ') {
+        return false;
+    }
+    let mut parts = seg.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if local.is_empty() || domain.is_empty() || !domain.contains('.') {
+        return false;
+    }
+    let Some(tld) = domain.rsplit('.').next() else {
+        return false;
+    };
+    tld.len() >= 2 && tld.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 fn bounded_body_slice(msg: &HttpMessage, max_bytes: usize) -> (&[u8], usize) {
@@ -620,6 +900,11 @@ fn compute_scope_sig(state: &AppState) -> u64 {
     for r in inc.iter() {
         r.enabled.hash(&mut h);
         r.prefix.hash(&mut h);
+        r.subdomains.hash(&mut h);
+        r.protocol.hash(&mut h);
+        r.host.hash(&mut h);
+        r.port.hash(&mut h);
+        r.file.hash(&mut h);
     }
     drop(inc);
     let exc = scope.exclude().read().unwrap();
@@ -627,6 +912,11 @@ fn compute_scope_sig(state: &AppState) -> u64 {
     for r in exc.iter() {
         r.enabled.hash(&mut h);
         r.prefix.hash(&mut h);
+        r.subdomains.hash(&mut h);
+        r.protocol.hash(&mut h);
+        r.host.hash(&mut h);
+        r.port.hash(&mut h);
+        r.file.hash(&mut h);
     }
     h.finish()
 }
@@ -634,12 +924,9 @@ fn compute_scope_sig(state: &AppState) -> u64 {
 fn is_static_extension(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     let last = lower.rsplit('/').next().unwrap_or("");
-    let Some(ext) = last.rsplit('.').next() else {
+    let Some((_, ext)) = last.rsplit_once('.') else {
         return false;
     };
-    if !last.contains('.') {
-        return false;
-    }
     matches!(
         ext,
         "js" | "mjs"
@@ -667,7 +954,18 @@ fn is_static_extension(path: &str) -> bool {
     )
 }
 
-pub fn canonicalize_path(raw_path: &str, pinned: bool) -> (String, Vec<String>) {
+fn is_template_placeholder_seg(seg: &str) -> bool {
+    if seg.starts_with('{') && seg.ends_with('}') && seg.len() >= 3 {
+        let inner = &seg[1..seg.len() - 1];
+        return !inner.is_empty()
+            && inner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    }
+    false
+}
+
+fn canonicalize_path_with_names(raw_path: &str, pinned: bool) -> (String, Vec<(String, String)>) {
     let stripped = raw_path
         .split('?')
         .next()
@@ -681,28 +979,79 @@ pub fn canonicalize_path(raw_path: &str, pinned: bool) -> (String, Vec<String>) 
     }
 
     let mut out_segs: Vec<String> = Vec::new();
-    let mut extracted: Vec<String> = Vec::new();
+    let mut extracted: Vec<(String, String)> = Vec::new();
+    let mut used_names: HashSet<String> = HashSet::new();
+    let mut last_static_seg: Option<String> = None;
 
-    for seg in clean.split('/').filter(|s| !s.is_empty()) {
-        if is_uuid(seg) {
+    for raw_seg in clean.split('/').filter(|s| !s.is_empty()) {
+        // Normalize percent-encoded OpenAPI/template braces such as `%7BorderId%7D`.
+        let decoded_brace: Option<String> = if (raw_seg.starts_with("%7B") || raw_seg.starts_with("%7b"))
+            && (raw_seg.ends_with("%7D") || raw_seg.ends_with("%7d"))
+            && raw_seg.len() > 6
+        {
+            Some(format!("{{{}}}", &raw_seg[3..raw_seg.len() - 3]))
+        } else {
+            None
+        };
+        let seg = decoded_brace.as_deref().unwrap_or(raw_seg);
+
+        let mut make_param_name = |fallback_suffix: &str| -> String {
+            let base = match last_static_seg.as_deref() {
+                Some(prev) => {
+                    let clean_prev: String = prev
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect::<String>()
+                        .to_ascii_lowercase();
+                    if clean_prev.is_empty() || clean_prev.len() > 24 {
+                        format!("path_{}", fallback_suffix)
+                    } else {
+                        format!("{}_{}", clean_prev, fallback_suffix)
+                    }
+                }
+                None => format!("path_{}", fallback_suffix),
+            };
+            if used_names.insert(base.clone()) {
+                return base;
+            }
+            for n in 2..=16 {
+                let cand = format!("{}_{}", base, n);
+                if used_names.insert(cand.clone()) {
+                    return cand;
+                }
+            }
+            base
+        };
+
+        if is_template_placeholder_seg(seg) {
+            if matches!(
+                seg,
+                "{uuid}" | "{int}" | "{date}" | "{hex_id}" | "{email}" | "{token}" | "{param}"
+            ) {
+                out_segs.push(seg.to_string());
+            } else {
+                out_segs.push("{param}".to_string());
+            }
+        } else if is_uuid(seg) {
             out_segs.push("{uuid}".to_string());
-            extracted.push(seg.to_string());
-        } else if seg.bytes().all(|b| b.is_ascii_digit()) && !seg.is_empty() && seg.len() <= 20 {
+            extracted.push((make_param_name("id"), seg.to_string()));
+        } else if seg.bytes().all(|b| b.is_ascii_digit()) && !seg.is_empty() && seg.len() <= 32 {
             out_segs.push("{int}".to_string());
-            extracted.push(seg.to_string());
+            extracted.push((make_param_name("id"), seg.to_string()));
         } else if is_iso_date(seg) {
             out_segs.push("{date}".to_string());
-            extracted.push(seg.to_string());
+            extracted.push((make_param_name("date"), seg.to_string()));
         } else if is_hex_id(seg) {
             out_segs.push("{hex_id}".to_string());
-            extracted.push(seg.to_string());
-        } else if seg.contains('@') && seg.contains('.') && !seg.starts_with('@') {
+            extracted.push((make_param_name("id"), seg.to_string()));
+        } else if is_email_segment(seg) {
             out_segs.push("{email}".to_string());
-            extracted.push(seg.to_string());
+            extracted.push((make_param_name("email"), seg.to_string()));
         } else if is_opaque_token(seg) {
             out_segs.push("{token}".to_string());
-            extracted.push(seg.to_string());
+            extracted.push((make_param_name("token"), seg.to_string()));
         } else {
+            last_static_seg = Some(seg.to_string());
             out_segs.push(seg.to_string());
         }
     }
@@ -713,6 +1062,31 @@ pub fn canonicalize_path(raw_path: &str, pinned: bool) -> (String, Vec<String>) 
         format!("/{}", out_segs.join("/"))
     };
     (canonical, extracted)
+}
+
+pub fn canonicalize_path(raw_path: &str, pinned: bool) -> (String, Vec<String>) {
+    let (canon, pairs) = canonicalize_path_with_names(raw_path, pinned);
+    (canon, pairs.into_iter().map(|(_, v)| v).collect())
+}
+
+fn wildcard_path_skeleton(canonical_path: &str) -> String {
+    let base = canonical_path.split('#').next().unwrap_or(canonical_path);
+    let segs: Vec<&str> = base
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|seg| {
+            if is_template_placeholder_seg(seg) {
+                "{*}"
+            } else {
+                seg
+            }
+        })
+        .collect();
+    if segs.is_empty() {
+        "/".to_string()
+    } else {
+        format!("/{}", segs.join("/"))
+    }
 }
 
 fn canonicalize_mqtt_topic(topic: &str) -> (String, Vec<String>) {
@@ -751,12 +1125,19 @@ fn looks_like_jwt(val: &str) -> bool {
 }
 
 fn decode_jwt_payload(jwt: &str) -> Option<serde_json::Value> {
+    if !looks_like_jwt(jwt) {
+        return None;
+    }
     let payload_b64 = jwt.trim().split('.').nth(1)?;
     let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload_b64.trim_end_matches('='))
         .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(payload_b64))
         .ok()?;
-    serde_json::from_slice::<serde_json::Value>(&decoded).ok()
+    let val = serde_json::from_slice::<serde_json::Value>(&decoded).ok()?;
+    if !val.is_object() {
+        return None;
+    }
+    Some(val)
 }
 
 fn infer_value_type(val: &str) -> &'static str {
@@ -857,7 +1238,8 @@ fn flatten_json_value(
         serde_json::Value::String(s) => {
             if !prefix.is_empty() {
                 let t = infer_value_type(s).to_string();
-                out.push((prefix.to_string(), t, clip_utf8(s, MAX_SAMPLE_VALUE_CHARS)));
+                let bounded = bound_utf8_bytes(s.trim(), MAX_FLOW_VALUE_BYTES).to_string();
+                out.push((prefix.to_string(), t, bounded));
             }
         }
         serde_json::Value::Number(n) => {
@@ -879,41 +1261,152 @@ fn flatten_json_value(
     }
 }
 
-fn parse_graphql_operation(body_text: &str) -> Option<(String, String)> {
-    let v = serde_json::from_str::<serde_json::Value>(body_text.trim()).ok()?;
-    let query = v.get("query").and_then(|q| q.as_str())?;
-    let q_trim = query.trim();
-    if q_trim.is_empty() {
+fn strip_graphql_comments_and_fragments(doc: &str) -> String {
+    let mut no_comments = String::with_capacity(doc.len());
+    for line in doc.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('#') {
+            continue;
+        }
+        no_comments.push_str(line);
+        no_comments.push('\n');
+    }
+    let bytes = no_comments.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let rest = &no_comments[i..];
+        if rest.starts_with("fragment ")
+            || rest.starts_with("fragment\t")
+            || rest.starts_with("fragment\n")
+        {
+            if let Some(open_rel) = rest.find('{') {
+                let mut pos = i + open_rel;
+                let mut depth = 0usize;
+                while pos < bytes.len() {
+                    if bytes[pos] == b'{' {
+                        depth += 1;
+                    } else if bytes[pos] == b'}' {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            pos += 1;
+                            break;
+                        }
+                    }
+                    pos += 1;
+                }
+                i = pos;
+                continue;
+            }
+        }
+        break;
+    }
+    no_comments[i..].trim().to_string()
+}
+
+fn parse_graphql_op_from_doc(query: &str, op_name_opt: Option<&str>) -> Option<(String, String)> {
+    let cleaned = strip_graphql_comments_and_fragments(query);
+    if cleaned.is_empty() {
         return None;
     }
-    let op_kind = if q_trim.starts_with("mutation") {
+    let op_kind = if cleaned.starts_with("mutation")
+        && cleaned[8..]
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace() || c == '{' || c == '(')
+            .unwrap_or(false)
+    {
         "mutation"
-    } else if q_trim.starts_with("subscription") {
+    } else if cleaned.starts_with("subscription")
+        && cleaned[12..]
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace() || c == '{' || c == '(')
+            .unwrap_or(false)
+    {
         "subscription"
     } else {
         "query"
     };
-    if let Some(op_name) = v
-        .get("operationName")
-        .and_then(|o| o.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(op_name) = op_name_opt.map(str::trim).filter(|s| !s.is_empty()) {
         return Some((op_kind.to_string(), op_name.to_string()));
     }
     static GQL_OP_RE: OnceLock<Regex> = OnceLock::new();
     let re = GQL_OP_RE.get_or_init(|| {
         Regex::new(r"^\s*(?:query|mutation|subscription)\s+([A-Za-z_][A-Za-z0-9_]*)").unwrap()
     });
-    if let Some(cap) = re.captures(q_trim) {
+    if let Some(cap) = re.captures(&cleaned) {
         return Some((op_kind.to_string(), cap[1].to_string()));
     }
     static GQL_FIELD_RE: OnceLock<Regex> = OnceLock::new();
     let fre = GQL_FIELD_RE.get_or_init(|| Regex::new(r"\{\s*([A-Za-z_][A-Za-z0-9_]*)").unwrap());
-    if let Some(cap) = fre.captures(q_trim) {
+    if let Some(cap) = fre.captures(&cleaned) {
         return Some((op_kind.to_string(), cap[1].to_string()));
     }
     Some((op_kind.to_string(), "anonymous".to_string()))
+}
+
+fn parse_graphql_operation_from_json(v: &serde_json::Value) -> Option<(String, String)> {
+    let obj = if let Some(arr) = v.as_array() {
+        arr.first()?
+    } else {
+        v
+    };
+    let op_name = obj
+        .get("operationName")
+        .and_then(|o| o.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(query) = obj.get("query").and_then(|q| q.as_str()) {
+        return parse_graphql_op_from_doc(query, op_name);
+    }
+    // Apollo Automatic Persisted Queries (APQ): operationName + extensions.persistedQuery
+    if obj
+        .get("extensions")
+        .and_then(|e| e.get("persistedQuery"))
+        .is_some()
+    {
+        if let Some(name) = op_name {
+            let op_kind = if name.to_ascii_lowercase().starts_with("mutation") {
+                "mutation"
+            } else {
+                "query"
+            };
+            return Some((op_kind.to_string(), name.to_string()));
+        }
+        return Some(("query".to_string(), "persistedQuery".to_string()));
+    }
+    None
+}
+
+fn parse_graphql_from_query_str(query_str: &str) -> Option<(String, String)> {
+    if query_str.is_empty() {
+        return None;
+    }
+    let pairs = parse_kv_pairs(query_str, 32);
+    let q_doc = pairs
+        .iter()
+        .find(|(k, _)| k == "query")
+        .map(|(_, v)| v.as_str());
+    let op_name = pairs
+        .iter()
+        .find(|(k, _)| k == "operationName")
+        .map(|(_, v)| v.as_str());
+    let has_apq = pairs
+        .iter()
+        .any(|(k, v)| k == "extensions" && v.contains("persistedQuery"));
+    if let Some(doc) = q_doc {
+        return parse_graphql_op_from_doc(doc, op_name);
+    }
+    if has_apq {
+        if let Some(name) = op_name.map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(("query".to_string(), name.to_string()));
+        }
+        return Some(("query".to_string(), "persistedQuery".to_string()));
+    }
+    None
 }
 
 // ---- Principal (Auth Identity) Fingerprinting ----
@@ -926,94 +1419,150 @@ struct DetectedPrincipal {
     claims_summary: Option<String>,
 }
 
-fn is_session_cookie_name(name: &str) -> bool {
+fn is_csrf_cookie_name(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
-    [
-        "session",
-        "sess",
-        "sid",
-        "jsessionid",
-        "phpsessid",
-        "aspsessionid",
-        "asp.net_sessionid",
-        "connect.sid",
-        "auth",
-        "token",
-        "jwt",
-        "access_token",
-        "id_token",
-        "laravel_session",
-        "rack.session",
-        "django",
-        "csrftoken",
-        "_session",
-        "logged_in",
-        "user_session",
-    ]
-    .iter()
-    .any(|k| l.contains(k))
+    l.contains("csrf") || l.contains("xsrf") || l.contains("antiforgery")
 }
 
-fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
-    if let Some(auth_val) = req.header("Authorization") {
+fn is_session_cookie_name(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    if is_csrf_cookie_name(&l) {
+        return false;
+    }
+    if matches!(
+        l.as_str(),
+        "sid"
+            | "sess"
+            | "session"
+            | "sessionid"
+            | "session_id"
+            | "jsessionid"
+            | "phpsessid"
+            | "aspsessionid"
+            | "asp.net_sessionid"
+            | "connect.sid"
+            | "laravel_session"
+            | "rack.session"
+            | "django_session"
+            | "auth"
+            | "auth_token"
+            | "token"
+            | "jwt"
+            | "access_token"
+            | "id_token"
+            | "refresh_token"
+            | "logged_in"
+            | "user_session"
+            | ".aspxauth"
+    ) {
+        return true;
+    }
+    // Delimiter-separated token match so unrelated names like `sidebar_collapsed` or `author_pref` do not match.
+    let parts: Vec<&str> = l
+        .split(|c: char| c == '_' || c == '-' || c == '.')
+        .filter(|s| !s.is_empty())
+        .collect();
+    parts.iter().any(|p| {
+        matches!(
+            *p,
+            "session"
+                | "sessionid"
+                | "sess"
+                | "sessid"
+                | "sid"
+                | "jwt"
+                | "token"
+                | "auth"
+                | "authtoken"
+                | "accesstoken"
+                | "idtoken"
+                | "jsessionid"
+                | "phpsessid"
+        )
+    })
+}
+
+fn extract_jwt_principal(
+    token: &str,
+    claims: &serde_json::Value,
+    key_prefix: &str,
+    label_prefix: &str,
+    extra_summary: Option<String>,
+) -> DetectedPrincipal {
+    let sub = claims
+        .get("sub")
+        .or_else(|| claims.get("email"))
+        .or_else(|| claims.get("username"))
+        .or_else(|| claims.get("user"))
+        .or_else(|| claims.get("preferred_username"))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+                .or_else(|| v.as_u64().map(|n| n.to_string()))
+        })
+        .unwrap_or_else(|| format!("#{}", short_fingerprint(token)));
+    let role = claims
+        .get("role")
+        .or_else(|| claims.get("roles"))
+        .or_else(|| claims.get("scope"))
+        .or_else(|| claims.get("isAdmin"))
+        .map(|v| match v {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(arr) => arr
+                .iter()
+                .filter_map(|x| x.as_str())
+                .collect::<Vec<_>>()
+                .join(","),
+            serde_json::Value::Bool(b) => format!("admin={}", b),
+            other => other.to_string(),
+        })
+        .filter(|s| !s.is_empty());
+    let key = format!("{}|{}|{}", key_prefix, sub, role.as_deref().unwrap_or(""));
+    let auto_label = match &role {
+        Some(r) => format!(
+            "{}: {} ({})",
+            label_prefix,
+            clip_utf8(&sub, 22),
+            clip_utf8(r, 18)
+        ),
+        None => format!("{}: {}", label_prefix, clip_utf8(&sub, 28)),
+    };
+    let mut claim_bits = Vec::new();
+    if let Some(extra) = extra_summary {
+        claim_bits.push(extra);
+    }
+    for k in ["sub", "email", "username", "role", "roles", "scope", "iss", "aud"] {
+        if let Some(v) = claims.get(k) {
+            let rendered = match v {
+                serde_json::Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            claim_bits.push(format!("{}={}", k, clip_utf8(&rendered, 24)));
+        }
+    }
+    DetectedPrincipal {
+        id: stable_hash_id("prin", &key),
+        auto_label,
+        auth_kind: "jwt".to_string(),
+        claims_summary: if claim_bits.is_empty() {
+            None
+        } else {
+            Some(claim_bits.join(", "))
+        },
+    }
+}
+
+fn detect_http_principal_from_headers(hdrs: &ParsedHeaders<'_>) -> DetectedPrincipal {
+    if let Some(auth_val) = hdrs.first("Authorization") {
         let trimmed = auth_val.trim();
         let lower = trimmed.to_ascii_lowercase();
         if lower.starts_with("bearer ") {
             let token = trimmed[7..].trim();
             if let Some(claims) = decode_jwt_payload(token) {
-                let sub = claims
-                    .get("sub")
-                    .or_else(|| claims.get("email"))
-                    .or_else(|| claims.get("username"))
-                    .or_else(|| claims.get("user"))
-                    .or_else(|| claims.get("preferred_username"))
-                    .and_then(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .or_else(|| v.as_i64().map(|n| n.to_string()))
-                    })
-                    .unwrap_or_else(|| format!("#{}", short_fingerprint(token)));
-                let role = claims
-                    .get("role")
-                    .or_else(|| claims.get("roles"))
-                    .or_else(|| claims.get("scope"))
-                    .or_else(|| claims.get("isAdmin"))
-                    .map(|v| match v {
-                        serde_json::Value::String(s) => s.clone(),
-                        serde_json::Value::Array(arr) => arr
-                            .iter()
-                            .filter_map(|x| x.as_str())
-                            .collect::<Vec<_>>()
-                            .join(","),
-                        serde_json::Value::Bool(b) => format!("admin={}", b),
-                        other => other.to_string(),
-                    })
-                    .filter(|s| !s.is_empty());
-                let key = format!("jwt|{}|{}", sub, role.as_deref().unwrap_or(""));
-                let auto_label = match &role {
-                    Some(r) => format!("JWT: {} ({})", clip_utf8(&sub, 22), clip_utf8(r, 18)),
-                    None => format!("JWT: {}", clip_utf8(&sub, 28)),
-                };
-                let mut claim_bits = Vec::new();
-                for k in ["sub", "email", "username", "role", "roles", "scope", "iss", "aud"] {
-                    if let Some(v) = claims.get(k) {
-                        let rendered = match v {
-                            serde_json::Value::String(s) => s.clone(),
-                            other => other.to_string(),
-                        };
-                        claim_bits.push(format!("{}={}", k, clip_utf8(&rendered, 24)));
-                    }
-                }
-                return DetectedPrincipal {
-                    id: stable_hash_id("prin", &key),
-                    auto_label,
-                    auth_kind: "jwt".to_string(),
-                    claims_summary: if claim_bits.is_empty() {
-                        None
-                    } else {
-                        Some(claim_bits.join(", "))
-                    },
-                };
+                return extract_jwt_principal(token, &claims, "jwt", "JWT", None);
             }
             let fp = short_fingerprint(token);
             return DetectedPrincipal {
@@ -1050,18 +1599,18 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
         }
     }
 
-    for hdr in ["X-API-Key", "X-Api-Key", "Api-Key", "X-Auth-Token", "X-Access-Token"] {
-        if let Some(val) = req.header(hdr) {
+    for hdr in ["X-API-Key", "Api-Key", "X-Auth-Token", "X-Access-Token"] {
+        if let Some(val) = hdrs.first(hdr) {
             let t = val.trim();
             if !t.is_empty() {
                 if let Some(claims) = decode_jwt_payload(t) {
-                    let sub = claims.get("sub").and_then(|v| v.as_str()).unwrap_or("token");
-                    return DetectedPrincipal {
-                        id: stable_hash_id("prin", &format!("jwt_hdr|{}|{}", hdr, sub)),
-                        auto_label: format!("JWT: {}", clip_utf8(sub, 24)),
-                        auth_kind: "jwt".to_string(),
-                        claims_summary: Some(format!("header={}", hdr)),
-                    };
+                    return extract_jwt_principal(
+                        t,
+                        &claims,
+                        &format!("jwt_hdr|{}", hdr.to_ascii_lowercase()),
+                        "JWT",
+                        Some(format!("header={}", hdr)),
+                    );
                 }
                 let fp = short_fingerprint(t);
                 return DetectedPrincipal {
@@ -1074,7 +1623,7 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
         }
     }
 
-    if let Some(cookie_hdr) = req.header("Cookie") {
+    if let Some(cookie_hdr) = hdrs.first("Cookie") {
         let mut session_pairs: Vec<(String, String)> = Vec::new();
         for part in cookie_hdr.split(';') {
             let trimmed = part.trim();
@@ -1083,23 +1632,13 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
                 let val = v.trim();
                 if !name.is_empty() && !val.is_empty() && is_session_cookie_name(name) {
                     if let Some(claims) = decode_jwt_payload(val) {
-                        let sub = claims
-                            .get("sub")
-                            .or_else(|| claims.get("email"))
-                            .or_else(|| claims.get("username"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(name);
-                        let role = claims.get("role").and_then(|v| v.as_str());
-                        let auto_label = match role {
-                            Some(r) => format!("Cookie JWT: {} ({})", clip_utf8(sub, 18), clip_utf8(r, 14)),
-                            None => format!("Cookie JWT: {}", clip_utf8(sub, 22)),
-                        };
-                        return DetectedPrincipal {
-                            id: stable_hash_id("prin", &format!("cookie_jwt|{}|{}", sub, role.unwrap_or(""))),
-                            auto_label,
-                            auth_kind: "jwt".to_string(),
-                            claims_summary: Some(format!("cookie={}, sub={}", name, sub)),
-                        };
+                        return extract_jwt_principal(
+                            val,
+                            &claims,
+                            "cookie_jwt",
+                            "Cookie JWT",
+                            Some(format!("cookie={}", name)),
+                        );
                     }
                     session_pairs.push((name.to_string(), val.to_string()));
                 }
@@ -1137,20 +1676,27 @@ fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
     }
 }
 
+fn detect_http_principal(req: &HttpMessage) -> DetectedPrincipal {
+    let hdrs = ParsedHeaders::parse(req);
+    detect_http_principal_from_headers(&hdrs)
+}
+
 // ---- Passive Route Extractor (HTML via Core LinkFinder + JS/OpenAPI Routes) ----
+
+fn unescape_braces(url: &str) -> String {
+    if !url.contains("%7B") && !url.contains("%7b") {
+        return url.to_string();
+    }
+    url.replace("%7B", "{")
+        .replace("%7b", "{")
+        .replace("%7D", "}")
+        .replace("%7d", "}")
+}
 
 fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    let slice = if body.len() > MAX_PASSIVE_SCAN_BYTES {
-        let mut end = MAX_PASSIVE_SCAN_BYTES;
-        while end > 0 && !body.is_char_boundary(end) {
-            end -= 1;
-        }
-        &body[..end]
-    } else {
-        body
-    };
+    let slice = bound_utf8_bytes(body, MAX_PASSIVE_SCAN_BYTES);
 
     let base = match tauri::Url::parse(base_url) {
         Ok(u) => u,
@@ -1169,18 +1715,27 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
         }
     }
 
-    if (lower_mime.contains("json")
-        || path.to_ascii_lowercase().contains("openapi")
-        || path.to_ascii_lowercase().contains("swagger"))
-        && slice.contains("\"paths\"")
+    let lower_path = path.to_ascii_lowercase();
+    let openapi_hint = lower_mime.contains("json")
+        || lower_path.contains("openapi")
+        || lower_path.contains("swagger");
+    let head_check = bound_utf8_bytes(body, 8192);
+    if openapi_hint
+        && (head_check.contains("\"paths\"")
+            || head_check.contains("\"openapi\"")
+            || head_check.contains("\"swagger\"")
+            || body.len() <= MAX_OPENAPI_INSPECT_BYTES && body.contains("\"paths\""))
     {
-        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(slice) {
+        let openapi_body = bound_utf8_bytes(body, MAX_OPENAPI_INSPECT_BYTES);
+        if let Ok(doc) = serde_json::from_str::<serde_json::Value>(openapi_body) {
             if let Some(paths) = doc.get("paths").and_then(|p| p.as_object()) {
                 for (route, _) in paths {
                     if route.starts_with('/') {
-                        if let Some(abs) = LinkFinder::resolve(&base, route) {
-                            if seen.insert(abs.clone()) {
-                                out.push(abs);
+                        let norm_route = normalize_template_literal_route(route);
+                        if let Some(abs) = LinkFinder::resolve(&base, &norm_route) {
+                            let clean_abs = unescape_braces(&abs);
+                            if seen.insert(clean_abs.clone()) {
+                                out.push(clean_abs);
                             }
                         }
                     }
@@ -1192,7 +1747,6 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
         }
     }
 
-    let lower_path = path.to_ascii_lowercase();
     let is_js_or_html = lower_mime.contains("script")
         || lower_mime.contains("javascript")
         || lower_mime.contains("html")
@@ -1213,8 +1767,9 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
                 continue;
             }
             if let Some(abs) = LinkFinder::resolve(&base, &cleaned) {
-                if seen.insert(abs.clone()) {
-                    out.push(abs);
+                let clean_abs = unescape_braces(&abs);
+                if seen.insert(clean_abs.clone()) {
+                    out.push(clean_abs);
                 }
             }
             if out.len() >= 120 {
@@ -1229,44 +1784,51 @@ fn extract_js_and_api_routes(base_url: &str, body: &str, mime: &str, path: &str)
 fn normalize_template_literal_route(raw: &str) -> String {
     static TPL_RE: OnceLock<Regex> = OnceLock::new();
     let re = TPL_RE.get_or_init(|| Regex::new(r"\$\{[^}]+\}").unwrap());
-    let s = re.replace_all(raw, "00000000-0000-0000-0000-000000000000");
+    let s = re.replace_all(raw, "{param}");
     static COLON_RE: OnceLock<Regex> = OnceLock::new();
     let cre = COLON_RE.get_or_init(|| Regex::new(r"/:([A-Za-z_][A-Za-z0-9_]*)").unwrap());
-    cre.replace_all(&s, "/00000000-0000-0000-0000-000000000000")
-        .into_owned()
+    let s2 = cre.replace_all(&s, "/{param}");
+    static BRACE_RE: OnceLock<Regex> = OnceLock::new();
+    let bre = BRACE_RE.get_or_init(|| Regex::new(r"\{[A-Za-z_][A-Za-z0-9_-]*\}").unwrap());
+    bre.replace_all(&s2, "{param}").into_owned()
 }
 
 // ---- Passive Technology Stack Detection ----
 
-fn detect_technologies(resp: &HttpMessage, path: &str, body_preview: &str, out: &mut BTreeSet<String>) {
-    if let Some(server) = resp.header("Server") {
+fn detect_technologies_from_headers(
+    hdrs: &ParsedHeaders<'_>,
+    path: &str,
+    body_preview: &str,
+    out: &mut BTreeSet<String>,
+) {
+    if let Some(server) = hdrs.first("Server") {
         let s = server.trim();
         if !s.is_empty() && s.len() <= 48 {
             out.insert(format!("Server: {}", s));
         }
     }
-    if let Some(xpb) = resp.header("X-Powered-By") {
+    if let Some(xpb) = hdrs.first("X-Powered-By") {
         let s = xpb.trim();
         if !s.is_empty() && s.len() <= 48 {
             out.insert(s.to_string());
         }
     }
-    if resp.has_header("CF-RAY") {
+    if hdrs.has("CF-RAY") {
         out.insert("Cloudflare".to_string());
     }
-    if resp.has_header("X-Amzn-RequestId") || resp.has_header("X-Amz-Cf-Id") {
+    if hdrs.has("X-Amzn-RequestId") || hdrs.has("X-Amz-Cf-Id") {
         out.insert("AWS".to_string());
     }
-    if resp.has_header("X-Vercel-Id") {
+    if hdrs.has("X-Vercel-Id") {
         out.insert("Vercel".to_string());
     }
-    if resp.has_header("X-Nextjs-Cache") || path.starts_with("/_next/") {
+    if hdrs.has("X-Nextjs-Cache") || path.starts_with("/_next/") {
         out.insert("Next.js".to_string());
     }
     if path.to_ascii_lowercase().contains("graphql") {
         out.insert("GraphQL".to_string());
     }
-    for sc in resp.headers("Set-Cookie") {
+    for sc in hdrs.all("Set-Cookie") {
         let l = sc.to_ascii_lowercase();
         if l.starts_with("jsessionid=") {
             out.insert("Java/Servlet".to_string());
@@ -1301,28 +1863,104 @@ struct FlowProducer {
     value_kind: String,
 }
 
+fn is_generic_flow_noise_value(val: &str) -> bool {
+    let lower = val.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "0"
+            | "1"
+            | "2"
+            | "true"
+            | "false"
+            | "null"
+            | "none"
+            | "nil"
+            | "ok"
+            | "error"
+            | "err"
+            | "success"
+            | "fail"
+            | "failed"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | "admin"
+            | "user"
+            | "guest"
+            | "member"
+            | "owner"
+            | "staff"
+            | "active"
+            | "inactive"
+            | "pending"
+            | "completed"
+            | "enabled"
+            | "disabled"
+            | "open"
+            | "closed"
+            | "public"
+            | "private"
+            | "usd"
+            | "eur"
+            | "gbp"
+            | "krw"
+            | "jpy"
+            | "200"
+            | "201"
+            | "204"
+            | "301"
+            | "302"
+            | "304"
+            | "400"
+            | "401"
+            | "403"
+            | "404"
+            | "500"
+            | "502"
+            | "503"
+    )
+}
+
 fn classify_flow_field(name: &str, value: &str) -> Option<&'static str> {
-    if looks_like_jwt(value) {
+    let val = value.trim();
+    if val.is_empty() || is_generic_flow_noise_value(val) {
+        return None;
+    }
+    if looks_like_jwt(val) {
         return Some("jwt");
     }
-    let l = name.to_ascii_lowercase();
-    if l.contains("csrf") || l.contains("xsrf") || l == "nonce" {
-        return Some("csrf");
-    }
-    if l.contains("token") || l.contains("secret") || l.contains("ticket") || l.contains("apikey") || l == "code" {
-        return Some("token");
-    }
-    if l == "id"
-        || l.ends_with("_id")
-        || l.ends_with("id")
-        || l.contains("order")
-        || l.contains("invoice")
-        || l.contains("account")
-        || l.contains("user")
-    {
-        if value.len() >= 3 && !matches!(value, "0" | "1" | "true" | "false" | "null") {
-            return Some("entity_id");
+    let leaf_raw = name.rsplit('.').next().unwrap_or(name).trim_end_matches("[]");
+    let leaf = leaf_raw.to_ascii_lowercase();
+    if leaf.contains("csrf") || leaf.contains("xsrf") || leaf == "nonce" {
+        if val.len() >= 6 {
+            return Some("csrf");
         }
+        return None;
+    }
+    if leaf.contains("token") || leaf.contains("secret") || leaf.contains("ticket") || leaf.contains("apikey") || leaf == "api_key" {
+        if val.len() >= 6 {
+            return Some("token");
+        }
+        return None;
+    }
+    if leaf == "code" || leaf.ends_with("_code") {
+        // Avoid matching short status codes like `{"code": 200}` or `{"code": "OK"}`
+        if val.len() >= 8 && !val.bytes().all(|b| b.is_ascii_digit() && val.len() <= 5) {
+            return Some("token");
+        }
+        return None;
+    }
+    let is_strict_id_key = leaf == "id"
+        || leaf.ends_with("_id")
+        || leaf_raw.ends_with("Id")
+        || leaf_raw.ends_with("ID")
+        || leaf == "uuid"
+        || leaf.ends_with("_uuid")
+        || leaf.ends_with("_guid")
+        || leaf == "guid";
+    if is_strict_id_key && val.len() >= 3 && val.len() <= 128 && !val.contains(' ') {
+        return Some("entity_id");
     }
     None
 }
@@ -1440,8 +2078,11 @@ impl EndpointAccum {
             return;
         }
         let key = (location.to_string(), name_clean.to_string());
+        if !self.params.contains_key(&key) && self.params.len() >= MAX_PARAMS_PER_ENDPOINT {
+            return;
+        }
         let sensitive = param_name_sensitive(name_clean);
-        let display_sample = if sensitive && sample.len() > 8 {
+        let display_sample = if sensitive && !sample.trim().is_empty() {
             redact_secret(sample)
         } else {
             clip_utf8(sample, MAX_SAMPLE_VALUE_CHARS)
@@ -1474,16 +2115,16 @@ fn classify_endpoint_category(acc: &EndpointAccum) -> (String, bool) {
         return ("realtime".to_string(), false);
     }
     let lower_path = acc.canonical_path.to_ascii_lowercase();
+    let is_read_method = !matches!(acc.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
     let is_static = is_static_extension(&lower_path)
-        || acc.mime_types.iter().all(|m| {
-            let l = m.to_ascii_lowercase();
-            !acc.mime_types.is_empty()
-                && (l == "css" || l == "images" || l == "script" || l == "font")
-                && !acc.method.eq_ignore_ascii_case("POST")
-                && !acc.method.eq_ignore_ascii_case("PUT")
-                && !acc.method.eq_ignore_ascii_case("DELETE")
-                && !acc.method.eq_ignore_ascii_case("PATCH")
-        });
+        || (!acc.mime_types.is_empty()
+            && is_read_method
+            && acc.mime_types.iter().all(|m| {
+                matches!(
+                    m.to_ascii_lowercase().as_str(),
+                    "css" | "images" | "script" | "font"
+                )
+            }));
     if is_static && !lower_path.contains("/api/") && !lower_path.contains("/graphql") {
         return ("static".to_string(), true);
     }
@@ -1682,7 +2323,11 @@ fn collect_factual_traits(
         traits.push(SurfaceTraitDto {
             key: "cleartext".to_string(),
             label: "plain".to_string(),
-            detail: format!("{}:{}", acc.host, acc.port),
+            detail: if host_has_explicit_port(&acc.host) || acc.port <= 0 {
+                acc.host.clone()
+            } else {
+                format_host_with_port(&acc.host, acc.port, None)
+            },
         });
     }
 
@@ -1695,32 +2340,66 @@ pub fn build_attack_surface_snapshot(state: &AppState) -> AttackSurfaceSnapshotD
     (*build_attack_surface_snapshot_cached(state)).clone()
 }
 
-pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfaceSnapshotDto> {
+fn current_cache_key(state: &AppState) -> (SnapshotCacheKey, HashSet<u64>) {
     let deleted = state.deleted_ids.read().unwrap().clone();
     let scope_sig = compute_scope_sig(state);
     let surface_version = state.attack_surface.version();
+    let (http_len, last_http_id) = {
+        let idx = state.entry_index.lock().unwrap();
+        (idx.len(), idx.last().map(|(id, _)| *id).unwrap_or(0))
+    };
+    let (ws_len, last_ws_id) = {
+        let ws = state.ws_index.lock().unwrap();
+        (ws.len(), ws.last().map(|(id, _)| *id).unwrap_or(0))
+    };
+    let (tcp_len, last_tcp_id, tcp_revision) = crate::tcp_proxy::tcp_cache_meta(state);
+    (
+        SnapshotCacheKey {
+            http_len,
+            last_http_id,
+            deleted_len: deleted.len(),
+            ws_len,
+            last_ws_id,
+            tcp_len,
+            last_tcp_id,
+            tcp_revision,
+            scope_sig,
+            surface_version,
+        },
+        deleted,
+    )
+}
+
+pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfaceSnapshotDto> {
+    // Fast-path cache check without holding rebuild_lock or nesting subsystem locks.
+    let (fast_key, _) = current_cache_key(state);
+    if let Some((ref cached_key, ref cached_snap)) =
+        *state.attack_surface.snapshot_cache.read().unwrap()
+    {
+        if *cached_key == fast_key {
+            return Arc::clone(cached_snap);
+        }
+    }
+
+    // Single-flight rebuild guard prevents concurrent UI + MCP rebuild stampedes.
+    let _rebuild_guard = state.attack_surface.rebuild_lock.lock().unwrap();
+
+    // Double-check cache after acquiring rebuild_lock.
+    let (pre_key, deleted) = current_cache_key(state);
+    if let Some((ref cached_key, ref cached_snap)) =
+        *state.attack_surface.snapshot_cache.read().unwrap()
+    {
+        if *cached_key == pre_key {
+            return Arc::clone(cached_snap);
+        }
+    }
+
+    let surface_version = pre_key.surface_version;
+    let scope_sig = pre_key.scope_sig;
     let (http_entries, http_total_len, last_http_id): (Vec<(u64, LogEntry)>, usize, u64) = {
         let idx = state.entry_index.lock().unwrap();
         let total = idx.len();
         let last_id = idx.last().map(|(id, _)| *id).unwrap_or(0);
-        let ws_len = state.ws_index.lock().unwrap().len();
-        let tcp_len = crate::tcp_proxy::current_tcp_status(state).packet_count;
-        let cache_key = SnapshotCacheKey {
-            http_len: total,
-            last_http_id: last_id,
-            deleted_len: deleted.len(),
-            ws_len,
-            tcp_len,
-            scope_sig,
-            surface_version,
-        };
-        if let Some((ref cached_key, ref cached_snap)) =
-            *state.attack_surface.snapshot_cache.read().unwrap()
-        {
-            if *cached_key == cache_key {
-                return Arc::clone(cached_snap);
-            }
-        }
         let cloned = idx
             .iter()
             .filter(|(id, _)| !deleted.contains(id))
@@ -1728,14 +2407,28 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             .collect();
         (cloned, total, last_id)
     };
-    let ws_frames: Vec<(u64, WebSocketMessage)> = state.ws_index.lock().unwrap().clone();
-    let tcp_packets = crate::tcp_proxy::list_tcp_history(state);
+    let (ws_frames, ws_len, last_ws_id): (Vec<(u64, WebSocketMessage)>, usize, u64) = {
+        let ws = state.ws_index.lock().unwrap();
+        let len = ws.len();
+        let last_id = ws.last().map(|(id, _)| *id).unwrap_or(0);
+        (ws.clone(), len, last_id)
+    };
+    let (tcp_packets, tcp_len, last_tcp_id, tcp_revision) = {
+        let (_, _, rev) = crate::tcp_proxy::tcp_cache_meta(state);
+        let pkts = crate::tcp_proxy::list_tcp_history(state);
+        let len = pkts.len();
+        let last_id = pkts.last().map(|p| p.id).unwrap_or(0);
+        (pkts, len, last_id, rev)
+    };
     let cache_key = SnapshotCacheKey {
         http_len: http_total_len,
         last_http_id,
         deleted_len: deleted.len(),
-        ws_len: ws_frames.len(),
-        tcp_len: tcp_packets.len(),
+        ws_len,
+        last_ws_id,
+        tcp_len,
+        last_tcp_id,
+        tcp_revision,
         scope_sig,
         surface_version,
     };
@@ -1756,21 +2449,25 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         HashMap::new();
     let mut flow_producers: HashMap<String, FlowProducer> = HashMap::new();
     let mut flow_edges: HashMap<(String, String, String, String), SurfaceDataFlowDto> = HashMap::new();
-    let mut passive_discovered: Vec<(String, String, bool, String, String)> = Vec::new();
+    let mut passive_discovered: Vec<(String, i32, String, bool, String)> = Vec::new();
     let mut scanned_response_hashes: HashSet<u64> = HashSet::new();
 
     // ---- Pass 1: Ingest HTTP Entries ----
     for (id, entry) in &http_entries {
         let svc = entry.service();
-        let host_raw = svc.host().to_ascii_lowercase();
         let port = svc.port();
         let secure = svc.secure();
-        let host = if (secure && port == 443) || (!secure && port == 80) || port <= 0 {
-            host_raw.clone()
-        } else {
-            format!("{}:{}", host_raw, port)
+        let default_port = if secure { Some(443) } else { Some(80) };
+        let host = format_host_with_port(svc.host(), port, default_port);
+
+        let Some(req) = entry.request() else {
+            continue;
         };
-        let in_scope = scope_empty || scope.is_in_scope_entry(Some(entry));
+        let req_hdrs = ParsedHeaders::parse(&req);
+        let method = req.method().to_ascii_uppercase();
+        let raw_path = req.path();
+        let query_str = req.query();
+        let in_scope = scope_empty || scope.is_in_scope(Some(svc), Some(&raw_path));
 
         *host_secure.entry(host.clone()).or_insert(secure) |= secure;
         *host_in_scope.entry(host.clone()).or_insert(in_scope) |= in_scope;
@@ -1779,31 +2476,54 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             .or_default()
             .insert("http".to_string());
 
-        let Some(req) = entry.request() else {
-            continue;
+        let (req_body_bytes, req_body_total) = bounded_body_slice(&req, MAX_REQ_BODY_INSPECT_BYTES);
+        let req_body = if req_body_bytes.is_empty() {
+            std::borrow::Cow::Borrowed("")
+        } else {
+            String::from_utf8_lossy(req_body_bytes)
         };
-        let resp = entry.response();
-        let method = req.method().to_ascii_uppercase();
-        let raw_path = req.path();
-        let query_str = req.query();
-        let (req_body_bytes, _req_body_total) = bounded_body_slice(&req, MAX_REQ_BODY_INSPECT_BYTES);
-        let req_body = String::from_utf8_lossy(req_body_bytes);
+        let req_body_trim = req_body.trim();
+        let content_type = req_hdrs
+            .first("Content-Type")
+            .unwrap_or("")
+            .to_ascii_lowercase();
 
-        let gql_op = if raw_path.to_ascii_lowercase().contains("graphql") && method == "POST" {
-            parse_graphql_operation(&req_body)
+        // Parse JSON request body once if small enough and JSON-like
+        let parsed_req_json: Option<serde_json::Value> = if !req_body_trim.is_empty()
+            && req_body_total <= MAX_REQ_BODY_INSPECT_BYTES
+            && (content_type.contains("json")
+                || req_body_trim.starts_with('{')
+                || req_body_trim.starts_with('['))
+        {
+            serde_json::from_str::<serde_json::Value>(req_body_trim).ok()
+        } else {
+            None
+        };
+
+        let lower_raw_path = raw_path.to_ascii_lowercase();
+        let gql_op = if lower_raw_path.contains("graphql") {
+            if method == "POST" {
+                parsed_req_json
+                    .as_ref()
+                    .and_then(parse_graphql_operation_from_json)
+            } else if method == "GET" {
+                parse_graphql_from_query_str(&query_str)
+            } else {
+                None
+            }
         } else {
             None
         };
 
         let pin_key = format!("{}|{}|{}", host, method, raw_path);
         let is_pinned = pinned_paths.contains(&pin_key) || pinned_paths.contains(&raw_path);
-        let (mut canonical_path, path_vals) = canonicalize_path(&raw_path, is_pinned);
+        let (mut canonical_path, path_named_vals) = canonicalize_path_with_names(&raw_path, is_pinned);
         if let Some((op_kind, op_name)) = &gql_op {
             canonical_path = format!("{}#{}:{}", canonical_path, op_kind, op_name);
         }
 
         let ep_id = stable_hash_id("ep", &format!("http|{}|{}|{}", host, method, canonical_path));
-        let principal = detect_http_principal(&req);
+        let principal = detect_http_principal_from_headers(&req_hdrs);
 
         {
             let p_ent = principal_info.entry(principal.id.clone()).or_insert_with(|| {
@@ -1848,18 +2568,50 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         {
             acc.raw_paths_sample.push(raw_path.clone());
         }
-        for pv in &path_vals {
+        for (pname, pv) in &path_named_vals {
             if acc.path_param_samples.len() < MAX_PATH_PARAM_SAMPLES
                 && !acc.path_param_samples.iter().any(|s| s == pv)
             {
                 acc.path_param_samples.push(pv.clone());
             }
             let ptype = infer_value_type(pv);
-            acc.record_param("path", "path_id", ptype, pv);
+            acc.record_param("path", pname, ptype, pv);
         }
 
-        let status_code = resp.as_ref().map(|r| r.status_code()).unwrap_or(0);
-        let resp_len = resp.as_ref().map(|r| r.length().max(0) as usize).unwrap_or(0);
+        // Pre-filter large binary/static responses using LogEntry metadata before cloning full bodies.
+        let entry_has_resp = entry.has_response();
+        let meta_mime = if entry_has_resp {
+            entry.mime_type()
+        } else {
+            String::new()
+        };
+        let meta_body_bytes = if entry_has_resp {
+            entry.response_body_bytes().max(0) as usize
+        } else {
+            0
+        };
+        let skip_resp_clone = entry_has_resp
+            && meta_body_bytes > 65_536
+            && is_skippable_binary_mime(&meta_mime, "");
+        let resp = if entry_has_resp && !skip_resp_clone {
+            entry.response()
+        } else {
+            None
+        };
+        let status_code = if let Some(ref r) = resp {
+            r.status_code()
+        } else if entry_has_resp {
+            entry.status()
+        } else {
+            0
+        };
+        let resp_len = if let Some(ref r) = resp {
+            r.length().max(0) as usize
+        } else if entry_has_resp {
+            entry.response_len().max(0) as usize
+        } else {
+            0
+        };
         {
             let cell = acc
                 .principal_cells
@@ -1887,7 +2639,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             }
         }
 
-        let content_type = req.content_type().to_ascii_lowercase();
         if content_type.contains("multipart/form-data") {
             acc.has_multipart_upload = true;
         } else if content_type.contains("application/x-www-form-urlencoded") {
@@ -1895,21 +2646,22 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         }
 
         let mut consumer_values: Vec<(String, String, String)> = Vec::new();
-        for pv in &path_vals {
-            consumer_values.push(("path_id".to_string(), "path".to_string(), pv.clone()));
+        for (pname, pv) in &path_named_vals {
+            consumer_values.push((pname.clone(), "path".to_string(), pv.clone()));
         }
-        if let Some(auth_val) = req.header("Authorization") {
-            let token = auth_val
-                .trim()
-                .strip_prefix("Bearer ")
-                .or_else(|| auth_val.trim().strip_prefix("bearer "))
-                .unwrap_or(auth_val.trim());
+        if let Some(auth_val) = req_hdrs.first("Authorization") {
+            let trimmed = auth_val.trim();
+            let token = if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+                trimmed[7..].trim()
+            } else {
+                trimmed
+            };
             if token.len() >= 8 {
                 consumer_values.push(("Authorization".to_string(), "header".to_string(), token.to_string()));
             }
         }
         for csrf_hdr in ["X-CSRF-Token", "X-XSRF-Token", "CSRF-Token", "X-API-Key"] {
-            if let Some(v) = req.header(csrf_hdr) {
+            if let Some(v) = req_hdrs.first(csrf_hdr) {
                 let t = v.trim();
                 if t.len() >= 4 {
                     consumer_values.push((csrf_hdr.to_string(), "header".to_string(), t.to_string()));
@@ -1917,73 +2669,109 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             }
         }
 
-        let skip_req_params = query_str.is_empty()
-            && req_body_bytes.is_empty()
-            && (is_static_extension(&raw_path) || req.header("Cookie").is_none());
-        if !skip_req_params {
-            for p in req.parameters() {
-                let loc = match p.r#type() {
-                    CoreParamType::Url => "query",
-                    CoreParamType::Body => "body",
-                    CoreParamType::Cookie => "cookie",
-                    CoreParamType::Multipart => "multipart",
-                    CoreParamType::Xml => "body",
-                    CoreParamType::Json => "json",
-                    CoreParamType::Header => "header",
-                };
-                let pname = p.name();
-                let pval = p.value();
-                if loc == "cookie" {
-                    if is_session_cookie_name(pname) {
-                        acc.record_param("cookie", pname, infer_value_type(pval), pval);
-                        if pval.len() >= 6 {
-                            consumer_values.push((pname.to_string(), "cookie".to_string(), pval.to_string()));
+        // Fast bounded request parameter extraction (zero duplicate JSON/GraphQL scanning, zero unbounded body copy)
+        if !query_str.is_empty() {
+            for (pname, pval) in parse_kv_pairs(&query_str, 64) {
+                if gql_op.is_some() && matches!(pname.as_str(), "query" | "operationName" | "extensions") {
+                    continue;
+                }
+                if gql_op.is_some() && pname == "variables" {
+                    if let Ok(vars) = serde_json::from_str::<serde_json::Value>(&pval) {
+                        let mut flat = Vec::new();
+                        flatten_json_value("", &vars, 0, &mut flat);
+                        for (k, t, s) in flat {
+                            acc.record_param("graphql", &k, &t, &s);
+                            if s.len() >= 3 {
+                                consumer_values.push((k, "graphql".to_string(), s));
+                            }
                         }
                     }
                     continue;
                 }
+                acc.record_param("query", &pname, infer_value_type(&pval), &pval);
+                if pval.len() >= 3 && pval.len() <= MAX_FLOW_VALUE_BYTES {
+                    consumer_values.push((pname, "query".to_string(), pval));
+                }
+            }
+        }
+
+        if let Some(cookie_hdr) = req_hdrs.first("Cookie") {
+            if !is_static_extension(&raw_path) {
+                for part in cookie_hdr.split(';') {
+                    if let Some((k, v)) = part.trim().split_once('=') {
+                        let pname = k.trim();
+                        let pval = v.trim();
+                        if !pname.is_empty()
+                            && !pval.is_empty()
+                            && (is_session_cookie_name(pname) || is_csrf_cookie_name(pname))
+                        {
+                            acc.record_param("cookie", pname, infer_value_type(pval), pval);
+                            if pval.len() >= 6 && pval.len() <= MAX_FLOW_VALUE_BYTES {
+                                consumer_values.push((pname.to_string(), "cookie".to_string(), pval.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if content_type.contains("application/x-www-form-urlencoded") && !req_body_trim.is_empty() {
+            for (pname, pval) in parse_kv_pairs(req_body_trim, 64) {
+                acc.record_param("body", &pname, infer_value_type(&pval), &pval);
+                if pval.len() >= 3 && pval.len() <= MAX_FLOW_VALUE_BYTES {
+                    consumer_values.push((pname, "body".to_string(), pval));
+                }
+            }
+        } else if (content_type.contains("multipart/form-data") || content_type.contains("xml"))
+            && req_body_total <= MAX_REQ_BODY_INSPECT_BYTES
+        {
+            for p in req.parameters() {
+                let loc = match p.r#type() {
+                    CoreParamType::Multipart => "multipart",
+                    CoreParamType::Xml => "body",
+                    _ => continue,
+                };
+                let pname = p.name();
+                let pval = p.value();
                 let itype = if loc == "multipart" && pname.to_ascii_lowercase().contains("file") {
                     "file"
                 } else {
                     infer_value_type(pval)
                 };
                 acc.record_param(loc, pname, itype, pval);
-                if pval.len() >= 3 && pval.len() <= 512 {
+                if pval.len() >= 3 && pval.len() <= MAX_FLOW_VALUE_BYTES {
                     consumer_values.push((pname.to_string(), loc.to_string(), pval.to_string()));
                 }
             }
         }
 
-        let req_body_trim = req_body.trim();
-        if (content_type.contains("json") || req_body_trim.starts_with('{') || req_body_trim.starts_with('['))
-            && req_body_trim.len() <= MAX_REQ_BODY_INSPECT_BYTES
-        {
-            if let Ok(json_val) = serde_json::from_str::<serde_json::Value>(req_body_trim) {
-                acc.has_json_body = true;
-                let mut flat = Vec::new();
-                if gql_op.is_some() {
-                    if let Some(vars) = json_val.get("variables") {
-                        flatten_json_value("", vars, 0, &mut flat);
-                        for (k, t, s) in flat {
-                            acc.record_param("graphql", &k, &t, &s);
-                            if s.len() >= 3 {
-                                consumer_values.push((k, "json".to_string(), s));
-                            }
+        if let Some(ref json_val) = parsed_req_json {
+            acc.has_json_body = true;
+            let mut flat = Vec::new();
+            if gql_op.is_some() {
+                let obj = json_val.as_array().and_then(|a| a.first()).unwrap_or(json_val);
+                if let Some(vars) = obj.get("variables") {
+                    flatten_json_value("", vars, 0, &mut flat);
+                    for (k, t, s) in flat {
+                        acc.record_param("graphql", &k, &t, &s);
+                        if s.len() >= 3 {
+                            consumer_values.push((k, "graphql".to_string(), s));
                         }
                     }
-                } else {
-                    flatten_json_value("", &json_val, 0, &mut flat);
-                    for (k, t, s) in flat {
-                        acc.record_param("json", &k, &t, &s);
-                        if s.len() >= 3 {
-                            consumer_values.push((k, "json".to_string(), s));
-                        }
+                }
+            } else {
+                flatten_json_value("", json_val, 0, &mut flat);
+                for (k, t, s) in flat {
+                    acc.record_param("json", &k, &t, &s);
+                    if s.len() >= 3 {
+                        consumer_values.push((k, "json".to_string(), s));
                     }
                 }
             }
         } else if !req_body_trim.is_empty()
             && !content_type.contains("multipart")
             && !content_type.contains("form-urlencoded")
+            && !content_type.contains("json")
             && req_body_trim.len() >= 40
             && acc.encoded_body_info.is_none()
         {
@@ -1991,7 +2779,7 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             if ent >= 4.7 {
                 acc.encoded_body_info = Some(format!(
                     "High-entropy body ({} B, H={:.2})",
-                    req_body_trim.len(),
+                    req_body_total,
                     ent
                 ));
             }
@@ -2052,23 +2840,41 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         }
 
         // Response inspection
-        if let Some(ref resp_msg) = resp {
+        if skip_resp_clone {
             if status_code > 0 {
                 acc.statuses.insert(status_code);
                 if status_code >= 500 && acc.server_error_info.is_none() {
                     acc.server_error_info = Some(format!("HTTP {} observed", status_code));
                 }
             }
-            let mime = resp_msg.mime_type();
+            if !meta_mime.is_empty() {
+                acc.mime_types.insert(meta_mime);
+            }
+            acc.total_response_bytes += resp_len;
+            acc.response_count += 1;
+        } else if let Some(ref resp_msg) = resp {
+            let resp_hdrs = ParsedHeaders::parse(resp_msg);
+            if status_code > 0 {
+                acc.statuses.insert(status_code);
+                if status_code >= 500 && acc.server_error_info.is_none() {
+                    acc.server_error_info = Some(format!("HTTP {} observed", status_code));
+                }
+            }
+            let resp_ct = resp_hdrs
+                .first("Content-Type")
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let (probe_bytes, resp_body_total) = bounded_body_slice(resp_msg, 256);
+            let mime = infer_mime_fast(&resp_ct, probe_bytes);
             if !mime.is_empty() {
                 acc.mime_types.insert(mime.clone());
             }
             acc.total_response_bytes += resp_len;
             acc.response_count += 1;
 
-            if let Some(acao) = resp_msg.header("Access-Control-Allow-Origin") {
-                let acac = resp_msg
-                    .header("Access-Control-Allow-Credentials")
+            if let Some(acao) = resp_hdrs.first("Access-Control-Allow-Origin") {
+                let acac = resp_hdrs
+                    .first("Access-Control-Allow-Credentials")
                     .map(|v| v.trim().eq_ignore_ascii_case("true"))
                     .unwrap_or(false);
                 let acao_t = acao.trim();
@@ -2082,43 +2888,53 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             }
 
             let mut from_label_cache: Option<String> = None;
-            for sc in resp_msg.headers("Set-Cookie") {
-                if let Some((kv, _)) = sc.split_once(';').or(Some((sc.as_str(), ""))) {
+            for sc in resp_hdrs.all("Set-Cookie") {
+                if let Some((kv, _)) = sc.split_once(';').or(Some((sc, ""))) {
                     if let Some((cname, cval)) = kv.split_once('=') {
                         let cn = cname.trim();
                         let cv = cval.trim();
-                        if is_session_cookie_name(cn) && cv.len() >= 6 {
+                        let is_sess = is_session_cookie_name(cn);
+                        let is_csrf = is_csrf_cookie_name(cn);
+                        if is_sess && cv.len() >= 6 {
                             acc.sets_auth_cookie = true;
-                            if flow_producers.len() < MAX_FLOW_PRODUCERS {
-                                let from_label = from_label_cache
-                                    .get_or_insert_with(|| acc.label())
-                                    .clone();
-                                flow_producers.insert(
-                                    cv.to_string(),
-                                    FlowProducer {
-                                        endpoint_id: ep_id.clone(),
-                                        endpoint_label: from_label,
-                                        field_name: cn.to_string(),
-                                        source_location: "set_cookie".to_string(),
-                                        value_kind: if cn.to_ascii_lowercase().contains("csrf") {
-                                            "csrf".to_string()
-                                        } else {
-                                            "cookie".to_string()
-                                        },
+                        }
+                        if (is_sess || is_csrf) && cv.len() >= 6 && flow_producers.len() < MAX_FLOW_PRODUCERS {
+                            let from_label = from_label_cache
+                                .get_or_insert_with(|| acc.label())
+                                .clone();
+                            flow_producers.insert(
+                                cv.to_string(),
+                                FlowProducer {
+                                    endpoint_id: ep_id.clone(),
+                                    endpoint_label: from_label,
+                                    field_name: cn.to_string(),
+                                    source_location: "set_cookie".to_string(),
+                                    value_kind: if is_csrf {
+                                        "csrf".to_string()
+                                    } else {
+                                        "cookie".to_string()
                                     },
-                                );
-                            }
+                                },
+                            );
                         }
                     }
                 }
             }
 
-            let resp_ct = resp_msg.content_type().to_ascii_lowercase();
             let skip_body = is_skippable_binary_mime(&mime, &resp_ct);
+            let is_openapi_candidate = !skip_body
+                && (lower_raw_path.contains("openapi")
+                    || lower_raw_path.contains("swagger")
+                    || (resp_ct.contains("json") && resp_body_total <= MAX_OPENAPI_INSPECT_BYTES));
+            let inspect_cap = if is_openapi_candidate {
+                MAX_OPENAPI_INSPECT_BYTES
+            } else {
+                MAX_RESP_BODY_INSPECT_BYTES
+            };
             let (resp_body_bytes, resp_body_total) = if skip_body {
                 (&[][..], 0)
             } else {
-                bounded_body_slice(resp_msg, MAX_RESP_BODY_INSPECT_BYTES)
+                bounded_body_slice(resp_msg, inspect_cap)
             };
             let resp_body = if resp_body_bytes.is_empty() {
                 std::borrow::Cow::Borrowed("")
@@ -2128,19 +2944,15 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
 
             let tech_set = host_techs.entry(host.clone()).or_default();
             if tech_set.len() < 16 {
-                let scan_html = resp_ct.contains("html") || resp_ct.is_empty();
-                let preview_slice = if !scan_html {
+                let scan_preview = resp_ct.contains("html")
+                    || resp_ct.contains("json")
+                    || resp_ct.is_empty();
+                let preview_slice = if !scan_preview {
                     ""
-                } else if resp_body.len() > 4096 {
-                    let mut e = 4096;
-                    while e > 0 && !resp_body.is_char_boundary(e) {
-                        e -= 1;
-                    }
-                    &resp_body[..e]
                 } else {
-                    &resp_body
+                    bound_utf8_bytes(&resp_body, 4096)
                 };
-                detect_technologies(resp_msg, &raw_path, preview_slice, tech_set);
+                detect_technologies_from_headers(&resp_hdrs, &raw_path, preview_slice, tech_set);
             }
 
             let resp_trim = resp_body.trim();
@@ -2159,7 +2971,13 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                             acc.mints_jwt = true;
                         }
                         if let Some(vkind) = classify_flow_field(&k, &s) {
-                            if flow_producers.len() < MAX_FLOW_PRODUCERS && !s.ends_with('…') {
+                            let is_high_value = matches!(vkind, "jwt" | "cookie" | "csrf" | "token");
+                            let within_budget = if is_high_value {
+                                flow_producers.len() < MAX_FLOW_PRODUCERS
+                            } else {
+                                flow_producers.len() < (MAX_FLOW_PRODUCERS * 3) / 4
+                            };
+                            if within_budget {
                                 let from_label = from_label_cache
                                     .get_or_insert_with(|| acc.label())
                                     .clone();
@@ -2179,27 +2997,39 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                 }
             }
 
+            let head_4k = bound_utf8_bytes(&resp_body, 4096);
+            let is_openapi_body = (resp_ct.contains("json")
+                || resp_ct.contains("yaml")
+                || lower_raw_path.contains("openapi")
+                || lower_raw_path.contains("swagger"))
+                && (head_4k.contains("\"openapi\"")
+                    || head_4k.contains("\"swagger\"")
+                    || head_4k.contains("\"paths\""));
             let might_have_routes = !skip_body
                 && !resp_body.is_empty()
-                && resp_body_total <= 1_500_000
                 && (mime.eq_ignore_ascii_case("script")
                     || mime.eq_ignore_ascii_case("html")
                     || resp_ct.contains("javascript")
                     || resp_ct.contains("ecmascript")
                     || resp_ct.contains("html")
-                    || raw_path.ends_with(".js")
-                    || raw_path.ends_with(".mjs")
-                    || raw_path.to_ascii_lowercase().contains("openapi")
-                    || raw_path.to_ascii_lowercase().contains("swagger")
-                    || resp_body.contains("\"paths\"")
-                    || resp_body.contains("\"openapi\""));
+                    || lower_raw_path.ends_with(".js")
+                    || lower_raw_path.ends_with(".mjs")
+                    || lower_raw_path.contains("openapi")
+                    || lower_raw_path.contains("swagger")
+                    || is_openapi_body);
             if might_have_routes {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                secure.hash(&mut hasher);
                 host.hash(&mut hasher);
                 raw_path.hash(&mut hasher);
+                query_str.hash(&mut hasher);
+                mime.hash(&mut hasher);
                 resp_body_total.hash(&mut hasher);
                 resp_body_bytes[..resp_body_bytes.len().min(64)].hash(&mut hasher);
+                if resp_body_bytes.len() > 64 {
+                    resp_body_bytes[resp_body_bytes.len() - 64..].hash(&mut hasher);
+                }
                 let sig = hasher.finish();
                 if scanned_response_hashes.insert(sig) {
                     let cached_links = state
@@ -2212,12 +3042,18 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                     let links = match cached_links {
                         Some(found) => found,
                         None => {
-                            let base_url = format!("{}{}", svc.url(), raw_path);
+                            let sep = if raw_path.starts_with('/') { "" } else { "/" };
+                            let base_url = format!("{}{}{}", svc.url(), sep, raw_path);
                             let found =
                                 extract_js_and_api_routes(&base_url, &resp_body, &mime, &raw_path);
                             let mut cache = state.attack_surface.passive_links_cache.write().unwrap();
                             if cache.len() >= MAX_PASSIVE_CACHE_ENTRIES {
-                                cache.clear();
+                                let drop_target = cache.len() / 2;
+                                let keys_to_drop: Vec<u64> =
+                                    cache.keys().take(drop_target).copied().collect();
+                                for k in keys_to_drop {
+                                    cache.remove(&k);
+                                }
                             }
                             cache.insert(sig, found.clone());
                             found
@@ -2229,20 +3065,23 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
                                 continue;
                             };
                             let l_secure = u.scheme() == "https";
-                            let l_host = match u.port() {
-                                Some(p) if !((l_secure && p == 443) || (!l_secure && p == 80)) => {
-                                    format!("{}:{}", lh.to_ascii_lowercase(), p)
-                                }
-                                _ => lh.to_ascii_lowercase(),
-                            };
-                            let l_path = u.path().to_string();
+                            let l_port = u
+                                .port()
+                                .map(i32::from)
+                                .unwrap_or(if l_secure { 443 } else { 80 });
+                            let l_host = format_host_with_port(
+                                lh,
+                                l_port,
+                                Some(if l_secure { 443 } else { 80 }),
+                            );
+                            let l_path = unescape_braces(u.path());
                             if l_host == host {
                                 passive_discovered.push((
                                     l_host,
+                                    l_port,
                                     l_path,
                                     l_secure,
                                     format!("{}{}", host, raw_path),
-                                    host.clone(),
                                 ));
                             }
                         }
@@ -2252,30 +3091,91 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         }
     }
 
+    // ---- Pass 3 (before Pass 2): Ingest WebSocket Frames so WS paths participate in observed dedup ----
+    for (id, frame) in &ws_frames {
+        let url_str = frame.url();
+        let (host, port, secure, path, bare_host) = if let Ok(u) = tauri::Url::parse(&url_str) {
+            let h = u.host_str().unwrap_or("unknown");
+            let s = u.scheme() == "wss" || u.scheme() == "https" || frame.tls();
+            let p = u.port().map(i32::from).unwrap_or(if s { 443 } else { 80 });
+            let host_fmt = format_host_with_port(h, p, Some(if s { 443 } else { 80 }));
+            (host_fmt, p, s, u.path().to_string(), strip_brackets(h).to_ascii_lowercase())
+        } else {
+            let s = frame.tls();
+            let (bh, parsed_p) = split_host_port(&frame.host);
+            let bare = if bh.is_empty() { "websocket".to_string() } else { bh };
+            let p = if parsed_p > 0 { parsed_p } else if s { 443 } else { 80 };
+            let host_fmt = format_host_with_port(&bare, p, Some(if s { 443 } else { 80 }));
+            (host_fmt, p, s, "/".to_string(), bare)
+        };
+        let (canon, _) = canonicalize_path(&path, false);
+        let ep_id = stable_hash_id("ep", &format!("ws|{}|WS|{}", host, canon));
+        let ws_svc = HttpService::new(bare_host, port, secure);
+        let in_scope = scope_empty || scope.is_in_scope(Some(&ws_svc), Some(&path));
+        *host_secure.entry(host.clone()).or_insert(secure) |= secure;
+        *host_in_scope.entry(host.clone()).or_insert(in_scope) |= in_scope;
+        host_protocols
+            .entry(host.clone())
+            .or_default()
+            .insert("ws".to_string());
+
+        let acc = endpoints.entry(ep_id.clone()).or_insert_with(|| {
+            EndpointAccum::new(ep_id, "ws", &host, port, secure, in_scope, "WS", &canon, true)
+        });
+        acc.in_scope |= in_scope;
+        acc.request_count += 1;
+        acc.last_seen = format_epoch_ms_hms(frame.time);
+        acc.total_response_bytes += frame.length().max(0) as usize;
+        acc.response_count += 1;
+        if acc.sample_ws_frame_ids.len() < 8 {
+            acc.sample_ws_frame_ids.push(*id);
+        }
+        if frame.op == rustsuite_core::core::web_socket_message::Op::Text
+            && frame.length() > 0
+            && (frame.length() as usize) <= MAX_REQ_BODY_INSPECT_BYTES
+        {
+            let payload = frame.payload();
+            let txt = String::from_utf8_lossy(&payload);
+            let trimmed = txt.trim();
+            if trimmed.starts_with('{') {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                    acc.has_json_body = true;
+                    let mut flat = Vec::new();
+                    flatten_json_value("", &v, 0, &mut flat);
+                    for (k, t, s) in flat {
+                        acc.record_param("json", &k, &t, &s);
+                    }
+                }
+            }
+        }
+    }
+
     // ---- Pass 2: Merge Passively Discovered Unvisited Routes ----
-    let observed_host_paths: HashSet<(String, String)> = endpoints
+    let observed_host_skeletons: HashSet<(String, String)> = endpoints
         .values()
-        .filter(|e| e.protocol == "http" && e.observed)
-        .map(|e| (e.host.clone(), e.canonical_path.clone()))
+        .filter(|e| (e.protocol == "http" || e.protocol == "ws") && e.observed)
+        .map(|e| (e.host.clone(), wildcard_path_skeleton(&e.canonical_path)))
         .collect();
 
-    for (d_host, d_path, d_secure, source_ref, _origin) in passive_discovered {
+    for (d_host, d_port, d_path, d_secure, source_ref) in passive_discovered {
         if is_static_extension(&d_path) || d_path == "/" {
             continue;
         }
-        let is_pinned = pinned_paths.contains(&d_path);
+        let pin_key = format!("{}|DISCOVERED|{}", d_host, d_path);
+        let is_pinned = pinned_paths.contains(&pin_key) || pinned_paths.contains(&d_path);
         let (canon, _) = canonicalize_path(&d_path, is_pinned);
-        if observed_host_paths.contains(&(d_host.clone(), canon.clone())) {
+        let skel = wildcard_path_skeleton(&canon);
+        if observed_host_skeletons.contains(&(d_host.clone(), skel)) {
             continue;
         }
         let ep_id = stable_hash_id("ep", &format!("http|{}|DISCOVERED|{}", d_host, canon));
-        let in_scope = *host_in_scope.get(&d_host).unwrap_or(&true);
+        let in_scope = *host_in_scope.get(&d_host).unwrap_or(&scope_empty);
         let acc = endpoints.entry(ep_id.clone()).or_insert_with(|| {
             EndpointAccum::new(
                 ep_id,
                 "http",
                 &d_host,
-                if d_secure { 443 } else { 80 },
+                d_port,
                 d_secure,
                 in_scope,
                 "DISCOVERED",
@@ -2291,54 +3191,6 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         }
     }
 
-    // ---- Pass 3: Ingest WebSocket Frames ----
-    for (id, frame) in &ws_frames {
-        let url_str = frame.url();
-        let (host, port, secure, path) = if let Ok(u) = tauri::Url::parse(&url_str) {
-            let h = u.host_str().unwrap_or("unknown").to_ascii_lowercase();
-            let s = u.scheme() == "wss" || u.scheme() == "https" || frame.tls();
-            let p = u.port().map(i32::from).unwrap_or(if s { 443 } else { 80 });
-            let host_fmt = if (s && p == 443) || (!s && p == 80) {
-                h
-            } else {
-                format!("{}:{}", h, p)
-            };
-            (host_fmt, p, s, u.path().to_string())
-        } else {
-            ("websocket".to_string(), 80, frame.tls(), "/".to_string())
-        };
-        let (canon, _) = canonicalize_path(&path, false);
-        let ep_id = stable_hash_id("ep", &format!("ws|{}|WS|{}", host, canon));
-        let in_scope = *host_in_scope.get(&host).unwrap_or(&scope_empty);
-        *host_secure.entry(host.clone()).or_insert(secure) |= secure;
-        *host_in_scope.entry(host.clone()).or_insert(in_scope) |= in_scope;
-        host_protocols
-            .entry(host.clone())
-            .or_default()
-            .insert("ws".to_string());
-
-        let acc = endpoints.entry(ep_id.clone()).or_insert_with(|| {
-            EndpointAccum::new(ep_id, "ws", &host, port, secure, in_scope, "WS", &canon, true)
-        });
-        acc.request_count += 1;
-        acc.total_response_bytes += frame.length().max(0) as usize;
-        acc.response_count += 1;
-        if acc.sample_ws_frame_ids.len() < 8 {
-            acc.sample_ws_frame_ids.push(*id);
-        }
-        let txt = frame.text();
-        if txt.trim().starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(txt.trim()) {
-                acc.has_json_body = true;
-                let mut flat = Vec::new();
-                flatten_json_value("", &v, 0, &mut flat);
-                for (k, t, s) in flat {
-                    acc.record_param("json", &k, &t, &s);
-                }
-            }
-        }
-    }
-
     // ---- Pass 4: Ingest Non-HTTP TCP / gRPC / MQTT Packets ----
     for pkt in &tcp_packets {
         let target = if pkt.target.trim().is_empty() {
@@ -2346,15 +3198,8 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         } else {
             pkt.target.clone()
         };
-        let (host, port) = match target.rsplit_once(':') {
-            Some((h, p)) => (h.to_ascii_lowercase(), p.parse::<i32>().unwrap_or(0)),
-            None => (target.to_ascii_lowercase(), 0),
-        };
-        let host_fmt = if port > 0 {
-            format!("{}:{}", host, port)
-        } else {
-            host.clone()
-        };
+        let (bare_host, port) = split_host_port(&target);
+        let host_fmt = format_host_with_port(&bare_host, port, None);
         let active_parsed = pkt.decrypted_parsed.as_ref().unwrap_or(&pkt.parsed);
         let proto = match active_parsed.detected_protocol.as_str() {
             "mqtt" => "mqtt",
@@ -2366,26 +3211,44 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             },
         };
 
-        let (method, canonical_path, extracted_vals) = if let Some(ref mqtt) = active_parsed.mqtt {
+        let route_specs: Vec<(String, String, Vec<String>)> = if let Some(ref mqtt) = active_parsed.mqtt {
             let mtype = mqtt.packet_type.to_ascii_uppercase();
             if let Some(ref topic) = mqtt.topic {
                 let (ct, ex) = canonicalize_mqtt_topic(topic);
-                (format!("MQTT {}", mtype), ct, ex)
-            } else if let Some(first_sub) = mqtt.topics.first() {
-                let (ct, ex) = canonicalize_mqtt_topic(&first_sub.topic);
-                (format!("MQTT {}", mtype), ct, ex)
+                vec![(format!("MQTT {}", mtype), ct, ex)]
+            } else if !mqtt.topics.is_empty() {
+                mqtt.topics
+                    .iter()
+                    .map(|sub| {
+                        let (ct, ex) = canonicalize_mqtt_topic(&sub.topic);
+                        (format!("MQTT {}", mtype), ct, ex)
+                    })
+                    .collect()
             } else {
-                (format!("MQTT {}", mtype), format!("/{}", mtype.to_ascii_lowercase()), Vec::new())
+                vec![(
+                    format!("MQTT {}", mtype),
+                    format!("/{}", mtype.to_ascii_lowercase()),
+                    Vec::new(),
+                )]
             }
         } else if proto == "grpc" {
-            ("GRPC".to_string(), format!("/{}/frame", pkt.listener_name.replace(' ', "_")), Vec::new())
+            vec![(
+                "GRPC".to_string(),
+                format!("/{}/frame", pkt.listener_name.replace(' ', "_")),
+                Vec::new(),
+            )]
         } else {
-            ("TCP".to_string(), format!("/stream/{}", pkt.listener_name.replace(' ', "_")), Vec::new())
+            vec![(
+                "TCP".to_string(),
+                format!("/stream/{}", pkt.listener_name.replace(' ', "_")),
+                Vec::new(),
+            )]
         };
 
-        let ep_id = stable_hash_id("ep", &format!("{}|{}|{}|{}", proto, host_fmt, method, canonical_path));
+        let tcp_svc = HttpService::new(bare_host.clone(), port, pkt.tls);
+        let tcp_in_scope = scope_empty || scope.is_in_scope(Some(&tcp_svc), Some("/"));
         *host_secure.entry(host_fmt.clone()).or_insert(pkt.tls) |= pkt.tls;
-        *host_in_scope.entry(host_fmt.clone()).or_insert(true) |= true;
+        *host_in_scope.entry(host_fmt.clone()).or_insert(tcp_in_scope) |= tcp_in_scope;
         host_protocols
             .entry(host_fmt.clone())
             .or_default()
@@ -2395,91 +3258,109 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
             .or_default()
             .insert(proto.to_ascii_uppercase());
 
-        let acc = endpoints.entry(ep_id.clone()).or_insert_with(|| {
-            EndpointAccum::new(
-                ep_id,
-                proto,
-                &host_fmt,
-                port,
-                pkt.tls,
-                true,
-                &method,
-                &canonical_path,
-                true,
-            )
-        });
-        acc.request_count += 1;
-        acc.last_seen = pkt.time.clone();
-        acc.total_response_bytes += pkt.length;
-        acc.response_count += 1;
-        if acc.sample_tcp_packet_ids.len() < 8 {
-            acc.sample_tcp_packet_ids.push(pkt.id);
-        }
-        for ex in extracted_vals {
-            if acc.path_param_samples.len() < MAX_PATH_PARAM_SAMPLES && !acc.path_param_samples.contains(&ex) {
-                acc.path_param_samples.push(ex);
+        for (route_idx, (method, canonical_path, extracted_vals)) in route_specs.into_iter().enumerate() {
+            let ep_id = stable_hash_id("ep", &format!("{}|{}|{}|{}", proto, host_fmt, method, canonical_path));
+            let acc = endpoints.entry(ep_id.clone()).or_insert_with(|| {
+                EndpointAccum::new(
+                    ep_id,
+                    proto,
+                    &host_fmt,
+                    port,
+                    pkt.tls,
+                    tcp_in_scope,
+                    &method,
+                    &canonical_path,
+                    true,
+                )
+            });
+            acc.in_scope |= tcp_in_scope;
+            acc.request_count += 1;
+            acc.last_seen = pkt.time.clone();
+            acc.total_response_bytes += pkt.length;
+            acc.response_count += 1;
+            if acc.sample_tcp_packet_ids.len() < 8 && !acc.sample_tcp_packet_ids.contains(&pkt.id) {
+                acc.sample_tcp_packet_ids.push(pkt.id);
             }
-        }
-        if let Some(ref alg) = pkt.decrypted_algorithm {
-            acc.codec_algorithm = Some(alg.clone());
-            acc.encoded_body_info = Some(format!("TCP Codec: {}", alg));
-        } else if pkt.protocol == "binary" && pkt.length >= 16 {
-            acc.encoded_body_info = Some(format!("Binary stream ({} B)", pkt.length));
-        }
-        if let Some(ref mqtt) = active_parsed.mqtt {
-            if let Some(ref u) = mqtt.username {
-                let pid = stable_hash_id("prin", &format!("mqtt|{}", u));
-                let p_ent = principal_info.entry(pid.clone()).or_insert_with(|| {
-                    (
-                        format!("MQTT: {}", clip_utf8(u, 22)),
-                        "mqtt_user".to_string(),
-                        mqtt.client_id.as_ref().map(|c| format!("client_id={}", c)),
-                        BTreeSet::new(),
-                        0,
-                    )
-                });
-                p_ent.3.insert(host_fmt.clone());
-                p_ent.4 += 1;
-                let cell = acc.principal_cells.entry(pid.clone()).or_insert_with(|| PrincipalCellAccum {
-                    principal_id: pid,
-                    statuses: BTreeSet::new(),
-                    request_count: 0,
-                    total_length: 0,
-                    sample_entry_id: None,
-                    has_2xx: true,
-                    has_auth_error: false,
-                });
-                cell.request_count += 1;
+            for ex in extracted_vals {
+                if acc.path_param_samples.len() < MAX_PATH_PARAM_SAMPLES && !acc.path_param_samples.contains(&ex) {
+                    acc.path_param_samples.push(ex);
+                }
             }
-            if let Some(ref payload) = mqtt.payload_utf8 {
-                if mqtt.payload_is_json {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload.trim()) {
-                        let mut flat = Vec::new();
-                        flatten_json_value("", &v, 0, &mut flat);
-                        for (k, t, s) in flat {
-                            acc.record_param("mqtt", &k, &t, &s);
+            if let Some(ref alg) = pkt.decrypted_algorithm {
+                acc.codec_algorithm = Some(alg.clone());
+                acc.encoded_body_info = Some(format!("TCP Codec: {}", alg));
+            } else if pkt.protocol == "binary" && pkt.length >= 16 && acc.encoded_body_info.is_none() {
+                acc.encoded_body_info = Some(format!("Binary stream ({} B)", pkt.length));
+            }
+            if let Some(ref mqtt) = active_parsed.mqtt {
+                if let Some(ref u) = mqtt.username {
+                    let pid = stable_hash_id("prin", &format!("mqtt|{}", u));
+                    if route_idx == 0 {
+                        let p_ent = principal_info.entry(pid.clone()).or_insert_with(|| {
+                            (
+                                format!("MQTT: {}", clip_utf8(u, 22)),
+                                "mqtt_user".to_string(),
+                                mqtt.client_id.as_ref().map(|c| format!("client_id={}", c)),
+                                BTreeSet::new(),
+                                0,
+                            )
+                        });
+                        p_ent.3.insert(host_fmt.clone());
+                        p_ent.4 += 1;
+                    }
+                    let cell = acc.principal_cells.entry(pid.clone()).or_insert_with(|| PrincipalCellAccum {
+                        principal_id: pid,
+                        statuses: BTreeSet::new(),
+                        request_count: 0,
+                        total_length: 0,
+                        sample_entry_id: None,
+                        has_2xx: true,
+                        has_auth_error: false,
+                    });
+                    cell.request_count += 1;
+                    cell.total_length += pkt.length;
+                }
+                if let Some(ref payload) = mqtt.payload_utf8 {
+                    if mqtt.payload_is_json {
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload.trim()) {
+                            let mut flat = Vec::new();
+                            flatten_json_value("", &v, 0, &mut flat);
+                            for (k, t, s) in flat {
+                                acc.record_param("mqtt", &k, &t, &s);
+                            }
                         }
                     }
                 }
             }
-        }
-        if let Some(ref grpc) = active_parsed.grpc {
-            for f in &grpc.fields {
-                let sample = f
-                    .string_value
-                    .clone()
-                    .or_else(|| f.int_value.clone())
-                    .or_else(|| f.hex_value.clone())
-                    .unwrap_or_default();
-                acc.record_param("protobuf", &format!("field#{}", f.field_number), &f.wire_type, &sample);
+            if let Some(ref grpc) = active_parsed.grpc {
+                for f in &grpc.fields {
+                    let sample = f
+                        .string_value
+                        .clone()
+                        .or_else(|| f.int_value.clone())
+                        .or_else(|| f.hex_value.clone())
+                        .unwrap_or_default();
+                    acc.record_param("protobuf", &format!("field#{}", f.field_number), &f.wire_type, &sample);
+                }
             }
-        }
-        if active_parsed.text_utf8.trim().starts_with('{') {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(active_parsed.text_utf8.trim()) {
-                let mut flat = Vec::new();
-                flatten_json_value("", &v, 0, &mut flat);
-                for (k, t, s) in flat {
-                    acc.record_param("json", &k, &t, &s);
+            if let Some(ref pb_fields) = active_parsed.protobuf {
+                for f in pb_fields {
+                    let sample = f
+                        .string_value
+                        .clone()
+                        .or_else(|| f.int_value.clone())
+                        .or_else(|| f.hex_value.clone())
+                        .unwrap_or_default();
+                    acc.record_param("protobuf", &format!("field#{}", f.field_number), &f.wire_type, &sample);
+                }
+            }
+            if active_parsed.text_utf8.trim().starts_with('{') {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(active_parsed.text_utf8.trim()) {
+                    let mut flat = Vec::new();
+                    flatten_json_value("", &v, 0, &mut flat);
+                    for (k, t, s) in flat {
+                        acc.record_param("json", &k, &t, &s);
+                    }
                 }
             }
         }
@@ -2533,10 +3414,14 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
 
     for (_, acc) in endpoints {
         let (category, is_static) = classify_endpoint_category(&acc);
-        let is_mutating = matches!(
-            acc.method.as_str(),
-            "POST" | "PUT" | "PATCH" | "DELETE" | "MQTT PUBLISH"
-        ) || acc.canonical_path.contains("#mutation:");
+        let is_mutating = if acc.has_graphql {
+            acc.canonical_path.contains("#mutation:")
+        } else {
+            matches!(
+                acc.method.as_str(),
+                "POST" | "PUT" | "PATCH" | "DELETE" | "MQTT PUBLISH"
+            )
+        };
 
         let mut auth_cells: Vec<SurfacePrincipalCellDto> = acc
             .principal_cells
@@ -2736,7 +3621,7 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
 
     let built = Arc::new(AttackSurfaceSnapshotDto {
         generated_at: now_hms_label(),
-        version: state.attack_surface.version(),
+        version: surface_version,
         total_http_entries: http_entries.len(),
         total_ws_frames: ws_frames.len(),
         total_tcp_packets: tcp_packets.len(),
@@ -2751,7 +3636,9 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         coverage,
         pinned_paths: pinned_list,
     });
-    *state.attack_surface.snapshot_cache.write().unwrap() = Some((cache_key, Arc::clone(&built)));
+    if state.attack_surface.version() == surface_version {
+        *state.attack_surface.snapshot_cache.write().unwrap() = Some((cache_key, Arc::clone(&built)));
+    }
     built
 }
 
@@ -2789,20 +3676,27 @@ pub fn build_endpoint_dossier(
         .cloned()
         .collect();
 
-    let parent_prefix = ep
-        .canonical_path
+    let ep_base_no_hash = ep.canonical_path.split('#').next().unwrap_or(&ep.canonical_path);
+    let parent_prefix = ep_base_no_hash
         .rsplit_once('/')
         .map(|(p, _)| if p.is_empty() { "/" } else { p })
         .unwrap_or("/");
+    let parent_with_slash = if parent_prefix == "/" {
+        "/".to_string()
+    } else {
+        format!("{}/", parent_prefix)
+    };
     let related_endpoints: Vec<SurfaceRelatedEndpointDto> = snap
         .endpoints
         .iter()
         .filter(|other| {
-            other.id != ep.id
-                && other.host == ep.host
-                && !other.is_static
-                && (other.canonical_path == ep.canonical_path
-                    || (parent_prefix != "/" && other.canonical_path.starts_with(parent_prefix)))
+            if other.id == ep.id || other.host != ep.host || other.is_static {
+                return false;
+            }
+            let other_base = other.canonical_path.split('#').next().unwrap_or(&other.canonical_path);
+            other_base == ep_base_no_hash
+                || (parent_prefix != "/"
+                    && (other_base == parent_prefix || other_base.starts_with(&parent_with_slash)))
         })
         .take(12)
         .map(|other| SurfaceRelatedEndpointDto {
@@ -2817,38 +3711,52 @@ pub fn build_endpoint_dossier(
 
     let mut sample_previews: Vec<SurfaceSamplePreviewDto> = Vec::new();
     if !ep.sample_entry_ids.is_empty() {
-        let idx = state.entry_index.lock().unwrap();
         let wanted: HashSet<u64> = ep.sample_entry_ids.iter().take(3).copied().collect();
-        for (id, entry) in idx.iter() {
-            if !wanted.contains(id) {
-                continue;
+        let matched_entries: Vec<(u64, LogEntry)> = {
+            let idx = state.entry_index.lock().unwrap();
+            let mut found = Vec::with_capacity(wanted.len());
+            for (id, entry) in idx.iter() {
+                if wanted.contains(id) {
+                    found.push((*id, entry.clone()));
+                    if found.len() >= wanted.len() {
+                        break;
+                    }
+                }
             }
+            found
+        };
+        let principal_labels = state.attack_surface.principal_labels.read().unwrap().clone();
+        for (id, entry) in matched_entries {
             let req_msg = entry.request();
             let resp_msg = entry.response();
             let principal_lbl = req_msg.as_ref().map(|r| {
                 let p = detect_http_principal(r);
-                state
-                    .attack_surface
-                    .principal_labels
-                    .read()
-                    .unwrap()
+                principal_labels
                     .get(&p.id)
                     .cloned()
                     .unwrap_or(p.auto_label)
             });
             let req_excerpt = req_msg
                 .as_ref()
-                .map(|r| clip_utf8(&String::from_utf8_lossy(r.raw()), 600))
+                .map(|r| {
+                    let raw = r.raw();
+                    let bounded = &raw[..raw.len().min(2400)];
+                    clip_utf8(&String::from_utf8_lossy(bounded), 600)
+                })
                 .unwrap_or_default();
             let resp_excerpt = resp_msg
                 .as_ref()
-                .map(|r| clip_utf8(&String::from_utf8_lossy(r.raw()), 600))
+                .map(|r| {
+                    let raw = r.raw();
+                    let bounded = &raw[..raw.len().min(2400)];
+                    clip_utf8(&String::from_utf8_lossy(bounded), 600)
+                })
                 .unwrap_or_default();
             let method = req_msg.as_ref().map(|r| r.method()).unwrap_or_default();
             let target = req_msg.as_ref().map(|r| r.request_target()).unwrap_or_default();
             sample_previews.push(SurfaceSamplePreviewDto {
                 kind: "http".to_string(),
-                id: *id,
+                id,
                 time: format_time_hms(entry.time()),
                 summary: format!("{} {}", method, target),
                 status_code: resp_msg.as_ref().map(|r| r.status_code()),
@@ -2858,13 +3766,60 @@ pub fn build_endpoint_dossier(
             });
         }
     }
-    if !ep.sample_tcp_packet_ids.is_empty() {
-        let pkts = crate::tcp_proxy::list_tcp_history(state);
-        let wanted: HashSet<u64> = ep.sample_tcp_packet_ids.iter().take(3).copied().collect();
-        for pkt in pkts {
-            if !wanted.contains(&pkt.id) {
-                continue;
+    if !ep.sample_ws_frame_ids.is_empty() {
+        let wanted: HashSet<u64> = ep.sample_ws_frame_ids.iter().take(3).copied().collect();
+        let matched_ws: Vec<(u64, WebSocketMessage)> = {
+            let ws = state.ws_index.lock().unwrap();
+            let mut found = Vec::with_capacity(wanted.len());
+            for (id, frame) in ws.iter() {
+                if wanted.contains(id) {
+                    found.push((*id, frame.clone()));
+                    if found.len() >= wanted.len() {
+                        break;
+                    }
+                }
             }
+            found
+        };
+        for (id, frame) in matched_ws {
+            let dir = match frame.direction {
+                rustsuite_core::core::web_socket_message::Direction::C2s => "C->S",
+                rustsuite_core::core::web_socket_message::Direction::S2c => "S->C",
+            };
+            let op_lbl = match frame.op {
+                rustsuite_core::core::web_socket_message::Op::Text => "TEXT",
+                rustsuite_core::core::web_socket_message::Op::Binary => "BINARY",
+                rustsuite_core::core::web_socket_message::Op::Close => "CLOSE",
+                rustsuite_core::core::web_socket_message::Op::Ping => "PING",
+                rustsuite_core::core::web_socket_message::Op::Pong => "PONG",
+                _ => "FRAME",
+            };
+            let excerpt = if frame.op == rustsuite_core::core::web_socket_message::Op::Text
+                && frame.length() > 0
+                && (frame.length() as usize) <= MAX_REQ_BODY_INSPECT_BYTES
+            {
+                let payload = frame.payload();
+                let bounded = &payload[..payload.len().min(2400)];
+                clip_utf8(&String::from_utf8_lossy(bounded), 500)
+            } else {
+                clip_utf8(&frame.preview(), 500)
+            };
+            sample_previews.push(SurfaceSamplePreviewDto {
+                kind: "ws".to_string(),
+                id,
+                time: format_epoch_ms_hms(frame.time),
+                summary: format!("{} WS {} ({} B)", dir, op_lbl, frame.length().max(0)),
+                status_code: None,
+                principal_label: None,
+                request_excerpt: excerpt,
+                response_excerpt: String::new(),
+            });
+        }
+    }
+    if !ep.sample_tcp_packet_ids.is_empty() {
+        let wanted: HashSet<u64> = ep.sample_tcp_packet_ids.iter().take(3).copied().collect();
+        let pkts = crate::tcp_proxy::get_tcp_packets_by_ids(state, &wanted);
+        for pkt in pkts {
             let text = pkt
                 .decrypted_parsed
                 .as_ref()
@@ -2916,9 +3871,10 @@ pub fn apply_annotation_patch(
 
     let updated = {
         let mut map = state.attack_surface.annotations.write().unwrap();
-        let entry = map
-            .entry(ep_id.clone())
-            .or_insert_with(|| SurfaceAnnotationDto::empty_for(&ep_id));
+        let mut draft = map
+            .get(&ep_id)
+            .cloned()
+            .unwrap_or_else(|| SurfaceAnnotationDto::empty_for(&ep_id));
 
         if let Some(status) = patch.coverage_status {
             let norm = status.trim().to_ascii_lowercase();
@@ -2932,13 +3888,13 @@ pub fn apply_annotation_patch(
                     status
                 ));
             }
-            entry.coverage_status = norm;
+            draft.coverage_status = norm;
         }
         if let Some(prio) = patch.human_priority {
-            entry.human_priority = prio;
+            draft.human_priority = prio;
         }
         if let Some(notes) = patch.notes {
-            entry.notes = notes;
+            draft.notes = notes;
         }
         if let Some(tags) = patch.custom_tags {
             let mut clean: Vec<String> = Vec::new();
@@ -2948,19 +3904,19 @@ pub fn apply_annotation_patch(
                     clean.push(s);
                 }
             }
-            entry.custom_tags = clean;
+            draft.custom_tags = clean;
         }
         if let Some(add) = patch.add_tags {
             for t in add {
                 let s = t.trim().to_string();
-                if !s.is_empty() && !entry.custom_tags.contains(&s) {
-                    entry.custom_tags.push(s);
+                if !s.is_empty() && !draft.custom_tags.contains(&s) {
+                    draft.custom_tags.push(s);
                 }
             }
         }
         if let Some(rem) = patch.remove_tags {
             let rem_set: HashSet<String> = rem.into_iter().map(|s| s.trim().to_string()).collect();
-            entry.custom_tags.retain(|t| !rem_set.contains(t));
+            draft.custom_tags.retain(|t| !rem_set.contains(t));
         }
         if let Some(hyp) = patch.add_hypothesis {
             let title = hyp.title.trim().to_string();
@@ -2981,9 +3937,9 @@ pub fn apply_annotation_patch(
                 .unwrap_or_else(|| "open".to_string());
             let hid = stable_hash_id(
                 "hyp",
-                &format!("{}|{}|{}", ep_id, title, entry.hypotheses.len() + 1),
+                &format!("{}|{}|{}", ep_id, title, draft.hypotheses.len() + 1),
             );
-            if let Some(existing) = entry
+            if let Some(existing) = draft
                 .hypotheses
                 .iter_mut()
                 .find(|h| h.title.eq_ignore_ascii_case(&title))
@@ -2999,7 +3955,7 @@ pub fn apply_annotation_patch(
                 existing.author = author.clone();
                 existing.updated_at = now.clone();
             } else {
-                entry.hypotheses.push(SurfaceHypothesisDto {
+                draft.hypotheses.push(SurfaceHypothesisDto {
                     id: hid,
                     author: author.clone(),
                     title,
@@ -3016,18 +3972,19 @@ pub fn apply_annotation_patch(
             if !matches!(norm.as_str(), "open" | "confirmed" | "rejected") {
                 return Err(format!("Invalid hypothesis status '{}'.", st_patch.status));
             }
-            if let Some(h) = entry.hypotheses.iter_mut().find(|h| h.id == st_patch.id) {
+            if let Some(h) = draft.hypotheses.iter_mut().find(|h| h.id == st_patch.id) {
                 h.status = norm;
                 h.updated_at = now.clone();
             }
         }
         if let Some(rem_hid) = patch.remove_hypothesis_id {
-            entry.hypotheses.retain(|h| h.id != rem_hid);
+            draft.hypotheses.retain(|h| h.id != rem_hid);
         }
 
-        entry.updated_by = author;
-        entry.updated_at = now;
-        entry.clone()
+        draft.updated_by = author;
+        draft.updated_at = now;
+        map.insert(ep_id, draft.clone());
+        draft
     };
 
     crate::project::mark_project_dirty(state);
@@ -3045,17 +4002,22 @@ pub fn set_principal_label(
         return Err("principal_id cannot be empty.".to_string());
     }
     let clean = label.trim();
+    let stored = if clean.is_empty() {
+        String::new()
+    } else {
+        clip_utf8(clean, 48)
+    };
     {
         let mut map = state.attack_surface.principal_labels.write().unwrap();
-        if clean.is_empty() {
+        if stored.is_empty() {
             map.remove(pid);
         } else {
-            map.insert(pid.to_string(), clip_utf8(clean, 48));
+            map.insert(pid.to_string(), stored.clone());
         }
     }
     crate::project::mark_project_dirty(state);
     state.attack_surface.bump_and_emit("principal_renamed");
-    Ok(clean.to_string())
+    Ok(stored)
 }
 
 pub fn toggle_pinned_path(state: &AppState, path_key: &str, pinned: bool) -> Vec<String> {
@@ -3167,6 +4129,59 @@ pub fn build_ai_overview_json(
         })
         .collect();
 
+    let filtered_ids: HashSet<&str> = filtered_eps.iter().map(|ep| ep.id.as_str()).collect();
+    let filtered_prin_ids: HashSet<&str> = filtered_eps
+        .iter()
+        .flat_map(|ep| ep.principal_ids.iter().map(String::as_str))
+        .collect();
+    let scoped_principals: Vec<&SurfacePrincipalDto> = if hq.is_some() || in_scope_only {
+        snap.principals
+            .iter()
+            .filter(|p| filtered_prin_ids.contains(p.id.as_str()))
+            .collect()
+    } else {
+        snap.principals.iter().collect()
+    };
+    let scoped_diffs: Vec<&SurfaceStatusDiffDto> = snap
+        .status_diffs
+        .iter()
+        .filter(|d| filtered_ids.contains(d.endpoint_id.as_str()))
+        .collect();
+    let scoped_flow_count = snap
+        .data_flows
+        .iter()
+        .filter(|f| {
+            filtered_ids.contains(f.from_endpoint_id.as_str())
+                || filtered_ids.contains(f.to_endpoint_id.as_str())
+        })
+        .count();
+
+    let mut scoped_coverage = SurfaceCoverageSummaryDto::default();
+    let mut scoped_protocol_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut scoped_category_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut scoped_trait_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for ep in &filtered_eps {
+        *scoped_protocol_counts.entry(ep.protocol.clone()).or_insert(0) += 1;
+        *scoped_category_counts.entry(ep.category.clone()).or_insert(0) += 1;
+        for tr in &ep.traits {
+            *scoped_trait_counts.entry(tr.key.clone()).or_insert(0) += 1;
+        }
+        if !ep.is_static {
+            scoped_coverage.total += 1;
+            match ep.annotation.coverage_status.as_str() {
+                "in_progress" => scoped_coverage.in_progress += 1,
+                "needs_review" => scoped_coverage.needs_review += 1,
+                "vulnerable" => scoped_coverage.vulnerable += 1,
+                "safe" => scoped_coverage.safe += 1,
+                "ignored" => scoped_coverage.ignored += 1,
+                _ => scoped_coverage.untested += 1,
+            }
+            if ep.annotation.human_priority {
+                scoped_coverage.focused += 1;
+            }
+        }
+    }
+
     serde_json::json!({
         "generatedAt": snap.generated_at,
         "version": snap.version,
@@ -3177,17 +4192,17 @@ pub fn build_ai_overview_json(
             "canonicalEndpoints": filtered_eps.len(),
             "observedEndpoints": filtered_eps.iter().filter(|e| e.observed).count(),
             "unvisitedDiscovered": filtered_eps.iter().filter(|e| !e.observed).count(),
-            "principals": snap.principals.len(),
-            "dataFlows": snap.data_flows.len(),
-            "statusDiffs": snap.status_diffs.len(),
+            "principals": scoped_principals.len(),
+            "dataFlows": scoped_flow_count,
+            "statusDiffs": scoped_diffs.len(),
         },
-        "coverage": snap.coverage,
-        "protocolCounts": snap.protocol_counts,
-        "categoryCounts": snap.category_counts,
-        "traitCounts": snap.trait_counts,
+        "coverage": scoped_coverage,
+        "protocolCounts": scoped_protocol_counts,
+        "categoryCounts": scoped_category_counts,
+        "traitCounts": scoped_trait_counts,
         "hosts": hosts,
-        "principals": snap.principals,
-        "statusDiffs": snap.status_diffs.iter().take(15).collect::<Vec<_>>(),
+        "principals": scoped_principals,
+        "statusDiffs": scoped_diffs.into_iter().take(15).collect::<Vec<_>>(),
         "endpoints": endpoints_compact,
         "unvisitedEndpoints": unvisited,
     })
@@ -3780,5 +4795,150 @@ mod tests {
 
         let _ = fs::remove_file(&proj_path);
         let _ = fs::remove_file(&recent_path);
+    }
+
+    #[test]
+    fn regression_vacuous_static_short_secret_long_jwt_atomic_patch_and_ipv6() {
+        let state = make_surface_test_state();
+
+        // 1. Long real-world JWT (> 160 chars) must NOT be dropped from data-flow tracking!
+        let long_jwt = make_jwt(
+            r#"{"sub":"alice_long_user","role":"admin","iss":"https://auth.example.test","aud":"rust-suite-api","scope":"orders:read orders:write billing:manage"}"#,
+        );
+        assert!(long_jwt.len() > 140);
+        let login_body = format!(r#"{{"access_token":"{}"}}"#, long_jwt);
+        push_http(
+            &state,
+            301,
+            "app.test",
+            true,
+            // Short 3-char CVV and 8-char password must both be redacted!
+            "POST /auth/login HTTP/1.1\r\nHost: app.test\r\nContent-Type: application/json\r\n\r\n{\"password\":\"Pass123!\",\"cvv\":\"123\"}",
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                login_body.len(),
+                login_body
+            ),
+        );
+
+        // 2. DELETE returning 204 No Content with NO Content-Type header must NOT be classified as static!
+        push_http(
+            &state,
+            302,
+            "app.test",
+            true,
+            &format!(
+                "DELETE /orders/555 HTTP/1.1\r\nHost: app.test\r\nAuthorization: Bearer {}\r\n\r\n",
+                long_jwt
+            ),
+            "HTTP/1.1 204 No Content\r\n\r\n",
+        );
+
+        // 3. Unvisited non-`/api/` route discovered in JS must NOT be classified as static!
+        let js = r#"fetch("/admin/users/export"); fetch("/checkout");"#;
+        push_http(
+            &state,
+            303,
+            "app.test",
+            true,
+            "GET /bundle.js HTTP/1.1\r\nHost: app.test\r\n\r\n",
+            &format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\n\r\n{}",
+                js.len(),
+                js
+            ),
+        );
+
+        // 4. Read-only GraphQL query must NOT be marked mutating!
+        push_http(
+            &state,
+            304,
+            "app.test",
+            true,
+            "POST /graphql HTTP/1.1\r\nHost: app.test\r\nContent-Type: application/json\r\n\r\n{\"query\":\"# comment\\nquery ListOrders { orders { id } }\"}",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"data\":{\"orders\":[]}}",
+        );
+
+        let snap = build_attack_surface_snapshot(&state);
+
+        // Short sensitive values redacted
+        let login_ep = snap
+            .endpoints
+            .iter()
+            .find(|e| e.canonical_path == "/auth/login")
+            .expect("login ep");
+        for p in &login_ep.params {
+            if p.name == "password" || p.name == "cvv" {
+                assert!(p.sensitive);
+                assert_eq!(p.samples, vec!["***"]);
+            }
+        }
+
+        // DELETE 204 not static
+        let del_ep = snap
+            .endpoints
+            .iter()
+            .find(|e| e.method == "DELETE" && e.canonical_path == "/orders/{int}")
+            .expect("delete ep");
+        assert!(!del_ep.is_static);
+
+        // Long JWT data flow tracked from /auth/login -> DELETE /orders/{int}
+        assert!(
+            snap.data_flows
+                .iter()
+                .any(|f| f.value_kind == "jwt" && f.to_endpoint_id == del_ep.id),
+            "Expected long JWT (>140 chars) data flow to be tracked"
+        );
+
+        // Unvisited non-/api/ routes not static
+        let admin_disc = snap
+            .endpoints
+            .iter()
+            .find(|e| !e.observed && e.canonical_path == "/admin/users/export")
+            .expect("unvisited /admin/users/export");
+        assert!(!admin_disc.is_static);
+        let checkout_disc = snap
+            .endpoints
+            .iter()
+            .find(|e| !e.observed && e.canonical_path == "/checkout")
+            .expect("unvisited /checkout");
+        assert!(!checkout_disc.is_static);
+
+        // Read-only GraphQL query is not mutating
+        let gql_q = snap
+            .endpoints
+            .iter()
+            .find(|e| e.canonical_path == "/graphql#query:ListOrders")
+            .expect("graphql query ep");
+        assert!(!gql_q.is_mutating);
+
+        // CamelCase segment NOT collapsed into {token}, pkg@18.2.0 NOT {email}, 22-digit ID -> {int}
+        assert_eq!(
+            canonicalize_path("/api/verifyTwoFactorAuthCode/react@18.2.0/1234567890123456789012", false).0,
+            "/api/verifyTwoFactorAuthCode/react@18.2.0/{int}"
+        );
+
+        // IPv6 host/port parsing
+        assert_eq!(split_host_port("[2001:db8::1]:8443"), ("2001:db8::1".to_string(), 8443));
+        assert_eq!(split_host_port("[2001:db8::1]"), ("2001:db8::1".to_string(), 0));
+        assert_eq!(split_host_port("::1"), ("::1".to_string(), 0));
+        assert_eq!(format_host_with_port("2001:db8::1", 8443, Some(443)), "[2001:db8::1]:8443");
+
+        // Atomic annotation rollback on invalid hypothesis title (must NOT commit notes/coverage!)
+        let err = apply_annotation_patch(
+            &state,
+            SurfaceAnnotationPatchDto {
+                endpoint_id: del_ep.id.clone(),
+                coverage_status: Some("vulnerable".to_string()),
+                notes: Some("should rollback".to_string()),
+                add_hypothesis: Some(SurfaceHypothesisInputDto {
+                    title: "   ".to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(err.is_err());
+        assert!(state.attack_surface.annotations.read().unwrap().get(&del_ep.id).is_none());
     }
 }
