@@ -27,7 +27,7 @@ Authoritative tokens live in `desktop/web/src/index.css` and synchronize with `d
 - Never hardcode hex colors or raw Tailwind palette utilities (`bg-green-500`, `text-red-400`, `#...`) in components.
 - Never use `text-destructive` as body/error text ink — always use `text-[var(--err-fg)]`.
 - Never borrow `--hl-*` row-highlight tints or `--diff-*-border` for status badges — always use semantic triads (`--ok-*`, `--warn-*`, `--err-*`, `--info-*`) or `<Badge variant="success|warning|info|destructive">`.
-- **Monochrome-first restraint**: Default Light (`rust-light`) and Dark (`rust-dark`) palettes keep ~95% of chrome achromatic (cool slate / obsidian / crisp graphite) so hierarchy comes from typography, weight, hairlines, and spacing rather than saturated fills.
+- **Monochrome-first restraint across all 8 palettes**: Both default themes (`rust-light`, `rust-dark`) and all 6 optional palettes (`github-light`, `solarized-light`, `vscode-dark-plus`, `catppuccin-mocha`, `tokyo-night`, `nord`) keep their signature surface atmosphere while desaturating selection rows, tabs, HTTP methods, semantic inks, and syntax tokens so every preset feels calm and cohesive.
 - **Semantic ink discipline**: Reserve muted desaturated semantic tints (`--ok-*`, `--warn-*`, `--err-*`) strictly for live connection dots, warnings, 4xx/5xx HTTP errors, and destructive actions; keep routine protocol labels, HTTP methods, switches, active tabs, KPI tick strips, and table selections monochrome neutral.
 - Standardize HTTP status rendering across all tables on `.rs-status-pill` (crisp neutral code + muted semantic 6px dot for 2xx/3xx; desaturated ochre/crimson for 4xx/5xx).
 
