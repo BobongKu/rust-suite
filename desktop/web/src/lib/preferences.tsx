@@ -113,6 +113,9 @@ export const DEFAULT_RESPONSE_VIEWS: EditorViewConfig[] = [
   { id: "hex", label: "Hex", enabled: true, wrap: false },
   { id: "render", label: "Render", enabled: true, wrap: true },
   { id: "headers", label: "Headers", enabled: false, wrap: true },
+  { id: "body", label: "Body params", enabled: false, wrap: true },
+  { id: "cookies", label: "Cookies", enabled: false, wrap: true },
+  { id: "attributes", label: "Attributes", enabled: false, wrap: true },
 ];
 
 export const DEFAULT_INSPECTOR_WIDGETS: InspectorWidgetConfig[] = [
@@ -122,6 +125,8 @@ export const DEFAULT_INSPECTOR_WIDGETS: InspectorWidgetConfig[] = [
   { id: "body", label: "Request body parameters", visible: true, autoExpand: true, showWhenEmpty: true },
   { id: "cookies", label: "Request cookies", visible: true, autoExpand: true, showWhenEmpty: true },
   { id: "requestHeaders", label: "Request headers", visible: true, autoExpand: false, showWhenEmpty: true },
+  { id: "responseBody", label: "Response body parameters", visible: true, autoExpand: true, showWhenEmpty: true },
+  { id: "responseCookies", label: "Response cookies", visible: true, autoExpand: true, showWhenEmpty: false },
   { id: "responseHeaders", label: "Response headers", visible: true, autoExpand: false, showWhenEmpty: true },
 ];
 
@@ -192,6 +197,39 @@ export const DEFAULT_PREFERENCES: UiPreferences = {
 
 const STORAGE_KEY = "rustsuite.ui.preferences.v1";
 
+function reconcileEditorViews(
+  saved: EditorViewConfig[] | undefined,
+  defaults: EditorViewConfig[],
+): EditorViewConfig[] {
+  if (!Array.isArray(saved) || saved.length === 0) {
+    return defaults.map((v) => ({ ...v }));
+  }
+  const seen = new Set(saved.map((v) => v.id));
+  const missing = defaults.filter((d) => !seen.has(d.id)).map((d) => ({ ...d }));
+  return missing.length > 0 ? [...saved, ...missing] : saved;
+}
+
+function reconcileInspectorWidgets(
+  saved: InspectorWidgetConfig[] | undefined,
+  defaults: InspectorWidgetConfig[],
+): InspectorWidgetConfig[] {
+  if (!Array.isArray(saved) || saved.length === 0) {
+    return defaults.map((w) => ({ ...w }));
+  }
+  const seen = new Set(saved.map((w) => w.id));
+  const missing = defaults.filter((d) => !seen.has(d.id)).map((d) => ({ ...d }));
+  if (missing.length === 0) return saved;
+
+  const next = [...saved];
+  const respHeadersIdx = next.findIndex((w) => w.id === "responseHeaders");
+  if (respHeadersIdx >= 0) {
+    next.splice(respHeadersIdx, 0, ...missing);
+  } else {
+    next.push(...missing);
+  }
+  return next;
+}
+
 function mergePreferences(base: UiPreferences, patch: Partial<UiPreferences>): UiPreferences {
   const merged = { ...base, ...patch };
   if (!isLocaleId(merged.language)) {
@@ -225,15 +263,12 @@ function mergePreferences(base: UiPreferences, patch: Partial<UiPreferences>): U
   if (!Array.isArray(merged.hiddenResponseHeaders)) {
     merged.hiddenResponseHeaders = [];
   }
-  if (!Array.isArray(merged.requestViews) || merged.requestViews.length === 0) {
-    merged.requestViews = DEFAULT_REQUEST_VIEWS;
-  }
-  if (!Array.isArray(merged.responseViews) || merged.responseViews.length === 0) {
-    merged.responseViews = DEFAULT_RESPONSE_VIEWS;
-  }
-  if (!Array.isArray(merged.inspectorWidgets) || merged.inspectorWidgets.length === 0) {
-    merged.inspectorWidgets = DEFAULT_INSPECTOR_WIDGETS;
-  }
+  merged.requestViews = reconcileEditorViews(merged.requestViews, DEFAULT_REQUEST_VIEWS);
+  merged.responseViews = reconcileEditorViews(merged.responseViews, DEFAULT_RESPONSE_VIEWS);
+  merged.inspectorWidgets = reconcileInspectorWidgets(
+    merged.inspectorWidgets,
+    DEFAULT_INSPECTOR_WIDGETS,
+  );
   if (!Array.isArray(merged.clipboardHistory)) {
     merged.clipboardHistory = [];
   }

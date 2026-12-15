@@ -64,6 +64,95 @@ jobs:
       - name: Run Rust backend unit tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
+      - name: Configure macOS code signing & notarization
+        if: matrix.platform == 'macos-latest'
+        env:
+          SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+          SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SECRET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          SECRET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          SECRET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -n "$SECRET_APPLE_CERTIFICATE" ]; then
+            CLEAN_CERT="$(printf '%s' "$SECRET_APPLE_CERTIFICATE" | tr -d '\r\n ')"
+            echo "APPLE_CERTIFICATE=$CLEAN_CERT" >> "$GITHUB_ENV"
+            if [ -n "$SECRET_APPLE_CERTIFICATE_PASSWORD" ]; then
+              echo "APPLE_CERTIFICATE_PASSWORD=$SECRET_APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+            fi
+            if [ -n "$SECRET_APPLE_SIGNING_IDENTITY" ]; then
+              echo "APPLE_SIGNING_IDENTITY=$SECRET_APPLE_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+            fi
+
+            if [ -n "$SECRET_APPLE_API_KEY" ] && [ -n "$SECRET_APPLE_API_ISSUER" ] && [ -n "$SECRET_APPLE_API_KEY_P8" ]; then
+              mkdir -p "$RUNNER_TEMP/private_keys"
+              KEY_PATH="$RUNNER_TEMP/private_keys/AuthKey_${SECRET_APPLE_API_KEY}.p8"
+              if printf '%s' "$SECRET_APPLE_API_KEY_P8" | grep -q "BEGIN PRIVATE KEY"; then
+                printf '%s\n' "$SECRET_APPLE_API_KEY_P8" > "$KEY_PATH"
+              else
+                printf '%s' "$SECRET_APPLE_API_KEY_P8" | tr -d '\r\n ' | base64 --decode > "$KEY_PATH"
+              fi
+              chmod 600 "$KEY_PATH"
+              echo "APPLE_API_KEY=$SECRET_APPLE_API_KEY" >> "$GITHUB_ENV"
+              echo "APPLE_API_ISSUER=$SECRET_APPLE_API_ISSUER" >> "$GITHUB_ENV"
+              echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+              echo "macOS signing mode: Developer ID + App Store Connect API notarization"
+            elif [ -n "$SECRET_APPLE_ID" ] && [ -n "$SECRET_APPLE_PASSWORD" ] && [ -n "$SECRET_APPLE_TEAM_ID" ]; then
+              echo "APPLE_ID=$SECRET_APPLE_ID" >> "$GITHUB_ENV"
+              echo "APPLE_PASSWORD=$SECRET_APPLE_PASSWORD" >> "$GITHUB_ENV"
+              echo "APPLE_TEAM_ID=$SECRET_APPLE_TEAM_ID" >> "$GITHUB_ENV"
+              echo "macOS signing mode: Developer ID + Apple ID notarization"
+            else
+              echo "macOS signing mode: Developer ID only (notarization secrets not configured)"
+            fi
+          else
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+            echo "macOS signing mode: Ad-hoc bundle signing (APPLE_CERTIFICATE not configured)"
+          fi
+
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          node - <<'JS'
+          const fs = require("node:fs");
+          const rawTag = process.env.RELEASE_TAG || "";
+          const ver = rawTag.replace(/^v/, "");
+          const changelog = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+          const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const headerMatch = changelog.match(new RegExp(`^## \\[${escaped}\\][^\\n]*\\n`, "m"));
+          let notes = `Changes in Rust Suite v${ver}.`;
+          if (headerMatch && headerMatch.index !== undefined) {
+            const after = changelog.slice(headerMatch.index + headerMatch[0].length);
+            const nextIdx = after.search(/^## \[/m);
+            notes = (nextIdx >= 0 ? after.slice(0, nextIdx) : after).trim();
+          }
+          const body = [
+            `## What's Changed in v${ver}`,
+            "",
+            notes,
+            "",
+            "### Installation Notes",
+            "- **macOS (Apple Silicon `arm64`)**: Drag `Rust Suite.app` to Applications. Because early releases are ad-hoc signed without paid Apple Notarization, macOS Gatekeeper may show *\"Rust Suite.app is damaged and can't be opened\"* on browser downloads. Clear the quarantine flag once:",
+            "  ```sh",
+            '  xattr -cr "/Applications/Rust Suite.app"',
+            "  ```",
+            "- **Windows (`x64`)**: If SmartScreen prompts, click **More info -> Run anyway**.",
+            "",
+            "---",
+            "Licensed under **GNU AGPL-3.0-or-later**. See `CHANGELOG.md` for full version history.",
+          ].join("\n");
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `body<<EOF_RELEASE_NOTES\n${body}\nEOF_RELEASE_NOTES\n`,
+          );
+          JS
+
       - name: Build Tauri v2 Desktop installers & attach to Release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -72,24 +161,17 @@ jobs:
           projectPath: desktop/src-tauri
           tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           releaseName: "Rust Suite ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          releaseBody: |
-            ## Rust Suite Desktop
-
-            Native Rust + Tauri v2 intercepting security proxy workbench (macOS Apple Silicon & Windows x64).
-
-            ### Highlights
-            - **Zero-JVM Native Proxy Core**: HTTP/1.1, HTTP/2, WebSocket MITM with per-host dynamic TLS CA, Browser Noise Filter, local zero-traffic WebGL Bayer start page, Stealth/Guest modes, and `ungoogled-chromium` support
-            - **Non-HTTP TCP/TLS/SOCKS5 Proxy**: MQTT v3.1.1/v5.0 and gRPC/Protobuf wire-format dissector + live re-encoder
-            - **Per-Listener TCP Auto-Decrypt / Re-Encrypt Codec**: Multi-stage ordered pipelines (AES-GCM/CBC/ECB/CTR/CFB, XOR, RC4, Zlib/Gzip/Deflate/Brotli, Base64/Hex), packet Byte Map visualizer, length-header & CRC32/HMAC recalculation, stateful streams, dynamic handshake key extraction, and Rhai script hooks
-            - **Native MCP Server (29 Tools)**: Loopback Streamable HTTP MCP (off by default) with optional Bearer token auth, read-only guard, per-tool toggles, and operational Activity History
-            - **`.rsuite` Disk Projects**: Save and restore HTTP/WS/TCP sessions, Scope, Organizer, and Workspace tabs
-
-            ### Unsigned Build Notice
-            - **macOS**: If Gatekeeper warns on first launch, right-click `Rust Suite.app` -> Open (or run `xattr -cr "/Applications/Rust Suite.app"`).
-            - **Windows**: If SmartScreen prompts, click **More info -> Run anyway**.
-
-            ### License
-            Licensed under **GNU AGPL-3.0-or-later**. See `LICENSE` and `NOTICE`.
+          releaseBody: ${{ steps.changelog.outputs.body }}
           releaseDraft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Verify macOS bundle code signature
+        if: matrix.platform == 'macos-latest'
+        run: |
+          APP="desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Rust Suite.app"
+          codesign -dv --verbose=4 "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          if [ -n "$APPLE_CERTIFICATE" ] && { [ -n "$APPLE_ID" ] || [ -n "$APPLE_API_KEY" ]; }; then
+            spctl --assess --type execute --verbose=4 "$APP"
+          fi

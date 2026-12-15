@@ -288,6 +288,8 @@ export const en = {
   "inspector.requestBodyParams": "Request body parameters",
   "inspector.requestCookies": "Request cookies",
   "inspector.requestHeaders": "Request headers",
+  "inspector.responseBodyParams": "Response body parameters",
+  "inspector.responseCookies": "Response cookies",
   "inspector.responseHeaders": "Response headers",
   "inspector.decodedFrom": "Decoded from",
   "inspector.addDecoder": "Add decoder",

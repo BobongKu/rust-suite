@@ -2123,22 +2123,36 @@ function FontChooserDialog({
                     <span className="syn-h">content-type</span>: application/json; charset=utf-8
                   </div>
                   <div>&nbsp;</div>
-                  <div>{"{"}</div>
                   <div>
-                    {"  "}
-                    <span className="syn-k">"title"</span>:{" "}
-                    <span className="syn-s">"쇼핑블록"</span>,
+                    <span className="syn-p">{"{"}</span>
                   </div>
                   <div>
                     {"  "}
-                    <span className="syn-k">"user"</span>:{" "}
-                    <span className="syn-s">"홍길동"</span>,
+                    <span className="syn-k">"title"</span>
+                    <span className="syn-p">:</span>{" "}
+                    <span className="syn-s">"쇼핑블록"</span>
+                    <span className="syn-p">,</span>
                   </div>
                   <div>
                     {"  "}
-                    <span className="syn-k">"items"</span>: <span className="syn-n">42</span>
+                    <span className="syn-k">"items"</span>
+                    <span className="syn-p">:</span> <span className="syn-n">42</span>
+                    <span className="syn-p">,</span>
                   </div>
-                  <div>{"}"}</div>
+                  <div>
+                    {"  "}
+                    <span className="syn-k">"active"</span>
+                    <span className="syn-p">:</span> <span className="syn-b">true</span>
+                    <span className="syn-p">,</span>
+                  </div>
+                  <div>
+                    {"  "}
+                    <span className="syn-k">"error"</span>
+                    <span className="syn-p">:</span> <span className="syn-z">null</span>
+                  </div>
+                  <div>
+                    <span className="syn-p">{"}"}</span>
+                  </div>
                 </div>
               ) : (
                 <div className="flex flex-col gap-1.5">
@@ -3615,43 +3629,91 @@ export function SettingsDialog({
 
     const bodyRows: { key: string; node: React.ReactNode }[] = prefs.editorPrettyJsonXml
       ? [
-          { key: "json-open", node: "{" },
+          {
+            key: "json-open",
+            node: prefs.editorHighlightResponse ? <span className="syn-p">{"{"}</span> : "{",
+          },
           {
             key: "json-title",
             node: prefs.editorHighlightResponse ? (
               <>
                 {indent}
-                <span className="syn-k">"title"</span>: <span className="syn-s">"쇼핑블록"</span>,
+                <span className="syn-k">"title"</span>
+                <span className="syn-p">:</span> <span className="syn-s">"쇼핑블록"</span>
+                <span className="syn-p">,</span>
               </>
             ) : (
               `${indent}"title": "쇼핑블록",`
             ),
           },
           {
-            key: "json-user",
+            key: "json-items",
             node: prefs.editorHighlightResponse ? (
               <>
                 {indent}
-                <span className="syn-k">"user"</span>: <span className="syn-s">"홍길동"</span>
+                <span className="syn-k">"count"</span>
+                <span className="syn-p">:</span> <span className="syn-n">42</span>
+                <span className="syn-p">,</span>
               </>
             ) : (
-              `${indent}"user": "홍길동"`
+              `${indent}"count": 42,`
             ),
           },
-          { key: "json-close", node: "}" },
+          {
+            key: "json-active",
+            node: prefs.editorHighlightResponse ? (
+              <>
+                {indent}
+                <span className="syn-k">"active"</span>
+                <span className="syn-p">:</span> <span className="syn-b">true</span>
+                <span className="syn-p">,</span>
+              </>
+            ) : (
+              `${indent}"active": true,`
+            ),
+          },
+          {
+            key: "json-error",
+            node: prefs.editorHighlightResponse ? (
+              <>
+                {indent}
+                <span className="syn-k">"error"</span>
+                <span className="syn-p">:</span> <span className="syn-z">null</span>
+              </>
+            ) : (
+              `${indent}"error": null`
+            ),
+          },
+          {
+            key: "json-close",
+            node: prefs.editorHighlightResponse ? <span className="syn-p">{"}"}</span> : "}",
+          },
         ]
       : [
           {
             key: "json-min",
             node: prefs.editorHighlightResponse ? (
               <>
-                {"{"}
-                <span className="syn-k">"title"</span>:<span className="syn-s">"쇼핑블록"</span>,
-                <span className="syn-k">"user"</span>:<span className="syn-s">"홍길동"</span>
-                {"}"}
+                <span className="syn-p">{"{"}</span>
+                <span className="syn-k">"title"</span>
+                <span className="syn-p">:</span>
+                <span className="syn-s">"쇼핑블록"</span>
+                <span className="syn-p">,</span>
+                <span className="syn-k">"count"</span>
+                <span className="syn-p">:</span>
+                <span className="syn-n">42</span>
+                <span className="syn-p">,</span>
+                <span className="syn-k">"active"</span>
+                <span className="syn-p">:</span>
+                <span className="syn-b">true</span>
+                <span className="syn-p">,</span>
+                <span className="syn-k">"error"</span>
+                <span className="syn-p">:</span>
+                <span className="syn-z">null</span>
+                <span className="syn-p">{"}"}</span>
               </>
             ) : (
-              '{"title":"쇼핑블록","user":"홍길동"}'
+              '{"title":"쇼핑블록","count":42,"active":true,"error":null}'
             ),
           },
         ];

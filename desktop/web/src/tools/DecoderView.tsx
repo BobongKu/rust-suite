@@ -2812,7 +2812,12 @@ function DecoderEditorPane({
                   pretty.isJson || (pretty.isHttp && blankLineIdx >= 0 && idx > blankLineIdx);
                 const html =
                   pretty.isHttp || pretty.isJson
-                    ? highlightHttpLine(line, pretty.isHttp ? idx : idx + 1, inBody)
+                    ? highlightHttpLine(
+                        line,
+                        pretty.isHttp ? idx : idx + 1,
+                        inBody,
+                        pretty.isJson ? "json" : "auto",
+                      )
                     : null;
                 return (
                   <div key={idx} className="flex hover:bg-accent/30">

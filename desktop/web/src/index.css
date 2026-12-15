@@ -90,9 +90,14 @@
   /* HTTP/JSON syntax tokens */
   --syn-method: #1d4ed8;
   --syn-header: #1e40af;
-  --syn-key: #92400e;
+  --syn-key: #9a3412;
   --syn-string: #047857;
   --syn-number: #1d4ed8;
+  --syn-bool: #7c3aed;
+  --syn-null: #be123c;
+  --syn-escape: #b45309;
+  --syn-punc: #64748b;
+  --syn-tag: #0369a1;
   --syn-cookie-key: #1d4ed8;
   --syn-cookie-val: #b91c1c;
   --syn-query-key: #6d28d9;
@@ -192,9 +197,14 @@
 
   --syn-method: #0550ae;
   --syn-header: #0550ae;
-  --syn-key: #953800;
-  --syn-string: #0a3069;
-  --syn-number: #116329;
+  --syn-key: #0550ae;
+  --syn-string: #116329;
+  --syn-number: #953800;
+  --syn-bool: #8250df;
+  --syn-null: #cf222e;
+  --syn-escape: #9a6700;
+  --syn-punc: #57606a;
+  --syn-tag: #116329;
   --syn-cookie-key: #0550ae;
   --syn-cookie-val: #cf222e;
   --syn-query-key: #8250df;
@@ -273,9 +283,14 @@
 
   --syn-method: #0f6292;
   --syn-header: #0f6292;
-  --syn-key: #9c6200;
+  --syn-key: #0f6292;
   --syn-string: #1a7a72;
   --syn-number: #5f6e00;
+  --syn-bool: #5559b5;
+  --syn-null: #b84210;
+  --syn-escape: #9c6200;
+  --syn-punc: #586e75;
+  --syn-tag: #0f6292;
   --syn-cookie-key: #0f6292;
   --syn-cookie-val: #b84210;
   --syn-query-key: #5559b5;
@@ -360,6 +375,11 @@
   --syn-key: #fbbf24;
   --syn-string: #34d399;
   --syn-number: #7dd3fc;
+  --syn-bool: #c084fc;
+  --syn-null: #fb7185;
+  --syn-escape: #fb923c;
+  --syn-punc: #8b95a8;
+  --syn-tag: #60a5fa;
   --syn-cookie-key: #93c5fd;
   --syn-cookie-val: #fca5a5;
   --syn-query-key: #c4b5fd;
@@ -446,9 +466,14 @@
 
   --syn-method: #569cd6;
   --syn-header: #9cdcfe;
-  --syn-key: #dcdcaa;
+  --syn-key: #9cdcfe;
   --syn-string: #ce9178;
   --syn-number: #b5cea8;
+  --syn-bool: #569cd6;
+  --syn-null: #c586c0;
+  --syn-escape: #d7ba7d;
+  --syn-punc: #969696;
+  --syn-tag: #569cd6;
   --syn-cookie-key: #9cdcfe;
   --syn-cookie-val: #f48771;
   --syn-query-key: #c586c0;
@@ -525,6 +550,11 @@
   --syn-key: #f9e2af;
   --syn-string: #a6e3a1;
   --syn-number: #fab387;
+  --syn-bool: #cba6f7;
+  --syn-null: #f38ba8;
+  --syn-escape: #f5c2e7;
+  --syn-punc: #9399b2;
+  --syn-tag: #89b4fa;
   --syn-cookie-key: #89b4fa;
   --syn-cookie-val: #f38ba8;
   --syn-query-key: #cba6f7;
@@ -601,6 +631,11 @@
   --syn-key: #e0af68;
   --syn-string: #9ece6a;
   --syn-number: #ff9e64;
+  --syn-bool: #bb9af7;
+  --syn-null: #f7768e;
+  --syn-escape: #2ac3de;
+  --syn-punc: #8994b8;
+  --syn-tag: #7aa2f7;
   --syn-cookie-key: #7dcfff;
   --syn-cookie-val: #f7768e;
   --syn-query-key: #bb9af7;
@@ -677,6 +712,11 @@
   --syn-key: #ebcb8b;
   --syn-string: #a3be8c;
   --syn-number: #d08770;
+  --syn-bool: #b48ead;
+  --syn-null: #f08a94;
+  --syn-escape: #88c0d0;
+  --syn-punc: #9aa7bd;
+  --syn-tag: #81a1c1;
   --syn-cookie-key: #88c0d0;
   --syn-cookie-val: #f08a94;
   --syn-query-key: #b48ead;
@@ -802,6 +842,33 @@
 }
 .syn-n {
   color: var(--syn-number);
+}
+.syn-b {
+  color: var(--syn-bool);
+}
+.syn-z {
+  color: var(--syn-null);
+}
+.syn-e {
+  color: var(--syn-escape);
+}
+.syn-p {
+  color: var(--syn-punc);
+}
+.syn-t {
+  color: var(--syn-tag);
+}
+.syn-qk {
+  color: var(--syn-query-key);
+}
+.syn-qv {
+  color: var(--syn-query-val);
+}
+.syn-ck {
+  color: var(--syn-cookie-key);
+}
+.syn-cv {
+  color: var(--syn-cookie-val);
 }
 .syn-d {
   color: var(--syn-dim);

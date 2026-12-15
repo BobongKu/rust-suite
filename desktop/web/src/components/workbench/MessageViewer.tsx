@@ -30,14 +30,18 @@ import {
   changeBodyEncoding,
   changeRequestMethod,
   convertSelectionText,
+  detectBodyHighlightKind,
+  extractHttpHead,
   extractLinksFromResponse,
   filterHiddenHeaders,
   highlightHttpLine,
   parseInspector,
   restoreHiddenHeaders,
   splitHttp,
+  stripLeadingBomAndXssi,
   toCurlCommand,
   tryAutoDecodeToken,
+  type HttpBodyHighlightKind,
   type SelectionConvertOp,
 } from "@/lib/http";
 import {
@@ -117,11 +121,11 @@ export interface MessageViewerProps {
   onSaveFull?: () => Promise<void> | void;
 }
 
-const INITIAL_PREVIEW_CHARS = 128 * 1024;
+const INITIAL_PREVIEW_CHARS = 512 * 1024;
 const PREVIEW_STEP_CHARS = 512 * 1024;
 const MAX_SYNTAX_HIGHLIGHT_LINE_CHARS = 8_000;
-const MAX_SYNTAX_HIGHLIGHT_TOTAL_CHARS = 256 * 1024;
-const MAX_BEAUTIFY_BODY_CHARS = 256 * 1024;
+const MAX_SYNTAX_HIGHLIGHT_TOTAL_CHARS = 512 * 1024;
+const MAX_BEAUTIFY_BODY_CHARS = 512 * 1024;
 const MAX_RENDER_PREVIEW_CHARS = 512 * 1024;
 const MAX_DOM_LINES_STEP = 2_500;
 const VIRTUAL_TEXT_THRESHOLD_CHARS = 96 * 1024;
@@ -349,8 +353,27 @@ function formatXml(input: string, tabSize: number): string | null {
 
 function tryBeautifyBody(bodyText: string, contentType: string, tabSize: number): string {
   if (bodyText.length > MAX_BEAUTIFY_BODY_CHARS) return bodyText;
-  const trimmed = bodyText.trim();
+  const withoutBom = bodyText.charCodeAt(0) === 0xfeff ? bodyText.slice(1) : bodyText;
+  const trimmed = withoutBom.trim();
   if (!trimmed) return bodyText;
+
+  // Preserve XSSI anti-hijacking prefix line while formatting the JSON payload underneath
+  const xssiMatch = trimmed.match(/^(\)\]\}'(?:,)?\s*\r?\n)([\s\S]+)$/);
+  if (xssiMatch) {
+    const prefix = xssiMatch[1].trimEnd();
+    const rest = xssiMatch[2].trim();
+    if (
+      (rest.startsWith("{") && rest.endsWith("}")) ||
+      (rest.startsWith("[") && rest.endsWith("]"))
+    ) {
+      try {
+        const parsed = JSON.parse(rest);
+        return `${prefix}\n${JSON.stringify(parsed, null, tabSize)}`;
+      } catch {
+        /* invalid JSON after XSSI prefix */
+      }
+    }
+  }
 
   if (
     (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
@@ -754,11 +777,38 @@ export function MessageViewer({
     [isVirtualLargeMode, norm],
   );
 
-  const virtualTextIndex = React.useMemo<VirtualTextIndex | null>(() => {
+  const virtualPrepared = React.useMemo<{
+    index: VirtualTextIndex;
+    bodyKind: HttpBodyHighlightKind;
+  } | null>(() => {
     if (!isVirtualLargeMode) return null;
+    const headInfo = extractHttpHead(renderSource);
+    const contentType = extractContentType(headInfo.head);
+    const bodySample =
+      headInfo.bodyStart >= 0
+        ? renderSource.slice(headInfo.bodyStart, headInfo.bodyStart + 256)
+        : renderSource.slice(0, 256);
+    const bodyKind = detectBodyHighlightKind(contentType, bodySample);
+    let sourceForIndex = renderSource;
+    if (mode === "pretty" && prefs.editorPrettyJsonXml && headInfo.bodyStart >= 0) {
+      const bodyLen = renderSource.length - headInfo.bodyStart;
+      if (bodyLen > 0 && bodyLen <= MAX_BEAUTIFY_BODY_CHARS && (bodyKind === "json" || bodyKind === "xml")) {
+        const rawBody = renderSource.slice(headInfo.bodyStart);
+        const formattedBody = tryBeautifyBody(rawBody, contentType, prefs.editorTabSize);
+        if (formattedBody !== rawBody) {
+          sourceForIndex = `${headInfo.head}\n\n${formattedBody}`;
+        }
+      }
+    }
     const maxCols = wrap ? 96 : 512;
-    return buildVirtualTextIndex(renderSource, maxCols);
-  }, [isVirtualLargeMode, renderSource, wrap]);
+    return {
+      index: buildVirtualTextIndex(sourceForIndex, maxCols),
+      bodyKind,
+    };
+  }, [isVirtualLargeMode, renderSource, wrap, mode, prefs.editorPrettyJsonXml, prefs.editorTabSize]);
+
+  const virtualTextIndex = virtualPrepared?.index ?? null;
+  const virtualBodyKind: HttpBodyHighlightKind = virtualPrepared?.bodyKind ?? "auto";
 
   const virtualRowHeightPx = Math.max(
     18,
@@ -773,10 +823,13 @@ export function MessageViewer({
     initialRect: { width: 720, height: 480 },
   });
 
-  const prettyEntries = React.useMemo<PrettyLineEntry[]>(() => {
-    if (isVirtualLargeMode) return [];
+  const { prettyEntries, prettyBodyKind } = React.useMemo<{
+    prettyEntries: PrettyLineEntry[];
+    prettyBodyKind: HttpBodyHighlightKind;
+  }>(() => {
+    if (isVirtualLargeMode) return { prettyEntries: [], prettyBodyKind: "auto" };
     const sourceNorm = (visibleTextForPretty ?? "").replace(/\r\n/g, "\n");
-    if (!sourceNorm) return [];
+    if (!sourceNorm) return { prettyEntries: [], prettyBodyKind: "auto" };
 
     const sepIdx = sourceNorm.indexOf("\n\n");
     const hasSep = sepIdx >= 0;
@@ -785,13 +838,17 @@ export function MessageViewer({
 
     if (!hasSep && prefs.editorPrettyJsonXml) {
       const trimmed = sourceNorm.trim();
+      const standaloneKind = detectBodyHighlightKind("", trimmed);
       const standaloneFormatted = tryBeautifyBody(trimmed, "", prefs.editorTabSize);
       if (standaloneFormatted !== trimmed) {
-        return standaloneFormatted.split("\n").map((text) => ({
-          text,
-          inBody: true,
-          isStartLine: false,
-        }));
+        return {
+          prettyEntries: standaloneFormatted.split("\n").map((text) => ({
+            text,
+            inBody: true,
+            isStartLine: false,
+          })),
+          prettyBodyKind: standaloneKind,
+        };
       }
     }
 
@@ -802,9 +859,11 @@ export function MessageViewer({
       isStartLine: idx === 0,
     }));
 
+    let detectedKind: HttpBodyHighlightKind = "auto";
     if (hasSep) {
       entries.push({ text: "", inBody: true, isStartLine: false });
       const contentType = extractContentType(rawHead);
+      detectedKind = detectBodyHighlightKind(contentType, rawBody);
       const bodyText = prefs.editorPrettyJsonXml
         ? tryBeautifyBody(rawBody, contentType, prefs.editorTabSize)
         : rawBody;
@@ -813,7 +872,7 @@ export function MessageViewer({
       }
     }
 
-    return entries;
+    return { prettyEntries: entries, prettyBodyKind: detectedKind };
   }, [isVirtualLargeMode, visibleTextForPretty, prefs.editorPrettyJsonXml, prefs.editorTabSize]);
 
   const prettifiedString = React.useMemo(
@@ -843,7 +902,10 @@ export function MessageViewer({
     return norm;
   }, [mode, value, prettifiedString, norm, prettyFormatKey]);
 
-  const editableEntries = React.useMemo<PrettyLineEntry[]>(() => {
+  const { editableEntries, editableBodyKind } = React.useMemo<{
+    editableEntries: PrettyLineEntry[];
+    editableBodyKind: HttpBodyHighlightKind;
+  }>(() => {
     const lines = editableText.split("\n");
     let seenBlank = false;
     const firstTrim = (lines[0] ?? "").trim();
@@ -851,7 +913,12 @@ export function MessageViewer({
       lines.length > 0 &&
       (firstTrim.startsWith("{") || firstTrim.startsWith("[") || firstTrim.startsWith("<")) &&
       !editableText.includes("\n\n");
-    return lines.map((text, idx) => {
+    const sepIdx = editableText.indexOf("\n\n");
+    const headPart = standaloneBody ? "" : sepIdx >= 0 ? editableText.slice(0, sepIdx) : editableText;
+    const bodyPart = standaloneBody ? editableText : sepIdx >= 0 ? editableText.slice(sepIdx + 2) : "";
+    const detectedKind = detectBodyHighlightKind(extractContentType(headPart), bodyPart);
+
+    const entries = lines.map((text, idx) => {
       if (standaloneBody) {
         return { text, inBody: true, isStartLine: false };
       }
@@ -865,6 +932,7 @@ export function MessageViewer({
         isStartLine: !seenBlank && idx === 0,
       };
     });
+    return { editableEntries: entries, editableBodyKind: detectedKind };
   }, [editableText]);
 
   const handleEditorTextChange = React.useCallback(
@@ -1646,9 +1714,18 @@ export function MessageViewer({
           const lineNum = virtualTextIndex.lineNums[r];
           const isHeaderRow = r < virtualTextIndex.headerRowCount;
           const highlightHeader = mode === "pretty" && shouldHighlight && isHeaderRow;
+          const highlightBody =
+            mode === "pretty" &&
+            shouldHighlight &&
+            !isHeaderRow &&
+            virtualBodyKind !== "plain" &&
+            text.length <= MAX_SYNTAX_HIGHLIGHT_LINE_CHARS;
+          const doHighlight = highlightHeader || highlightBody;
           const html = highlightHeader
             ? highlightHttpLine(text, r === 0 ? 0 : r + 1, false)
-            : null;
+            : highlightBody
+              ? highlightHttpLine(text, r + 1, true, virtualBodyKind)
+              : null;
           const isHit = matchedLines.has(r);
           const isActive = r === activeLineIdx;
           return (
@@ -1681,7 +1758,7 @@ export function MessageViewer({
                 </span>
               )}
               <span className="http-editor-text flex-1 whitespace-pre pl-2 pr-2 text-foreground">
-                {highlightHeader ? (
+                {doHighlight ? (
                   text ? (
                     <span dangerouslySetInnerHTML={{ __html: html ?? "" }} />
                   ) : (
@@ -1716,7 +1793,12 @@ export function MessageViewer({
             (!entry.inBody ||
               (allowBodyHighlight && entry.text.length <= MAX_SYNTAX_HIGHLIGHT_LINE_CHARS));
           const html = canHighlightLine
-            ? highlightHttpLine(entry.text, entry.isStartLine ? 0 : i + 1, entry.inBody)
+            ? highlightHttpLine(
+                entry.text,
+                entry.isStartLine ? 0 : i + 1,
+                entry.inBody,
+                entry.inBody ? prettyBodyKind : "auto",
+              )
             : null;
           const isHit = matchedLines.has(i);
           const isActive = i === activeLineIdx;
@@ -1857,15 +1939,28 @@ export function MessageViewer({
         : tab === "query"
           ? parsedStructured.queryParams
           : tab === "body"
-            ? parsedStructured.bodyParams
+            ? isResponse
+              ? parsedStructured.responseBodyParams
+              : parsedStructured.bodyParams
             : tab === "cookies"
-              ? parsedStructured.cookies
-              : parsedStructured.attributes;
+              ? isResponse
+                ? parsedStructured.responseCookies
+                : parsedStructured.cookies
+              : isResponse
+                ? parsedStructured.responseAttributes
+                : parsedStructured.attributes;
+
+    const emptyLabel =
+      tab === "body"
+        ? "body parameters"
+        : tab === "query"
+          ? "query parameters"
+          : tab;
 
     if (rows.length === 0) {
       return (
         <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-          No {tab} found in this message.
+          No {emptyLabel} found in this message.
         </div>
       );
     }
@@ -1981,12 +2076,15 @@ export function MessageViewer({
       );
     }
 
+    const cleanJsonCandidate = stripLeadingBomAndXssi(body, true);
     if (
-      trimmed.length > 0 &&
-      (contentType.includes("json") || trimmed.startsWith("{") || trimmed.startsWith("["))
+      cleanJsonCandidate.length > 0 &&
+      (contentType.includes("json") ||
+        cleanJsonCandidate.startsWith("{") ||
+        cleanJsonCandidate.startsWith("["))
     ) {
       try {
-        const prettyJson = JSON.stringify(JSON.parse(trimmed), null, prefs.editorTabSize);
+        const prettyJson = JSON.stringify(JSON.parse(cleanJsonCandidate), null, prefs.editorTabSize);
         const jsonLines = prettyJson.split("\n");
         return (
           <div className="p-2">
@@ -1998,7 +2096,7 @@ export function MessageViewer({
                   wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
                 )}
                 dangerouslySetInnerHTML={{
-                  __html: highlightHttpLine(line, idx + 1, true) || "&nbsp;",
+                  __html: highlightHttpLine(line, idx + 1, true, "json") || "&nbsp;",
                 }}
               />
             ))}
@@ -2079,7 +2177,12 @@ export function MessageViewer({
                   (editableText.length <= MAX_SYNTAX_HIGHLIGHT_TOTAL_CHARS &&
                     entry.text.length <= MAX_SYNTAX_HIGHLIGHT_LINE_CHARS));
               const html = highlightLine
-                ? highlightHttpLine(entry.text, entry.isStartLine ? 0 : idx + 1, entry.inBody)
+                ? highlightHttpLine(
+                    entry.text,
+                    entry.isStartLine ? 0 : idx + 1,
+                    entry.inBody,
+                    entry.inBody ? editableBodyKind : "auto",
+                  )
                 : null;
               const isHit = matchedLines.has(idx);
               const isActive = idx === activeLineIdx;

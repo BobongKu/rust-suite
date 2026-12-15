@@ -290,6 +290,8 @@ export const ko: Record<TranslationKey, string> = {
   "inspector.requestBodyParams": "요청 본문 파라미터",
   "inspector.requestCookies": "요청 Cookie",
   "inspector.requestHeaders": "요청 헤더",
+  "inspector.responseBodyParams": "응답 본문 파라미터",
+  "inspector.responseCookies": "응답 Cookie",
   "inspector.responseHeaders": "응답 헤더",
   "inspector.decodedFrom": "디코딩 결과",
   "inspector.addDecoder": "디코더 추가",

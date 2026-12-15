@@ -4,6 +4,9 @@ export interface ParsedHttpInspector {
   bodyParams: [string, string][];
   cookies: [string, string][];
   requestHeaders: [string, string][];
+  responseAttributes: [string, string][];
+  responseBodyParams: [string, string][];
+  responseCookies: [string, string][];
   responseHeaders: [string, string][];
 }
 
@@ -78,7 +81,193 @@ function joinHttpPreserveEol(parts: SplitPreserve): string {
 }
 
 const INSPECTOR_HEAD_SCAN_LIMIT = 64 * 1024;
-const INSPECTOR_BODY_PARSE_LIMIT = 256 * 1024;
+const INSPECTOR_BODY_PARSE_LIMIT = 512 * 1024;
+const INSPECTOR_MAX_JSON_PARAMS = 500;
+const INSPECTOR_MAX_JSON_DEPTH = 10;
+
+interface JsonParamEntry {
+  path: (string | number)[];
+  key: string;
+  value: unknown;
+}
+
+function formatJsonParamPath(path: (string | number)[]): string {
+  let out = "";
+  for (let i = 0; i < path.length; i++) {
+    const seg = path[i];
+    if (typeof seg === "number") {
+      out += `[${seg}]`;
+    } else if (i === 0) {
+      out = seg;
+    } else if (/^[A-Za-z_$][A-Za-z0-9_$-]*$/.test(seg)) {
+      out += `.${seg}`;
+    } else {
+      out += `[${JSON.stringify(seg)}]`;
+    }
+  }
+  return out;
+}
+
+function formatJsonParamValue(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (v === null) return "null";
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
+}
+
+function collectJsonParamEntries(
+  root: unknown,
+  maxEntries = INSPECTOR_MAX_JSON_PARAMS,
+  maxDepth = INSPECTOR_MAX_JSON_DEPTH,
+): JsonParamEntry[] {
+  const out: JsonParamEntry[] = [];
+  if (root === null || typeof root !== "object") return out;
+
+  const visit = (node: unknown, path: (string | number)[], depth: number) => {
+    if (out.length >= maxEntries) return;
+    if (node === null || typeof node !== "object") {
+      out.push({ path, key: formatJsonParamPath(path), value: node });
+      return;
+    }
+    if (depth >= maxDepth) {
+      out.push({ path, key: formatJsonParamPath(path), value: node });
+      return;
+    }
+    if (Array.isArray(node)) {
+      if (node.length === 0) {
+        if (path.length > 0) {
+          out.push({ path, key: formatJsonParamPath(path), value: node });
+        }
+        return;
+      }
+      for (let i = 0; i < node.length && out.length < maxEntries; i++) {
+        visit(node[i], [...path, i], depth + 1);
+      }
+      return;
+    }
+    const keys = Object.keys(node as Record<string, unknown>);
+    if (keys.length === 0) {
+      if (path.length > 0) {
+        out.push({ path, key: formatJsonParamPath(path), value: node });
+      }
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    for (let i = 0; i < keys.length && out.length < maxEntries; i++) {
+      const k = keys[i];
+      visit(rec[k], [...path, k], depth + 1);
+    }
+  };
+
+  visit(root, [], 0);
+  return out;
+}
+
+export function stripLeadingBomAndXssi(text: string, allowXssiStrip: boolean): string {
+  let s = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  s = s.trim();
+  if (allowXssiStrip) {
+    const xssiMatch = s.match(/^(?:\)\]\}'(?:,)?\s*\r?\n|while\s*\(\s*1\s*\)\s*;\s*|for\s*\(\s*;\s*;\s*\)\s*;\s*)/);
+    if (xssiMatch) {
+      s = s.slice(xssiMatch[0].length).trim();
+    }
+  }
+  return s;
+}
+
+function parseMultipartBodyParams(body: string, contentType: string): [string, string][] {
+  const bMatch = contentType.match(/boundary\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
+  const boundary = bMatch?.[1] ?? bMatch?.[2];
+  if (!boundary) return [];
+  const delim = `--${boundary}`;
+  const sections = body.split(delim);
+  const out: [string, string][] = [];
+  for (let i = 1; i < sections.length && out.length < INSPECTOR_MAX_JSON_PARAMS; i++) {
+    let sec = sections[i];
+    if (sec.startsWith("--")) break;
+    sec = sec.replace(/^\r?\n/, "").replace(/\r?\n$/, "");
+    const sep = sec.indexOf("\r\n\r\n");
+    const altSep = sep >= 0 ? -1 : sec.indexOf("\n\n");
+    const splitAt = sep >= 0 ? sep : altSep;
+    const sepLen = sep >= 0 ? 4 : 2;
+    if (splitAt < 0) continue;
+    const partHead = sec.slice(0, splitAt);
+    const partBody = sec.slice(splitAt + sepLen);
+    const nameMatch = partHead.match(/content-disposition\s*:[^\r\n]*\bname\s*=\s*"([^"]+)"/i);
+    if (!nameMatch) continue;
+    const fileMatch = partHead.match(/\bfilename\s*=\s*"([^"]*)"/i);
+    const val =
+      partBody.length > 4096
+        ? fileMatch
+          ? `<file "${fileMatch[1]}", ${partBody.length} bytes>`
+          : `<${partBody.length} bytes>`
+        : fileMatch && /[\x00-\x08\x0e-\x1f]/.test(partBody)
+          ? `<file "${fileMatch[1]}", ${partBody.length} bytes>`
+          : partBody;
+    out.push([nameMatch[1], val]);
+  }
+  return out;
+}
+
+function parseBodyParams(
+  rawBody: string,
+  contentType: string,
+  isResponse: boolean,
+): [string, string][] {
+  const out: [string, string][] = [];
+  if (!rawBody) return out;
+  const ct = contentType.toLowerCase();
+  const bodyTrim = stripLeadingBomAndXssi(rawBody, isResponse);
+  if (!bodyTrim) return out;
+
+  if (
+    (bodyTrim.startsWith("{") && bodyTrim.endsWith("}")) ||
+    (bodyTrim.startsWith("[") && bodyTrim.endsWith("]"))
+  ) {
+    try {
+      const parsed = JSON.parse(bodyTrim);
+      if (parsed && typeof parsed === "object") {
+        const entries = collectJsonParamEntries(parsed);
+        for (const entry of entries) {
+          out.push([entry.key, formatJsonParamValue(entry.value)]);
+        }
+        return out;
+      }
+    } catch {
+      /* non-JSON body */
+    }
+  }
+
+  if (ct.includes("multipart/form-data")) {
+    return parseMultipartBodyParams(rawBody, contentType);
+  }
+
+  const looksLikeForm = ct.includes("application/x-www-form-urlencoded")
+    ? bodyTrim.includes("=")
+    : !isResponse &&
+      !ct.includes("html") &&
+      !ct.includes("xml") &&
+      !ct.includes("javascript") &&
+      !ct.includes("css") &&
+      bodyTrim.includes("=") &&
+      !bodyTrim.includes("\n") &&
+      !bodyTrim.startsWith("<");
+
+  if (looksLikeForm) {
+    for (const pair of bodyTrim.split("&")) {
+      if (!pair) continue;
+      const eq = pair.indexOf("=");
+      if (eq > 0) out.push([pair.slice(0, eq), pair.slice(eq + 1)]);
+      if (out.length >= INSPECTOR_MAX_JSON_PARAMS) break;
+    }
+  }
+
+  return out;
+}
 
 export function extractHttpHead(raw: string): { head: string; bodyStart: number } {
   if (!raw) return { head: "", bodyStart: -1 };
@@ -177,13 +366,17 @@ export function parseInspector(requestRaw: string, responseRaw: string): ParsedH
 
   const requestHeaders: [string, string][] = [];
   const cookies: [string, string][] = [];
+  let reqContentType = "";
   for (let i = 1; i < reqLines.length; i++) {
     const sep = reqLines[i].indexOf(":");
     if (sep <= 0) continue;
     const k = reqLines[i].slice(0, sep).trim();
     const v = reqLines[i].slice(sep + 1).trim();
     requestHeaders.push([k, v]);
-    if (k.toLowerCase() === "cookie") {
+    const lower = k.toLowerCase();
+    if (lower === "content-type" && !reqContentType) {
+      reqContentType = v;
+    } else if (lower === "cookie") {
       for (const c of v.split(";")) {
         const eq = c.indexOf("=");
         if (eq > 0) cookies.push([c.slice(0, eq).trim(), c.slice(eq + 1).trim()]);
@@ -191,37 +384,71 @@ export function parseInspector(requestRaw: string, responseRaw: string): ParsedH
     }
   }
 
-  const bodyParams: [string, string][] = [];
   const rawBodyLen =
     reqHeadInfo.bodyStart >= 0 ? (requestRaw || "").length - reqHeadInfo.bodyStart : 0;
-  if (reqHeadInfo.bodyStart >= 0 && rawBodyLen > 0 && rawBodyLen <= INSPECTOR_BODY_PARSE_LIMIT) {
-    const bodyTrim = (requestRaw || "").slice(reqHeadInfo.bodyStart).trim();
-    if (bodyTrim.startsWith("{") && bodyTrim.endsWith("}")) {
-      try {
-        const obj = JSON.parse(bodyTrim) as Record<string, unknown>;
-        for (const [k, v] of Object.entries(obj)) {
-          bodyParams.push([k, typeof v === "string" ? v : JSON.stringify(v)]);
-        }
-      } catch {
-        /* non-JSON body */
+  const bodyParams: [string, string][] =
+    reqHeadInfo.bodyStart >= 0 && rawBodyLen > 0 && rawBodyLen <= INSPECTOR_BODY_PARSE_LIMIT
+      ? parseBodyParams((requestRaw || "").slice(reqHeadInfo.bodyStart), reqContentType, false)
+      : [];
+
+  const responseAttributes: [string, string][] = [];
+  const responseHeaders: [string, string][] = [];
+  const responseCookies: [string, string][] = [];
+  const respLines = respHeadInfo.head.split("\n").filter((l) => l.length > 0);
+  if (respLines.length > 0) {
+    const statusMatch = respLines[0].match(/^(HTTP\/\S+)\s+(\d{3})(?:\s+(.*))?$/i);
+    if (statusMatch) {
+      responseAttributes.push(["Protocol", statusMatch[1]]);
+      responseAttributes.push(["Status", statusMatch[2]]);
+      if (statusMatch[3]?.trim()) {
+        responseAttributes.push(["Reason", statusMatch[3].trim()]);
       }
-    } else if (bodyTrim.includes("=") && !bodyTrim.includes("\n")) {
-      for (const pair of bodyTrim.split("&")) {
-        const eq = pair.indexOf("=");
-        if (eq > 0) bodyParams.push([pair.slice(0, eq), pair.slice(eq + 1)]);
+    }
+  }
+  let respContentType = "";
+  for (let i = 1; i < respLines.length; i++) {
+    const sep = respLines[i].indexOf(":");
+    if (sep <= 0) continue;
+    const k = respLines[i].slice(0, sep).trim();
+    const v = respLines[i].slice(sep + 1).trim();
+    responseHeaders.push([k, v]);
+    const lower = k.toLowerCase();
+    if (lower === "content-type" && !respContentType) {
+      respContentType = v;
+      responseAttributes.push(["Content-Type", v]);
+    } else if (lower === "set-cookie") {
+      const firstPair = v.split(";")[0] ?? "";
+      const eq = firstPair.indexOf("=");
+      if (eq > 0) {
+        responseCookies.push([firstPair.slice(0, eq).trim(), firstPair.slice(eq + 1).trim()]);
       }
     }
   }
 
-  const responseHeaders: [string, string][] = [];
-  const respLines = respHeadInfo.head.split("\n").filter((l) => l.length > 0);
-  for (let i = 1; i < respLines.length; i++) {
-    const sep = respLines[i].indexOf(":");
-    if (sep <= 0) continue;
-    responseHeaders.push([respLines[i].slice(0, sep).trim(), respLines[i].slice(sep + 1).trim()]);
-  }
+  const rawRespBodyLen =
+    respHeadInfo.bodyStart >= 0 ? (responseRaw || "").length - respHeadInfo.bodyStart : 0;
+  const responseBodyParams: [string, string][] =
+    respHeadInfo.bodyStart >= 0 &&
+    rawRespBodyLen > 0 &&
+    rawRespBodyLen <= INSPECTOR_BODY_PARSE_LIMIT
+      ? parseBodyParams(
+          (responseRaw || "").slice(respHeadInfo.bodyStart),
+          respContentType,
+          true,
+        )
+      : [];
 
-  return { attributes, queryParams, bodyParams, cookies, requestHeaders, responseHeaders };
+  return {
+    attributes,
+    queryParams,
+    bodyParams,
+    cookies,
+    requestHeaders,
+    responseAttributes,
+    responseBodyParams,
+    responseCookies,
+    responseHeaders,
+  };
 }
 
 function mutateTupleList(
@@ -341,36 +568,112 @@ export function mutateRequestBodyParam(
   const parts = splitHttpPreserveEol(raw || "");
   if (parts.headLines.length === 0) return raw;
 
-  const bodyTrim = parts.body.trim();
-  const isJsonObject = bodyTrim.startsWith("{") && bodyTrim.endsWith("}");
+  const bodyTrim = stripLeadingBomAndXssi(parts.body, false);
+  const isJsonContainer =
+    (bodyTrim.startsWith("{") && bodyTrim.endsWith("}")) ||
+    (bodyTrim.startsWith("[") && bodyTrim.endsWith("]"));
 
-  if (isJsonObject) {
+  if (isJsonContainer) {
     try {
-      const parsed = JSON.parse(bodyTrim) as Record<string, unknown>;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const entries: [string, unknown][] = Object.entries(parsed);
+      let parsed: unknown = JSON.parse(bodyTrim);
+      if (parsed && typeof parsed === "object") {
+        const entries = collectJsonParamEntries(parsed);
+        const resolveParent = (
+          root: unknown,
+          path: (string | number)[],
+        ): { parent: Record<string, unknown> | unknown[]; lastSeg: string | number } | null => {
+          if (path.length === 0) return null;
+          let cur: unknown = root;
+          for (let i = 0; i < path.length - 1; i++) {
+            if (cur === null || typeof cur !== "object") return null;
+            cur = (cur as Record<string | number, unknown>)[path[i]];
+          }
+          if (cur === null || typeof cur !== "object") return null;
+          return {
+            parent: cur as Record<string, unknown> | unknown[],
+            lastSeg: path[path.length - 1],
+          };
+        };
+
+        const replaceParentObjectKey = (
+          obj: Record<string, unknown>,
+          oldKey: string,
+          newKey: string,
+          nextVal: unknown,
+        ) => {
+          const pairs = Object.entries(obj);
+          for (const k of Object.keys(obj)) delete obj[k];
+          for (const [k, v] of pairs) {
+            if (k === oldKey) obj[newKey] = nextVal;
+            else obj[k] = v;
+          }
+        };
+
         if (action === "set" && idx >= 0 && idx < entries.length) {
-          const [oldKey, oldVal] = entries[idx];
-          const nextKey = name ?? oldKey;
-          let nextVal: unknown = value ?? (typeof oldVal === "string" ? oldVal : JSON.stringify(oldVal));
-          if (typeof oldVal !== "string" && typeof nextVal === "string") {
-            try {
-              nextVal = JSON.parse(nextVal);
-            } catch {
-              /* keep as string if user entered plain text */
+          const target = entries[idx];
+          const resolved = resolveParent(parsed, target.path);
+          if (resolved) {
+            const { parent, lastSeg } = resolved;
+            let nextVal: unknown = value ?? formatJsonParamValue(target.value);
+            if (typeof target.value !== "string" && typeof nextVal === "string") {
+              try {
+                nextVal = JSON.parse(nextVal);
+              } catch {
+                /* keep as string if user entered plain text */
+              }
+            }
+            if (Array.isArray(parent) && typeof lastSeg === "number") {
+              parent[lastSeg] = nextVal;
+            } else if (!Array.isArray(parent) && typeof lastSeg === "string") {
+              let nextProp = lastSeg;
+              if (name !== undefined && name !== target.key) {
+                if (target.path.length === 1) {
+                  nextProp = name;
+                } else {
+                  const parentPrefix = formatJsonParamPath(target.path.slice(0, -1));
+                  if (name.startsWith(`${parentPrefix}.`)) {
+                    nextProp = name.slice(parentPrefix.length + 1) || lastSeg;
+                  }
+                }
+              }
+              if (nextProp !== lastSeg) {
+                replaceParentObjectKey(parent, lastSeg, nextProp, nextVal);
+              } else {
+                parent[lastSeg] = nextVal;
+              }
             }
           }
-          entries[idx] = [nextKey, nextVal];
         } else if (action === "add") {
           const nextKey = name ?? "key";
           const nextVal: unknown = value ?? "";
-          if (idx >= 0 && idx < entries.length) {
-            entries.splice(idx, 0, [nextKey, nextVal]);
+          if (Array.isArray(parsed)) {
+            if (idx >= 0 && idx < parsed.length) parsed.splice(idx, 0, nextVal);
+            else parsed.push(nextVal);
           } else {
-            entries.push([nextKey, nextVal]);
+            const rootObj = parsed as Record<string, unknown>;
+            const topEntries = Object.entries(rootObj);
+            const insertAt =
+              idx >= 0 && idx < entries.length && entries[idx].path.length === 1
+                ? topEntries.findIndex(([k]) => k === entries[idx].path[0])
+                : -1;
+            if (insertAt >= 0) {
+              topEntries.splice(insertAt, 0, [nextKey, nextVal]);
+            } else {
+              topEntries.push([nextKey, nextVal]);
+            }
+            const nextObj: Record<string, unknown> = {};
+            for (const [k, v] of topEntries) nextObj[k] = v;
+            parsed = nextObj;
           }
         } else if (action === "delete" && idx >= 0 && idx < entries.length) {
-          entries.splice(idx, 1);
+          const resolved = resolveParent(parsed, entries[idx].path);
+          if (resolved) {
+            if (Array.isArray(resolved.parent) && typeof resolved.lastSeg === "number") {
+              resolved.parent.splice(resolved.lastSeg, 1);
+            } else if (!Array.isArray(resolved.parent) && typeof resolved.lastSeg === "string") {
+              delete resolved.parent[resolved.lastSeg];
+            }
+          }
         } else if (action === "move") {
           const targetIdx = idx + (delta ?? 0);
           if (
@@ -380,17 +683,45 @@ export function mutateRequestBodyParam(
             targetIdx < entries.length &&
             idx !== targetIdx
           ) {
-            const [item] = entries.splice(idx, 1);
-            entries.splice(targetIdx, 0, item);
+            const a = entries[idx];
+            const b = entries[targetIdx];
+            const sameParent =
+              a.path.length === b.path.length &&
+              a.path.slice(0, -1).every((seg, i) => seg === b.path[i]);
+            if (sameParent) {
+              const resolved = resolveParent(parsed, a.path);
+              const segA = a.path[a.path.length - 1];
+              const segB = b.path[b.path.length - 1];
+              if (resolved) {
+                if (
+                  Array.isArray(resolved.parent) &&
+                  typeof segA === "number" &&
+                  typeof segB === "number"
+                ) {
+                  const [moved] = resolved.parent.splice(segA, 1);
+                  resolved.parent.splice(segB, 0, moved);
+                } else if (
+                  !Array.isArray(resolved.parent) &&
+                  typeof segA === "string" &&
+                  typeof segB === "string"
+                ) {
+                  const pairs = Object.entries(resolved.parent);
+                  const posA = pairs.findIndex(([k]) => k === segA);
+                  const posB = pairs.findIndex(([k]) => k === segB);
+                  if (posA >= 0 && posB >= 0) {
+                    const [moved] = pairs.splice(posA, 1);
+                    pairs.splice(posB, 0, moved);
+                    for (const k of Object.keys(resolved.parent)) delete resolved.parent[k];
+                    for (const [k, v] of pairs) resolved.parent[k] = v;
+                  }
+                }
+              }
+            }
           }
         }
 
-        const nextObj: Record<string, unknown> = {};
-        for (const [k, v] of entries) {
-          nextObj[k] = v;
-        }
         const pretty = parts.body.includes("\n");
-        parts.body = pretty ? JSON.stringify(nextObj, null, 2) : JSON.stringify(nextObj);
+        parts.body = pretty ? JSON.stringify(parsed, null, 2) : JSON.stringify(parsed);
         parts.hasBodySep = true;
         return recalcContentLength(joinHttpPreserveEol(parts));
       }
@@ -1135,7 +1466,48 @@ function escHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+export type HttpBodyHighlightKind = "auto" | "json" | "xml" | "form" | "plain";
+
+export function detectBodyHighlightKind(
+  contentType: string,
+  bodySample: string,
+): HttpBodyHighlightKind {
+  const ct = contentType.toLowerCase();
+  if (ct.includes("json")) return "json";
+  if (ct.includes("x-www-form-urlencoded")) return "form";
+  if (ct.includes("xml") || ct.includes("html") || ct.includes("svg")) return "xml";
+  if (ct.includes("javascript") || ct.includes("ecmascript") || ct.includes("css")) {
+    return "plain";
+  }
+
+  const trimmed = stripLeadingBomAndXssi(bodySample.slice(0, 256), true);
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return "json";
+  if (trimmed.startsWith("<")) return "xml";
+  return "auto";
+}
+
 function highlightRequestStartLine(line: string): string {
+  const respMatch = line.match(/^(HTTP\/\S+)(\s+)(\d{3})(.*)$/i);
+  if (respMatch) {
+    const [, proto, sp, statusStr, rest] = respMatch;
+    const code = parseInt(statusStr, 10);
+    const statusColor =
+      code >= 500
+        ? "var(--err-fg)"
+        : code >= 400
+          ? "var(--warn-fg)"
+          : code >= 300
+            ? "var(--info-fg)"
+            : code >= 200
+              ? "var(--ok-fg)"
+              : "var(--syn-number)";
+    return (
+      `<span class="syn-m">${escHtml(proto)}</span>${escHtml(sp)}` +
+      `<span style="color:${statusColor}">${escHtml(statusStr)}</span>` +
+      `<span class="syn-m">${escHtml(rest)}</span>`
+    );
+  }
+
   const m = line.match(/^([A-Z]+)(\s+)(\S+)(\s+HTTP\/\S+)?(.*)$/);
   if (!m) return `<span class="syn-m">${escHtml(line)}</span>`;
 
@@ -1155,15 +1527,15 @@ function highlightRequestStartLine(line: string): string {
       if (eq >= 0) {
         const k = pair.slice(0, eq);
         const v = pair.slice(eq + 1);
-        return `<span style="color:var(--syn-query-key)">${escHtml(k)}</span><span class="syn-d">=</span><span style="color:var(--syn-query-val)">${escHtml(v)}</span>`;
+        return `<span class="syn-qk">${escHtml(k)}</span><span class="syn-p">=</span><span class="syn-qv">${escHtml(v)}</span>`;
       }
-      return `<span style="color:var(--syn-query-key)">${escHtml(pair)}</span>`;
+      return `<span class="syn-qk">${escHtml(pair)}</span>`;
     })
-    .join(`<span class="syn-d">&amp;</span>`);
+    .join(`<span class="syn-p">&amp;</span>`);
 
   return (
     `<span class="syn-m">${escHtml(method)}${escHtml(sp1)}${escHtml(basePath)}</span>` +
-    `<span class="syn-d">?</span>${queryHtml}` +
+    `<span class="syn-p">?</span>${queryHtml}` +
     `<span class="syn-m">${escHtml(proto)}${escHtml(rest)}</span>`
   );
 }
@@ -1179,21 +1551,323 @@ function highlightCookieHeaderValue(rawVal: string, isSetCookie: boolean): strin
         if (eq > 0) {
           const k = body.slice(0, eq);
           const v = body.slice(eq + 1);
-          return `${escHtml(leadSpace)}<span style="color:var(--syn-cookie-key)">${escHtml(k)}</span><span class="syn-d">=</span><span style="color:var(--syn-cookie-val)">${escHtml(v)}</span>`;
+          return `${escHtml(leadSpace)}<span class="syn-ck">${escHtml(k)}</span><span class="syn-p">=</span><span class="syn-cv">${escHtml(v)}</span>`;
         }
-        return `${escHtml(leadSpace)}<span style="color:var(--syn-cookie-key)">${escHtml(body)}</span>`;
+        return `${escHtml(leadSpace)}<span class="syn-ck">${escHtml(body)}</span>`;
       }
       if (eq > 0) {
         const k = body.slice(0, eq);
         const v = body.slice(eq + 1);
-        return `${escHtml(leadSpace)}<span class="syn-k">${escHtml(k)}</span><span class="syn-d">=</span><span class="syn-s">${escHtml(v)}</span>`;
+        return `${escHtml(leadSpace)}<span class="syn-k">${escHtml(k)}</span><span class="syn-p">=</span><span class="syn-s">${escHtml(v)}</span>`;
       }
       return `${escHtml(leadSpace)}<span class="syn-k">${escHtml(body)}</span>`;
     })
-    .join(`<span class="syn-d">;</span>`);
+    .join(`<span class="syn-p">;</span>`);
 }
 
-export function highlightHttpLine(line: string, lineIdx: number, inBody: boolean): string {
+function isIdentCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+function isHexDigitCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 70) ||
+    (code >= 97 && code <= 102)
+  );
+}
+
+function renderJsonStringContent(raw: string, highlightEscapes: boolean): string {
+  if (!highlightEscapes || !raw.includes("\\")) {
+    return escHtml(raw);
+  }
+  let out = "";
+  let runStart = 0;
+  const n = raw.length;
+  for (let i = 0; i < n; i++) {
+    if (raw.charCodeAt(i) === 92 && i + 1 < n) {
+      const next = raw.charCodeAt(i + 1);
+      let escLen = 0;
+      if (
+        next === 34 || // "
+        next === 92 || // \
+        next === 47 || // /
+        next === 98 || // b
+        next === 102 || // f
+        next === 110 || // n
+        next === 114 || // r
+        next === 116 // t
+      ) {
+        escLen = 2;
+      } else if (
+        next === 117 && // uXXXX
+        i + 5 < n &&
+        isHexDigitCode(raw.charCodeAt(i + 2)) &&
+        isHexDigitCode(raw.charCodeAt(i + 3)) &&
+        isHexDigitCode(raw.charCodeAt(i + 4)) &&
+        isHexDigitCode(raw.charCodeAt(i + 5))
+      ) {
+        escLen = 6;
+      }
+      if (escLen > 0) {
+        if (i > runStart) out += escHtml(raw.slice(runStart, i));
+        out += `<span class="syn-e">${escHtml(raw.slice(i, i + escLen))}</span>`;
+        i += escLen - 1;
+        runStart = i + 1;
+      }
+    }
+  }
+  if (runStart < n) out += escHtml(raw.slice(runStart));
+  return out;
+}
+
+function highlightJsonLine(line: string): string {
+  const n = line.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const ch = line.charCodeAt(i);
+
+    // Double-quoted JSON key or string value
+    if (ch === 34) {
+      const start = i;
+      i += 1;
+      let closed = false;
+      while (i < n) {
+        const c = line.charCodeAt(i);
+        if (c === 92 && i + 1 < n) {
+          i += 2;
+          continue;
+        }
+        if (c === 34) {
+          i += 1;
+          closed = true;
+          break;
+        }
+        i += 1;
+      }
+      const token = line.slice(start, i);
+
+      // Look ahead past spaces/tabs to detect JSON object property key ("key":)
+      let j = i;
+      while (j < n && (line.charCodeAt(j) === 32 || line.charCodeAt(j) === 9)) {
+        j += 1;
+      }
+      if (closed && j < n && line.charCodeAt(j) === 58) {
+        out += `<span class="syn-k">${renderJsonStringContent(token, false)}</span>`;
+        if (j > i) out += line.slice(i, j);
+        out += `<span class="syn-p">:</span>`;
+        i = j + 1;
+      } else {
+        out += `<span class="syn-s">${renderJsonStringContent(token, true)}</span>`;
+      }
+      continue;
+    }
+
+    // Structural punctuation: { } [ ] , :
+    if (
+      ch === 123 ||
+      ch === 125 ||
+      ch === 91 ||
+      ch === 93 ||
+      ch === 44 ||
+      ch === 58
+    ) {
+      out += `<span class="syn-p">${line[i]}</span>`;
+      i += 1;
+      continue;
+    }
+
+    // JSON numbers: -?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?
+    const prevIsIdent = i > 0 && isIdentCharCode(line.charCodeAt(i - 1));
+    if (
+      !prevIsIdent &&
+      ((ch >= 48 && ch <= 57) ||
+        (ch === 45 && i + 1 < n && line.charCodeAt(i + 1) >= 48 && line.charCodeAt(i + 1) <= 57))
+    ) {
+      let j = i;
+      if (line.charCodeAt(j) === 45) j += 1;
+      if (line.charCodeAt(j) === 48) {
+        j += 1;
+      } else {
+        while (j < n && line.charCodeAt(j) >= 48 && line.charCodeAt(j) <= 57) j += 1;
+      }
+      if (j < n && line.charCodeAt(j) === 46 && j + 1 < n && line.charCodeAt(j + 1) >= 48 && line.charCodeAt(j + 1) <= 57) {
+        j += 1;
+        while (j < n && line.charCodeAt(j) >= 48 && line.charCodeAt(j) <= 57) j += 1;
+      }
+      if (j < n && (line.charCodeAt(j) === 101 || line.charCodeAt(j) === 69)) {
+        let k = j + 1;
+        if (k < n && (line.charCodeAt(k) === 43 || line.charCodeAt(k) === 45)) k += 1;
+        if (k < n && line.charCodeAt(k) >= 48 && line.charCodeAt(k) <= 57) {
+          j = k + 1;
+          while (j < n && line.charCodeAt(j) >= 48 && line.charCodeAt(j) <= 57) j += 1;
+        }
+      }
+      const nextIsIdent = j < n && isIdentCharCode(line.charCodeAt(j));
+      if (!nextIsIdent) {
+        out += `<span class="syn-n">${line.slice(i, j)}</span>`;
+        i = j;
+        continue;
+      }
+    }
+
+    // JSON keywords: true, false, null
+    if (!prevIsIdent && (ch === 116 || ch === 102 || ch === 110)) {
+      if (
+        ch === 116 &&
+        line.startsWith("true", i) &&
+        (i + 4 >= n || !isIdentCharCode(line.charCodeAt(i + 4)))
+      ) {
+        out += `<span class="syn-b">true</span>`;
+        i += 4;
+        continue;
+      }
+      if (
+        ch === 102 &&
+        line.startsWith("false", i) &&
+        (i + 5 >= n || !isIdentCharCode(line.charCodeAt(i + 5)))
+      ) {
+        out += `<span class="syn-b">false</span>`;
+        i += 5;
+        continue;
+      }
+      if (
+        ch === 110 &&
+        line.startsWith("null", i) &&
+        (i + 4 >= n || !isIdentCharCode(line.charCodeAt(i + 4)))
+      ) {
+        out += `<span class="syn-z">null</span>`;
+        i += 4;
+        continue;
+      }
+    }
+
+    // Plain character run
+    const plainStart = i;
+    i += 1;
+    while (i < n) {
+      const c = line.charCodeAt(i);
+      if (
+        c === 34 ||
+        c === 123 ||
+        c === 125 ||
+        c === 91 ||
+        c === 93 ||
+        c === 44 ||
+        c === 58 ||
+        c === 45 ||
+        (c >= 48 && c <= 57) ||
+        c === 116 ||
+        c === 102 ||
+        c === 110
+      ) {
+        break;
+      }
+      i += 1;
+    }
+    out += escHtml(line.slice(plainStart, i));
+  }
+
+  return out;
+}
+
+function highlightFormLine(line: string): string {
+  return line
+    .split("&")
+    .map((pair) => {
+      if (!pair) return "";
+      const eq = pair.indexOf("=");
+      if (eq >= 0) {
+        const k = pair.slice(0, eq);
+        const v = pair.slice(eq + 1);
+        return `<span class="syn-qk">${escHtml(k)}</span><span class="syn-p">=</span><span class="syn-qv">${escHtml(v)}</span>`;
+      }
+      return `<span class="syn-qk">${escHtml(pair)}</span>`;
+    })
+    .join(`<span class="syn-p">&amp;</span>`);
+}
+
+function highlightXmlLine(line: string): string {
+  const n = line.length;
+  let out = "";
+  let i = 0;
+
+  while (i < n) {
+    const lt = line.indexOf("<", i);
+    if (lt < 0) {
+      out += escHtml(line.slice(i));
+      break;
+    }
+    if (lt > i) {
+      out += escHtml(line.slice(i, lt));
+    }
+    if (line.startsWith("<!--", lt)) {
+      const endComment = line.indexOf("-->", lt + 4);
+      const stop = endComment >= 0 ? endComment + 3 : n;
+      out += `<span class="syn-d">${escHtml(line.slice(lt, stop))}</span>`;
+      i = stop;
+      continue;
+    }
+    const gt = line.indexOf(">", lt + 1);
+    if (gt < 0) {
+      out += escHtml(line.slice(lt));
+      break;
+    }
+    const inner = line.slice(lt + 1, gt);
+    const tagMatch = inner.match(/^([/?!]?)([A-Za-z_][\w:.-]*)([\s\S]*?)([/?]?)$/);
+    if (!tagMatch) {
+      out += `<span class="syn-d">${escHtml(line.slice(lt, gt + 1))}</span>`;
+      i = gt + 1;
+      continue;
+    }
+    const [, openPrefix, tagName, attrChunk, closeSuffix] = tagMatch;
+    let attrHtml = "";
+    if (attrChunk) {
+      const attrRe =
+        /(\s+)([A-Za-z_:][\w:.-]*)(?:(\s*=\s*)("[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
+      let lastIdx = 0;
+      let am: RegExpExecArray | null;
+      while ((am = attrRe.exec(attrChunk)) !== null) {
+        if (am.index > lastIdx) {
+          attrHtml += escHtml(attrChunk.slice(lastIdx, am.index));
+        }
+        const [, sp, attrName, eqPart, attrVal] = am;
+        if (eqPart && attrVal !== undefined) {
+          attrHtml += `${escHtml(sp)}<span class="syn-k">${escHtml(attrName)}</span><span class="syn-p">${escHtml(eqPart)}</span><span class="syn-s">${escHtml(attrVal)}</span>`;
+        } else {
+          attrHtml += `${escHtml(sp)}<span class="syn-k">${escHtml(attrName)}</span>`;
+        }
+        lastIdx = am.index + am[0].length;
+      }
+      if (lastIdx < attrChunk.length) {
+        attrHtml += escHtml(attrChunk.slice(lastIdx));
+      }
+    }
+    out +=
+      `<span class="syn-p">&lt;${escHtml(openPrefix)}</span>` +
+      `<span class="syn-t">${escHtml(tagName)}</span>` +
+      attrHtml +
+      `<span class="syn-p">${escHtml(closeSuffix)}&gt;</span>`;
+    i = gt + 1;
+  }
+
+  return out;
+}
+
+export function highlightHttpLine(
+  line: string,
+  lineIdx: number,
+  inBody: boolean,
+  bodyKind: HttpBodyHighlightKind = "auto",
+): string {
   if (lineIdx === 0) {
     return highlightRequestStartLine(line);
   }
@@ -1204,25 +1878,42 @@ export function highlightHttpLine(line: string, lineIdx: number, inBody: boolean
       const lower = headerName.trim().toLowerCase();
       const rest = line.slice(sep + 1);
       if (lower === "cookie") {
-        return `<span class="syn-h">${escHtml(headerName)}:</span>${highlightCookieHeaderValue(rest, false)}`;
+        return `<span class="syn-h">${escHtml(headerName)}</span><span class="syn-p">:</span>${highlightCookieHeaderValue(rest, false)}`;
       }
       if (lower === "set-cookie") {
-        return `<span class="syn-h">${escHtml(headerName)}:</span>${highlightCookieHeaderValue(rest, true)}`;
+        return `<span class="syn-h">${escHtml(headerName)}</span><span class="syn-p">:</span>${highlightCookieHeaderValue(rest, true)}`;
       }
-      return `<span class="syn-h">${escHtml(line.slice(0, sep + 1))}</span>${escHtml(rest)}`;
+      return `<span class="syn-h">${escHtml(headerName)}</span><span class="syn-p">:</span>${escHtml(rest)}`;
     }
     return escHtml(line);
   }
-  return escHtml(line).replace(
-    /("([^"\\]|\\.)*")(\s*:)?|\b(true|false|null)\b|(-?\b\d+(?:\.\d+)?\b)/g,
-    (match, str, _inner, colon, boolVal, numVal) => {
-      if (str && colon) return `<span class="syn-k">${str}</span>${colon}`;
-      if (str) return `<span class="syn-s">${str}</span>`;
-      if (boolVal) return `<span class="syn-h">${boolVal}</span>`;
-      if (numVal) return `<span class="syn-n">${numVal}</span>`;
-      return match;
-    },
-  );
+  if (bodyKind === "plain") {
+    return escHtml(line);
+  }
+  if (bodyKind === "json") {
+    return highlightJsonLine(line);
+  }
+  if (bodyKind === "form") {
+    return highlightFormLine(line);
+  }
+  if (bodyKind === "xml") {
+    return highlightXmlLine(line);
+  }
+  const trimmed = line.trim();
+  if (trimmed.startsWith("<") && trimmed.includes(">")) {
+    return highlightXmlLine(line);
+  }
+  if (
+    trimmed.includes("=") &&
+    !trimmed.includes("{") &&
+    !trimmed.includes("[") &&
+    !trimmed.includes('"') &&
+    !trimmed.includes("<") &&
+    /^[A-Za-z0-9_.~%\-[\]]+=/.test(trimmed)
+  ) {
+    return highlightFormLine(line);
+  }
+  return highlightJsonLine(line);
 }
 
 function isPrintableHoverText(text: string): boolean {

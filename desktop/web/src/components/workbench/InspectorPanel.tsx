@@ -35,6 +35,7 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import {
   applyDecodeChain,
   applyEncodeChain,
+  highlightHttpLine,
   mutateRequestAttribute,
   mutateRequestBodyParam,
   mutateRequestCookie,
@@ -90,7 +91,13 @@ type InspectorSectionId =
   | "body"
   | "cookies"
   | "requestHeaders"
+  | "responseBody"
+  | "responseCookies"
   | "responseHeaders";
+
+function isReadOnlySection(id: InspectorSectionId): boolean {
+  return id === "responseHeaders" || id === "responseBody" || id === "responseCookies";
+}
 
 interface DrillDownTarget {
   sectionId: InspectorSectionId;
@@ -142,8 +149,17 @@ const SECTION_LABEL_KEYS: Record<InspectorSectionId, TranslationKey> = {
   body: "inspector.requestBodyParams",
   cookies: "inspector.requestCookies",
   requestHeaders: "inspector.requestHeaders",
+  responseBody: "inspector.responseBodyParams",
+  responseCookies: "inspector.responseCookies",
   responseHeaders: "inspector.responseHeaders",
 };
+
+function renderHighlightedJsonHtml(jsonText: string): string {
+  return jsonText
+    .split("\n")
+    .map((line, idx) => highlightHttpLine(line, idx + 1, true, "json"))
+    .join("\n");
+}
 
 function tryDecodeAsciiHex(raw: string): string | null {
   const trimmed = raw.trim();
@@ -402,6 +418,10 @@ function getSectionItems(parsed: ParsedHttpInspector, id: InspectorSectionId): [
       return parsed.cookies;
     case "requestHeaders":
       return parsed.requestHeaders;
+    case "responseBody":
+      return parsed.responseBodyParams;
+    case "responseCookies":
+      return parsed.responseCookies;
     case "responseHeaders":
       return parsed.responseHeaders;
   }
@@ -432,6 +452,8 @@ function mutateSection(
       return mutateRequestCookie(raw, action, index, name, value, delta);
     case "requestHeaders":
       return mutateRequestHeader(raw, action, index, name, value, delta);
+    case "responseBody":
+    case "responseCookies":
     case "responseHeaders":
       return raw;
   }
@@ -471,6 +493,14 @@ function InspectorSectionTable({
   const { t } = useI18n();
   const [open, setOpen] = React.useState(defaultOpen);
   const [wrapValues, setWrapValues] = React.useState(false);
+  const prevDefaultOpenRef = React.useRef(defaultOpen);
+
+  React.useEffect(() => {
+    if (prevDefaultOpenRef.current !== defaultOpen) {
+      prevDefaultOpenRef.current = defaultOpen;
+      setOpen(defaultOpen);
+    }
+  }, [defaultOpen]);
 
   React.useEffect(() => {
     if (expandNonce > 0) setOpen(true);
@@ -481,7 +511,7 @@ function InspectorSectionTable({
   }, [collapseNonce]);
 
   const canMutateList =
-    editable && sectionId !== "attributes" && sectionId !== "responseHeaders";
+    editable && sectionId !== "attributes" && !isReadOnlySection(sectionId);
   const clampedIdx = items.length > 0 ? Math.min(Math.max(0, selectedIdx), items.length - 1) : -1;
 
   return (
@@ -676,6 +706,8 @@ export function InspectorPanel({
     body: 0,
     cookies: 0,
     requestHeaders: 0,
+    responseBody: 0,
+    responseCookies: 0,
     responseHeaders: 0,
   });
 
@@ -865,7 +897,7 @@ export function InspectorPanel({
     drillDown &&
       effectiveEditable &&
       effectiveOnRequestChange &&
-      drillDown.sectionId !== "responseHeaders",
+      !isReadOnlySection(drillDown.sectionId),
   );
   const drillNameReadOnly = !drillCanEdit || drillDown?.sectionId === "attributes";
   const drillIsDirty = Boolean(
@@ -1236,9 +1268,8 @@ export function InspectorPanel({
                 <pre
                   tabIndex={0}
                   className="max-h-32 overflow-auto rounded-sm border border-border bg-card p-2 font-mono text-xs text-foreground whitespace-pre focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {drillJwt.headerPretty}
-                </pre>
+                  dangerouslySetInnerHTML={{ __html: renderHighlightedJsonHtml(drillJwt.headerPretty) }}
+                />
               </div>
               <div className="flex flex-col gap-1">
                 <div className="flex items-center justify-between">
@@ -1260,9 +1291,8 @@ export function InspectorPanel({
                 <pre
                   tabIndex={0}
                   className="max-h-40 overflow-auto rounded-sm border border-border bg-card p-2 font-mono text-xs text-foreground whitespace-pre focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {drillJwt.payloadPretty}
-                </pre>
+                  dangerouslySetInnerHTML={{ __html: renderHighlightedJsonHtml(drillJwt.payloadPretty) }}
+                />
               </div>
             </div>
           )}
@@ -1640,9 +1670,10 @@ export function InspectorPanel({
               <pre
                 tabIndex={0}
                 className="max-h-32 overflow-auto rounded-sm border border-border bg-card p-2 font-mono text-xs text-foreground whitespace-pre focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {selectionAnalysis.jwt.headerPretty}
-              </pre>
+                dangerouslySetInnerHTML={{
+                  __html: renderHighlightedJsonHtml(selectionAnalysis.jwt.headerPretty),
+                }}
+              />
             </div>
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between">
@@ -1664,9 +1695,10 @@ export function InspectorPanel({
               <pre
                 tabIndex={0}
                 className="max-h-40 overflow-auto rounded-sm border border-border bg-card p-2 font-mono text-xs text-foreground whitespace-pre focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {selectionAnalysis.jwt.payloadPretty}
-              </pre>
+                dangerouslySetInnerHTML={{
+                  __html: renderHighlightedJsonHtml(selectionAnalysis.jwt.payloadPretty),
+                }}
+              />
             </div>
           </div>
         )}

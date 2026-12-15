@@ -35,18 +35,11 @@
 | **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
 | **Windows** | 64비트 (`x64`) | `Rust Suite_<version>_x64-setup.exe` (NSIS) / `.msi` |
 
-<details>
-<summary>미서명 초기 릴리스 실행 안내 (macOS Gatekeeper & Windows SmartScreen)</summary>
-
-초기 릴리스(`v0.1.x`)에는 Apple Developer ID / Windows Authenticode 코드 서명이 아직 적용되지 않았습니다.
-
-- **macOS**: `Rust Suite.app` 우클릭 -> **열기**를 선택하거나 터미널에서 격리 속성을 해제하세요.
-  ```sh
-  xattr -cr "/Applications/Rust Suite.app"
-  ```
-- **Windows**: SmartScreen 경고 창에서 **추가 정보 -> 실행**을 선택하세요.
-
-</details>
+> **macOS 첫 실행 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증(Notarization) 없이 ad-hoc 번들 서명만 적용되어 있어, 브라우저로 다운로드 시 Apple Silicon macOS Gatekeeper가 *"Rust Suite.app은(는) 손상되었기 때문에 열 수 없습니다"* 경고를 띄울 수 있습니다. `/Applications`에 복사한 뒤 터미널에서 아래 명령어를 한 번만 실행하면 정상 실행됩니다:
+> ```sh
+> xattr -cr "/Applications/Rust Suite.app"
+> ```
+> **Windows:** SmartScreen 경고 창에서 **추가 정보 -> 실행**을 선택하세요.
 
 ---
 
