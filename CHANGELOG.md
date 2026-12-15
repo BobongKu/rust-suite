@@ -4,6 +4,18 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-15
+
+### Added
+- **MCP Organizer Cleanup (`delete_organizer_item`, 40 Tools Total)**: Delete a single Organizer item by `id` or wipe all items in a specific `collection` (with `remove_empty_collection` option to also remove temporary collections), plus `update_entry_note` `clear: true` / empty-string reset that fully removes notes and highlights.
+- **Browser Shutdown Action (`browser_manage_tabs` -> `close_browser`)**: Cleanly shuts down the proxied Chromium instance via browser-level CDP `Browser.close` and clears the tracked CDP port.
+
+### Fixed
+- **Non-ASCII / Korean UTF-8 Smart Decode**: Replaced ASCII-only printable checks in `decoder_analyze` (Base32, Base64/Base64URL, ASCII Hex, Base58) with UTF-8 Unicode printability checks (`is_printable_utf8_text`), added unpadded Base64/Base64URL support, prevented speculative corruption of plain words (e.g. `test`), and increased MCP `decoder_smart_decode` recursion depth to 8 layers with cycle protection.
+- **Chromium Last-Tab Close Recovery (macOS HTTP 500 Fix)**: When closing the final tab leaves Chromium running in 0-window mode on macOS and `/json/new` returns HTTP 500, `open_new_tab` now automatically falls back to browser-level CDP `Target.createTarget({ url, newWindow: true })` to open a fresh window without restarting Chrome. `browser_manage_tabs(action="close")` also distinguishes `windowClosed` from `browserClosed`.
+- **`browser_launch(url=...)` Premature `about:blank` Race**: Waits for the initial Chromium tab to leave `about:blank` and finish loading (`readyState === "complete"`, or explicitly navigates if still blank) so `browser_launch(url=...)` returns the final loaded page URL (including redirect chains) and `capturedRequests`.
+- **Plaintext `ws://` WebSocket Tunneling over HTTP `CONNECT`**: Added a 1-byte TLS ClientHello (`0x16`) peek after `200 Connection established` in `ProxyServer::handle_connect` so browsers tunneling plaintext `ws://` WebSockets over HTTP `CONNECT` (RFC 6455) relay cleanly (`101 Switching Protocols`) and capture full bidirectional frames in WebSocket History instead of failing TLS negotiation.
+
 ## [0.1.3] - 2026-12-15
 
 ### Added

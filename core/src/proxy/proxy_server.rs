@@ -1370,6 +1370,36 @@ impl Connection {
         )))?;
         client_out.flush()?;
 
+        // RFC 6455: browsers issue HTTP CONNECT even for plaintext `ws://` tunnels.
+        // Peek the first byte before starting TLS MITM; a TLS ClientHello starts with 0x16.
+        let mut peek_buf = [0u8; 1];
+        if self.client.peek(&mut peek_buf).ok() == Some(1) && peek_buf[0] != 0x16 {
+            let plain_service = HttpService::new(host.to_string(), port, false);
+            let mut pin = BufReader::with_capacity(32768, self.client.try_clone()?);
+            loop {
+                let head = match ProxyServer::read_head(&mut pin) {
+                    Ok(h) => h,
+                    Err(e)
+                        if e.get_ref()
+                            .and_then(|r| r.downcast_ref::<HeadTooLarge>())
+                            .is_some() =>
+                    {
+                        ProxyServer::refuse_head(&mut client_out.clone());
+                        break;
+                    }
+                    Err(_) => break,
+                };
+                if head.is_empty() {
+                    break;
+                }
+                let m = HttpMessage::new(head);
+                if !self.handle_plain(&m, &mut pin, client_out.clone(), false, Some(&plain_service))? {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+
         let ssl_cfg = match self.server.ca.context_for(host, Some(&self.cfg)) {
             Ok(c) => c,
             Err(e) => {

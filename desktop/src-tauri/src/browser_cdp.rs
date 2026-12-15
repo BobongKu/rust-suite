@@ -357,6 +357,41 @@ pub fn list_tabs(port: u16, active_tab_id: Option<&str>) -> Result<Vec<BrowserTa
     Ok(tabs)
 }
 
+fn create_target_via_browser_ws(port: u16, target_url: &str) -> Result<BrowserTabDto, String> {
+    let ver = get_version(port)?;
+    if ver.web_socket_debugger_url.trim().is_empty() {
+        return Err("Browser-level webSocketDebuggerUrl missing from CDP /json/version.".to_string());
+    }
+    let mut sess = CdpSession::connect(&ver.web_socket_debugger_url, 10)?;
+    let res = sess
+        .call(
+            "Target.createTarget",
+            json!({ "url": target_url, "newWindow": true }),
+        )
+        .or_else(|_| sess.call("Target.createTarget", json!({ "url": target_url })))?;
+    let target_id = res
+        .get("targetId")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "CDP Target.createTarget response missing targetId.".to_string())?
+        .to_string();
+
+    for _ in 0..15 {
+        if let Ok(tabs) = list_tabs(port, Some(&target_id)) {
+            if let Some(found) = tabs.into_iter().find(|t| t.id == target_id) {
+                return Ok(found);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(BrowserTabDto {
+        id: target_id.clone(),
+        title: String::new(),
+        url: target_url.to_string(),
+        active: true,
+        ws_url: format!("ws://127.0.0.1:{}/devtools/page/{}", port, target_id),
+    })
+}
+
 pub fn open_new_tab(port: u16, url: Option<&str>) -> Result<BrowserTabDto, String> {
     let target_url = match url {
         Some(u) if !u.trim().is_empty() => validate_navigable_url(u)?,
@@ -368,6 +403,11 @@ pub fn open_new_tab(port: u16, url: Option<&str>) -> Result<BrowserTabDto, Strin
         other => other,
     };
     if status != 200 {
+        // On macOS, closing the last tab leaves Chromium running with 0 windows so /json/new
+        // returns HTTP 500. Recover seamlessly via Browser-level Target.createTarget(newWindow=true).
+        if let Ok(tab) = create_target_via_browser_ws(port, &target_url) {
+            return Ok(tab);
+        }
         return Err(format!("CDP /json/new returned HTTP {}: {}", status, body));
     }
     let item: Value =
@@ -393,6 +433,16 @@ pub fn open_new_tab(port: u16, url: Option<&str>) -> Result<BrowserTabDto, Strin
         active: true,
         ws_url,
     })
+}
+
+pub fn close_browser(port: u16) -> Result<(), String> {
+    let ver = get_version(port)?;
+    if ver.web_socket_debugger_url.trim().is_empty() {
+        return Err("Browser-level webSocketDebuggerUrl missing from CDP /json/version.".to_string());
+    }
+    let mut sess = CdpSession::connect(&ver.web_socket_debugger_url, 6)?;
+    let _ = sess.call("Browser.close", json!({}))?;
+    Ok(())
 }
 
 pub fn validate_tab_id(raw: &str) -> Result<String, String> {

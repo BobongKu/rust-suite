@@ -697,6 +697,7 @@ export const en = {
   "mcp.action.decoder_transform": "Transform via Decoder",
   "mcp.action.update_entry_note": "Update note & highlight",
   "mcp.action.add_organizer_item": "Bookmark to Organizer",
+  "mcp.action.delete_organizer_item": "Delete Organizer item(s)",
   "mcp.action.set_scope_rules": "Modify Target scope",
   "mcp.action.send_to_repeater": "Send request to Repeater",
   "mcp.action.send_to_intruder": "Send request to Intruder",

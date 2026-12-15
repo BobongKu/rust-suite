@@ -699,6 +699,7 @@ export const ko: Record<TranslationKey, string> = {
   "mcp.action.decoder_transform": "디코더 데이터 변환",
   "mcp.action.update_entry_note": "메모 및 하이라이트 수정",
   "mcp.action.add_organizer_item": "오거나이저에 항목 저장",
+  "mcp.action.delete_organizer_item": "오거나이저 항목 삭제",
   "mcp.action.set_scope_rules": "타겟 스코프 규칙 변경",
   "mcp.action.send_to_repeater": "리피터로 요청 전송",
   "mcp.action.send_to_intruder": "인트루더로 요청 전송",

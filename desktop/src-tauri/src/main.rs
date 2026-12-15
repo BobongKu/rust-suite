@@ -10008,6 +10008,24 @@ fn decoder_pipeline(input: String, steps: Vec<DecoderStepDto>) -> String {
     bytes_to_text(&data)
 }
 
+fn is_printable_utf8_text(bytes: &[u8], min_percent: usize) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    let Ok(s) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    let total = s.chars().count();
+    if total == 0 {
+        return false;
+    }
+    let printable = s
+        .chars()
+        .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
+        .count();
+    (printable * 100 / total) >= min_percent
+}
+
 #[tauri::command]
 fn decoder_analyze(input: String) -> DecoderAnalysisDto {
     let bytes = input.as_bytes();
@@ -10183,15 +10201,9 @@ fn decoder_analyze(input: String) -> DecoderAnalysisDto {
             || stripped.len() >= 16;
         if all_b32 && has_signal && stripped.len() >= 8 {
             if let Ok(dec) = base32_decode(&stripped) {
-                if !dec.is_empty() && std::str::from_utf8(&dec).is_ok() {
-                    let dec_print = dec
-                        .iter()
-                        .filter(|&&b| (0x20..=0x7E).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r'))
-                        .count();
-                    if (dec_print * 100 / dec.len()) >= 75 {
-                        recognized_encoding.push("Base32".to_string());
-                        suggested_steps.push(make_step("decode", "base32"));
-                    }
+                if is_printable_utf8_text(&dec, 75) {
+                    recognized_encoding.push("Base32".to_string());
+                    suggested_steps.push(make_step("decode", "base32"));
                 }
             }
         }
@@ -10207,8 +10219,16 @@ fn decoder_analyze(input: String) -> DecoderAnalysisDto {
         let is_b64_chars = stripped
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'));
-        if is_b64_chars && stripped.len() >= 4 {
+        if is_b64_chars && stripped.len() >= 4 && stripped.len() % 4 != 1 {
             let is_url_safe = stripped.contains('-') || stripped.contains('_');
+            let has_b64_signal = stripped.contains('=')
+                || stripped.contains('+')
+                || stripped.contains('/')
+                || is_url_safe
+                || (stripped.len() >= 8
+                    && stripped.bytes().any(|b| b.is_ascii_uppercase())
+                    && stripped.bytes().any(|b| b.is_ascii_lowercase())
+                    && stripped.bytes().any(|b| b.is_ascii_digit()));
             let decoded_opt = if is_url_safe {
                 base64::engine::general_purpose::URL_SAFE_NO_PAD
                     .decode(stripped.trim_end_matches('='))
@@ -10217,18 +10237,17 @@ fn decoder_analyze(input: String) -> DecoderAnalysisDto {
                 base64::engine::general_purpose::STANDARD
                     .decode(&stripped)
                     .ok()
+            } else if has_b64_signal {
+                base64::engine::general_purpose::STANDARD_NO_PAD
+                    .decode(stripped.trim_end_matches('='))
+                    .ok()
             } else {
                 None
             };
             if let Some(dec) = decoded_opt {
                 if !dec.is_empty() {
                     let is_gzip = dec.len() >= 2 && dec[0] == 0x1f && dec[1] == 0x8b;
-                    let dec_printable = dec
-                        .iter()
-                        .filter(|&&b| (0x20..=0x7E).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r'))
-                        .count();
-                    let mostly_text = std::str::from_utf8(&dec).is_ok()
-                        && (dec_printable * 100 / dec.len().max(1)) >= 70;
+                    let mostly_text = is_printable_utf8_text(&dec, 70);
                     if is_gzip || mostly_text {
                         let label = if is_url_safe { "Base64URL" } else { "Base64" };
                         recognized_encoding.push(label.to_string());
@@ -10263,11 +10282,7 @@ fn decoder_analyze(input: String) -> DecoderAnalysisDto {
     if recognized_encoding.is_empty() && trimmed.len() >= 4 && trimmed.len() % 2 == 0 {
         if trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
             if let Ok(hex_bytes) = parse_hex_bytes(trimmed) {
-                let hex_print = hex_bytes
-                    .iter()
-                    .filter(|&&b| (0x20..=0x7E).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r'))
-                    .count();
-                if !hex_bytes.is_empty() && (hex_print * 100 / hex_bytes.len()) >= 75 {
+                if is_printable_utf8_text(&hex_bytes, 75) {
                     recognized_encoding.push("ASCII hex".to_string());
                     suggested_steps.push(make_step("decode", "ascii_hex"));
                 }
@@ -10285,15 +10300,9 @@ fn decoder_analyze(input: String) -> DecoderAnalysisDto {
         let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
         if all_b58 && ((has_upper && has_lower) || (has_digit && (has_upper || has_lower))) {
             if let Ok(dec) = base58_decode(trimmed) {
-                if dec.len() >= 4 && std::str::from_utf8(&dec).is_ok() {
-                    let dec_print = dec
-                        .iter()
-                        .filter(|&&b| (0x20..=0x7E).contains(&b) || matches!(b, b'\t' | b'\n' | b'\r'))
-                        .count();
-                    if (dec_print * 100 / dec.len()) >= 80 {
-                        recognized_encoding.push("Base58".to_string());
-                        suggested_steps.push(make_step("decode", "base58"));
-                    }
+                if dec.len() >= 4 && is_printable_utf8_text(&dec, 80) {
+                    recognized_encoding.push("Base58".to_string());
+                    suggested_steps.push(make_step("decode", "base58"));
                 }
             }
         }
@@ -10377,9 +10386,36 @@ fn decoder_smart_decode(input: String) -> SmartDecodeDto {
     let bytes = input.as_bytes();
     if let Some(fmt) = transforms::guess(Some(bytes)) {
         if let Ok(decoded) = transforms::decode(&fmt, bytes) {
+            let trimmed_fmt = fmt.trim();
+            // Avoid corrupting plain ASCII words when guess() speculatively matches base64/hex
+            let safe = !matches!(trimmed_fmt, "base64" | "ascii hex")
+                || is_printable_utf8_text(&decoded, 70)
+                || (decoded.len() >= 2 && decoded[0] == 0x1f && decoded[1] == 0x8b);
+            if safe {
+                return SmartDecodeDto {
+                    output: bytes_to_text(&decoded),
+                    format: trimmed_fmt.to_string(),
+                };
+            }
+        }
+    }
+    // Fallback to full UTF-8-aware analyzer (handles unpadded Base64/Base64URL, Korean/UTF-8, Base32/58, Unicode escapes)
+    let analysis = decoder_analyze(input.clone());
+    if let Some(step) = analysis
+        .suggested_steps
+        .into_iter()
+        .find(|s| s.kind == "decode")
+    {
+        let label = step
+            .op
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| step.format.clone());
+        let next_out = decoder_pipeline(input.clone(), vec![step]);
+        if next_out != input && !next_out.starts_with('[') {
             return SmartDecodeDto {
-                output: bytes_to_text(&decoded),
-                format: fmt,
+                output: next_out,
+                format: label,
             };
         }
     }

@@ -77,6 +77,7 @@ const TOOL_RISK_MAP: Record<string, McpRiskLevel> = {
   decrypt_tcp_payload: "read",
   update_entry_note: "write",
   add_organizer_item: "write",
+  delete_organizer_item: "write",
   set_scope_rules: "write",
   send_to_repeater: "write",
   send_to_intruder: "write",
@@ -119,6 +120,7 @@ const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
   decrypt_tcp_payload: "mcp.action.decrypt_tcp_payload",
   update_entry_note: "mcp.action.update_entry_note",
   add_organizer_item: "mcp.action.add_organizer_item",
+  delete_organizer_item: "mcp.action.delete_organizer_item",
   set_scope_rules: "mcp.action.set_scope_rules",
   send_to_repeater: "mcp.action.send_to_repeater",
   send_to_intruder: "mcp.action.send_to_intruder",
@@ -149,6 +151,7 @@ const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = 
   list_ws_history: { tool: "proxy", navKey: "nav.proxy" },
   list_organizer_items: { tool: "organizer", navKey: "nav.organizer" },
   add_organizer_item: { tool: "organizer", navKey: "nav.organizer" },
+  delete_organizer_item: { tool: "organizer", navKey: "nav.organizer" },
   decoder_transform: { tool: "decoder", navKey: "nav.decoder" },
   decoder_smart_decode: { tool: "decoder", navKey: "nav.decoder" },
   decoder_recipe: { tool: "decoder", navKey: "nav.decoder" },
@@ -375,6 +378,10 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
       const col = String(args.collection ?? "Inbox");
       if (args.entry_id != null) return `#${String(args.entry_id)} -> ${col}`;
       return `${String(args.host ?? "item")} -> ${col}`;
+    }
+    case "delete_organizer_item": {
+      if (args.id != null) return `#${String(args.id)}`;
+      return args.collection ? `collection=${String(args.collection)}` : "-";
     }
     case "set_scope_rules": {
       const rules = Array.isArray(args.rules) ? args.rules : [];

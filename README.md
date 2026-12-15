@@ -48,7 +48,7 @@ Prebuilt desktop installers are published on [GitHub Releases](../../releases):
 - **Native Rust, Zero JVM**: Single ~31 MB desktop binary powered by Rust + Tauri v2 + system WebView with instant cold start and low memory footprint.
 - **Beyond HTTP**: Intercept and inspect Raw TCP, TLS MITM, and SOCKS5 streams alongside built-in MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf wire dissectors, and per-listener automatic payload decryption/re-encryption.
 - **Local-First & Private**: `.rsuite` disk projects store HTTP, WebSocket, and TCP sessions locally with zero cloud sync or telemetry; built-in Browser Noise Filter keeps Chromium background chatter out of your proxy log.
-- **AI-Ready via Native MCP**: Built-in loopback Streamable HTTP / SSE MCP server (`127.0.0.1:9877`, 39 tools including pure-Rust proxied Chromium CDP control, off by default) with Bearer auth, Read-Only safety guard, and live Activity History auditing with inline screenshot previews.
+- **AI-Ready via Native MCP**: Built-in loopback Streamable HTTP / SSE MCP server (`127.0.0.1:9877`, 40 tools including pure-Rust proxied Chromium CDP control, off by default) with Bearer auth, Read-Only safety guard, and live Activity History auditing with inline screenshot previews.
 
 ---
 
@@ -111,7 +111,7 @@ flowchart LR
   HttpCore --> Store[("Session Store & .rsuite")]
   TcpEngine --> Store
   Store <--> Desktop["Tauri v2 + React Workbench"]
-  Store <--> McpSrv["Local MCP Server :9877 (39 Tools)"]
+  Store <--> McpSrv["Local MCP Server :9877 (40 Tools)"]
   McpSrv <-->|"Streamable HTTP / SSE"| Agent["MCP Client / AI Agent"]
 ```
 
@@ -158,12 +158,12 @@ Start the built-in MCP server from the **MCP** tab (`auto_start` is off by defau
 *(Omit `headers` if Bearer token authentication is disabled in the MCP tab.)*
 
 <details>
-<summary>Complete MCP tool reference (39 tools: 25 Read / 8 Write / 6 Active)</summary>
+<summary>Complete MCP tool reference (40 tools: 25 Read / 9 Write / 6 Active)</summary>
 
 | Risk Tier | Count | Tools |
 |---|---|---|
 | **Read** | 25 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage` |
-| **Write** | 8 | `update_entry_note`, `add_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs` |
+| **Write** | 9 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs` |
 | **Active** | 6 | `send_http_request`, `tcp_send_packet`, `set_intercept`, `browser_navigate`, `browser_interact`, `browser_eval_js` *(disabled by default)* |
 
 </details>

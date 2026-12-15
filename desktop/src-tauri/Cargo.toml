@@ -3,7 +3,7 @@
 [package]
 name = "rust-suite-desktop-app"
 description = "Rust Suite Desktop (Tauri v2 + React shadcn/ui security proxy workbench)"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 rust-version = "1.80"
 license = "AGPL-3.0-or-later"

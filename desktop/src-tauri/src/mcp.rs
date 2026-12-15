@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 
 const MCP_CONFIG_KEY: &str = "mcp.config.json";
 const MCP_SERVER_NAME: &str = "rust-suite-mcp";
-const MCP_SERVER_VERSION: &str = "0.1.3";
+const MCP_SERVER_VERSION: &str = "0.1.4";
 const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 const MAX_MCP_LOGS: usize = 500;
 
@@ -387,14 +387,15 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "update_entry_note",
             risk: "write",
-            description: "Annotate a Proxy/Target history entry with a note and/or highlight color (red, orange, yellow, green, cyan, blue, pink, magenta, gray).",
+            description: "Annotate or clear a Proxy/Target history entry note and/or highlight color (red, orange, yellow, green, cyan, blue, pink, magenta, gray). Pass empty string or clear=true to remove.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "required": ["id"],
                 "properties": {
                     "id": { "type": "integer", "description": "History entry ID." },
-                    "notes": { "type": "string", "description": "Analyst note text." },
-                    "highlight": { "type": "string", "description": "Optional highlight color name or empty string to clear." }
+                    "notes": { "type": "string", "description": "Analyst note text, or empty string to clear the note." },
+                    "highlight": { "type": "string", "description": "Optional highlight color name, or empty string to clear." },
+                    "clear": { "type": "boolean", "description": "Set true to clear both note and highlight on this entry." }
                 }
             }),
         },
@@ -412,6 +413,19 @@ fn tool_catalog() -> Vec<ToolSpec> {
                     "host": { "type": "string", "description": "Host URL if not using entry_id." },
                     "request_raw": { "type": "string" },
                     "response_raw": { "type": "string" }
+                }
+            }),
+        },
+        ToolSpec {
+            name: "delete_organizer_item",
+            risk: "write",
+            description: "Delete a single Organizer item by id, or delete all items in a specific collection (optionally removing the empty collection).",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer", "description": "Organizer item ID to delete." },
+                    "collection": { "type": "string", "description": "Optional collection name to wipe all items from (used when id is omitted)." },
+                    "remove_empty_collection": { "type": "boolean", "description": "When deleting by collection (other than Inbox), also remove the empty collection tab (default false)." }
                 }
             }),
         },
@@ -715,12 +729,12 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "browser_manage_tabs",
             risk: "write",
-            description: "Open a new tab, activate an existing tab, or close a tab in Rust Suite's proxied Chromium browser.",
+            description: "Open a new tab (auto-recovering with a new window if all tabs were closed), activate or close a tab, or cleanly close the browser process.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "description": "Tab action: new | activate | close." },
+                    "action": { "type": "string", "description": "Tab action: new | activate | close | close_browser." },
                     "tab_id": { "type": "string", "description": "Target tab ID (required for activate and close)." },
                     "url": { "type": "string", "description": "Optional initial http://, https://, or about:blank URL when action='new'." }
                 }
@@ -1497,22 +1511,28 @@ fn execute_tool(
                 .ok_or_else(|| ("Missing required parameter 'input'".to_string(), false))?;
             let mut current = input.to_string();
             let mut applied: Vec<String> = Vec::new();
-            for _ in 0..4 {
+            let mut seen: HashSet<String> = HashSet::new();
+            seen.insert(current.clone());
+            for _ in 0..8 {
                 let direct = decoder_smart_decode(current.clone());
-                if direct.format != "None" && direct.output != current {
+                if direct.format != "None" && direct.output != current && seen.insert(direct.output.clone()) {
                     applied.push(direct.format);
                     current = direct.output;
                     continue;
                 }
                 let analysis = decoder_analyze(current.clone());
-                if let Some(step) = analysis.suggested_steps.into_iter().next() {
+                if let Some(step) = analysis
+                    .suggested_steps
+                    .into_iter()
+                    .find(|s| s.kind == "decode")
+                {
                     let label = step
                         .op
                         .clone()
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| step.format.clone());
                     let next_out = decoder_pipeline(current.clone(), vec![step]);
-                    if next_out != current && !next_out.starts_with('[') {
+                    if next_out != current && !next_out.starts_with('[') && seen.insert(next_out.clone()) {
                         applied.push(label);
                         current = next_out;
                         continue;
@@ -1587,6 +1607,7 @@ fn execute_tool(
                 .get("id")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| ("Missing required integer parameter 'id'".to_string(), false))?;
+            let clear = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false);
             let notes = args.get("notes").and_then(|v| v.as_str()).map(|s| s.to_string());
             let highlight = args.get("highlight").and_then(|v| v.as_str()).map(|s| s.to_string());
 
@@ -1595,23 +1616,41 @@ fn execute_tool(
                 .iter()
                 .find(|(id, _)| *id == target_id)
                 .ok_or_else(|| (format!("History entry {} not found", target_id), false))?;
-            if let Some(ref n) = notes {
-                entry.set_notes(Some(n.clone()));
-            }
-            if let Some(ref hl) = highlight {
-                let norm = if hl.trim().is_empty() {
-                    None
-                } else {
-                    normalize_highlight_color(Some(hl.clone()))
-                };
-                entry.set_highlight(norm.clone());
-                state.highlights.write().unwrap().insert(target_id, norm);
+            if clear {
+                entry.set_notes(None);
+                entry.set_highlight(None);
+                state.highlights.write().unwrap().remove(&target_id);
+            } else {
+                if let Some(ref n) = notes {
+                    if n.trim().is_empty() {
+                        entry.set_notes(None);
+                    } else {
+                        entry.set_notes(Some(n.clone()));
+                    }
+                }
+                if let Some(ref hl) = highlight {
+                    let norm = if hl.trim().is_empty() {
+                        None
+                    } else {
+                        normalize_highlight_color(Some(hl.clone()))
+                    };
+                    entry.set_highlight(norm.clone());
+                    if norm.is_none() {
+                        state.highlights.write().unwrap().remove(&target_id);
+                    } else {
+                        state.highlights.write().unwrap().insert(target_id, norm);
+                    }
+                }
             }
             project::mark_project_dirty(state);
             state.mcp.emit_event("mcp-state-changed", serde_json::json!({ "scope": "history", "id": target_id }));
             Ok((
-                serde_json::json!({ "updated": true, "id": target_id }),
-                format!("updated entry #{}", target_id),
+                serde_json::json!({ "updated": true, "cleared": clear, "id": target_id }),
+                format!(
+                    "{} entry #{}",
+                    if clear { "cleared" } else { "updated" },
+                    target_id
+                ),
             ))
         }
 
@@ -1669,6 +1708,95 @@ fn execute_tool(
             Ok((
                 serde_json::to_value(&dto).unwrap_or(serde_json::json!({ "id": id })),
                 format!("added item #{} to {}", id, collection),
+            ))
+        }
+
+        "delete_organizer_item" => {
+            let target_id = args.get("id").and_then(|v| v.as_u64());
+            let target_col = args
+                .get("collection")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            let remove_empty_col = args
+                .get("remove_empty_collection")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            if target_id.is_none() && target_col.is_none() {
+                return Err((
+                    "Provide either 'id' (integer) or 'collection' (string) to delete Organizer item(s)."
+                        .to_string(),
+                    false,
+                ));
+            }
+
+            let mut deleted_ids: Vec<u64> = Vec::new();
+            if let Some(id) = target_id {
+                state.organizer_item_collection.write().unwrap().remove(&id);
+                let mut idx = state.organizer_index.lock().unwrap();
+                if let Some(pos) = idx.iter().position(|(eid, _)| *eid == id) {
+                    let (_, old) = idx.remove(pos);
+                    state.ctx.organizer().remove(&old);
+                    deleted_ids.push(id);
+                } else {
+                    return Err((format!("Organizer item {} not found", id), false));
+                }
+            } else if let Some(ref col_name) = target_col {
+                let col_lower = col_name.to_lowercase();
+                let mut idx = state.organizer_index.lock().unwrap();
+                let mut kept = Vec::with_capacity(idx.len());
+                for (eid, item) in idx.drain(..) {
+                    let item_col = state
+                        .organizer_item_collection
+                        .read()
+                        .unwrap()
+                        .get(&eid)
+                        .cloned()
+                        .or_else(|| item.collection.clone())
+                        .unwrap_or_else(|| "Inbox".to_string());
+                    if item_col.to_lowercase() == col_lower {
+                        state.ctx.organizer().remove(&item);
+                        state.organizer_item_collection.write().unwrap().remove(&eid);
+                        deleted_ids.push(eid);
+                    } else {
+                        kept.push((eid, item));
+                    }
+                }
+                *idx = kept;
+                drop(idx);
+
+                if remove_empty_col && col_lower != "inbox" {
+                    let mut cols = state.organizer_collections.write().unwrap();
+                    cols.retain(|c| c.to_lowercase() != col_lower);
+                }
+            }
+
+            if !deleted_ids.is_empty() || remove_empty_col {
+                project::mark_project_dirty(state);
+                state.mcp.emit_event(
+                    "mcp-state-changed",
+                    serde_json::json!({ "scope": "organizer", "deletedIds": deleted_ids }),
+                );
+            }
+            let count = deleted_ids.len();
+            let sum = match target_id {
+                Some(id) => format!("deleted organizer item #{}", id),
+                None => format!(
+                    "deleted {} item(s) from {}",
+                    count,
+                    target_col.as_deref().unwrap_or("")
+                ),
+            };
+            Ok((
+                serde_json::json!({
+                    "deletedCount": count,
+                    "deletedIds": deleted_ids,
+                    "collection": target_col,
+                    "removedCollection": remove_empty_col && target_col.as_deref().map(|c| !c.eq_ignore_ascii_case("inbox")).unwrap_or(false),
+                }),
+                sum,
             ))
         }
 
@@ -2519,6 +2647,7 @@ fn execute_tool(
                 }
             }
 
+            let before_id = current_max_history_id(state);
             if let Some(err) =
                 launch_proxy_browser(state, validated_url.as_deref(), relax_security, true)
             {
@@ -2527,32 +2656,88 @@ fn execute_tool(
             let cdp_port = ensure_browser_cdp_port(state)?;
             let ver = crate::browser_cdp::wait_until_cdp_ready(cdp_port, 9000)
                 .map_err(|e| map_cdp_error(state, cdp_port, e))?;
-            // Wait briefly for Chromium's initial page target to register
+
+            // Wait briefly for Chromium's initial page tab to register AND transition off about:blank
+            let expect_non_blank = validated_url
+                .as_deref()
+                .map(|u| !u.eq_ignore_ascii_case("about:blank"))
+                .unwrap_or(true);
             let mut tabs = Vec::new();
             for _ in 0..16 {
                 tabs = crate::browser_cdp::list_tabs(cdp_port, None).unwrap_or_default();
-                if !tabs.is_empty() {
+                let ready = tabs.first().map(|t| {
+                    !expect_non_blank || (!t.url.is_empty() && t.url != "about:blank")
+                }).unwrap_or(false);
+                if ready {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
+
+            // If a specific URL was requested, ensure Chromium actually finishes loading it
+            // (never returning a premature about:blank or in-flight redirect)
+            let mut nav_info = None;
+            if let (Some(ref target_url), Some(first)) = (&validated_url, tabs.first()) {
+                if !target_url.eq_ignore_ascii_case("about:blank") {
+                    let intercept_on = state.proxy.intercepting_enabled.load(Ordering::SeqCst);
+                    if first.url.is_empty() || first.url == "about:blank" {
+                        let wait_ms = if intercept_on { 2500 } else { 8000 };
+                        if let Ok(nav) = crate::browser_cdp::navigate_tab(
+                            first,
+                            "goto",
+                            Some(target_url),
+                            wait_ms,
+                            "load",
+                        ) {
+                            nav_info = Some(nav);
+                        }
+                    } else if !intercept_on {
+                        // Initial CLI URL already started loading: wait up to ~5s for readyState=='complete'
+                        for _ in 0..25 {
+                            if let Ok(mut sess) = crate::browser_cdp::CdpSession::connect(&first.ws_url, 4) {
+                                if let Ok(meta) = sess.eval_value(
+                                    "({ url: location.href, title: document.title || '', readyState: document.readyState || '' })",
+                                    false,
+                                ) {
+                                    let rs = meta.get("readyState").and_then(|v| v.as_str()).unwrap_or("");
+                                    let u = meta.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                                    if rs == "complete" && !u.is_empty() && u != "about:blank" {
+                                        nav_info = Some(meta);
+                                        break;
+                                    }
+                                }
+                            }
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                    tabs = crate::browser_cdp::list_tabs(cdp_port, Some(&first.id)).unwrap_or(tabs);
+                }
+            }
+
             if let Some(first) = tabs.first() {
                 state.browser_cdp.set_active_tab(Some(first.id.clone()));
             }
+            let captured = collect_captured_requests_since(state, before_id, 25);
             state.mcp.emit_event(
                 "mcp-state-changed",
                 serde_json::json!({ "scope": "browser", "cdpPort": cdp_port }),
             );
+            let mut out = serde_json::json!({
+                "launched": true,
+                "alreadyRunning": false,
+                "cdpPort": cdp_port,
+                "proxyPort": active_proxy_listener_port(state),
+                "browser": ver.browser,
+                "protocolVersion": ver.protocol_version,
+                "tabs": tabs,
+                "capturedRequestCount": captured.len(),
+                "capturedRequests": captured,
+            });
+            if let Some(nav) = nav_info {
+                out["navigation"] = nav;
+            }
             Ok((
-                serde_json::json!({
-                    "launched": true,
-                    "alreadyRunning": false,
-                    "cdpPort": cdp_port,
-                    "proxyPort": active_proxy_listener_port(state),
-                    "browser": ver.browser,
-                    "protocolVersion": ver.protocol_version,
-                    "tabs": tabs,
-                }),
+                out,
                 format!("launched {} (cdp :{})", ver.browser, cdp_port),
             ))
         }
@@ -2566,7 +2751,7 @@ fn execute_tool(
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| {
-                    ("Missing required parameter 'action' (new | activate | close).".to_string(), false)
+                    ("Missing required parameter 'action' (new | activate | close | close_browser).".to_string(), false)
                 })?;
 
             match action.as_str() {
@@ -2608,37 +2793,69 @@ fn execute_tool(
                     if state.browser_cdp.active_tab().as_deref() == Some(tab_id) {
                         state.browser_cdp.set_active_tab(None);
                     }
-                    std::thread::sleep(Duration::from_millis(120));
-                    let (remaining, browser_closed) = match crate::browser_cdp::list_tabs(port, None) {
-                        Ok(list) => {
-                            if let Some(first) = list.first() {
-                                state.browser_cdp.set_active_tab(Some(first.id.clone()));
+                    std::thread::sleep(Duration::from_millis(160));
+                    let (remaining, window_closed, browser_closed) =
+                        match crate::browser_cdp::list_tabs(port, None) {
+                            Ok(list) if !list.is_empty() => {
+                                state.browser_cdp.set_active_tab(Some(list[0].id.clone()));
+                                (list, false, false)
                             }
-                            (list, false)
-                        }
-                        Err(_) => {
-                            // Closing the final tab shuts down Chromium cleanly
-                            state.browser_cdp.set_port(None);
-                            (Vec::new(), true)
-                        }
-                    };
+                            Ok(_) => {
+                                // macOS Chromium keeps the process alive with 0 windows after closing
+                                // the last tab; open_new_tab recovers via Target.createTarget(newWindow=true).
+                                let still_alive = crate::browser_cdp::get_version(port).is_ok();
+                                if !still_alive {
+                                    state.browser_cdp.set_port(None);
+                                }
+                                (Vec::new(), true, !still_alive)
+                            }
+                            Err(_) => {
+                                state.browser_cdp.set_port(None);
+                                (Vec::new(), true, true)
+                            }
+                        };
                     Ok((
                         serde_json::json!({
                             "action": "close",
                             "closedTabId": tab_id,
                             "remainingCount": remaining.len(),
+                            "windowClosed": window_closed,
                             "browserClosed": browser_closed,
                             "tabs": remaining,
                         }),
                         format!(
                             "closed tab {}{}",
                             tab_id,
-                            if browser_closed { " (browser exited)" } else { "" }
+                            if browser_closed {
+                                " (browser exited)"
+                            } else if window_closed {
+                                " (last window closed; call action='new' to open a new window)"
+                            } else {
+                                ""
+                            }
                         ),
                     ))
                 }
+                "close_browser" => {
+                    let _ = crate::browser_cdp::close_browser(port);
+                    state.browser_cdp.set_port(None);
+                    state.mcp.emit_event(
+                        "mcp-state-changed",
+                        serde_json::json!({ "scope": "browser", "cdpPort": serde_json::Value::Null }),
+                    );
+                    Ok((
+                        serde_json::json!({
+                            "action": "close_browser",
+                            "browserClosed": true,
+                        }),
+                        "closed proxied Chromium browser".to_string(),
+                    ))
+                }
                 other => Err((
-                    format!("Unsupported browser_manage_tabs action '{}'. Expected: new | activate | close.", other),
+                    format!(
+                        "Unsupported browser_manage_tabs action '{}'. Expected: new | activate | close | close_browser.",
+                        other
+                    ),
                     false,
                 )),
             }
@@ -3681,7 +3898,8 @@ mod mcp_tests {
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let listed_tools = v["result"]["tools"].as_array().unwrap();
-        assert_eq!(listed_tools.len(), 38);
+        assert_eq!(listed_tools.len(), 39);
+        assert!(listed_tools.iter().any(|t| t["name"] == "delete_organizer_item"));
         assert!(listed_tools.iter().any(|t| t["name"] == "browser_launch"));
         assert!(listed_tools.iter().any(|t| t["name"] == "browser_navigate"));
         assert!(listed_tools.iter().any(|t| t["name"] == "browser_screenshot"));
@@ -4212,11 +4430,169 @@ mod mcp_tests {
             blank_json
         );
 
+        // L. Closing ALL open tabs and opening a new tab recovers cleanly (no HTTP 500 on macOS 0-window state)
+        let tabs_before_wipe = call_mcp(27, "browser_list_tabs", serde_json::json!({}));
+        let tabs_arr: serde_json::Value = serde_json::from_str(
+            tabs_before_wipe["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        for t in tabs_arr["tabs"].as_array().unwrap() {
+            let tid = t["id"].as_str().unwrap();
+            let _ = call_mcp(
+                28,
+                "browser_manage_tabs",
+                serde_json::json!({ "action": "close", "tab_id": tid }),
+            );
+        }
+        // If Chromium is still alive with 0 windows (macOS behavior), action='new' must recover without HTTP 500
+        if state.browser_cdp.port().is_some() {
+            let recovered = call_mcp(
+                29,
+                "browser_manage_tabs",
+                serde_json::json!({ "action": "new", "url": target_url }),
+            );
+            assert_eq!(
+                recovered["result"]["isError"], false,
+                "Expected new-window recovery after closing last tab, got {}",
+                recovered
+            );
+        }
+
         // Clean shutdown
         let _ = stop_server(&state);
         state.proxy.stop_all();
         target_stop.store(true, Ordering::SeqCst);
         let _ = target_thread.join();
+    }
+
+    #[test]
+    fn korean_utf8_multilayer_smart_decode_restores_plaintext_completely() {
+        let state = make_mcp_test_state();
+        let original = "안녕하세요 관리자 토큰=secret_99";
+        let b64_1 = base64::engine::general_purpose::STANDARD.encode(original.as_bytes());
+        let b64_2 = base64::engine::general_purpose::STANDARD.encode(b64_1.as_bytes());
+        let url_wrapped = b64_2.replace('=', "%3D").replace('+', "%2B").replace('/', "%2F");
+
+        let (val, _) = execute_tool(
+            &state,
+            "decoder_smart_decode",
+            &serde_json::json!({ "input": url_wrapped }),
+        )
+        .expect("korean multi-layer smart decode");
+        assert_eq!(val["output"], original);
+
+        // Also test unpadded Base64URL with Korean UTF-8 directly
+        let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("한글 테스트 페이로드".as_bytes());
+        let (val2, _) = execute_tool(
+            &state,
+            "decoder_smart_decode",
+            &serde_json::json!({ "input": b64u }),
+        )
+        .expect("korean unpadded base64url smart decode");
+        assert_eq!(val2["output"], "한글 테스트 페이로드");
+
+        // Plain English word must NOT be corrupted by speculative base64 decode
+        let (val3, _) = execute_tool(
+            &state,
+            "decoder_smart_decode",
+            &serde_json::json!({ "input": "test" }),
+        )
+        .expect("plain word should stay intact");
+        assert_eq!(val3["output"], "test");
+    }
+
+    #[test]
+    fn organizer_delete_and_entry_note_clear_clean_up_project_data() {
+        let state = make_mcp_test_state();
+        let svc = HttpService::new("lab.test".to_string(), 80, false);
+        let req_msg = HttpMessage::new(b"GET /demo HTTP/1.1\r\nHost: lab.test\r\n\r\n".to_vec());
+        let entry = LogEntry::new("Proxy".to_string(), svc, Some(req_msg));
+        state.entry_index.lock().unwrap().push((101, entry));
+
+        // 1. Annotate and then clear note & highlight via clear=true and empty string
+        execute_tool(
+            &state,
+            "update_entry_note",
+            &serde_json::json!({ "id": 101, "notes": "temp note", "highlight": "orange" }),
+        )
+        .unwrap();
+        let (msg1, _) = execute_tool(&state, "get_http_message", &serde_json::json!({ "id": 101 })).unwrap();
+        assert_eq!(msg1["notes"], "temp note");
+        assert_eq!(msg1["highlight"], "orange");
+
+        execute_tool(
+            &state,
+            "update_entry_note",
+            &serde_json::json!({ "id": 101, "notes": "", "highlight": "" }),
+        )
+        .unwrap();
+        let (msg2, _) = execute_tool(&state, "get_http_message", &serde_json::json!({ "id": 101 })).unwrap();
+        assert_eq!(msg2["notes"], "");
+        assert!(msg2["highlight"].is_null());
+
+        execute_tool(
+            &state,
+            "update_entry_note",
+            &serde_json::json!({ "id": 101, "notes": "again", "highlight": "red" }),
+        )
+        .unwrap();
+        execute_tool(
+            &state,
+            "update_entry_note",
+            &serde_json::json!({ "id": 101, "clear": true }),
+        )
+        .unwrap();
+        let (msg3, _) = execute_tool(&state, "get_http_message", &serde_json::json!({ "id": 101 })).unwrap();
+        assert_eq!(msg3["notes"], "");
+        assert!(msg3["highlight"].is_null());
+
+        // 2. Add 3 Organizer items across Inbox and Lab, delete single item, then wipe Lab collection
+        let (it1, _) = execute_tool(
+            &state,
+            "add_organizer_item",
+            &serde_json::json!({ "entry_id": 101, "collection": "Inbox", "notes": "keep" }),
+        )
+        .unwrap();
+        let (it2, _) = execute_tool(
+            &state,
+            "add_organizer_item",
+            &serde_json::json!({ "entry_id": 101, "collection": "Lab", "notes": "lab 1" }),
+        )
+        .unwrap();
+        let (_it3, _) = execute_tool(
+            &state,
+            "add_organizer_item",
+            &serde_json::json!({ "entry_id": 101, "collection": "Lab", "notes": "lab 2" }),
+        )
+        .unwrap();
+
+        // Single delete by id
+        let (del_one, _) = execute_tool(
+            &state,
+            "delete_organizer_item",
+            &serde_json::json!({ "id": it2["id"] }),
+        )
+        .unwrap();
+        assert_eq!(del_one["deletedCount"], 1);
+
+        // Bulk delete remaining Lab collection + remove empty collection
+        let (del_col, _) = execute_tool(
+            &state,
+            "delete_organizer_item",
+            &serde_json::json!({ "collection": "Lab", "remove_empty_collection": true }),
+        )
+        .unwrap();
+        assert_eq!(del_col["deletedCount"], 1);
+        assert_eq!(del_col["removedCollection"], true);
+
+        let (listed, _) = execute_tool(&state, "list_organizer_items", &serde_json::json!({})).unwrap();
+        assert_eq!(listed["count"], 1);
+        assert_eq!(listed["items"][0]["id"], it1["id"]);
+        assert!(!listed["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == "Lab"));
     }
 
     #[test]

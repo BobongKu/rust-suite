@@ -48,7 +48,7 @@ https://github.com/user-attachments/assets/f5925671-2ba3-40e2-8a96-eed639c6bb58
 - **네이티브 Rust, JVM 불필요**: Rust + Tauri v2 + 시스템 WebView 기반의 약 31 MB 단일 데스크톱 바이너리로 즉시 기동하며 메모리 점유가 낮습니다.
 - **HTTP를 넘어 Non-HTTP TCP까지**: Raw TCP, TLS MITM, SOCKS5 스트림 인터셉트에 더해 MQTT(v3.1.1/v5.0), 스키마 없는 gRPC/Protobuf 와이어 디섹터, 리스너별 자동 복호화/재암호화 코덱을 내장합니다.
 - **로컬 우선 및 노이즈 차단**: `.rsuite` 디스크 프로젝트에 HTTP/WebSocket/TCP 세션을 클라우드 전송 없이 로컬 저장하며, 내장 브라우저 노이즈 필터가 크로미움 백그라운드 텔레메트리 요청을 차단합니다.
-- **네이티브 MCP 서버 내장**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, 프록시 Chromium CDP 제어 포함 39개 도구, 기본 비활성화)와 Bearer 인증, Read-Only 안전 모드, 스크린샷 미리보기를 포함한 실시간 Activity History 감사 로그를 제공합니다.
+- **네이티브 MCP 서버 내장**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, 프록시 Chromium CDP 제어 포함 40개 도구, 기본 비활성화)와 Bearer 인증, Read-Only 안전 모드, 스크린샷 미리보기를 포함한 실시간 Activity History 감사 로그를 제공합니다.
 
 ---
 
@@ -111,7 +111,7 @@ flowchart LR
   HttpCore --> Store[("세션 저장소 및 .rsuite")]
   TcpEngine --> Store
   Store <--> Desktop["Tauri v2 + React 워크벤치"]
-  Store <--> McpSrv["로컬 MCP 서버 :9877 (39개 도구)"]
+  Store <--> McpSrv["로컬 MCP 서버 :9877 (40개 도구)"]
   McpSrv <-->|"Streamable HTTP / SSE"| Agent["MCP 클라이언트 / AI 에이전트"]
 ```
 
@@ -158,12 +158,12 @@ Rust Suite의 **MCP** 탭에서 서버를 시작한 뒤(`auto_start` 기본 비�
 *(MCP 탭에서 Bearer 토큰 인증을 비활성화한 경우 `headers` 항목은 생략할 수 있습니다.)*
 
 <details>
-<summary>MCP 전체 도구 목록 보기 (39개: Read 25 / Write 8 / Active 6)</summary>
+<summary>MCP 전체 도구 목록 보기 (40개: Read 25 / Write 9 / Active 6)</summary>
 
 | 권한 분류 | 개수 | 제공 도구 |
 |---|---|---|
 | **Read** | 25 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage` |
-| **Write** | 8 | `update_entry_note`, `add_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs` |
+| **Write** | 9 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs` |
 | **Active** | 6 | `send_http_request`, `tcp_send_packet`, `set_intercept`, `browser_navigate`, `browser_interact`, `browser_eval_js` *(기본 비활성화)* |
 
 </details>

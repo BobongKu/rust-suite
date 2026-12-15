@@ -5237,14 +5237,20 @@ const PREVIEW_MCP_TOOLS: PreviewMcpToolDef[] = [
   {
     name: "update_entry_note",
     risk: "write",
-    description: "Annotate a Proxy/Target history entry with a note and/or highlight color.",
-    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "integer" }, notes: { type: "string" }, highlight: { type: "string" } } },
+    description: "Annotate or clear a Proxy/Target history entry note and/or highlight color.",
+    inputSchema: { type: "object", required: ["id"], properties: { id: { type: "integer" }, notes: { type: "string" }, highlight: { type: "string" }, clear: { type: "boolean" } } },
   },
   {
     name: "add_organizer_item",
     risk: "write",
     description: "Bookmark an HTTP exchange into an Organizer collection with analyst notes.",
     inputSchema: { type: "object", properties: { entry_id: { type: "integer" }, collection: { type: "string" }, notes: { type: "string" } } },
+  },
+  {
+    name: "delete_organizer_item",
+    risk: "write",
+    description: "Delete a single Organizer item by id, or delete all items in a specific collection.",
+    inputSchema: { type: "object", properties: { id: { type: "integer" }, collection: { type: "string" }, remove_empty_collection: { type: "boolean" } } },
   },
   {
     name: "set_scope_rules",
@@ -5369,7 +5375,7 @@ const PREVIEW_MCP_TOOLS: PreviewMcpToolDef[] = [
   {
     name: "browser_manage_tabs",
     risk: "write",
-    description: "Open a new tab, activate an existing tab, or close a tab in Rust Suite's proxied Chromium browser.",
+    description: "Open a new tab (auto-recovering with a new window if all tabs were closed), activate or close a tab, or cleanly close the browser process.",
     inputSchema: { type: "object", required: ["action"], properties: { action: { type: "string" }, tab_id: { type: "string" }, url: { type: "string" } } },
   },
   {
@@ -5442,7 +5448,7 @@ let previewMcpLogs: McpLogEntryDto[] = [
         id: 1,
         result: {
           protocolVersion: "2025-03-26",
-          serverInfo: { name: "rust-suite-mcp", version: "0.1.3" },
+          serverInfo: { name: "rust-suite-mcp", version: "0.1.4" },
         },
       },
       null,
@@ -5770,7 +5776,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     sseUrl: `http://${addr}/sse`,
     protocolVersion: "2025-03-26",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.1.3",
+    serverVersion: "0.1.4",
     totalCalls: previewMcpTotalCalls,
     activeSseSessions: 0,
     lastError: previewMcpLastError,
