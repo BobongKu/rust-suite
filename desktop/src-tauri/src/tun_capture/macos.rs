@@ -81,7 +81,7 @@ pub fn spawn_elevated_helper(exe_path: &Path, session_path: &Path) -> Result<(),
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
     let shell_cmd = format!(
-        "\\\"{}\\\" --tun-helper \\\"{}\\\" >/dev/null 2>&1 &",
+        "\\\"{}\\\" --tun-helper \\\"{}\\\" </dev/null >/dev/null 2>&1 &",
         exe_s, sess_s
     );
     let apple_script = format!(

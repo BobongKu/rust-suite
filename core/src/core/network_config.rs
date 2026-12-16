@@ -159,7 +159,13 @@ pub fn resolve(host: &str) -> io::Result<Resolved> {
         });
     }
     let all = lookup(host, s.get_int(DNS_TIMEOUT, 300))?;
-    prefer(&all, &s.get(DNS_MODE, "system"))
+    let mut mode = s.get(DNS_MODE, "system");
+    if mode == "system" && crate::core::outbound_bind::outbound_interface().is_some() {
+        // When IPv4 TUN mode is active, prefer IPv4 on the bound physical NIC so IPv4-only
+        // Wi-Fi/Ethernet links never fail with EHOSTUNREACH on AAAA records.
+        mode = "ipv4".to_string();
+    }
+    prefer(&all, &mode)
         .map(|addr| Resolved {
             host: host.to_string(),
             addr,

@@ -617,6 +617,7 @@ fn run_tun_helper(session_path: &Path) {
         TunStackConfig {
             proxy_port: cfg.proxy_port,
             handoff_token: cfg.handoff_token.clone(),
+            parent_pid: cfg.parent_pid,
             outbound_iface,
             bypass_hosts: cfg.bypass_hosts.clone(),
             drop_quic_udp_443: cfg.drop_quic_udp_443,

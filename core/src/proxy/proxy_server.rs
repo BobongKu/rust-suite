@@ -1597,7 +1597,7 @@ fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<Tcp
             format!("Cannot resolve {}", addr_str),
         ));
     }
-    if clean.eq_ignore_ascii_case("localhost") {
+    if clean.eq_ignore_ascii_case("localhost") || outbound_bind::outbound_interface().is_some() {
         addrs.sort_by_key(|a| !a.is_ipv4());
     }
     let per_addr_ms = if addrs.len() > 1 {
@@ -1616,6 +1616,31 @@ fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<Tcp
         }
     }
     Err(last_err.unwrap_or_else(|| io::Error::other(format!("Failed to connect {}", addr_str))))
+}
+
+fn extract_http_host_header(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?;
+    for line in text.split("\r\n").skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("host") {
+                let val = v.trim();
+                if val.is_empty() {
+                    return None;
+                }
+                if let Some(bracket_end) = val.strip_prefix('[').and_then(|s| s.find(']')) {
+                    return Some(val[..bracket_end + 2].to_string());
+                }
+                let host = val.split(':').next().unwrap_or("").trim();
+                if !host.is_empty() {
+                    return Some(host.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 fn send_socks5_reply(stream: &mut TcpStream, rep: u8, bind_addr: Option<SocketAddr>) -> io::Result<()> {
@@ -2316,8 +2341,16 @@ impl Connection {
                     if let Some(up) = pre_dialed.take() {
                         let _ = up.shutdown(Shutdown::Both);
                     }
+                    // On transparent TUN (port 80), target_host may be a raw IP if DNS bypassed TUN
+                    // over a LAN resolver. Prefer the HTTP Host header so Proxy History records the domain.
+                    let resolved_host = if target_host.parse::<std::net::IpAddr>().is_ok() {
+                        extract_http_host_header(&initial)
+                            .unwrap_or_else(|| target_host.to_string())
+                    } else {
+                        target_host.to_string()
+                    };
                     let plain_service =
-                        HttpService::new(target_host.to_string(), i32::from(target_port), false);
+                        HttpService::new(resolved_host, i32::from(target_port), false);
                     let mut pin = BufReader::with_capacity(
                         32768,
                         PrefixedReader::new(initial, client_sock),

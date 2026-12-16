@@ -24,10 +24,10 @@ use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, Ipv4Address};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
-use super::driver::{TunDriver, TUN_LOCAL_IP, TUN_MTU, TUN_PEER_IP};
+use super::driver::{TunDriver, TUN_MTU, TUN_PEER_IP};
 
-const MAX_ACTIVE_TCP_FLOWS: usize = 512;
-const MAX_ACTIVE_UDP_NAT: usize = 256;
+const MAX_ACTIVE_TCP_FLOWS: usize = 2048;
+const MAX_ACTIVE_UDP_NAT: usize = 512;
 const TCP_SOCK_BUF: usize = 65_536;
 
 #[derive(Clone, Debug, Default)]
@@ -43,6 +43,7 @@ pub struct TunStackStats {
 pub struct TunStackConfig {
     pub proxy_port: u16,
     pub handoff_token: String,
+    pub parent_pid: u32,
     pub outbound_iface: Option<OutboundInterface>,
     pub bypass_hosts: Vec<String>,
     pub drop_quic_udp_443: bool,
@@ -130,8 +131,11 @@ struct ActiveTcpFlow {
     backend: TcpStream,
     to_backend: VecDeque<u8>,
     to_tun: VecDeque<u8>,
+    connecting: bool,
+    connect_started: Instant,
     backend_eof: bool,
     tun_eof: bool,
+    backend_write_shut: bool,
     last_activity: Instant,
 }
 
@@ -161,9 +165,14 @@ impl TunStack {
         let iface_cfg = IfaceConfig::new(HardwareAddress::Ip);
         let mut iface = Interface::new(iface_cfg, &mut vdev, SmolInstant::from_millis(0));
         iface.set_any_ip(true);
+        // IMPORTANT (smoltcp 0.12 any_ip contract):
+        // The OS host holds TUN_LOCAL_IP (10.198.0.1); smoltcp is the virtual peer/router
+        // holding TUN_PEER_IP (10.198.0.2/24). smoltcp's `process_ipv4` accepts any_ip packets
+        // ONLY when `self.has_ip_addr(default_router)` is true, and `route()` routes replies
+        // back to TUN_LOCAL_IP (in_same_network) or any other client IP via Medium::Ip!
         iface.update_ip_addrs(|addrs| {
             let _ = addrs.push(IpCidr::new(
-                IpAddress::Ipv4(Ipv4Address::from(TUN_LOCAL_IP)),
+                IpAddress::Ipv4(Ipv4Address::from(TUN_PEER_IP)),
                 24,
             ));
         });
@@ -383,13 +392,48 @@ impl TunStack {
             dst_port,
         };
 
+        // If a stale closed/finishing flow reused the exact same 4-tuple, evict it cleanly first
+        if is_syn {
+            let evict_stale = self.flows.get(&key).is_some_and(|f| {
+                let st = self.sockets.get::<TcpSocket>(f.handle).state();
+                matches!(
+                    st,
+                    TcpState::Closed
+                        | TcpState::TimeWait
+                        | TcpState::CloseWait
+                        | TcpState::FinWait1
+                        | TcpState::FinWait2
+                        | TcpState::Closing
+                        | TcpState::LastAck
+                )
+            });
+            if evict_stale {
+                if let Some(old) = self.flows.remove(&key) {
+                    let sock = self.sockets.get_mut::<TcpSocket>(old.handle);
+                    sock.abort();
+                    let _ = old.backend.shutdown(Shutdown::Both);
+                    self.sockets.remove(old.handle);
+                }
+            }
+        }
+
         if is_syn && !self.flows.contains_key(&key) {
             if self.flows.len() >= MAX_ACTIVE_TCP_FLOWS {
                 return;
             }
+            // Flush any previously queued packets before adding a fresh listening socket so
+            // concurrent SYNs to the same (dst_ip, dst_port) bind 1-to-1 to their exact 4-tuple!
+            if !self.vdev.rx_queue.is_empty() {
+                let now = self.smol_now();
+                let _ = self.iface.poll(now, &mut self.vdev, &mut self.sockets);
+            }
             if let Some(flow) = self.accept_new_tcp_flow(key) {
                 self.flows.insert(key, flow);
                 self.stats.total_tcp_flows += 1;
+                self.vdev.rx_queue.push_back(pkt.to_vec());
+                let now = self.smol_now();
+                let _ = self.iface.poll(now, &mut self.vdev, &mut self.sockets);
+                return;
             } else {
                 return;
             }
@@ -402,28 +446,36 @@ impl TunStack {
         let dns_host = self.dns_cache.get(&key.dst_ip).map(|(h, _)| h.clone());
         let host_label = dns_host.clone().unwrap_or_else(|| key.dst_ip.to_string());
 
-        let is_bypassed = dns_host
-            .as_deref()
-            .is_some_and(|h| TlsPassThrough::matches(&self.cfg.bypass_hosts, h, i32::from(key.dst_port)))
+        // Attribute owning local PID & process name on the TUN client socket!
+        let client_proc = process_lookup::lookup_tcp_client(
+            SocketAddr::V4(SocketAddrV4::new(key.src_ip, key.src_port)),
+            key.dst_port,
+        );
+        let pid = client_proc.as_ref().map(|p| p.pid).unwrap_or(0);
+        // Never feed Rust Suite's own sockets back into :8080 — always bypass directly over physical NIC!
+        let is_self_process = pid != 0 && (pid == self.cfg.parent_pid || pid == std::process::id());
+
+        let is_bypassed = is_self_process
+            || dns_host
+                .as_deref()
+                .is_some_and(|h| {
+                    TlsPassThrough::matches(&self.cfg.bypass_hosts, h, i32::from(key.dst_port))
+                })
             || TlsPassThrough::matches(
                 &self.cfg.bypass_hosts,
                 &key.dst_ip.to_string(),
                 i32::from(key.dst_port),
             );
 
-        let (backend, preface) = if is_bypassed {
+        let (backend, preface, connecting) = if is_bypassed {
             // Non-blocking direct outbound connect over physical NIC (zero jitter, zero MITM!)
             let dst_addr = SocketAddr::V4(SocketAddrV4::new(key.dst_ip, key.dst_port));
             let stream = nonblocking_outbound_connect(dst_addr, self.cfg.outbound_iface.as_ref())?;
-            self.stats.bypassed_llm_flows += 1;
-            (stream, Vec::new())
+            if !is_self_process {
+                self.stats.bypassed_llm_flows += 1;
+            }
+            (stream, Vec::new(), true)
         } else {
-            // Attribute owning local PID & process name on the TUN client socket!
-            let client_proc = process_lookup::lookup_tcp_client(
-                SocketAddr::V4(SocketAddrV4::new(key.src_ip, key.src_port)),
-                key.dst_port,
-            );
-            let pid = client_proc.as_ref().map(|p| p.pid).unwrap_or(0);
             let proc_b64 = client_proc
                 .as_ref()
                 .map(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(p.name.as_bytes()))
@@ -439,7 +491,7 @@ impl TunStack {
                 "RS-TUN/1 {} {} {} {} {}\r\n",
                 self.cfg.handoff_token, host_label, key.dst_port, pid, proc_b64
             );
-            (stream, line.into_bytes())
+            (stream, line.into_bytes(), false)
         };
 
         let mut sock = TcpSocket::new(
@@ -455,14 +507,18 @@ impl TunStack {
         .ok()?;
 
         let handle = self.sockets.add(sock);
+        let now = Instant::now();
         Some(ActiveTcpFlow {
             handle,
             backend,
             to_backend: VecDeque::from(preface),
             to_tun: VecDeque::new(),
+            connecting,
+            connect_started: now,
             backend_eof: false,
             tun_eof: false,
-            last_activity: Instant::now(),
+            backend_write_shut: false,
+            last_activity: now,
         })
     }
 
@@ -475,8 +531,21 @@ impl TunStack {
         for (&key, flow) in self.flows.iter_mut() {
             let sock = self.sockets.get_mut::<TcpSocket>(flow.handle);
 
+            // Check non-blocking outbound connect completion for bypassed flows
+            if flow.connecting {
+                if let Ok(Some(_)) = flow.backend.take_error() {
+                    flow.backend_eof = true;
+                    flow.connecting = false;
+                } else if flow.backend.peer_addr().is_ok() {
+                    flow.connecting = false;
+                } else if now.duration_since(flow.connect_started) > Duration::from_secs(10) {
+                    flow.backend_eof = true;
+                    flow.connecting = false;
+                }
+            }
+
             // A. Drain queued bytes to backend (:8080 or bypass)
-            while !flow.to_backend.is_empty() {
+            while !flow.connecting && !flow.to_backend.is_empty() {
                 let (s1, _) = flow.to_backend.as_slices();
                 match flow.backend.write(s1) {
                     Ok(0) => {
@@ -488,7 +557,7 @@ impl TunStack {
                         flow.last_activity = now;
                         progressed = true;
                     }
-                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(ref e) if is_would_block_or_connecting(e, flow.connecting) => break,
                     Err(_) => {
                         flow.backend_eof = true;
                         break;
@@ -509,16 +578,14 @@ impl TunStack {
                 && !flow.tun_eof
             {
                 flow.tun_eof = true;
-                if flow.to_backend.is_empty() {
-                    let _ = flow.backend.shutdown(Shutdown::Write);
-                }
             }
-            if flow.tun_eof && flow.to_backend.is_empty() {
+            if flow.tun_eof && !flow.connecting && flow.to_backend.is_empty() && !flow.backend_write_shut {
+                flow.backend_write_shut = true;
                 let _ = flow.backend.shutdown(Shutdown::Write);
             }
 
             // C. Read from backend (proxy -> app)
-            if !flow.backend_eof && flow.to_tun.len() < TCP_SOCK_BUF * 2 {
+            if !flow.connecting && !flow.backend_eof && flow.to_tun.len() < TCP_SOCK_BUF * 2 {
                 match flow.backend.read(&mut tmp) {
                     Ok(0) => {
                         flow.backend_eof = true;
@@ -529,7 +596,7 @@ impl TunStack {
                         flow.last_activity = now;
                         progressed = true;
                     }
-                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(ref e) if is_would_block_or_connecting(e, flow.connecting) => {}
                     Err(_) => {
                         flow.backend_eof = true;
                         progressed = true;
@@ -577,6 +644,17 @@ impl TunStack {
 
         progressed
     }
+}
+
+fn is_would_block_or_connecting(e: &std::io::Error, connecting: bool) -> bool {
+    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted {
+        return true;
+    }
+    if connecting {
+        return e.kind() == ErrorKind::NotConnected
+            || matches!(e.raw_os_error(), Some(36 | 37 | 57 | 115 | 10035 | 10057));
+    }
+    false
 }
 
 fn nonblocking_outbound_connect(
@@ -794,6 +872,7 @@ fn read_dns_name(pkt: &[u8], start: usize, depth: usize) -> Option<(String, usiz
 #[cfg(test)]
 mod tests {
     use std::io;
+    use super::super::driver::TUN_LOCAL_IP;
     use super::*;
 
     struct MockTunDriver {
@@ -826,6 +905,7 @@ mod tests {
             TunStackConfig {
                 proxy_port: 8080,
                 handoff_token: "test-tok".to_string(),
+                parent_pid: 0,
                 outbound_iface: None,
                 bypass_hosts: Vec::new(),
                 drop_quic_udp_443: true,
@@ -833,7 +913,7 @@ mod tests {
             TUN_MTU,
         );
         let quic_pkt = build_ipv4_udp_packet(
-            TUN_PEER_IP,
+            TUN_LOCAL_IP,
             51234,
             Ipv4Addr::new(142, 251, 42, 78),
             443,
@@ -850,6 +930,168 @@ mod tests {
         assert_eq!(icmp[9], 1, "protocol must be ICMP");
         assert_eq!(icmp[20], 3, "ICMP type 3 Destination Unreachable");
         assert_eq!(icmp[21], 3, "ICMP code 3 Port Unreachable");
+    }
+
+    fn build_ipv4_tcp_packet(
+        src_ip: Ipv4Addr,
+        src_port: u16,
+        dst_ip: Ipv4Addr,
+        dst_port: u16,
+        seq: u32,
+        ack: u32,
+        flags: u8,
+        payload: &[u8],
+    ) -> Vec<u8> {
+        let tcp_len = 20 + payload.len();
+        let total_len = 20 + tcp_len;
+        let mut pkt = vec![0u8; total_len];
+        pkt[0] = 0x45;
+        pkt[2..4].copy_from_slice(&(total_len as u16).to_be_bytes());
+        pkt[8] = 64;
+        pkt[9] = 6; // TCP
+        pkt[12..16].copy_from_slice(&src_ip.octets());
+        pkt[16..20].copy_from_slice(&dst_ip.octets());
+        let ip_csum = ipv4_checksum(&pkt[..20]);
+        pkt[10..12].copy_from_slice(&ip_csum.to_be_bytes());
+
+        let tcp = &mut pkt[20..];
+        tcp[0..2].copy_from_slice(&src_port.to_be_bytes());
+        tcp[2..4].copy_from_slice(&dst_port.to_be_bytes());
+        tcp[4..8].copy_from_slice(&seq.to_be_bytes());
+        tcp[8..12].copy_from_slice(&ack.to_be_bytes());
+        tcp[12] = 0x50; // data offset = 5 (20 bytes)
+        tcp[13] = flags;
+        tcp[14..16].copy_from_slice(&65535u16.to_be_bytes());
+        tcp[20..].copy_from_slice(payload);
+
+        // Compute TCP pseudo-header checksum
+        let mut pseudo = Vec::with_capacity(12 + tcp_len);
+        pseudo.extend_from_slice(&src_ip.octets());
+        pseudo.extend_from_slice(&dst_ip.octets());
+        pseudo.push(0);
+        pseudo.push(6);
+        pseudo.extend_from_slice(&(tcp_len as u16).to_be_bytes());
+        pseudo.extend_from_slice(&pkt[20..]);
+        let tcp_csum = ipv4_checksum(&pseudo);
+        pkt[36..38].copy_from_slice(&tcp_csum.to_be_bytes());
+        pkt
+    }
+
+    #[test]
+    fn tcp_syn_handshake_and_concurrent_streams_roundtrip_via_smoltcp() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        // Spawn mock `:8080` proxy receiver that validates RS-TUN/1 and echoes per-stream body
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let srv_handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = proxy_listener.accept().unwrap();
+                let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let mut acc = Vec::new();
+                    while !acc.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        acc.extend_from_slice(&buf[..n]);
+                    }
+                    let txt = String::from_utf8_lossy(&acc);
+                    assert!(txt.starts_with("RS-TUN/1 secret-tok 93.184.216.34 443 "), "handoff: {}", txt);
+                    let tag = if txt.contains("/stream-a") { "RESP-A" } else { "RESP-B" };
+                    let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n{}", tag);
+                    let _ = s.write_all(resp.as_bytes());
+                    let _ = s.flush();
+                });
+            }
+        });
+
+        let mut stack = TunStack::new(
+            TunStackConfig {
+                proxy_port,
+                handoff_token: "secret-tok".to_string(),
+                parent_pid: 0,
+                outbound_iface: None,
+                bypass_hosts: Vec::new(),
+                drop_quic_udp_443: true,
+            },
+            TUN_MTU,
+        );
+
+        let dst_ip = Ipv4Addr::new(93, 184, 216, 34);
+        // Send TWO concurrent SYNs to the EXACT same (dst_ip, 443) in a single step() batch (like Chrome!)
+        let syn_a = build_ipv4_tcp_packet(TUN_LOCAL_IP, 51001, dst_ip, 443, 1000, 0, 0x02, &[]);
+        let syn_b = build_ipv4_tcp_packet(TUN_LOCAL_IP, 51002, dst_ip, 443, 2000, 0, 0x02, &[]);
+        let mut drv = MockTunDriver {
+            inbound: VecDeque::from([syn_a, syn_b]),
+            outbound: Vec::new(),
+        };
+
+        assert!(stack.step(&mut drv));
+        assert_eq!(stack.stats().total_tcp_flows, 2);
+
+        // Both SYNs MUST receive valid SYN-ACK packets back from smoltcp!
+        let mut srv_seq_a = None;
+        let mut srv_seq_b = None;
+        for p in drv.outbound.drain(..) {
+            assert_eq!(p[9], 6, "outbound must be TCP");
+            let dst_port = u16::from_be_bytes([p[22], p[23]]);
+            let flags = p[33];
+            let seq = u32::from_be_bytes([p[24], p[25], p[26], p[27]]);
+            if (flags & 0x12) == 0x12 {
+                if dst_port == 51001 {
+                    srv_seq_a = Some(seq);
+                } else if dst_port == 51002 {
+                    srv_seq_b = Some(seq);
+                }
+            }
+        }
+        let sa = srv_seq_a.expect("stream A MUST receive SYN-ACK");
+        let sb = srv_seq_b.expect("stream B MUST receive SYN-ACK");
+
+        // Complete 3-way handshake + send distinct HTTP payloads on BOTH concurrent streams
+        let req_a = b"GET /stream-a HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let req_b = b"GET /stream-b HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        drv.inbound.push_back(build_ipv4_tcp_packet(TUN_LOCAL_IP, 51001, dst_ip, 443, 1001, sa + 1, 0x18, req_a));
+        drv.inbound.push_back(build_ipv4_tcp_packet(TUN_LOCAL_IP, 51002, dst_ip, 443, 2001, sb + 1, 0x18, req_b));
+
+        let mut resp_a = Vec::new();
+        let mut resp_b = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && (!resp_a.windows(6).any(|w| w == b"RESP-A") || !resp_b.windows(6).any(|w| w == b"RESP-B")) {
+            stack.step(&mut drv);
+            for p in drv.outbound.drain(..) {
+                if p.len() >= 40 && p[9] == 6 {
+                    let ihl = ((p[0] & 0x0f) as usize) * 4;
+                    let tcp_hdr_len = ((p[ihl + 12] >> 4) as usize) * 4;
+                    if p.len() > ihl + tcp_hdr_len {
+                        let dst_port = u16::from_be_bytes([p[ihl + 2], p[ihl + 3]]);
+                        let payload = &p[ihl + tcp_hdr_len..];
+                        if dst_port == 51001 {
+                            resp_a.extend_from_slice(payload);
+                        } else if dst_port == 51002 {
+                            resp_b.extend_from_slice(payload);
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+
+        let _ = srv_handle.join();
+        assert!(
+            String::from_utf8_lossy(&resp_a).contains("RESP-A"),
+            "stream A must receive RESP-A without cross-talk, got: {}",
+            String::from_utf8_lossy(&resp_a)
+        );
+        assert!(
+            String::from_utf8_lossy(&resp_b).contains("RESP-B"),
+            "stream B must receive RESP-B without cross-talk, got: {}",
+            String::from_utf8_lossy(&resp_b)
+        );
     }
 
     #[test]
