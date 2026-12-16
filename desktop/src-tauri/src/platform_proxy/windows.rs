@@ -389,7 +389,14 @@ pub fn launch_proxy_terminal(
     ca_bundle_path: &Path,
 ) -> Result<String, String> {
     let script_path = runtime_dir.join("proxy-terminal.ps1");
-    let mut ps1 = render_powershell_proxy_env(proxy_url, no_proxy, ca_pem_path, ca_bundle_path);
+    // Prepend UTF-8 BOM so Windows PowerShell 5.1 decodes non-ASCII `%USERPROFILE%` CA paths as UTF-8.
+    let mut ps1 = String::from("\u{FEFF}");
+    ps1.push_str(&render_powershell_proxy_env(
+        proxy_url,
+        no_proxy,
+        ca_pem_path,
+        ca_bundle_path,
+    ));
     ps1.push_str("$Host.UI.RawUI.WindowTitle = 'Rust Suite Proxy Terminal'\n");
     ps1.push_str("Write-Host '============================================================'\n");
     ps1.push_str(&format!(

@@ -184,6 +184,7 @@ export interface TlsPassthroughConfigDto {
 }
 
 export interface LoggerConfigDto {
+  enabled?: boolean;
   memoryLimitMb: number;
   maxRequestKb: number;
   maxResponseKb: number;

@@ -8,7 +8,7 @@
 use std::io::{self, ErrorKind};
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, Output};
 
 use rustsuite_core::core::outbound_bind::{interface_index_by_name, OutboundInterface};
 
@@ -338,61 +338,17 @@ impl MacUtunDriver {
         // from an earlier crash or gateway change.
         let mut split_scoped_ok = 0usize;
         for net in ["0.0.0.0/1", "128.0.0.0/1"] {
-            let add_out = Command::new("/sbin/route")
-                .args([
-                    "-n",
-                    "add",
-                    "-net",
-                    "-ifscope",
-                    phys_iface.as_str(),
-                    net,
-                    phys_gw.as_str(),
-                ])
-                .output();
-            if let Ok(out) = add_out {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                if out.status.success() {
-                    driver.scoped_routes.push((
-                        phys_iface.clone(),
-                        net.to_string(),
-                        phys_gw.clone(),
-                    ));
-                    split_scoped_ok += 1;
-                } else if stderr.contains("File exists") {
-                    let changed = Command::new("/sbin/route")
-                        .args([
-                            "-n",
-                            "change",
-                            "-net",
-                            "-ifscope",
-                            phys_iface.as_str(),
-                            net,
-                            phys_gw.as_str(),
-                        ])
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    let updated = if changed {
-                        true
-                    } else {
-                        let _ = Command::new("/sbin/route")
-                            .args(["-n", "delete", "-net", "-ifscope", phys_iface.as_str(), net])
-                            .status();
-                        Command::new("/sbin/route")
-                            .args([
-                                "-n",
-                                "add",
-                                "-net",
-                                "-ifscope",
-                                phys_iface.as_str(),
-                                net,
-                                phys_gw.as_str(),
-                            ])
-                            .status()
-                            .map(|s| s.success())
-                            .unwrap_or(false)
-                    };
-                    if updated {
+            if let Ok((outcome, _)) = run_mac_route(&[
+                "-n",
+                "add",
+                "-net",
+                "-ifscope",
+                phys_iface.as_str(),
+                net,
+                phys_gw.as_str(),
+            ]) {
+                match outcome {
+                    MacRouteOutcome::Ok => {
                         driver.scoped_routes.push((
                             phys_iface.clone(),
                             net.to_string(),
@@ -400,29 +356,71 @@ impl MacUtunDriver {
                         ));
                         split_scoped_ok += 1;
                     }
+                    MacRouteOutcome::AlreadyExists => {
+                        let changed = matches!(
+                            run_mac_route(&[
+                                "-n",
+                                "change",
+                                "-net",
+                                "-ifscope",
+                                phys_iface.as_str(),
+                                net,
+                                phys_gw.as_str(),
+                            ]),
+                            Ok((MacRouteOutcome::Ok, _))
+                        );
+                        let updated = if changed {
+                            true
+                        } else {
+                            let _ = run_mac_route(&[
+                                "-n",
+                                "delete",
+                                "-net",
+                                "-ifscope",
+                                phys_iface.as_str(),
+                                net,
+                            ]);
+                            matches!(
+                                run_mac_route(&[
+                                    "-n",
+                                    "add",
+                                    "-net",
+                                    "-ifscope",
+                                    phys_iface.as_str(),
+                                    net,
+                                    phys_gw.as_str(),
+                                ]),
+                                Ok((MacRouteOutcome::Ok, _))
+                            )
+                        };
+                        if updated {
+                            driver.scoped_routes.push((
+                                phys_iface.clone(),
+                                net.to_string(),
+                                phys_gw.clone(),
+                            ));
+                            split_scoped_ok += 1;
+                        }
+                    }
+                    MacRouteOutcome::NotInTable | MacRouteOutcome::Failed => {}
                 }
             }
         }
         // Only record `-ifscope <phys_iface> default` if we actually created it (never delete an
-        // OS-owned scoped default route on teardown).
-        if let Ok(out) = Command::new("/sbin/route")
-            .args([
-                "-n",
-                "add",
-                "-ifscope",
-                phys_iface.as_str(),
-                "default",
-                phys_gw.as_str(),
-            ])
-            .output()
-        {
-            if out.status.success() {
-                driver.scoped_routes.push((
-                    phys_iface.clone(),
-                    "default".to_string(),
-                    phys_gw.clone(),
-                ));
-            }
+        // OS-owned scoped default route on teardown; note `/sbin/route` exits 0 on "File exists"!).
+        if let Ok((MacRouteOutcome::Ok, _)) = run_mac_route(&[
+            "-n",
+            "add",
+            "-ifscope",
+            phys_iface.as_str(),
+            "default",
+            phys_gw.as_str(),
+        ]) {
+            driver.scoped_routes.push((
+                phys_iface.clone(),
+                "default".to_string(),
+                phys_gw.clone(),
+            ));
         }
         if split_scoped_ok < 2 {
             driver.teardown();
@@ -434,17 +432,33 @@ impl MacUtunDriver {
 
         // Add Split Routes (0.0.0.0/1 + 128.0.0.0/1) bound strictly to `-interface utunX`
         // so the real physical `default` gateway on en0 is untouched and recovers in 0ms on exit!
+        let mut added_utun_nets: Vec<&str> = Vec::new();
         for net in ["0.0.0.0/1", "128.0.0.0/1"] {
-            let r = Command::new("/sbin/route")
-                .args(["-n", "add", "-net", net, "-interface", &driver.name])
-                .status()?;
-            if !r.success() {
+            let (outcome, detail) =
+                run_mac_route(&["-n", "add", "-net", net, "-interface", &driver.name])?;
+            if outcome != MacRouteOutcome::Ok {
+                for prev in added_utun_nets {
+                    let _ = run_mac_route(&[
+                        "-n",
+                        "delete",
+                        "-net",
+                        prev,
+                        "-interface",
+                        &driver.name,
+                    ]);
+                }
                 driver.teardown();
+                let hint = if outcome == MacRouteOutcome::AlreadyExists {
+                    " (another VPN or TUN already owns this /1 split route)"
+                } else {
+                    ""
+                };
                 return Err(io::Error::other(format!(
-                    "route add {} -interface {} failed",
-                    net, driver.name
+                    "route add {} -interface {} failed{}: {}",
+                    net, driver.name, hint, detail
                 )));
             }
+            added_utun_nets.push(net);
         }
         driver.routes_added = true;
         Ok(driver)
@@ -539,13 +553,12 @@ impl TunDriver for MacUtunDriver {
             args_no_gw.push(iface.as_str());
             args_no_gw.push(net.as_str());
 
-            let removed = Command::new("/sbin/route")
-                .args(&args_with_gw)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
+            let removed = matches!(
+                run_mac_route(&args_with_gw),
+                Ok((MacRouteOutcome::Ok, _))
+            );
             if !removed {
-                let _ = Command::new("/sbin/route").args(&args_no_gw).status();
+                let _ = run_mac_route(&args_no_gw);
             }
         }
         if self.fd >= 0 {
@@ -559,5 +572,84 @@ impl TunDriver for MacUtunDriver {
 impl Drop for MacUtunDriver {
     fn drop(&mut self) {
         self.teardown();
+    }
+}
+
+/// macOS `/sbin/route` exits 0 even when the kernel returns `EEXIST` ("File exists") or
+/// `ESRCH` ("not in table"), printing the failure to stdout/stderr. Classify outcomes by
+/// inspecting both exit status and combined output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MacRouteOutcome {
+    Ok,
+    AlreadyExists,
+    NotInTable,
+    Failed,
+}
+
+fn classify_mac_route_output(exit_ok: bool, stdout: &str, stderr: &str) -> MacRouteOutcome {
+    let combined = format!("{}\n{}", stdout, stderr);
+    let lower = combined.to_ascii_lowercase();
+    if lower.contains("file exists") {
+        return MacRouteOutcome::AlreadyExists;
+    }
+    if lower.contains("not in table") {
+        return MacRouteOutcome::NotInTable;
+    }
+    if !exit_ok
+        || lower.contains("writing to routing socket:")
+        || lower.contains("bad address")
+        || lower.contains("network is unreachable")
+        || lower.contains("permission denied")
+        || lower.contains("operation not permitted")
+    {
+        return MacRouteOutcome::Failed;
+    }
+    MacRouteOutcome::Ok
+}
+
+#[cfg(target_os = "macos")]
+fn run_mac_route(args: &[&str]) -> io::Result<(MacRouteOutcome, String)> {
+    let out: Output = Command::new("/sbin/route").args(args).output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let outcome = classify_mac_route_output(out.status.success(), &stdout, &stderr);
+    let detail = format!("{} {}", stdout.trim(), stderr.trim()).trim().to_string();
+    Ok((outcome, detail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_route_classifier_catches_exit_zero_kernel_errors() {
+        assert_eq!(
+            classify_mac_route_output(true, "add net default: gateway 192.168.1.1\n", ""),
+            MacRouteOutcome::Ok
+        );
+        assert_eq!(
+            classify_mac_route_output(
+                true,
+                "route: writing to routing socket: File exists\nadd net default: gateway 192.168.1.1: File exists\n",
+                ""
+            ),
+            MacRouteOutcome::AlreadyExists
+        );
+        assert_eq!(
+            classify_mac_route_output(
+                true,
+                "",
+                "route: writing to routing socket: not in table\ndelete net 0.0.0.0/1: not in table\n"
+            ),
+            MacRouteOutcome::NotInTable
+        );
+        assert_eq!(
+            classify_mac_route_output(
+                true,
+                "route: writing to routing socket: Network is unreachable\n",
+                ""
+            ),
+            MacRouteOutcome::Failed
+        );
     }
 }

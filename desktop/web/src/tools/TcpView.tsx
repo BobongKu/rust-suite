@@ -738,7 +738,12 @@ function PacketInspectionPane({
 
           <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
             <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
-              <span>{parsed.detectedProtocol === "binary" ? "Hex" : "Payload"}</span>
+              <span>
+                {parsed.detectedProtocol === "binary" ||
+                parsed.detectedProtocol === "tls_passthrough"
+                  ? "Hex"
+                  : "Payload"}
+              </span>
               <span className="font-mono tabular-nums">{parsed.byteLen} B</span>
             </div>
             <pre
@@ -748,6 +753,7 @@ function PacketInspectionPane({
             >
               {parsed.detectedProtocol === "binary" ||
               parsed.detectedProtocol === "tls" ||
+              parsed.detectedProtocol === "tls_passthrough" ||
               parsed.detectedProtocol === "dns" ||
               parsed.detectedProtocol === "smb" ||
               parsed.detectedProtocol === "ldap" ||

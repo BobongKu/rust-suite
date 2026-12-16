@@ -5,7 +5,11 @@
 //! use `*` as a wildcard, and a leading `*.` also covers the bare domain. With
 //! no port the entry covers every port.
 
+use std::sync::Mutex;
+
 use crate::core::settings::Settings;
+
+static AUTO_ADD_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct TlsPassThrough;
 
@@ -94,6 +98,7 @@ impl TlsPassThrough {
         if e.is_empty() {
             return false;
         }
+        let _guard = AUTO_ADD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let mut cur = Self::entries(s);
         for c in &cur {
             if c.eq_ignore_ascii_case(&e) {

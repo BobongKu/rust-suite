@@ -2194,7 +2194,13 @@ export function McpView({
                   size="xs"
                   variant="ghost"
                   onClick={() =>
-                    copyText("quick-url", buildEndpointWithProfile(status.endpointUrl, "core"))
+                    copyText(
+                      "quick-url",
+                      buildEndpointWithProfile(
+                        status.endpointUrl,
+                        (status.config.defaultProfile || "core") as McpProfileId,
+                      ),
+                    )
                   }
                   className="h-6 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
                 >
@@ -2461,9 +2467,11 @@ export function McpView({
                       </label>
                       <Select
                         value={status.config.defaultProfile}
-                        onValueChange={(val) =>
-                          void saveConfigPatch({ defaultProfile: val as McpProfileId })
-                        }
+                        onValueChange={(val) => {
+                          const next = val as McpProfileId;
+                          setSnippetProfile(next);
+                          void saveConfigPatch({ defaultProfile: next });
+                        }}
                       >
                         <SelectTrigger id="mcp-default-profile" className="h-8 text-xs">
                           <SelectValue />

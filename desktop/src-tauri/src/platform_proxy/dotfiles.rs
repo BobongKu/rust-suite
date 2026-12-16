@@ -252,6 +252,10 @@ pub fn strip_managed_block_str(existing: &str) -> String {
         }
         out.push_str(line);
     }
+    // Never truncate a user's dotfile through EOF if the closing marker was deleted/corrupted.
+    if skipping {
+        return existing.to_string();
+    }
     out
 }
 
@@ -690,7 +694,10 @@ pub fn sync_cli_bridge_files(
             let sh = render_posix_proxy_env(pid, p_url, no_proxy, ca_pem_path, ca_bundle_path);
             let _ = write_file_atomic(&env_path, sh.as_bytes(), false);
 
-            let ps1 = render_powershell_proxy_env(p_url, no_proxy, ca_pem_path, ca_bundle_path);
+            let ps1 = format!(
+                "\u{FEFF}{}",
+                render_powershell_proxy_env(p_url, no_proxy, ca_pem_path, ca_bundle_path)
+            );
             let _ = write_file_atomic(&ps1_path, ps1.as_bytes(), false);
 
             let cmd = render_cmd_proxy_env(p_url, no_proxy, ca_pem_path, ca_bundle_path);

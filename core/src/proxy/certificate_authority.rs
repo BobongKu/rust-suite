@@ -623,9 +623,36 @@ impl CertificateAuthority {
         let fresh = self.store_path.with_file_name("ca.p12.new");
         let result = (|| -> io::Result<()> {
             PrivateFiles::create_owner_only_file(&fresh)?;
-            let mut out = OpenOptions::new().write(true).truncate(true).open(&fresh)?;
-            out.write_all(&bytes)?;
-            fs::rename(&fresh, &self.store_path)?;
+            {
+                let mut out = OpenOptions::new().write(true).truncate(true).open(&fresh)?;
+                out.write_all(&bytes)?;
+                out.flush()?;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let mut last_err = None;
+                for attempt in 0..4 {
+                    match fs::rename(&fresh, &self.store_path) {
+                        Ok(()) => {
+                            last_err = None;
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                            if attempt < 3 {
+                                std::thread::sleep(std::time::Duration::from_millis(15));
+                            }
+                        }
+                    }
+                }
+                if let Some(e) = last_err {
+                    return Err(e);
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                fs::rename(&fresh, &self.store_path)?;
+            }
             PrivateFiles::restrict_file(&self.store_path);
             Ok(())
         })();

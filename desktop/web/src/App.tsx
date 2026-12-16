@@ -228,7 +228,7 @@ export default function App() {
     sseUrl: "http://127.0.0.1:9877/sse",
     protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.2.1",
+    serverVersion: "0.3.0",
     totalCalls: 0,
     activeSseSessions: 0,
     lastError: null,
@@ -1688,10 +1688,14 @@ export default function App() {
 
         {activeTool === "logger" && (
           <LoggerView
+            key={`logger-${projectEpoch}`}
             entries={entries}
             makeContextActions={makeContextActions}
             onClearHistory={handleClearHistory}
             onOpenSettings={openSettings}
+            onUpdateNote={handleUpdateNote}
+            onSetHighlight={handleSetEntryHighlight}
+            onDeleteItem={handleDeleteProxyItem}
           />
         )}
 

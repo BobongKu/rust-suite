@@ -97,6 +97,8 @@ interface LoggerViewProps {
   onOpenSettings: (page: string) => void;
   onClearHistory?: () => void;
   onUpdateNote?: (id: number, notes: string) => void;
+  onSetHighlight?: (id: number, color: HighlightColor | null) => void;
+  onDeleteItem?: (id: number) => void;
 }
 
 type LoggerColumnKey =
@@ -231,6 +233,8 @@ export function LoggerView({
   onOpenSettings,
   onClearHistory,
   onUpdateNote,
+  onSetHighlight,
+  onDeleteItem,
 }: LoggerViewProps) {
   const { t } = useI18n();
   const [loggingOn, setLoggingOn] = React.useState(true);
@@ -313,7 +317,7 @@ export function LoggerView({
     };
   }, []);
 
-  // Sync Capture filter from backend on mount
+  // Sync Capture filter & enabled toggle from backend on mount
   React.useEffect(() => {
     let mounted = true;
     void backend
@@ -321,6 +325,9 @@ export function LoggerView({
       .then((cfg) => {
         if (mounted) {
           setCaptureFilter(loggerConfigToFilter(cfg));
+          if (typeof cfg.enabled === "boolean") {
+            setLoggingOn(cfg.enabled);
+          }
         }
       })
       .catch(() => {});
@@ -413,9 +420,13 @@ export function LoggerView({
   const handleSetHighlight = React.useCallback(
     (id: number, color: HighlightColor | null) => {
       setHighlightOverrides((prev) => ({ ...prev, [id]: color }));
-      void backend.updateEntryHighlight(id, color).catch(() => {});
+      if (onSetHighlight) {
+        onSetHighlight(id, color);
+      } else {
+        void backend.updateEntryHighlight(id, color).catch(() => {});
+      }
     },
-    [],
+    [onSetHighlight],
   );
 
   const handleUpdateNote = React.useCallback(
@@ -440,9 +451,13 @@ export function LoggerView({
       if (selectedId === id) {
         setSelectedId(null);
       }
-      void backend.deleteProxyItem(id).catch(() => {});
+      if (onDeleteItem) {
+        onDeleteItem(id);
+      } else {
+        void backend.deleteProxyItem(id).catch(() => {});
+      }
     },
-    [selectedId],
+    [selectedId, onDeleteItem],
   );
 
   const handleClear = () => {

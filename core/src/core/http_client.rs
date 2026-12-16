@@ -1151,6 +1151,21 @@ impl Socket {
         &self.shared_tcp().0
     }
 
+    /// Consumes a plain (non-TLS) `Socket` and returns its underlying `TcpStream`,
+    /// preserving any upstream HTTP CONNECT, SOCKS5, or DNS-override routing performed
+    /// by `HttpClient::open_socket`.
+    pub fn into_plain_tcp(self) -> io::Result<TcpStream> {
+        match self.inner {
+            Inner::Plain(SharedTcp(arc)) => match Arc::try_unwrap(arc) {
+                Ok(stream) => Ok(stream),
+                Err(arc) => arc.try_clone(),
+            },
+            Inner::Tls(_) => Err(io::Error::other(
+                "cannot extract raw plain TcpStream from a TLS-wrapped Socket",
+            )),
+        }
+    }
+
     // Note: Java hands the Socket itself to close(); sharing the underlying `Arc<TcpStream>` lets
     // timeouts and shutdown act on the exact OS socket while the original is borrowed for I/O.
     pub fn close_handle(&self) -> io::Result<TimeoutHandle> {

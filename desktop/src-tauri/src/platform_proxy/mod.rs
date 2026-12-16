@@ -50,18 +50,6 @@ impl CaptureMode {
             CaptureMode::System => "system",
         }
     }
-
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "off" | "none" | "disabled" => Ok(CaptureMode::Off),
-            "cli" | "agent" | "agents" | "cli_and_agents" => Ok(CaptureMode::Cli),
-            "system" | "all" | "system_and_cli" => Ok(CaptureMode::System),
-            other => Err(format!(
-                "Invalid capture mode '{}'. Expected 'off', 'cli', or 'system'.",
-                other
-            )),
-        }
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -732,6 +720,7 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
 /// - `Off`: disables OS system proxy + CLI dotfiles + disarms watchdog
 /// - `Cli`: disables OS system proxy, enables CLI & AI Agents live bridge + arms watchdog
 /// - `System`: enables BOTH OS system proxy AND CLI & AI Agents live bridge + arms watchdog
+#[cfg(test)]
 pub fn set_capture_mode(
     state: &Arc<AppState>,
     mode: CaptureMode,
@@ -1025,8 +1014,9 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
     let socks5_listening = socks5_port.is_some();
     let socks5_url = active_socks5_listener_url(state);
     let mode = current_capture_mode(state);
-    let intercept_active = state.proxy.intercept_requests.load(Ordering::SeqCst)
-        || state.proxy.intercept_responses.load(Ordering::SeqCst);
+    let intercept_active = state.proxy.intercepting_enabled.load(Ordering::SeqCst)
+        && (state.proxy.intercept_requests.load(Ordering::SeqCst)
+            || state.proxy.intercept_responses.load(Ordering::SeqCst));
     let ca_pem_path = state.proxy.ca().public_ca_pem_path();
     let ca_bundle_path = state.proxy.ca().public_ca_bundle_path();
     let ca_pem_exists = ca_pem_path.exists();
@@ -1177,23 +1167,6 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
 }
 
 // ---- Tauri Commands ----
-
-#[tauri::command]
-pub fn proxy_capture_set_mode(
-    state: State<'_, Arc<AppState>>,
-    mode: String,
-) -> Result<crate::mcp::McpStatusDto, String> {
-    let parsed = CaptureMode::parse(&mode)?;
-    set_capture_mode(&state, parsed)
-}
-
-#[tauri::command]
-pub fn proxy_capture_set_tcp(
-    state: State<'_, Arc<AppState>>,
-    enabled: bool,
-) -> Result<crate::mcp::McpStatusDto, String> {
-    set_tcp_capture_enabled(&state, enabled)
-}
 
 #[tauri::command]
 pub fn proxy_launch_terminal(state: State<'_, Arc<AppState>>) -> Result<String, String> {

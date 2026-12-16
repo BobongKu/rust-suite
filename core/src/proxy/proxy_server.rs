@@ -252,6 +252,7 @@ pub struct ProxyServer {
     tun_handoff_token: RwLock<Option<String>>,
     show_by_token: Mutex<StagedMap>,
     pending_show_by_url: Mutex<HashMap<String, Vec<u8>>>,
+    has_pending_show_by_url: AtomicBool,
     listener_hooks: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
 }
 
@@ -408,6 +409,7 @@ impl ProxyServer {
             tun_handoff_token: RwLock::new(None),
             show_by_token: Mutex::new(StagedMap::new()),
             pending_show_by_url: Mutex::new(HashMap::new()),
+            has_pending_show_by_url: AtomicBool::new(false),
             listener_hooks: Mutex::new(Vec::new()),
         }))
     }
@@ -1284,11 +1286,13 @@ impl Write for SharedWriter {
 }
 
 // Note: full-duplex blocking Reader over rustls::ServerConnection without holding the
-// connection lock across network reads.
+// connection lock across network reads. Shares `TcpHandle(Arc<TcpStream>)` with `Connection.client`
+// so `set_read_timeout(None)` during WebSocket upgrades clears `SO_RCVTIMEO` on the exact Windows
+// Winsock2 `SOCKET` handle instead of leaving a duplicated handle stuck at 120s.
 struct SplitServerTlsReader {
     conn: Arc<Mutex<ServerConnection>>,
-    read_sock: TcpStream,
-    write_sock: Arc<Mutex<TcpStream>>,
+    read_sock: TcpHandle,
+    write_sock: Arc<Mutex<TcpHandle>>,
 }
 
 impl Read for SplitServerTlsReader {
@@ -1360,7 +1364,7 @@ impl Read for SplitServerTlsReader {
 
 struct SplitServerTlsWriter {
     conn: Arc<Mutex<ServerConnection>>,
-    write_sock: Arc<Mutex<TcpStream>>,
+    write_sock: Arc<Mutex<TcpHandle>>,
 }
 
 impl Write for SplitServerTlsWriter {
@@ -1873,20 +1877,26 @@ enum TunnelPeek {
 fn peek_tls_client_hello_full(client: &TcpStream, initial_len: usize, buf: &mut [u8; 4096]) -> Vec<u8> {
     let mut total = initial_len;
     // Wait briefly (up to 150ms; exits immediately once the full record arrives) so multi-segment
-    // post-quantum ClientHellos (e.g. X25519MLKEM768) keep SNI + ALPN intact even under Windows'
-    // 15.6ms timer granularity.
-    let record_len = if total >= 5 {
-        5 + u16::from_be_bytes([buf[3], buf[4]]) as usize
-    } else {
-        64
+    // post-quantum ClientHellos (e.g. X25519MLKEM768) or <5-byte split first segments keep SNI +
+    // ALPN intact even under Windows' 15.6ms timer granularity.
+    let compute_want = |len: usize, b: &[u8; 4096]| -> usize {
+        if len >= 5 {
+            (5 + u16::from_be_bytes([b[3], b[4]]) as usize).min(b.len())
+        } else {
+            64.min(b.len())
+        }
     };
-    let want = record_len.min(buf.len());
+    let mut want = compute_want(total, buf);
     if total < want {
         let _ = client.set_nonblocking(true);
         let deadline = Instant::now() + Duration::from_millis(150);
         while Instant::now() < deadline && total < want {
             match client.peek(buf) {
-                Ok(m) if m > total => total = m,
+                Ok(0) => break,
+                Ok(m) if m > total => {
+                    total = m;
+                    want = compute_want(total, buf);
+                }
                 Ok(_) => thread::sleep(Duration::from_millis(1)),
                 Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(1)),
                 Err(_) => break,
@@ -2007,7 +2017,7 @@ fn race_peek_tunnel(
 
 fn read_tls_chunk(
     conn: &mut ServerConnection,
-    sock: &mut TcpStream,
+    mut sock: &TcpStream,
     buf: &mut [u8],
 ) -> io::Result<usize> {
     let mut raw = [0u8; 16384];
@@ -2046,7 +2056,7 @@ fn read_tls_chunk(
 /// without ever stalling binary/server-first protocols or dropping speculative Chrome preconnects.
 fn read_initial_tls_for_classification(
     conn: &mut ServerConnection,
-    sock: &mut TcpStream,
+    sock: &TcpStream,
     initial_timeout: Option<Duration>,
 ) -> io::Result<(Vec<u8>, HttpPrefix)> {
     let mut acc = Vec::new();
@@ -2087,7 +2097,7 @@ fn read_initial_tls_for_classification(
 }
 
 fn read_initial_plain_for_classification(
-    sock: &mut TcpStream,
+    mut sock: &TcpStream,
     initial_timeout: Option<Duration>,
 ) -> io::Result<(Vec<u8>, HttpPrefix)> {
     let mut acc = Vec::new();
@@ -2319,13 +2329,17 @@ impl Connection {
                 name: proc_name.unwrap_or_else(|| format!("pid-{}", pid_val)),
             });
         }
-        if is_self_loop_target(&target_host, target_port, self.listener_port()) {
+        if is_self_loop_target(&target_host, target_port, self.listener_port())
+            || self.is_own_bound_target(&target_host, target_port)
+        {
             return Ok(());
         }
         // On non-web ports, check briefly whether the client already sent bytes (e.g., HTTP/TLS/Redis
         // on a custom/ephemeral port); if the client stays silent, pre-dial upstream so server-speaks-
         // first protocols (MySQL, SMTP, FTP, IMAP, POP3, SSH, banner services) stream without stalling.
-        let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
+        let target_svc = HttpService::new(target_host.clone(), i32::from(target_port), false);
+        let has_upstream_proxy =
+            self.server.ctx.live_scan_router().is_some() || HttpClient::rerouted(&target_svc);
         let pre_dialed = if !has_upstream_proxy && !is_standard_web_port(target_port) {
             let mut probe = [0u8; 1];
             let mut client_ready = false;
@@ -2373,16 +2387,16 @@ impl Connection {
         let mut sock = self.client.try_clone()?;
         let (target_host, target_port) = read_socks5_connect(&mut sock)?;
         let lp = self.listener_port();
-        if is_self_loop_target(&target_host, target_port, lp) {
+        if is_self_loop_target(&target_host, target_port, lp)
+            || self.is_own_bound_target(&target_host, target_port)
+        {
             let _ = send_socks5_reply(&mut sock, 0x02, None);
             return Ok(());
         }
-        let virtual_local = self.is_local_request(&HttpService::new(
-            target_host.clone(),
-            i32::from(target_port),
-            false,
-        ));
-        let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
+        let target_svc = HttpService::new(target_host.clone(), i32::from(target_port), false);
+        let virtual_local = self.is_local_request(&target_svc);
+        let has_upstream_proxy =
+            self.server.ctx.live_scan_router().is_some() || HttpClient::rerouted(&target_svc);
         // On standard web ports (80/443/8080/8443/3000/etc.), clients always speak first
         // (HTTP / WS / TLS). Skipping throwaway pre-dial avoids a wasted phantom TCP connect
         // and double WAN RTT when content-driven routing hands HTTP/WS to ProxyServer!
@@ -2413,11 +2427,15 @@ impl Connection {
         let mut sock = self.client.try_clone()?;
         let (target_host, target_port) = read_socks4_connect(&mut sock)?;
         let lp = self.listener_port();
-        if is_self_loop_target(&target_host, target_port, lp) {
+        if is_self_loop_target(&target_host, target_port, lp)
+            || self.is_own_bound_target(&target_host, target_port)
+        {
             let _ = sock.write_all(&[0x00, 0x5b, 0, 0, 0, 0, 0, 0]);
             return Ok(());
         }
-        let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
+        let target_svc = HttpService::new(target_host.clone(), i32::from(target_port), false);
+        let has_upstream_proxy =
+            self.server.ctx.live_scan_router().is_some() || HttpClient::rerouted(&target_svc);
         let pre_dialed = if has_upstream_proxy || is_standard_web_port(target_port) {
             sock.write_all(&[0x00, 0x5a, 0, 0, 0, 0, 0, 0])?;
             sock.flush()?;
@@ -2442,16 +2460,19 @@ impl Connection {
     fn handle_direct_tls(&self) -> io::Result<()> {
         let mut buf = [0u8; 4096];
         let n = self.client.peek(&mut buf)?;
-        if n < 5 {
+        if n == 0 {
             return Ok(());
         }
         let hello = peek_tls_client_hello_full(&self.client, n, &mut buf);
+        if hello.len() < 5 {
+            return Ok(());
+        }
         let (sni, _) = extract_tls_client_hello_info(&hello);
         let Some(host) = sni else {
             return Ok(());
         };
         let lp = self.listener_port();
-        if is_self_loop_target(&host, 443, lp) {
+        if is_self_loop_target(&host, 443, lp) || self.is_own_bound_target(&host, 443) {
             return Ok(());
         }
         self.handle_established_tunnel(&host, 443, None, "direct-tls")
@@ -2485,9 +2506,17 @@ impl Connection {
             host,
             port,
         ) {
-            let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
-            if !has_upstream_proxy && self.server.non_http_handler.read().unwrap().is_some() {
-                match dial_tcp_multi_addr(host, port_u16, 15_000) {
+            let connect_svc = HttpService::new(host.to_string(), port, false);
+            let rerouted =
+                self.server.ctx.live_scan_router().is_some() || HttpClient::rerouted(&connect_svc);
+            if self.server.non_http_handler.read().unwrap().is_some() {
+                let dial_res = if rerouted {
+                    HttpClient::open_socket(&connect_svc, 15_000, 0)
+                        .and_then(|s| s.into_plain_tcp())
+                } else {
+                    dial_tcp_multi_addr(host, port_u16, 15_000)
+                };
+                match dial_res {
                     Ok(up) => {
                         client_out.write_all(&latin1_bytes(Some(
                             "HTTP/1.1 200 Connection established\r\n\r\n",
@@ -2572,13 +2601,12 @@ impl Connection {
                 });
             }
             TunnelPeek::ClientPlain => {
-                let mut client_sock = self.client.try_clone()?;
                 let wait = if ingress == "http-connect" || is_standard_web_port(target_port) {
                     Some(Duration::from_millis(120_000))
                 } else {
                     Some(Duration::from_millis(300))
                 };
-                let (initial, cls) = read_initial_plain_for_classification(&mut client_sock, wait)?;
+                let (initial, cls) = read_initial_plain_for_classification(&self.client, wait)?;
                 if initial.is_empty() && cls != HttpPrefix::ConfirmedHttp {
                     return Ok(());
                 }
@@ -2598,12 +2626,13 @@ impl Connection {
                         HttpService::new(resolved_host, i32::from(target_port), false);
                     let mut pin = BufReader::with_capacity(
                         32768,
-                        PrefixedReader::new(initial, client_sock),
+                        PrefixedReader::new(initial, TcpHandle(Arc::clone(&self.client))),
                     );
                     let client_out =
                         SharedWriter::new(Box::new(TcpHandle(Arc::clone(&self.client))));
                     return self.serve_http_stream(&mut pin, client_out, false, &plain_service);
                 }
+                let client_sock = self.client.try_clone()?;
                 let (client_pid, client_process) = self.client_pid_and_name();
                 return self.dispatch_non_http(NonHttpTunnel {
                     listener_port: self.listener_port(),
@@ -2726,11 +2755,11 @@ impl Connection {
                     }
                 };
 
-                let mut tls_sock = self.client.try_clone()?;
-                let _ = tls_sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+                let mut tls_io = TcpHandle(Arc::clone(&self.client));
+                let _ = self.client.set_read_timeout(Some(Duration::from_millis(120_000)));
                 let handshake_res: io::Result<()> = (|| {
                     while server_conn.is_handshaking() {
-                        server_conn.complete_io(&mut tls_sock)?;
+                        server_conn.complete_io(&mut tls_io)?;
                     }
                     Ok(())
                 })();
@@ -2746,6 +2775,7 @@ impl Connection {
 
                 // Pure h2/gRPC or server-speaks-first TLS ports (SMTPS/IMAPS/POP3S/IRCS) go straight to TCP engine!
                 if pure_h2 || is_server_speaks_first_tls_port(target_port) {
+                    let tls_sock = self.client.try_clone()?;
                     let (client_pid, client_process) = self.client_pid_and_name();
                     return self.dispatch_non_http(NonHttpTunnel {
                         listener_port: self.listener_port(),
@@ -2771,21 +2801,21 @@ impl Connection {
                     Some(Duration::from_millis(300))
                 };
                 let (initial, cls) =
-                    read_initial_tls_for_classification(&mut server_conn, &mut tls_sock, wait)?;
+                    read_initial_tls_for_classification(&mut server_conn, &self.client, wait)?;
 
                 if cls == HttpPrefix::ConfirmedHttp {
                     if let Some(up) = pre_dialed.take() {
                         let _ = up.shutdown(Shutdown::Both);
                     }
                     let conn_arc = Arc::new(Mutex::new(server_conn));
-                    let write_sock = Arc::new(Mutex::new(tls_sock.try_clone()?));
+                    let write_sock = Arc::new(Mutex::new(TcpHandle(Arc::clone(&self.client))));
                     let mut tin = BufReader::with_capacity(
                         32768,
                         PrefixedReader::new(
                             initial,
                             SplitServerTlsReader {
                                 conn: Arc::clone(&conn_arc),
-                                read_sock: tls_sock,
+                                read_sock: TcpHandle(Arc::clone(&self.client)),
                                 write_sock: Arc::clone(&write_sock),
                             },
                         ),
@@ -2802,6 +2832,7 @@ impl Connection {
                     return Ok(());
                 }
 
+                let tls_sock = self.client.try_clone()?;
                 let (client_pid, client_process) = self.client_pid_and_name();
                 return self.dispatch_non_http(NonHttpTunnel {
                     listener_port: self.listener_port(),
@@ -2861,7 +2892,14 @@ impl Connection {
     ) -> io::Result<()> {
         let up = match pre_dialed {
             Some(s) => s,
-            None => dial_tcp_multi_addr(host, port, 15_000)?,
+            None => {
+                let svc = HttpService::new(host.to_string(), i32::from(port), false);
+                if self.server.ctx.live_scan_router().is_some() || HttpClient::rerouted(&svc) {
+                    HttpClient::open_socket(&svc, 15_000, 0)?.into_plain_tcp()?
+                } else {
+                    dial_tcp_multi_addr(host, port, 15_000)?
+                }
+            }
         };
         let _ = self.client.set_read_timeout(None);
         let _ = up.set_read_timeout(None);
@@ -3084,17 +3122,21 @@ impl Connection {
             return Ok(false);
         }
 
-        let staged_key = format!("{}{}", svc.url(), request.request_target());
-        let staged = self
-            .server
-            .pending_show_by_url
-            .lock()
-            .unwrap()
-            .remove(&staged_key);
-        if let Some(staged) = staged {
-            out.write_all(&staged)?;
-            out.flush()?;
-            return Ok(false);
+        if self.server.has_pending_show_by_url.load(Ordering::Relaxed) {
+            let staged_key = format!("{}{}", svc.url(), request.request_target());
+            let mut map = self.server.pending_show_by_url.lock().unwrap();
+            let staged = map.remove(&staged_key);
+            if map.is_empty() {
+                self.server
+                    .has_pending_show_by_url
+                    .store(false, Ordering::Release);
+            }
+            drop(map);
+            if let Some(staged) = staged {
+                out.write_all(&staged)?;
+                out.flush()?;
+                return Ok(false);
+            }
         }
 
         if self.server.strip_proxy_headers.load(Ordering::SeqCst) {
@@ -3392,6 +3434,9 @@ impl Connection {
             .lock()
             .unwrap()
             .insert(url.clone(), staged_bytes);
+        self.server
+            .has_pending_show_by_url
+            .store(true, Ordering::Release);
         let head = format!(
             "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             url

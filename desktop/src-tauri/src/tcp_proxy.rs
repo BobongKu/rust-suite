@@ -564,15 +564,6 @@ pub fn save_tcp_codec_profile(
     snapshot
 }
 
-pub fn delete_tcp_codec_profile(state: &AppState, id: &str) -> Vec<TcpCodecProfileDto> {
-    let mut list = state.tcp.profiles.lock().unwrap();
-    list.retain(|p| p.id != id);
-    let snapshot = list.clone();
-    drop(list);
-    persist_tcp_codec_profiles(state, &snapshot);
-    snapshot
-}
-
 pub fn get_tcp_connection_keys(state: &AppState, connection_id: u64) -> TcpConnectionKeysDto {
     let extracted_hex = {
         let rt = state.tcp.runtime.lock().unwrap();
@@ -2147,6 +2138,7 @@ fn handle_tcp_connection(
             let mut tmp = [0u8; 16 * 1024];
             let mut client_eof = false;
             let mut upstream_eof = false;
+            let mut last_activity = std::time::Instant::now();
             while !stop_flag.load(Ordering::SeqCst) {
                 let mut progressed = false;
                 match c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT) {
@@ -2182,7 +2174,8 @@ fn handle_tcp_connection(
                                 break;
                             }
                         }
-                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(ref e)
+                            if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                         Err(_) => {
                             client_eof = true;
                             c2s_out.mark_eof();
@@ -2214,7 +2207,8 @@ fn handle_tcp_connection(
                                 break;
                             }
                         }
-                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(ref e)
+                            if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
                         Err(_) => {
                             upstream_eof = true;
                             s2c_out.mark_eof();
@@ -2230,7 +2224,12 @@ fn handle_tcp_connection(
                 {
                     break;
                 }
-                if !progressed {
+                if progressed {
+                    last_activity = std::time::Instant::now();
+                } else {
+                    if last_activity.elapsed() >= RELAY_IDLE_TIMEOUT {
+                        break;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -2243,6 +2242,7 @@ fn handle_tcp_connection(
         let mut s2c_buf: Vec<u8> = Vec::new();
         let mut c2s_out = OutboundQueue::new();
         let mut s2c_out = OutboundQueue::new();
+        let mut last_activity = std::time::Instant::now();
         let mut tmp = [0u8; 16 * 1024];
         let mut client_eof = false;
         let mut upstream_eof = false;
@@ -2352,7 +2352,8 @@ fn handle_tcp_connection(
                             }
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                     Err(_) => {
                         client_eof = true;
                         c2s_out.mark_eof();
@@ -2453,7 +2454,8 @@ fn handle_tcp_connection(
                             }
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                     Err(_) => {
                         upstream_eof = true;
                         s2c_out.mark_eof();
@@ -2470,7 +2472,12 @@ fn handle_tcp_connection(
             {
                 break;
             }
-            if !progressed {
+            if progressed {
+                last_activity = std::time::Instant::now();
+            } else {
+                if last_activity.elapsed() >= RELAY_IDLE_TIMEOUT {
+                    break;
+                }
                 thread::sleep(Duration::from_millis(1));
             }
         }
@@ -2530,7 +2537,32 @@ pub fn handle_unified_tunnel(
 
         let upstream_raw = match tunnel.upstream {
             Some(s) => s,
-            None => dial_tcp_multi_addr(&tunnel.target_host, tunnel.target_port, 6000)?,
+            None => {
+                let dial_host = if !display_host.is_empty()
+                    && tunnel.target_host.parse::<IpAddr>().is_ok()
+                {
+                    display_host.as_str()
+                } else {
+                    tunnel.target_host.as_str()
+                };
+                let target_svc = rustsuite_core::core::http_service::HttpService::new(
+                    dial_host.to_string(),
+                    i32::from(tunnel.target_port),
+                    false,
+                );
+                if state.ctx.live_scan_router().is_some()
+                    || rustsuite_core::core::http_client::HttpClient::rerouted(&target_svc)
+                {
+                    rustsuite_core::core::http_client::HttpClient::open_socket(
+                        &target_svc,
+                        6000,
+                        0,
+                    )?
+                    .into_plain_tcp()?
+                } else {
+                    dial_tcp_multi_addr(&tunnel.target_host, tunnel.target_port, 6000)?
+                }
+            }
         };
         let upstream_sni = if !display_host.is_empty() && display_host.parse::<IpAddr>().is_err() {
             Some(display_host.as_str())
@@ -2999,7 +3031,8 @@ pub fn handle_unified_tunnel(
                             }
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                     Err(_) => {
                         client_eof = true;
                         c2s_out.mark_eof();
@@ -3092,7 +3125,8 @@ pub fn handle_unified_tunnel(
                             }
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(e)
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                     Err(_) => {
                         upstream_eof = true;
                         s2c_out.mark_eof();
@@ -3177,17 +3211,23 @@ fn spawn_listener_thread(
             while !stop_clone.load(Ordering::SeqCst) {
                 match tcp_listener.accept() {
                     Ok((stream, _peer)) => {
-                        let reserved = active_counter.fetch_update(
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                            |cur| {
-                                if cur < MAX_TCP_ACTIVE_CONNECTIONS {
-                                    Some(cur + 1)
-                                } else {
-                                    None
+                        let reserved = {
+                            let mut cur = active_counter.load(Ordering::SeqCst);
+                            loop {
+                                if cur >= MAX_TCP_ACTIVE_CONNECTIONS {
+                                    break Err(cur);
                                 }
-                            },
-                        );
+                                match active_counter.compare_exchange_weak(
+                                    cur,
+                                    cur + 1,
+                                    Ordering::SeqCst,
+                                    Ordering::SeqCst,
+                                ) {
+                                    Ok(prev) => break Ok(prev),
+                                    Err(next) => cur = next,
+                                }
+                            }
+                        };
                         if reserved.is_err() {
                             let _ = stream.shutdown(Shutdown::Both);
                             continue;
@@ -4131,24 +4171,6 @@ pub fn tcp_history_clear(state: State<'_, Arc<AppState>>) {
 }
 
 #[tauri::command]
-pub fn tcp_update_note(
-    state: State<'_, Arc<AppState>>,
-    id: u64,
-    notes: Option<String>,
-    highlight: Option<String>,
-) -> Option<TcpPacketDto> {
-    let mut hist = state.tcp.history.lock().unwrap();
-    let item = hist.iter_mut().find(|p| p.id == id)?;
-    if let Some(n) = notes {
-        item.notes = n;
-    }
-    if let Some(h) = highlight {
-        item.highlight = if h.trim().is_empty() { None } else { Some(h) };
-    }
-    Some(item.clone())
-}
-
-#[tauri::command]
 pub fn tcp_intercept_list(state: State<'_, Arc<AppState>>) -> Vec<TcpInterceptItemDto> {
     state
         .tcp
@@ -4184,20 +4206,6 @@ pub async fn tcp_repeater_send(
     tauri::async_runtime::spawn_blocking(move || execute_tcp_repeater(&st, request))
         .await
         .map_err(|e| format!("TCP repeater join error: {}", e))
-}
-
-#[tauri::command]
-pub fn protocol_inspect(
-    raw_base64: String,
-    protocol_hint: Option<String>,
-) -> Result<ProtocolInspectionDto, String> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(raw_base64.trim().as_bytes())
-        .map_err(|e| format!("Invalid base64: {}", e))?;
-    Ok(protocols::inspect_payload(
-        &bytes,
-        protocol_hint.as_deref().unwrap_or("auto"),
-    ))
 }
 
 #[tauri::command]
@@ -4368,14 +4376,6 @@ pub fn tcp_codec_profile_save(
     profile: TcpCodecProfileDto,
 ) -> Vec<TcpCodecProfileDto> {
     save_tcp_codec_profile(&state, profile)
-}
-
-#[tauri::command]
-pub fn tcp_codec_profile_delete(
-    state: State<'_, Arc<AppState>>,
-    id: String,
-) -> Vec<TcpCodecProfileDto> {
-    delete_tcp_codec_profile(&state, &id)
 }
 
 #[tauri::command]

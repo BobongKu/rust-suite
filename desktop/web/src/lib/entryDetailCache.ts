@@ -6,6 +6,7 @@ import type { HttpEntry, HttpEntryDetailDto } from "@/bridge/types";
 const MAX_CACHED_DETAILS = 64;
 const detailCache = new Map<number, HttpEntryDetailDto>();
 const inflight = new Map<number, Promise<HttpEntryDetailDto | null>>();
+let cacheGeneration = 0;
 
 function getCached(id: number): HttpEntryDetailDto | undefined {
   const hit = detailCache.get(id);
@@ -27,6 +28,7 @@ function setCached(detail: HttpEntryDetailDto): void {
 }
 
 export function clearEntryDetailCache(): void {
+  cacheGeneration += 1;
   detailCache.clear();
   inflight.clear();
 }
@@ -72,15 +74,22 @@ export async function fetchEntryDetail(id: number): Promise<HttpEntryDetailDto |
   if (cached) return cached;
   const existing = inflight.get(id);
   if (existing) return existing;
-  const promise = backend
+  const gen = cacheGeneration;
+  let promise!: Promise<HttpEntryDetailDto | null>;
+  promise = backend
     .proxyEntryDetail(id)
     .then((detail) => {
-      setCached(detail);
-      return detail;
+      if (gen === cacheGeneration) {
+        setCached(detail);
+        return detail;
+      }
+      return null;
     })
     .catch(() => null)
     .finally(() => {
-      inflight.delete(id);
+      if (inflight.get(id) === promise) {
+        inflight.delete(id);
+      }
     });
   inflight.set(id, promise);
   return promise;
@@ -101,8 +110,11 @@ export async function ensureEntryDetail(entry: HttpEntry): Promise<HttpEntry> {
  * Synchronously serves hits from the 64-entry LRU cache (0-frame flash) and fetches misses lazily.
  */
 export function useHydratedEntry(entry: HttpEntry | null): HttpEntry | null {
-  const [loaded, setLoaded] = React.useState<HttpEntryDetailDto | null>(null);
+  const [loaded, setLoaded] = React.useState<{ gen: number; detail: HttpEntryDetailDto } | null>(
+    null,
+  );
 
+  const gen = cacheGeneration;
   const entryId = entry?.id ?? null;
   const needsLoad = entryNeedsDetailLoad(entry);
   const syncCached = entryId !== null && needsLoad ? getCached(entryId) : undefined;
@@ -114,23 +126,25 @@ export function useHydratedEntry(entry: HttpEntry | null): HttpEntry | null {
     }
     const hit = getCached(entryId);
     if (hit) {
-      setLoaded(hit);
+      setLoaded({ gen, detail: hit });
       return;
     }
+    setLoaded(null);
     let cancelled = false;
     void fetchEntryDetail(entryId).then((detail) => {
-      if (!cancelled && detail) {
-        setLoaded(detail);
+      if (!cancelled && detail && gen === cacheGeneration) {
+        setLoaded({ gen, detail });
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [entryId, needsLoad]);
+  }, [entryId, needsLoad, gen]);
 
   if (!entry) return null;
   if (!needsLoad) return entry;
-  const detail = syncCached ?? (loaded?.id === entry.id ? loaded : null);
+  const detail =
+    syncCached ?? (loaded && loaded.gen === gen && loaded.detail.id === entry.id ? loaded.detail : null);
   return detail ? mergeEntryDetail(entry, detail) : entry;
 }
 

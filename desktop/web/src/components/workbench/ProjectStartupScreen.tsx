@@ -64,7 +64,10 @@ function baseNameNoExt(filePath: string): string {
 }
 
 function dirOf(filePath: string, fallbackDir: string): string {
-  const normalized = filePath.replace(/\\/g, "/");
+  const normalized = filePath
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\/, "")
+    .replace(/\\/g, "/");
   const idx = normalized.lastIndexOf("/");
   if (idx <= 0) return fallbackDir;
   return normalized.slice(0, idx);
@@ -316,7 +319,7 @@ export function ProjectStartupScreen({
                 Rust Suite
               </h1>
               <Badge variant="outline" className="font-mono text-xs bg-background">
-                v0.2.1
+                v0.3.0
               </Badge>
             </div>
             <p className="truncate text-xs text-muted-foreground">

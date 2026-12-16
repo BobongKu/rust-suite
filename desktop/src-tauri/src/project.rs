@@ -227,6 +227,24 @@ pub fn project_display_name(name: &str, path: &Path) -> String {
         .to_string()
 }
 
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{}", unc);
+        }
+        if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    raw.to_string()
+}
+
+fn display_canonical_path(path: &Path) -> PathBuf {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    PathBuf::from(strip_windows_verbatim_prefix(&canonical.to_string_lossy()))
+}
+
 fn load_recent_entries_from(store_path: &Path) -> Vec<RecentProjectDto> {
     let raw = match fs::read_to_string(store_path) {
         Ok(s) => s,
@@ -235,14 +253,15 @@ fn load_recent_entries_from(store_path: &Path) -> Vec<RecentProjectDto> {
     let stored: Vec<StoredRecentEntry> = serde_json::from_str(&raw).unwrap_or_default();
     let mut out = Vec::with_capacity(stored.len());
     for item in stored {
-        let p = PathBuf::from(&item.file_path);
+        let clean_path = strip_windows_verbatim_prefix(&item.file_path);
+        let p = PathBuf::from(&clean_path);
         let (exists, size) = match fs::metadata(&p) {
             Ok(meta) if meta.is_file() => (true, meta.len()),
             _ => (false, 0),
         };
         out.push(RecentProjectDto {
             name: item.name,
-            file_path: item.file_path,
+            file_path: clean_path,
             last_accessed_ms: item.last_accessed_ms,
             last_accessed_label: format_time_label(item.last_accessed_ms),
             file_size_bytes: size,
@@ -255,13 +274,13 @@ fn load_recent_entries_from(store_path: &Path) -> Vec<RecentProjectDto> {
 }
 
 fn record_recent_entry_in(store_path: &Path, name: &str, file_path: &Path, entry_count: usize) {
-    let canonical = fs::canonicalize(file_path).unwrap_or_else(|_| file_path.to_path_buf());
+    let canonical = display_canonical_path(file_path);
     let path_str = canonical.to_string_lossy().to_string();
     let mut list: Vec<StoredRecentEntry> = fs::read_to_string(store_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    list.retain(|e| e.file_path != path_str);
+    list.retain(|e| !same_path(Path::new(&e.file_path), &canonical));
     list.insert(
         0,
         StoredRecentEntry {
@@ -283,11 +302,12 @@ fn record_recent_entry_in(store_path: &Path, name: &str, file_path: &Path, entry
 }
 
 fn remove_recent_entry_from(store_path: &Path, file_path: &str) -> Vec<RecentProjectDto> {
+    let target = display_canonical_path(Path::new(file_path));
     let mut list: Vec<StoredRecentEntry> = fs::read_to_string(store_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
-    list.retain(|e| e.file_path != file_path);
+    list.retain(|e| !same_path(Path::new(&e.file_path), &target));
     if let Some(parent) = store_path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1039,24 +1059,30 @@ pub fn save_project_to_path(
     let entry_count = sync_live_stores_to_db(state);
 
     let active = state.project_db.active();
+    let mut final_entry_count = entry_count;
     let file_size = if !active.is_temp() && same_path(active.path(), path) {
         // Fast path: live traffic is already incrementally persisted in `redb`; only flush
         // lightweight header + state snapshot (~2-5ms even at 50,000+ entries).
         active.save_state_and_flush(&header, &state_snap)?
     } else {
         // Save As, Temporary->Disk promotion, or legacy v1->v2 upgrade: export a compacted
-        // MVCC snapshot atomically, then open the target `.rsuite` v2 file as the active DB.
+        // MVCC snapshot atomically, swap the target `.rsuite` v2 DB active, then replay any
+        // delta live traffic/mutations that arrived mid-export BEFORE rebinding loaders and
+        // closing the old DB so offloaded bodies remain readable during delta copy.
         let blooms = active.snapshot_blooms();
-        let exported_size = active.export_compacted_to_path(path, &header, &state_snap)?;
+        let _exported_size = active.export_compacted_to_path(path, &header, &state_snap)?;
         let next_session =
             crate::project_db::ProjectDbSession::open_disk_reusing_blooms(path, blooms)?;
+        let old = state.project_db.swap_session(Arc::clone(&next_session));
+        final_entry_count = sync_live_stores_to_db(state);
+        let final_state = build_project_db_state_snapshot(state, false);
+        let flushed_size = next_session.save_state_and_flush(&header, &final_state)?;
         rebind_all_entries_to_session(state, &next_session);
-        let old = state.project_db.swap_session(next_session);
         old.shutdown_writer();
-        exported_size
+        flushed_size
     };
 
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = display_canonical_path(path);
     let actual_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(file_size);
     {
         let mut proj = state.project.write().unwrap();
@@ -1072,7 +1098,7 @@ pub fn save_project_to_path(
     let store_path = recent_store
         .map(|p| p.to_path_buf())
         .unwrap_or_else(recent_projects_store_path);
-    record_recent_entry_in(&store_path, &display_name, &canonical, entry_count);
+    record_recent_entry_in(&store_path, &display_name, &canonical, final_entry_count);
     Ok(current_session_dto(state))
 }
 
@@ -1180,17 +1206,47 @@ fn load_project_v2_from_path(
 ) -> Result<ProjectOpenResultDto, String> {
     let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     // If reopening the currently active disk DB path, release its redb advisory lock first.
+    let mut released_active_disk = false;
     {
         let active = state.project_db.active();
         if !active.is_temp() && same_path(active.path(), path) {
             let _ = active.flush();
-            let _ = state.project_db.reset_to_fresh_temporary();
+            state.project_db.reset_to_fresh_temporary()?;
+            released_active_disk = true;
         }
     }
 
-    let (next_session, loaded) = crate::project_db::ProjectDbSession::open_existing_disk(path)?;
+    let (next_session, loaded) = match crate::project_db::ProjectDbSession::open_existing_disk(path) {
+        Ok(res) => res,
+        Err(err) => {
+            if released_active_disk {
+                // Prevent 30s auto-save from overwriting the target file from the empty temp DB.
+                let mut proj = state.project.write().unwrap();
+                proj.mode = "temporary".to_string();
+                proj.file_path = None;
+                proj.auto_save = false;
+            }
+            return Err(err);
+        }
+    };
 
+    // Pre-compute max_id and swap the new DB in BEFORE clearing live stores so any concurrent
+    // traffic captured during reload writes to `next_session` with non-colliding IDs.
+    let mut pre_max_id: u64 = 100;
+    for (id, _, _) in &loaded.entries {
+        pre_max_id = pre_max_id.max(id.saturating_add(1));
+    }
+    for (id, _) in &loaded.ws_frames {
+        pre_max_id = pre_max_id.max(id.saturating_add(1));
+    }
+    for item in &loaded.organizer_items {
+        pre_max_id = pre_max_id.max(item.id.saturating_add(1));
+    }
+
+    let old_session = state.project_db.swap_session(next_session);
     clear_live_session_stores(state);
+    state.next_id.store(pre_max_id, Ordering::SeqCst);
+    old_session.shutdown_writer();
 
     let mut max_id: u64 = 100;
     let mut restored_entries: Vec<(u64, LogEntry)> = Vec::with_capacity(loaded.entries.len());
@@ -1323,10 +1379,7 @@ fn load_project_v2_from_path(
         state.attack_surface.bump_and_emit("project_loaded");
     }
 
-    let old_session = state.project_db.swap_session(next_session);
-    old_session.shutdown_writer();
-
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = display_canonical_path(path);
     let file_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
     let display_name = project_display_name(&loaded.header.name, &canonical);
     {
@@ -1360,6 +1413,7 @@ fn load_project_v1_from_path(
     pause_intercept: bool,
     recent_store: Option<&Path>,
 ) -> Result<ProjectOpenResultDto, String> {
+    let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let parsed = read_project_file_bounded(path, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_JSON_BYTES)?;
     if parsed.format != PROJECT_FORMAT_ID {
         return Err(format!(
@@ -1368,7 +1422,24 @@ fn load_project_v1_from_path(
         ));
     }
 
+    // Create the fresh temporary backing DB BEFORE mutating live stores so any I/O error
+    // leaves the active session completely intact.
+    let fresh_temp = state.project_db.create_fresh_temporary()?;
+    let mut pre_max_id: u64 = 100;
+    for rec in &parsed.entries {
+        pre_max_id = pre_max_id.max(rec.id.saturating_add(1));
+    }
+    for rec in &parsed.ws_frames {
+        pre_max_id = pre_max_id.max(rec.id.saturating_add(1));
+    }
+    for item in &parsed.organizer_items {
+        pre_max_id = pre_max_id.max(item.id.saturating_add(1));
+    }
+
+    let old_session = state.project_db.swap_session(fresh_temp);
     clear_live_session_stores(state);
+    state.next_id.store(pre_max_id, Ordering::SeqCst);
+    old_session.shutdown_writer();
 
     let mut max_id: u64 = 100;
     let mut restored_entries: Vec<(u64, LogEntry)> = Vec::with_capacity(parsed.entries.len());
@@ -1490,13 +1561,12 @@ fn load_project_v1_from_path(
         state.attack_surface.bump_and_emit("project_loaded");
     }
 
-    // Back the imported v1 session with a fresh temporary redb store so live body offloading
+    // Persist restored v1 entries into the fresh temporary redb store so live body offloading
     // works immediately; the original v1 file on disk stays untouched until the user saves,
     // at which point save_project_to_path atomically upgrades it to compacted .rsuite v2.
-    let _ = state.project_db.reset_to_fresh_temporary();
     let _ = sync_live_stores_to_db(state);
 
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = display_canonical_path(path);
     let file_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
     let display_name = project_display_name(&parsed.name, &canonical);
     {
@@ -1546,9 +1616,12 @@ fn restore_managed_tcp_capture_if_enabled(state: &Arc<AppState>) {
 pub fn project_start_temporary(
     state: State<'_, Arc<AppState>>,
     pause_intercept: bool,
-) -> ProjectOpenResultDto {
+) -> Result<ProjectOpenResultDto, String> {
+    let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fresh_temp = state.project_db.create_fresh_temporary()?;
+    let old_session = state.project_db.swap_session(fresh_temp);
     clear_live_session_stores(&state);
-    let _ = state.project_db.reset_to_fresh_temporary();
+    old_session.shutdown_writer();
     restore_managed_tcp_capture_if_enabled(&state);
     if pause_intercept {
         state.proxy.intercepting_enabled.store(false, Ordering::SeqCst);
@@ -1568,11 +1641,11 @@ pub fn project_start_temporary(
             file_size_bytes: 0,
         };
     }
-    ProjectOpenResultDto {
+    Ok(ProjectOpenResultDto {
         session: current_session_dto(&state),
         workspace_state: serde_json::Value::Null,
         recent_projects: load_recent_entries_from(&recent_projects_store_path()),
-    }
+    })
 }
 
 fn create_disk_project_at_path(
@@ -1586,8 +1659,8 @@ fn create_disk_project_at_path(
     let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let now = now_epoch_ms();
     let display_name = project_display_name(name, target);
-    // Build and atomically create the empty initial v2 `.rsuite` redb file BEFORE clearing live
-    // session stores or mutating `state.project` so a write failure never wipes the active
+    // Stage the empty initial v2 `.rsuite` redb file at a sibling temp path BEFORE clearing live
+    // session stores or releasing the active DB lock so a write failure never wipes the active
     // session or leaves the old `.rsuite` pointer armed for auto-save overwrite.
     let header = crate::project_db::ProjectDbHeader {
         name: display_name.clone(),
@@ -1595,14 +1668,42 @@ fn create_disk_project_at_path(
         updated_at: now,
     };
     let empty_state = build_project_db_state_snapshot(state, true);
-    let next_session =
-        crate::project_db::ProjectDbSession::create_empty_disk(target, &header, &empty_state)?;
+    let staged_tmp =
+        crate::project_db::ProjectDbSession::stage_empty_disk_temp(target, &header, &empty_state)?;
 
-    let canonical = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    // On Windows, `redb` holds an exclusive LockFileEx handle on the active disk `.rsuite` file.
+    // If overwriting the active disk project itself, release its lock only AFTER staging succeeded.
+    let mut released_active_disk = false;
+    {
+        let active = state.project_db.active();
+        if !active.is_temp() && same_path(active.path(), target) {
+            if let Err(err) = state.project_db.reset_to_fresh_temporary() {
+                let _ = fs::remove_file(&staged_tmp);
+                return Err(err);
+            }
+            released_active_disk = true;
+        }
+    }
+
+    let next_session =
+        match crate::project_db::ProjectDbSession::finalize_staged_disk(&staged_tmp, target) {
+            Ok(s) => s,
+            Err(err) => {
+                if released_active_disk {
+                    let mut proj = state.project.write().unwrap();
+                    proj.mode = "temporary".to_string();
+                    proj.file_path = None;
+                    proj.auto_save = false;
+                }
+                return Err(err);
+            }
+        };
+
+    let canonical = display_canonical_path(target);
     let file_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
 
-    clear_live_session_stores(state);
     let old_session = state.project_db.swap_session(next_session);
+    clear_live_session_stores(state);
     old_session.shutdown_writer();
     restore_managed_tcp_capture_if_enabled(state);
     if pause_intercept {
@@ -2127,7 +2228,7 @@ pub(crate) mod project_tests {
         assert_eq!(proj.name, "Existing Engagement");
         assert_eq!(
             proj.file_path.as_deref(),
-            Some(fs::canonicalize(&old_proj).unwrap().to_string_lossy().as_ref())
+            Some(display_canonical_path(&old_proj).to_string_lossy().as_ref())
         );
 
         // Simulating auto-save on exit must keep the existing entry rather than wiping the previous .rsuite file

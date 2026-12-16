@@ -16,6 +16,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Read};
 use std::net::Ipv4Addr;
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -41,7 +42,12 @@ use windows_sys::Win32::Networking::WinSock::{
 use windows_sys::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, VOLUME_NAME_DOS,
+};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use super::driver::{TunDriver, TUN_LOCAL_IP, TUN_MTU};
@@ -434,9 +440,39 @@ unsafe fn resolve_proc<T>(module: HMODULE, name: &[u8]) -> io::Result<T> {
     }
 }
 
-/// TOCTOU-free verified `LoadLibraryW`:
-/// Holds a read-only handle with `FILE_SHARE_READ` (denying concurrent write/rename/delete)
-/// across both SHA-256 verification and `LoadLibraryW` image mapping.
+/// Resolves the canonical NT volume path of an already-open file handle (with all NTFS
+/// directory junctions, symlinks, and mount points resolved) and rejects UNC/network paths.
+fn final_local_path_from_handle(file: &fs::File) -> io::Result<Vec<u16>> {
+    let handle = file.as_raw_handle() as HANDLE;
+    let flags = VOLUME_NAME_DOS | FILE_NAME_NORMALIZED;
+    let needed = unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, flags) };
+    if needed == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut buf = vec![0u16; (needed as usize) + 1];
+    let written = unsafe { GetFinalPathNameByHandleW(handle, buf.as_mut_ptr(), buf.len() as u32, flags) };
+    if written == 0 || (written as usize) >= buf.len() {
+        return Err(io::Error::last_os_error());
+    }
+    buf.truncate(written as usize);
+    let resolved = String::from_utf16_lossy(&buf);
+    if resolved.starts_with(r"\\?\UNC\") || !resolved.starts_with(r"\\?\") {
+        return Err(io::Error::other(format!(
+            "Refusing non-local wintun.dll path '{}'",
+            resolved
+        )));
+    }
+    buf.push(0);
+    Ok(buf)
+}
+
+/// TOCTOU-free verified `LoadLibraryExW`:
+/// 1. Opens `wintun.dll` with `FILE_SHARE_READ` (blocking concurrent write/rename/delete on the inode
+///    and preventing any real ancestor directory along its canonical path from being renamed).
+/// 2. Verifies SHA-256 directly on the locked handle.
+/// 3. Resolves the canonical final path via `GetFinalPathNameByHandleW` (eliminating NTFS directory
+///    junction TOCTOU swaps on user-writable parent folders) and loads via `LoadLibraryExW` with
+///    `LOAD_LIBRARY_SEARCH_SYSTEM32` while keeping `lock_file` open.
 fn load_verified_wintun_api(dll_path: &Path) -> io::Result<WintunApi> {
     let (_, expected_sha256) =
         expected_wintun_arch_entry_and_sha256().map_err(io::Error::other)?;
@@ -471,12 +507,18 @@ fn load_verified_wintun_api(dll_path: &Path) -> io::Result<WintunApi> {
         )));
     }
 
-    let wide = to_wide_null(&dll_path.to_string_lossy());
-    let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+    let canonical_wide = final_local_path_from_handle(&lock_file)?;
+    let module = unsafe {
+        LoadLibraryExW(
+            canonical_wide.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
     if module.is_null() {
         return Err(io::Error::last_os_error());
     }
-    // `LoadLibraryW` has mapped the SEC_IMAGE section; lock_file can now be released safely.
+    // `LoadLibraryExW` has mapped the SEC_IMAGE section; lock_file can now be released safely.
     drop(lock_file);
 
     let api_res: io::Result<WintunApi> = unsafe {
@@ -802,6 +844,25 @@ mod tests {
             err
         );
         let _ = fs::remove_file(&tmp);
+
+        // Verify GetFinalPathNameByHandleW resolves canonical local path on locked handle
+        let tmp_ok = std::env::temp_dir().join(format!(
+            "rustsuite-final-path-test-{}.bin",
+            std::process::id()
+        ));
+        fs::write(&tmp_ok, b"ok").unwrap();
+        let f = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&tmp_ok)
+            .unwrap();
+        let resolved_wide = final_local_path_from_handle(&f).expect("canonical path");
+        assert_eq!(*resolved_wide.last().unwrap(), 0);
+        let resolved_str = String::from_utf16_lossy(&resolved_wide[..resolved_wide.len() - 1]);
+        assert!(resolved_str.starts_with(r"\\?\"));
+        assert!(!resolved_str.starts_with(r"\\?\UNC\"));
+        drop(f);
+        let _ = fs::remove_file(&tmp_ok);
 
         // Native iphlpapi outbound detection should succeed cleanly without spawning PowerShell
         if let Some(iface) = detect_default_outbound_interface() {

@@ -143,6 +143,7 @@ struct ActiveTcpFlow {
     connecting: bool,
     connect_started: Instant,
     backend_eof: bool,
+    backend_write_dead: bool,
     tun_eof: bool,
     tun_close_sent: bool,
     backend_write_shut: bool,
@@ -397,8 +398,9 @@ impl TunStack {
         let key = (src_ip, src_port);
         if !self.udp_nat.contains_key(&key) {
             if self.udp_nat.len() >= MAX_ACTIVE_UDP_NAT {
-                let cutoff = Instant::now() - Duration::from_secs(20);
-                self.udp_nat.retain(|_, v| v.last_activity > cutoff);
+                let now = Instant::now();
+                self.udp_nat
+                    .retain(|_, v| now.saturating_duration_since(v.last_activity) < Duration::from_secs(20));
             }
             if self.udp_nat.len() >= MAX_ACTIVE_UDP_NAT {
                 if let Some(oldest_key) = self
@@ -439,11 +441,10 @@ impl TunStack {
             entry.last_activity = now;
             if dst_port == 53 {
                 if let Some((txid, qname)) = parse_dns_query(payload) {
-                    let q_cutoff = now - DNS_QUERY_TTL;
                     while entry
                         .pending_dns_queries
                         .front()
-                        .is_some_and(|(_, _, _, ts)| *ts <= q_cutoff)
+                        .is_some_and(|(_, _, _, ts)| now.saturating_duration_since(*ts) >= DNS_QUERY_TTL)
                     {
                         entry.pending_dns_queries.pop_front();
                     }
@@ -473,8 +474,9 @@ impl TunStack {
                         entry.last_activity = now;
                         if remote.port() == 53 && n >= 12 {
                             let resp_txid = u16::from_be_bytes([buf[0], buf[1]]);
-                            let q_cutoff = now - DNS_QUERY_TTL;
-                            entry.pending_dns_queries.retain(|(_, _, _, ts)| *ts > q_cutoff);
+                            entry
+                                .pending_dns_queries
+                                .retain(|(_, _, _, ts)| now.saturating_duration_since(*ts) < DNS_QUERY_TTL);
                             if let Some(pos) = entry
                                 .pending_dns_queries
                                 .iter()
@@ -511,8 +513,8 @@ impl TunStack {
 
         // Evict stale NAT mappings (> 30s idle)
         if self.udp_nat.len() > 32 {
-            let cutoff = now - Duration::from_secs(30);
-            self.udp_nat.retain(|_, v| v.last_activity > cutoff);
+            self.udp_nat
+                .retain(|_, v| now.saturating_duration_since(v.last_activity) < Duration::from_secs(30));
         }
         progressed
     }
@@ -610,6 +612,9 @@ impl TunStack {
                 self.stats.total_tcp_flows += 1;
                 return;
             } else {
+                if let Some(rst) = build_ipv4_tcp_rst(pkt, ihl) {
+                    let _ = driver.write_packet(&rst);
+                }
                 return;
             }
         }
@@ -676,15 +681,17 @@ impl TunStack {
                 .unwrap_or_else(|| "-".to_string());
 
             let proxy_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.cfg.proxy_port));
-            let stream = TcpStream::connect_timeout(&proxy_addr, Duration::from_millis(500)).ok()?;
-            let _ = stream.set_nodelay(true);
-            let _ = stream.set_nonblocking(true);
+            // Non-blocking loopback connect so a stopped/restarting :8080 proxy never stalls
+            // the single-threaded TUN event loop (especially on Windows where closed loopback
+            // connect retries take ~1-2s). The `RS-TUN/1` preface is queued at the front of
+            // `to_backend` and drained as soon as the non-blocking connect completes.
+            let stream = nonblocking_outbound_connect(proxy_addr, None)?;
 
             let line = format!(
                 "RS-TUN/1 {} {} {} {} {}\r\n",
                 self.cfg.handoff_token, host_label, key.dst_port, pid, proc_b64
             );
-            (stream, line.into_bytes(), false)
+            (stream, line.into_bytes(), true)
         };
 
         let mut sock = TcpSocket::new(
@@ -709,6 +716,7 @@ impl TunStack {
             connecting,
             connect_started: now,
             backend_eof: false,
+            backend_write_dead: false,
             tun_eof: false,
             tun_close_sent: false,
             backend_write_shut: false,
@@ -731,25 +739,47 @@ impl TunStack {
         for (&key, flow) in self.flows.iter_mut() {
             let sock = self.sockets.get_mut::<TcpSocket>(flow.handle);
 
-            // Check non-blocking outbound connect completion for bypassed flows
+            // Check non-blocking outbound connect completion (both :8080 proxy and bypassed flows)
             if flow.connecting {
+                let connect_limit = if flow.bypassed {
+                    Duration::from_secs(10)
+                } else {
+                    Duration::from_secs(2)
+                };
                 if let Ok(Some(_)) = flow.backend.take_error() {
                     flow.backend_eof = true;
+                    flow.backend_write_dead = true;
+                    flow.to_backend.clear();
                     flow.connecting = false;
+                    if flow.to_tun.is_empty() && sock.send_queue() == 0 {
+                        sock.abort();
+                        remove_keys.push(key);
+                        continue;
+                    }
                 } else if flow.backend.peer_addr().is_ok() {
                     flow.connecting = false;
-                } else if now.duration_since(flow.connect_started) > Duration::from_secs(10) {
+                    progressed = true;
+                } else if now.duration_since(flow.connect_started) > connect_limit {
                     flow.backend_eof = true;
+                    flow.backend_write_dead = true;
+                    flow.to_backend.clear();
                     flow.connecting = false;
+                    if flow.to_tun.is_empty() && sock.send_queue() == 0 {
+                        sock.abort();
+                        remove_keys.push(key);
+                        continue;
+                    }
                 }
             }
 
             // A. Drain queued bytes to backend (:8080 or bypass)
-            while !flow.connecting && !flow.to_backend.is_empty() {
+            while !flow.connecting && !flow.backend_write_dead && !flow.to_backend.is_empty() {
                 let (s1, _) = flow.to_backend.as_slices();
                 match flow.backend.write(s1) {
                     Ok(0) => {
                         flow.backend_eof = true;
+                        flow.backend_write_dead = true;
+                        flow.to_backend.clear();
                         break;
                     }
                     Ok(n) => {
@@ -757,16 +787,21 @@ impl TunStack {
                         flow.last_activity = now;
                         progressed = true;
                     }
-                    Err(ref e) if is_would_block_or_connecting(e, flow.connecting) => break,
+                    Err(ref e) if is_would_block(e) => break,
                     Err(_) => {
                         flow.backend_eof = true;
+                        flow.backend_write_dead = true;
+                        flow.to_backend.clear();
                         break;
                     }
                 }
             }
 
             // B. Read from smoltcp (app -> proxy)
-            if sock.can_recv() && flow.to_backend.len() < TCP_SOCK_BUF * 2 {
+            if !flow.backend_write_dead
+                && sock.can_recv()
+                && flow.to_backend.len() < TCP_SOCK_BUF * 2
+            {
                 if let Ok(n) = sock.recv_slice(&mut tmp) {
                     if n > 0 {
                         flow.to_backend.extend(&tmp[..n]);
@@ -784,7 +819,12 @@ impl TunStack {
             {
                 flow.tun_eof = true;
             }
-            if flow.tun_eof && !flow.connecting && flow.to_backend.is_empty() && !flow.backend_write_shut {
+            if flow.tun_eof
+                && !flow.connecting
+                && !flow.backend_write_dead
+                && flow.to_backend.is_empty()
+                && !flow.backend_write_shut
+            {
                 flow.backend_write_shut = true;
                 let _ = flow.backend.shutdown(Shutdown::Write);
             }
@@ -801,7 +841,7 @@ impl TunStack {
                         flow.last_activity = now;
                         progressed = true;
                     }
-                    Err(ref e) if is_would_block_or_connecting(e, flow.connecting) => {}
+                    Err(ref e) if is_would_block(e) => {}
                     Err(_) => {
                         flow.backend_eof = true;
                         progressed = true;
@@ -893,15 +933,8 @@ fn is_bypassed_ai_agent_process(name: &str) -> bool {
         || stem.starts_with("language_server-")
 }
 
-fn is_would_block_or_connecting(e: &std::io::Error, connecting: bool) -> bool {
-    if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted {
-        return true;
-    }
-    if connecting {
-        return e.kind() == ErrorKind::NotConnected
-            || matches!(e.raw_os_error(), Some(36 | 37 | 57 | 115 | 10035 | 10057));
-    }
-    false
+fn is_would_block(e: &std::io::Error) -> bool {
+    e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted
 }
 
 #[cfg(target_os = "windows")]
@@ -1350,8 +1383,7 @@ fn snoop_dns_a_records_inner(
     }
 
     if cache.len() > MAX_DNS_CACHE_ENTRIES {
-        let cutoff = now - DNS_CACHE_TTL;
-        cache.retain(|_, (_, ts)| *ts > cutoff);
+        cache.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < DNS_CACHE_TTL);
     }
     if cache.len() > MAX_DNS_CACHE_ENTRIES {
         let mut by_age: Vec<(Ipv4Addr, Instant)> =

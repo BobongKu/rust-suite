@@ -394,9 +394,15 @@ struct TlsPassthroughConfigDto {
     auto_add: bool,
 }
 
+fn default_logger_enabled() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LoggerConfigDto {
+    #[serde(default = "default_logger_enabled")]
+    enabled: bool,
     #[serde(default = "default_memory_limit_mb")]
     memory_limit_mb: u32,
     #[serde(default = "default_max_kb")]
@@ -430,6 +436,7 @@ struct LoggerConfigDto {
 impl Default for LoggerConfigDto {
     fn default() -> Self {
         Self {
+            enabled: true,
             memory_limit_mb: default_memory_limit_mb(),
             max_request_kb: default_max_kb(),
             max_response_kb: default_max_kb(),
@@ -2201,6 +2208,16 @@ fn record_and_emit(app: &AppHandle, state: &Arc<AppState>, entry: LogEntry) {
                     }
                     let rb = old_entry.resident_bytes();
                     if rb > 0 {
+                        if !state.project_db.active().has_http_entry(*old_id) {
+                            let hl = state
+                                .highlights
+                                .read()
+                                .unwrap()
+                                .get(old_id)
+                                .cloned()
+                                .flatten();
+                            state.project_db.put_http_entry(*old_id, hl, old_entry);
+                        }
                         old_entry.detach_bodies_for_external(*old_id, Arc::clone(&loader));
                         resident_total = resident_total.saturating_sub(rb);
                     }
@@ -3939,11 +3956,14 @@ fn logger_set_enabled(state: State<'_, Arc<AppState>>, enabled: bool) -> bool {
 
 #[tauri::command]
 fn logger_config_get(state: State<'_, Arc<AppState>>) -> LoggerConfigDto {
-    state.logger_config.read().unwrap().clone()
+    let mut cfg = state.logger_config.read().unwrap().clone();
+    cfg.enabled = state.logging_enabled.load(Ordering::SeqCst);
+    cfg
 }
 
 #[tauri::command]
-fn logger_config_set(state: State<'_, Arc<AppState>>, cfg: LoggerConfigDto) -> LoggerConfigDto {
+fn logger_config_set(state: State<'_, Arc<AppState>>, mut cfg: LoggerConfigDto) -> LoggerConfigDto {
+    cfg.enabled = state.logging_enabled.load(Ordering::SeqCst);
     *state.logger_config.write().unwrap() = cfg.clone();
     if let Ok(json) = serde_json::to_string(&cfg) {
         state.ctx.settings().set("logger.config.json", &json);
@@ -10832,16 +10852,6 @@ fn decoder_smart_decode(input: String) -> SmartDecodeDto {
     }
 }
 
-#[tauri::command]
-fn decoder_hmac(key: String, message: String) -> Result<String, String> {
-    let mut mac = HmacSha256::new_from_slice(key.as_bytes()).map_err(|e| e.to_string())?;
-    mac.update(message.as_bytes());
-    let out = mac.finalize().into_bytes();
-    let hex = hex_lower(&out);
-    let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(out);
-    Ok(format!("hex: {}\nbase64url: {}", hex, b64u))
-}
-
 // ---- Comparer ----
 
 #[tauri::command]
@@ -12496,7 +12506,6 @@ fn main() {
             decoder_pipeline,
             decoder_analyze,
             decoder_smart_decode,
-            decoder_hmac,
             comparer_diff,
             sequencer_capture,
             sequencer_analyze,
@@ -12538,11 +12547,8 @@ fn main() {
             mcp::mcp_start,
             mcp::mcp_stop,
             mcp::mcp_config_save,
-            mcp::mcp_set_system_proxy,
             mcp::mcp_set_os_ca_trust,
             mcp::mcp_clear_auto_bypassed_hosts,
-            platform_proxy::proxy_capture_set_mode,
-            platform_proxy::proxy_capture_set_tcp,
             platform_proxy::proxy_launch_terminal,
             platform_proxy::proxy_capture_diagnose,
             tun_capture::tun_status,
@@ -12565,12 +12571,10 @@ fn main() {
             tcp_proxy::tcp_set_intercept,
             tcp_proxy::tcp_history_list,
             tcp_proxy::tcp_history_clear,
-            tcp_proxy::tcp_update_note,
             tcp_proxy::tcp_intercept_list,
             tcp_proxy::tcp_intercept_resolve,
             tcp_proxy::tcp_intercept_resolve_all,
             tcp_proxy::tcp_repeater_send,
-            tcp_proxy::protocol_inspect,
             tcp_proxy::protocol_build_mqtt_publish,
             tcp_proxy::protocol_build_mqtt_connect,
             tcp_proxy::protocol_build_mqtt_subscribe,
@@ -12581,7 +12585,6 @@ fn main() {
             tcp_proxy::tcp_codec_encrypt_payload,
             tcp_proxy::tcp_codec_profiles_list,
             tcp_proxy::tcp_codec_profile_save,
-            tcp_proxy::tcp_codec_profile_delete,
             tcp_proxy::tcp_connection_keys_get,
             tcp_proxy::tcp_connection_keys_set,
             attack_surface::attack_surface_snapshot,

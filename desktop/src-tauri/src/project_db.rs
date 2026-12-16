@@ -173,10 +173,12 @@ impl TrigramBloom {
     }
 
     /// Returns `false` ONLY when `needle` is provably absent from the indexed request/response bytes.
-    /// Guarantees 0% false negatives; returns `true` for needles shorter than 3 bytes.
+    /// Guarantees 0% false negatives: returns `true` for needles shorter than 3 bytes OR any
+    /// non-ASCII needle (since HTTP responses may use EUC-KR/Shift-JIS/GBK/Latin-1 or Unicode
+    /// case-folding whose wire bytes differ from UTF-8 `needle.as_bytes()`).
     pub fn might_contain_ci(&self, needle: &str) -> bool {
         let bytes = needle.as_bytes();
-        if bytes.len() < 3 {
+        if bytes.len() < 3 || !needle.is_ascii() {
             return true;
         }
         let mut a = bytes[0].to_ascii_lowercase();
@@ -627,24 +629,37 @@ impl ProjectDbSession {
         Ok(Self::spawn(Arc::new(db), path, true, HashMap::new()))
     }
 
-    pub fn create_empty_disk(
+    /// Stages an empty initialized v2 `.rsuite` redb file at a unique sibling temporary path
+    /// without touching `target` yet. Callers overwriting an active Windows DB can release the
+    /// old `LockFileEx` handle only after staging succeeds, then call `finalize_staged_disk`.
+    pub fn stage_empty_disk_temp(
         target: &Path,
         header: &ProjectDbHeader,
         state: &ProjectDbStateSnapshot,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<PathBuf, String> {
         let tmp = unique_sibling_temp_path(target, "create");
         let res = (|| -> Result<(), String> {
             let db = create_secure_redb_file(&tmp)?;
             write_header_and_state(&db, header, state)?;
             drop(db);
             ensure_owner_only_file(&tmp);
-            rename_replace_file(&tmp, target)
-                .map_err(|e| format!("Failed to move project DB to {}: {}", target.display(), e))?;
             Ok(())
         })();
         if let Err(err) = res {
             let _ = fs::remove_file(&tmp);
             return Err(err);
+        }
+        Ok(tmp)
+    }
+
+    pub fn finalize_staged_disk(tmp: &Path, target: &Path) -> Result<Arc<Self>, String> {
+        if let Err(e) = rename_replace_file(tmp, target) {
+            let _ = fs::remove_file(tmp);
+            return Err(format!(
+                "Failed to move project DB to {}: {}",
+                target.display(),
+                e
+            ));
         }
         let db = Database::open(target)
             .map_err(|e| format!("Failed to open created project DB {}: {}", target.display(), e))?;
@@ -660,10 +675,6 @@ impl ProjectDbSession {
             Database::open(path)
                 .map_err(|e| format!("Failed to open Rust Suite DB {}: {}", path.display(), e))?,
         );
-        let pending_http: Arc<RwLock<HashMap<u64, Arc<StoredHttpBodies>>>> =
-            Arc::new(RwLock::new(HashMap::new()));
-        let pending_ws: Arc<RwLock<HashMap<u64, Arc<Vec<u8>>>>> =
-            Arc::new(RwLock::new(HashMap::new()));
 
         let rtx = db
             .begin_read()
@@ -682,6 +693,18 @@ impl ProjectDbSession {
                 "Unsupported project format '{}' (expected '{}').",
                 fmt_str, PROJECT_FORMAT_ID
             ));
+        }
+        if let Some(ver_bytes) = meta_kv.get(KEY_VERSION).map_err(|e| e.to_string())? {
+            if let Ok(ver_str) = std::str::from_utf8(ver_bytes.value()) {
+                if let Ok(ver) = ver_str.trim().parse::<u32>() {
+                    if ver > PROJECT_DB_FORMAT_VERSION {
+                        return Err(format!(
+                            "Project file uses newer format version {} (this build supports up to {}). Please upgrade Rust Suite.",
+                            ver, PROJECT_DB_FORMAT_VERSION
+                        ));
+                    }
+                }
+            }
         }
 
         let header_lz4 = meta_kv
@@ -782,10 +805,6 @@ impl ProjectDbSession {
                 ws_frames.push((id, frame));
             }
         }
-        // Keep unused temp handles out of scope cleanly.
-        drop(pending_http);
-        drop(pending_ws);
-
         Ok((
             session,
             LoadedV2Project {
@@ -1102,6 +1121,11 @@ impl ProjectDbSession {
         // Release the shared `Arc<Database>` immediately after the writer thread exits so
         // `redb`'s OS advisory lock is freed right away (even if detached `LogEntry` handles remain).
         *self.db_slot.write().unwrap_or_else(|e| e.into_inner()) = None;
+        // Clean up temporary session files immediately on shutdown (since `AppState` is held
+        // by Tauri/signal guard threads and `Drop` never runs on clean process exit).
+        if self.is_temp {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -1469,8 +1493,12 @@ impl ProjectDbManager {
         old
     }
 
+    pub fn create_fresh_temporary(&self) -> Result<Arc<ProjectDbSession>, String> {
+        ProjectDbSession::open_temporary(&self.temp_root)
+    }
+
     pub fn reset_to_fresh_temporary(&self) -> Result<Arc<ProjectDbSession>, String> {
-        let fresh = ProjectDbSession::open_temporary(&self.temp_root)?;
+        let fresh = self.create_fresh_temporary()?;
         let old = self.swap_session(Arc::clone(&fresh));
         old.shutdown_writer();
         Ok(fresh)

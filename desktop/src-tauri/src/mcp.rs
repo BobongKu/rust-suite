@@ -6,7 +6,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 
 const MCP_CONFIG_KEY: &str = "mcp.config.json";
 const MCP_SERVER_NAME: &str = "rust-suite-mcp";
-pub(crate) const MCP_SERVER_VERSION: &str = "0.2.1";
+pub(crate) const MCP_SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_MCP_LOGS: usize = 500;
 const MAX_CONCURRENT_MCP_CONNS: usize = 64;
@@ -1764,6 +1764,27 @@ fn compact_tcp_listener_json(l: &crate::tcp_proxy::TcpListenerDto) -> serde_json
     })
 }
 
+/// Unified MCP HTTP message sanitizer + secret redactor: strips invisible Unicode Tag/Bidi
+/// prompt-injection characters, then (when `redact_secrets` is true) redacts sensitive URL
+/// query/path segments in the request line, sensitive HTTP headers, JWTs, and inline JSON/form secrets.
+fn redact_http_message_for_mcp(raw: &str, redact_secrets: bool) -> String {
+    let clean = sanitize_untrusted_text(raw);
+    if !redact_secrets {
+        return clean;
+    }
+    let req_line = redact_http_request_line_secrets(&clean);
+    redact_inline_secrets(&req_line).0
+}
+
+fn redact_url_for_mcp(url: &str, redact_secrets: bool) -> String {
+    let clean = sanitize_untrusted_text(url);
+    if redact_secrets {
+        redact_query_string_secrets(&clean)
+    } else {
+        clean
+    }
+}
+
 /// Applies MCP `redact_secrets`, untrusted-text sanitization, and `max_body_bytes` truncation
 /// to an `OrganizerItemDto` before returning it to an AI client.
 fn sanitize_organizer_dto_for_mcp(
@@ -1771,14 +1792,11 @@ fn sanitize_organizer_dto_for_mcp(
     redact_secrets: bool,
     max_body: usize,
 ) -> OrganizerItemDto {
-    let req_clean = {
-        let s = sanitize_untrusted_text(&dto.request_raw);
-        if redact_secrets { redact_http_secrets(&s) } else { s }
-    };
-    let resp_clean = {
-        let s = sanitize_untrusted_text(&dto.response_raw);
-        if redact_secrets { redact_http_secrets(&s) } else { s }
-    };
+    let req_clean = redact_http_message_for_mcp(&dto.request_raw, redact_secrets);
+    let resp_clean = redact_http_message_for_mcp(&dto.response_raw, redact_secrets);
+    dto.host = sanitize_untrusted_text(&dto.host);
+    dto.url = redact_url_for_mcp(&dto.url, redact_secrets);
+    dto.notes = sanitize_untrusted_text(&dto.notes);
     dto.request_raw = truncate_utf8(&req_clean, max_body).0;
     dto.response_raw = truncate_utf8(&resp_clean, max_body).0;
     dto
@@ -2553,6 +2571,7 @@ fn collect_captured_requests_since(
     state: &AppState,
     after_id: u64,
     limit: usize,
+    redact_secrets: bool,
 ) -> Vec<serde_json::Value> {
     let deleted = state.deleted_ids.read().unwrap().clone();
     let idx = state.entry_index.lock().unwrap();
@@ -2564,12 +2583,12 @@ fn collect_captured_requests_since(
         let dto = entry_to_dto(*id, state, e);
         out.push(serde_json::json!({
             "id": dto.id,
-            "method": dto.method,
-            "host": dto.host,
-            "url": dto.url,
+            "method": sanitize_untrusted_text(&dto.method),
+            "host": sanitize_untrusted_text(&dto.host),
+            "url": redact_url_for_mcp(&dto.url, redact_secrets),
             "statusCode": dto.status_code,
             "length": dto.length,
-            "mimeType": dto.mime_type,
+            "mimeType": sanitize_untrusted_text(&dto.mime_type),
         }));
         if out.len() >= limit {
             break;
@@ -2630,10 +2649,22 @@ pub(crate) fn execute_tool(
             let sys_proxy_on = state.mcp.capture.system_proxy_status().0;
             let capture_mode = crate::platform_proxy::current_capture_mode(state);
             let tcp_st = crate::tcp_proxy::current_tcp_status(state);
+            let tun_st = crate::tun_capture::current_tun_status(state);
+            let effective_capture_mode = if tun_st.running {
+                "tun"
+            } else {
+                capture_mode.as_str()
+            };
+            let tcp_wrapper_path = if cfg!(unix) {
+                serde_json::json!(base.join("bin").join("rustsuite-tcp").to_string_lossy())
+            } else {
+                serde_json::Value::Null
+            };
             let out = serde_json::json!({
                 "proxy": proxy_st,
                 "project": session,
                 "tcp": tcp_st,
+                "tun": tun_st,
                 "mcp": {
                     "readOnly": cfg.read_only,
                     "maxBodyBytes": cfg.max_body_bytes,
@@ -2641,7 +2672,7 @@ pub(crate) fn execute_tool(
                     "redactSecrets": cfg.redact_secrets,
                     "enforceScopeForActive": cfg.enforce_scope_for_active,
                     "bypassLlmApis": cfg.bypass_llm_apis,
-                    "captureMode": capture_mode.as_str(),
+                    "captureMode": effective_capture_mode,
                     "agentProxyEnabled": cfg.agent_proxy_enabled,
                     "tcpCaptureEnabled": cfg.tcp_capture_enabled || crate::platform_proxy::active_socks5_listener_port(state).is_some(),
                     "systemProxyEnabled": sys_proxy_on,
@@ -2657,7 +2688,7 @@ pub(crate) fn execute_tool(
                     "caSpki": state.proxy.ca().spki_fingerprint().unwrap_or_default(),
                     "proxyEnvPath": base.join("proxy-active.env").to_string_lossy(),
                     "proxychainsConfPath": base.join("proxychains.conf").to_string_lossy(),
-                    "tcpWrapperPath": base.join("bin").join("rustsuite-tcp").to_string_lossy(),
+                    "tcpWrapperPath": tcp_wrapper_path,
                     "runtimeJsonPath": base.join("runtime.json").to_string_lossy(),
                 }
             });
@@ -2718,16 +2749,12 @@ pub(crate) fn execute_tool(
                         continue;
                     }
                 }
+                let safe_url = redact_url_for_mcp(&dto.url, cfg.redact_secrets);
                 if let Some(ref sq) = search_q {
-                    let url_hay = if cfg.redact_secrets {
-                        redact_query_string_secrets(&dto.url)
-                    } else {
-                        dto.url.clone()
-                    };
                     let meta_hay = format!(
                         "{} {} {} {} {}",
                         dto.host,
-                        url_hay,
+                        safe_url,
                         dto.notes,
                         dto.client_process.as_deref().unwrap_or(""),
                         dto.client_pid.map(|p| p.to_string()).unwrap_or_default(),
@@ -2739,16 +2766,8 @@ pub(crate) fn execute_tool(
                             continue;
                         }
                         let full = entry_to_dto(*id, state, e);
-                        let req_hay = if cfg.redact_secrets {
-                            redact_http_secrets(&full.request_raw)
-                        } else {
-                            full.request_raw
-                        };
-                        let resp_hay = if cfg.redact_secrets {
-                            redact_http_secrets(&full.response_raw)
-                        } else {
-                            full.response_raw
-                        };
+                        let req_hay = redact_http_message_for_mcp(&full.request_raw, cfg.redact_secrets);
+                        let resp_hay = redact_http_message_for_mcp(&full.response_raw, cfg.redact_secrets);
                         if !req_hay.to_lowercase().contains(sq)
                             && !resp_hay.to_lowercase().contains(sq)
                         {
@@ -2759,20 +2778,20 @@ pub(crate) fn execute_tool(
                 matched.push(serde_json::json!({
                     "id": dto.id,
                     "tool": dto.tool,
-                    "method": dto.method,
-                    "host": dto.host,
-                    "url": dto.url,
+                    "method": sanitize_untrusted_text(&dto.method),
+                    "host": sanitize_untrusted_text(&dto.host),
+                    "url": safe_url,
                     "statusCode": dto.status_code,
                     "length": dto.length,
-                    "mimeType": dto.mime_type,
+                    "mimeType": sanitize_untrusted_text(&dto.mime_type),
                     "inScope": dto.in_scope,
                     "hasParams": dto.has_params,
                     "responseTimeMs": dto.response_time_ms,
                     "time": dto.time,
                     "clientPid": dto.client_pid,
-                    "clientProcess": dto.client_process,
+                    "clientProcess": dto.client_process.as_deref().map(sanitize_untrusted_text),
                     "highlight": dto.highlight,
-                    "notes": dto.notes,
+                    "notes": sanitize_untrusted_text(&dto.notes),
                 }));
             }
             let total = matched.len();
@@ -2807,43 +2826,38 @@ pub(crate) fn execute_tool(
                     .ok_or_else(|| (format!("History entry {} not found", target_id), false))?
             };
             let dto = entry_to_dto(target_id, state, &entry);
-            let req_clean = {
-                let s = sanitize_untrusted_text(&dto.request_raw);
-                if cfg.redact_secrets { redact_http_secrets(&s) } else { s }
-            };
-            let resp_clean = {
-                let s = sanitize_untrusted_text(&dto.response_raw);
-                if cfg.redact_secrets { redact_http_secrets(&s) } else { s }
-            };
+            let safe_url = redact_url_for_mcp(&dto.url, cfg.redact_secrets);
+            let req_clean = redact_http_message_for_mcp(&dto.request_raw, cfg.redact_secrets);
+            let resp_clean = redact_http_message_for_mcp(&dto.response_raw, cfg.redact_secrets);
             let (req_text, req_trunc) = truncate_utf8(&req_clean, max_body);
             let (resp_text, resp_trunc) = truncate_utf8(&resp_clean, max_body);
             let out = serde_json::json!({
                 "id": dto.id,
                 "tool": dto.tool,
-                "method": dto.method,
-                "host": dto.host,
+                "method": sanitize_untrusted_text(&dto.method),
+                "host": sanitize_untrusted_text(&dto.host),
                 "port": dto.port,
                 "secure": dto.secure,
-                "url": dto.url,
+                "url": safe_url,
                 "protocol": dto.protocol,
                 "statusCode": dto.status_code,
                 "length": dto.length,
-                "mimeType": dto.mime_type,
+                "mimeType": sanitize_untrusted_text(&dto.mime_type),
                 "inScope": dto.in_scope,
                 "responseTimeMs": dto.response_time_ms,
                 "time": dto.time,
                 "highlight": dto.highlight,
-                "notes": dto.notes,
-                "error": entry.error(),
+                "notes": sanitize_untrusted_text(&dto.notes),
+                "error": sanitize_untrusted_text(&entry.error()),
                 "clientPid": dto.client_pid,
-                "clientProcess": dto.client_process,
+                "clientProcess": dto.client_process.as_deref().map(sanitize_untrusted_text),
                 "secretsRedacted": cfg.redact_secrets,
                 "requestTruncated": req_trunc,
                 "responseTruncated": resp_trunc,
                 "requestRaw": req_text,
                 "responseRaw": resp_text,
             });
-            Ok((out, format!("{} {} ({})", dto.method, dto.url, dto.status_code)))
+            Ok((out, format!("{} {} ({})", dto.method, safe_url, dto.status_code)))
         }
 
         "search_http_traffic" => {
@@ -2885,16 +2899,8 @@ pub(crate) fn execute_tool(
                 }
                 let dto = entry_to_dto(*id, state, e);
                 let mut snippets = Vec::new();
-                let req_blob = if cfg.redact_secrets {
-                    redact_http_secrets(&dto.request_raw)
-                } else {
-                    dto.request_raw.clone()
-                };
-                let resp_blob = if cfg.redact_secrets {
-                    redact_http_secrets(&dto.response_raw)
-                } else {
-                    dto.response_raw.clone()
-                };
+                let req_blob = redact_http_message_for_mcp(&dto.request_raw, cfg.redact_secrets);
+                let resp_blob = redact_http_message_for_mcp(&dto.response_raw, cfg.redact_secrets);
                 for (where_label, blob) in [("request", &req_blob), ("response", &resp_blob)] {
                     for line in blob.lines() {
                         let matched = match &compiled {
@@ -2920,9 +2926,9 @@ pub(crate) fn execute_tool(
                 if !snippets.is_empty() {
                     hits.push(serde_json::json!({
                         "id": dto.id,
-                        "method": dto.method,
-                        "host": dto.host,
-                        "url": dto.url,
+                        "method": sanitize_untrusted_text(&dto.method),
+                        "host": sanitize_untrusted_text(&dto.host),
+                        "url": redact_url_for_mcp(&dto.url, cfg.redact_secrets),
                         "statusCode": dto.status_code,
                         "matches": snippets
                     }));
@@ -2955,14 +2961,16 @@ pub(crate) fn execute_tool(
                 if in_scope_only && !dto.in_scope {
                     continue;
                 }
-                let key = (dto.host.clone(), dto.method.clone(), dto.path.clone());
+                let safe_path = redact_url_for_mcp(&dto.path, cfg.redact_secrets);
+                let safe_host = sanitize_untrusted_text(&dto.host);
+                let key = (safe_host.clone(), dto.method.clone(), safe_path.clone());
                 if seen.insert(key) {
-                    by_host.entry(dto.host.clone()).or_default().push(serde_json::json!({
+                    by_host.entry(safe_host).or_default().push(serde_json::json!({
                         "entryId": dto.id,
-                        "method": dto.method,
-                        "path": dto.path,
+                        "method": sanitize_untrusted_text(&dto.method),
+                        "path": safe_path,
                         "statusCode": dto.status_code,
-                        "mimeType": dto.mime_type,
+                        "mimeType": sanitize_untrusted_text(&dto.mime_type),
                         "inScope": dto.in_scope,
                     }));
                 }
@@ -3249,11 +3257,13 @@ pub(crate) fn execute_tool(
             let notes = args.get("notes").and_then(|v| v.as_str()).map(|s| s.to_string());
             let highlight = args.get("highlight").and_then(|v| v.as_str()).map(|s| s.to_string());
 
-            let idx = state.entry_index.lock().unwrap();
-            let (_, entry) = idx
-                .iter()
-                .find(|(id, _)| *id == target_id)
-                .ok_or_else(|| (format!("History entry {} not found", target_id), false))?;
+            let entry = {
+                let idx = state.entry_index.lock().unwrap();
+                idx.iter()
+                    .find(|(id, _)| *id == target_id)
+                    .map(|(_, e)| e.clone())
+                    .ok_or_else(|| (format!("History entry {} not found", target_id), false))?
+            };
             if clear {
                 entry.set_notes(None);
                 entry.set_highlight(None);
@@ -3280,6 +3290,14 @@ pub(crate) fn execute_tool(
                     }
                 }
             }
+            let persisted_hl = state
+                .highlights
+                .read()
+                .unwrap()
+                .get(&target_id)
+                .cloned()
+                .flatten();
+            state.project_db.update_http_meta(target_id, persisted_hl, &entry);
             project::mark_project_dirty(state);
             state.mcp.emit_event("mcp-state-changed", serde_json::json!({ "scope": "history", "id": target_id }));
             Ok((
@@ -3342,6 +3360,8 @@ pub(crate) fn execute_tool(
             let id = state.next_id.fetch_add(1, Ordering::SeqCst);
             state.organizer_item_collection.write().unwrap().insert(id, collection.clone());
             state.organizer_index.lock().unwrap().push((id, Arc::clone(&arc)));
+            let rec = project::organizer_item_to_saved_record(state, id, &arc);
+            state.project_db.put_organizer_item(&rec);
             let dto = sanitize_organizer_dto_for_mcp(
                 organizer_item_to_dto(id, state, &arc),
                 cfg.redact_secrets,
@@ -3418,6 +3438,9 @@ pub(crate) fn execute_tool(
             }
 
             if !deleted_ids.is_empty() || remove_empty_col {
+                for del_id in &deleted_ids {
+                    state.project_db.delete_organizer_item(*del_id);
+                }
                 project::mark_project_dirty(state);
                 state.mcp.emit_event(
                     "mcp-state-changed",
@@ -3643,15 +3666,13 @@ pub(crate) fn execute_tool(
             entry.set_duration_millis(elapsed_ms);
             state.ctx.store().add(entry.clone());
             let entry_id = state.next_id.fetch_add(1, Ordering::SeqCst);
+            state.project_db.put_http_entry(entry_id, None, &entry);
             let dto = entry_to_dto(entry_id, state, &entry);
             state.entry_index.lock().unwrap().push((entry_id, entry));
             project::mark_project_dirty(state);
             state.mcp.emit_event("traffic-added", dto);
 
-            let resp_clean = {
-                let s = sanitize_untrusted_text(&resp_text);
-                if cfg.redact_secrets { redact_http_secrets(&s) } else { s }
-            };
+            let resp_clean = redact_http_message_for_mcp(&resp_text, cfg.redact_secrets);
             let (resp_trimmed, truncated) = truncate_utf8(&resp_clean, max_body);
             Ok((
                 serde_json::json!({
@@ -4608,7 +4629,7 @@ pub(crate) fn execute_tool(
             if let Some(first) = tabs.first() {
                 state.browser_cdp.set_active_tab(Some(first.id.clone()));
             }
-            let captured = collect_captured_requests_since(state, before_id, 25);
+            let captured = collect_captured_requests_since(state, before_id, 25, cfg.redact_secrets);
             state.mcp.emit_event(
                 "mcp-state-changed",
                 serde_json::json!({ "scope": "browser", "cdpPort": cdp_port }),
@@ -4628,7 +4649,7 @@ pub(crate) fn execute_tool(
                 out["navigation"] = nav;
             }
             Ok((
-                out,
+                sanitize_json_strings(out),
                 format!("launched {} (cdp :{})", ver.browser, cdp_port),
             ))
         }
@@ -4669,9 +4690,13 @@ pub(crate) fn execute_tool(
                     let tab = crate::browser_cdp::open_new_tab(port, validated_new_url.as_deref())
                         .map_err(|e| map_cdp_error(state, port, e))?;
                     state.browser_cdp.set_active_tab(Some(tab.id.clone()));
-                    let sum = format!("opened tab {} ({})", tab.id, tab.url);
+                    let sum = format!(
+                        "opened tab {} ({})",
+                        tab.id,
+                        redact_url_for_mcp(&tab.url, cfg.redact_secrets)
+                    );
                     Ok((
-                        serde_json::json!({ "action": "new", "tab": tab }),
+                        sanitize_json_strings(serde_json::json!({ "action": "new", "tab": tab })),
                         sum,
                     ))
                 }
@@ -4724,14 +4749,14 @@ pub(crate) fn execute_tool(
                             }
                         };
                     Ok((
-                        serde_json::json!({
+                        sanitize_json_strings(serde_json::json!({
                             "action": "close",
                             "closedTabId": tab_id,
                             "remainingCount": remaining.len(),
                             "windowClosed": window_closed,
                             "browserClosed": browser_closed,
                             "tabs": remaining,
-                        }),
+                        })),
                         format!(
                             "closed tab {}{}",
                             tab_id,
@@ -4826,21 +4851,24 @@ pub(crate) fn execute_tool(
             .map_err(|e| map_cdp_error(state, port, e))?;
             state.browser_cdp.set_active_tab(Some(tab.id.clone()));
             std::thread::sleep(Duration::from_millis(200));
-            let captured = collect_captured_requests_since(state, before_id, 25);
+            let captured = collect_captured_requests_since(state, before_id, 25, cfg.redact_secrets);
             let cap_count = captured.len();
             if let Some(obj) = nav.as_object_mut() {
                 obj.insert("capturedRequestCount".to_string(), serde_json::json!(cap_count));
                 obj.insert("capturedRequests".to_string(), serde_json::json!(captured));
             }
             attach_intercept_warning_if_active(state, &mut nav);
-            let final_url = nav.get("url").and_then(|v| v.as_str()).unwrap_or(&tab.url);
+            let final_url = redact_url_for_mcp(
+                nav.get("url").and_then(|v| v.as_str()).unwrap_or(&tab.url),
+                cfg.redact_secrets,
+            );
             let dialog_suffix = if nav.get("dialog").is_some() {
                 " [JS dialog open]"
             } else {
                 ""
             };
             Ok((
-                nav.clone(),
+                sanitize_json_strings(nav),
                 format!("{} {} (+{} req){}", action, final_url, cap_count, dialog_suffix),
             ))
         }
@@ -4898,7 +4926,7 @@ pub(crate) fn execute_tool(
                 }
             }
 
-            let captured = collect_captured_requests_since(state, before_id, 25);
+            let captured = collect_captured_requests_since(state, before_id, 25, cfg.redact_secrets);
             let cap_count = captured.len();
             if let Some(obj) = out.as_object_mut() {
                 obj.insert("capturedRequestCount".to_string(), serde_json::json!(cap_count));
@@ -4911,7 +4939,7 @@ pub(crate) fn execute_tool(
                 .or(interact_args.key)
                 .unwrap_or("page");
             Ok((
-                out,
+                sanitize_json_strings(out),
                 format!("{} {} (+{} req){}", action, target_hint, cap_count, new_tab_note),
             ))
         }
@@ -4936,7 +4964,13 @@ pub(crate) fn execute_tool(
             let res = crate::browser_cdp::eval_js(&tab, expression, await_promise)
                 .map_err(|e| map_cdp_error(state, port, e))?;
             state.browser_cdp.set_active_tab(Some(tab.id.clone()));
-            Ok((res, format!("evaluated JS on {}", tab.url)))
+            Ok((
+                sanitize_json_strings(res),
+                format!(
+                    "evaluated JS on {}",
+                    redact_url_for_mcp(&tab.url, cfg.redact_secrets)
+                ),
+            ))
         }
 
         "get_attack_surface_overview" => {
@@ -4949,12 +4983,12 @@ pub(crate) fn execute_tool(
                 .get("include_static")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let out = crate::attack_surface::build_ai_overview_json(
+            let out = sanitize_json_strings(crate::attack_surface::build_ai_overview_json(
                 state,
                 host,
                 in_scope_only,
                 include_static,
-            );
+            ));
             let eps = out["totals"]["canonicalEndpoints"].as_u64().unwrap_or(0);
             let unv = out["totals"]["unvisitedDiscovered"].as_u64().unwrap_or(0);
             let prins = out["totals"]["principals"].as_u64().unwrap_or(0);
@@ -5181,13 +5215,13 @@ pub(crate) fn execute_tool(
             let diff_count = scoped_diffs.len();
             let prin_count = scoped_principals.len();
             Ok((
-                serde_json::json!({
+                sanitize_json_strings(serde_json::json!({
                     "principals": scoped_principals,
                     "statusDiffCount": diff_count,
                     "statusDiffs": scoped_diffs,
                     "rowCount": count,
                     "rows": rows,
-                }),
+                })),
                 format!("{} endpoints x {} principals ({} status diffs)", count, prin_count, diff_count),
             ))
         }
@@ -5221,7 +5255,7 @@ pub(crate) fn execute_tool(
                 .collect();
             let n = flows.len();
             Ok((
-                serde_json::json!({ "count": n, "flows": flows }),
+                sanitize_json_strings(serde_json::json!({ "count": n, "flows": flows })),
                 format!("{} data flow edges", n),
             ))
         }
@@ -6609,14 +6643,6 @@ pub fn mcp_config_save(
     let st = current_status_dto(&state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     Ok(st)
-}
-
-#[tauri::command]
-pub fn mcp_set_system_proxy(
-    state: State<'_, Arc<AppState>>,
-    enabled: bool,
-) -> Result<McpStatusDto, String> {
-    apply_system_proxy(&state, enabled)
 }
 
 #[tauri::command]
