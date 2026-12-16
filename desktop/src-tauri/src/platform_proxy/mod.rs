@@ -230,26 +230,46 @@ fn known_proxy_listener_ports(state: &AppState) -> Vec<i32> {
     ports
 }
 
+/// Active SOCKS5 port for TCP capture.
+/// Under the unified single-port architecture, the primary HTTP proxy listener (`:8080`)
+/// natively multiplexes HTTP + HTTPS CONNECT + SOCKS5 + SOCKS4 + Direct TLS and routes
+/// HTTP/WebSocket -> Proxy tab and non-HTTP -> TCP tab. Any explicit user-created custom
+/// SOCKS5 listener is honored first; otherwise the unified proxy port is returned whenever
+/// TCP capture is enabled.
 pub(crate) fn active_socks5_listener_port(state: &AppState) -> Option<u16> {
-    crate::tcp_proxy::list_tcp_listeners(state)
+    if let Some(custom) = crate::tcp_proxy::list_tcp_listeners(state)
         .into_iter()
         .find(|l| l.running && l.mode == "socks5")
-        .map(|l| l.listen_port)
+    {
+        return Some(custom.listen_port);
+    }
+    if state.mcp.config.read().unwrap().tcp_capture_enabled {
+        return active_proxy_listener_port(state).and_then(|p| u16::try_from(p).ok());
+    }
+    None
 }
 
 pub(crate) fn active_socks5_listener_url(state: &AppState) -> Option<String> {
-    crate::tcp_proxy::list_tcp_listeners(state)
+    if let Some(custom) = crate::tcp_proxy::list_tcp_listeners(state)
         .into_iter()
         .find(|l| l.running && l.mode == "socks5")
-        .map(|l| format!("socks5h://{}:{}", l.bind_host, l.listen_port))
+    {
+        return Some(format!("socks5h://{}:{}", custom.bind_host, custom.listen_port));
+    }
+    if state.mcp.config.read().unwrap().tcp_capture_enabled {
+        return active_proxy_listener_port(state).map(|p| format!("socks5h://127.0.0.1:{}", p));
+    }
+    None
 }
 
 fn known_socks_listener_ports(state: &AppState) -> Vec<i32> {
-    let mut ports: Vec<i32> = crate::tcp_proxy::list_tcp_listeners(state)
-        .into_iter()
-        .filter(|l| l.mode == "socks5")
-        .map(|l| l.listen_port as i32)
-        .collect();
+    let mut ports: Vec<i32> = known_proxy_listener_ports(state);
+    for l in crate::tcp_proxy::list_tcp_listeners(state) {
+        if l.mode == "socks5" && !ports.contains(&(l.listen_port as i32)) {
+            ports.push(l.listen_port as i32);
+        }
+    }
+    // Keep legacy :1080 in recovery list so orphaned OS proxy entries from older versions are cleaned up
     if !ports.contains(&1080) {
         ports.push(1080);
     }
@@ -352,6 +372,10 @@ pub fn set_os_ca_trust(state: &AppState, trusted: bool) -> Result<(), String> {
         return Err("Automatic OS CA trust toggle is supported on macOS and Windows. On Linux, CLI & AI Agents mode uses ca-bundle.pem automatically, or install ca.pem with update-ca-certificates.".to_string());
     }
     let _ = refresh_os_ca_trust(state);
+    if trusted {
+        // Clear any hosts that were auto-bypassed before CA trust was installed
+        sync_effective_tls_passthrough(state);
+    }
     Ok(())
 }
 
@@ -677,18 +701,19 @@ pub fn set_capture_mode(
 
     let want_cli = matches!(mode, CaptureMode::Cli | CaptureMode::System);
     let want_sys = matches!(mode, CaptureMode::System);
-    let want_tcp = {
+    {
         let mut cfg = state.mcp.config.write().unwrap();
         cfg.agent_proxy_enabled = want_cli;
-        let tcp_en = cfg.tcp_capture_enabled;
         let cloned = cfg.clone();
         drop(cfg);
         crate::mcp::persist_mcp_config(state, &cloned);
-        tcp_en
-    };
+    }
 
-    if want_cli && want_tcp {
-        let _ = crate::tcp_proxy::ensure_managed_socks5_listener(state);
+    // Retire any legacy separate :1080 listener — the unified :8080 listener handles HTTP + SOCKS5
+    crate::tcp_proxy::stop_managed_socks5_listener(state);
+    if want_sys {
+        // Start System Proxy mode with a clean TLS passthrough table (no stale auto-bypassed hosts)
+        sync_effective_tls_passthrough(state);
     }
 
     // Apply OS system proxy transition first; if enabling system proxy fails, keep CLI state clean
@@ -702,18 +727,21 @@ pub fn set_capture_mode(
     Ok(st)
 }
 
-/// One-click toggle for turnkey TCP (SOCKS5) traffic capture:
-/// starts/stops the managed `127.0.0.1:1080` SOCKS5 listener (Auto-TLS MITM + LLM bypass)
+/// One-click toggle for turnkey non-HTTP TCP / SOCKS5 traffic capture on the unified proxy port
+/// (`127.0.0.1:8080`, Auto-TLS SNI MITM + content-driven HTTP/WS vs TCP routing)
 /// and immediately syncs `ALL_PROXY`, `proxychains.conf`, `rustsuite-tcp`, and OS System SOCKS5 proxy.
 pub fn set_tcp_capture_enabled(
     state: &Arc<AppState>,
     enabled: bool,
 ) -> Result<crate::mcp::McpStatusDto, String> {
-    if enabled {
-        crate::tcp_proxy::ensure_managed_socks5_listener(state)?;
-    } else {
-        crate::tcp_proxy::stop_managed_socks5_listener(state);
+    if enabled && active_proxy_listener_port(state).is_none() {
+        return Err(
+            "No proxy listener is currently running. Start a proxy listener in Proxy > Settings first."
+                .to_string(),
+        );
     }
+    // Always retire any legacy separate :1080 managed listener so one unified port serves all traffic
+    crate::tcp_proxy::stop_managed_socks5_listener(state);
     {
         let mut cfg = state.mcp.config.write().unwrap();
         cfg.tcp_capture_enabled = enabled;

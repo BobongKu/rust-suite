@@ -605,14 +605,34 @@ impl CertificateAuthority {
         host: &str,
         cfg: Option<&ProxyListener>,
     ) -> io::Result<Arc<ServerConfig>> {
-        let key = Self::cache_key(host, cfg);
+        self.context_for_with_alpn(host, cfg, &[])
+    }
+
+    /// A TLS context for this host with optional ALPN protocols (e.g., `&[b"h2"]` for gRPC
+    /// clients that only offer `h2`, while browsers offering `http/1.1` keep default HTTP/1.1).
+    pub fn context_for_with_alpn(
+        &self,
+        host: &str,
+        cfg: Option<&ProxyListener>,
+        alpn: &[&[u8]],
+    ) -> io::Result<Arc<ServerConfig>> {
+        let base_key = Self::cache_key(host, cfg);
+        let key = if alpn.is_empty() {
+            base_key
+        } else {
+            let joined: Vec<String> = alpn
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect();
+            format!("{}\u{0}alpn:{}", base_key, joined.join(","))
+        };
         let mut state = self.state.lock().unwrap();
         // Note: Java reads the ConcurrentHashMap unlocked and re-checks inside the monitor;
         // the mutex that guards the CA fields also guards the map, so one check covers both.
         if let Some(found) = state.cache.get(&key) {
             return Ok(found.clone());
         }
-        let f = self.build(host, cfg, &state)?;
+        let f = self.build_with_alpn(host, cfg, &state, alpn)?;
         state.cache.insert(key.clone(), f.clone());
         // Bounded, oldest first: keep the cache from growing one context
         // per hostname ever visited.
@@ -641,11 +661,12 @@ impl CertificateAuthority {
         }
     }
 
-    fn build(
+    fn build_with_alpn(
         &self,
         host: &str,
         cfg: Option<&ProxyListener>,
         state: &State,
+        alpn: &[&[u8]],
     ) -> io::Result<Arc<ServerConfig>> {
         let mode = match cfg {
             Some(cfg) => cfg.cert,
@@ -653,7 +674,7 @@ impl CertificateAuthority {
         };
         if mode == Cert::Custom {
             // Note: Java calls customContext(cfg); a Custom mode is only reachable with a cfg.
-            return self.custom_context(cfg.unwrap());
+            return self.custom_context_with_alpn(cfg.unwrap(), alpn);
         }
 
         let subject = if mode == Cert::SpecificHostname
@@ -694,11 +715,15 @@ impl CertificateAuthority {
                 chain,
             )),
         );
-        Self::context_of(&ks, PASSWORD)
+        Self::context_of_with_alpn(&ks, PASSWORD, alpn)
     }
 
     /// A PKCS#12 the tester supplied, presented as it is.
-    fn custom_context(&self, cfg: &ProxyListener) -> io::Result<Arc<ServerConfig>> {
+    fn custom_context_with_alpn(
+        &self,
+        cfg: &ProxyListener,
+        alpn: &[&[u8]],
+    ) -> io::Result<Arc<ServerConfig>> {
         if cfg.cert_file.trim().is_empty() {
             return Err(io::Error::other(
                 "No certificate file is set for this listener.",
@@ -710,13 +735,17 @@ impl CertificateAuthority {
         let data = fs::read(Path::new(&cfg.cert_file))?;
         let ks = P12KeyStore::from_pkcs12(&data, &password, Pkcs12ImportPolicy::Strict)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        Self::context_of(&ks, &password)
+        Self::context_of_with_alpn(&ks, &password, alpn)
     }
 
     // Note: KeyManagerFactory.getInstance(getDefaultAlgorithm()).init(ks, password) is the
     // store's one key chain here; p12-keystore decrypts entries at import, so the password is
     // carried only for the signature Java gives it.
-    fn context_of(ks: &P12KeyStore, password: &str) -> io::Result<Arc<ServerConfig>> {
+    fn context_of_with_alpn(
+        ks: &P12KeyStore,
+        password: &str,
+        alpn: &[&[u8]],
+    ) -> io::Result<Arc<ServerConfig>> {
         let _ = password;
         let chain = match ks.private_key_chain() {
             Some((_alias, chain)) => chain,
@@ -739,7 +768,7 @@ impl CertificateAuthority {
         // trust managers, which a server does not need. SecureRandom is rustls's own randomness.
         // Note: ureq enables rustls's ring feature, so two CryptoProviders are compiled in
         // and rustls's process default is ambiguous; the provider this crate asks for is named.
-        let config = ServerConfig::builder_with_provider(Arc::new(
+        let mut config = ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
@@ -747,6 +776,9 @@ impl CertificateAuthority {
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| io::Error::other(e.to_string()))?;
+        if !alpn.is_empty() {
+            config.alpn_protocols = alpn.iter().map(|p| p.to_vec()).collect();
+        }
         Ok(Arc::new(config))
     }
 

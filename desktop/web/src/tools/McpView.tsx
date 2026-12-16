@@ -2394,7 +2394,7 @@ export function McpView({
                           ? t("capture.diagnoseTcpOk", {
                               addr:
                                 diagResult.socks5Url?.replace(/^socks5h?:\/\//, "") ??
-                                "127.0.0.1:1080",
+                                "127.0.0.1:8080",
                             })
                           : t("capture.diagnoseTcpFail")}
                     </span>

@@ -4472,38 +4472,6 @@ export const backend = {
       ...previewMcpConfig,
       tcpCaptureEnabled: enabled,
     };
-    const managedIdx = previewTcpListeners.findIndex(
-      (l) => l.mode === "socks5" && l.name === "Managed SOCKS5 Capture",
-    );
-    if (enabled) {
-      if (managedIdx >= 0) {
-        previewTcpListeners[managedIdx] = { ...previewTcpListeners[managedIdx], running: true };
-      } else if (!previewTcpListeners.some((l) => l.running && l.mode === "socks5")) {
-        previewTcpListeners.push({
-          id: previewTcpListenerSeq++,
-          name: "Managed SOCKS5 Capture",
-          mode: "socks5",
-          bindHost: "127.0.0.1",
-          listenPort: 1080,
-          targetHost: "",
-          targetPort: 0,
-          clientTls: true,
-          upstreamTls: false,
-          protocol: "auto",
-          framing: "auto",
-          running: true,
-          activeConnections: 0,
-          totalPackets: 0,
-          lastError: null,
-          codec: createDefaultTcpCodec(),
-          codecSummary: "Off",
-        });
-      }
-    } else if (managedIdx >= 0) {
-      previewTcpListeners[managedIdx] = { ...previewTcpListeners[managedIdx], running: false };
-    }
-    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
-    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     const st = buildPreviewMcpStatus();
     emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
     emitLocal("tcp-status-changed", buildPreviewTcpStatus());
@@ -4525,7 +4493,7 @@ export const backend = {
         : "off";
     const activeSocks = previewTcpListeners.find((l) => l.running && l.mode === "socks5");
     const socksListening = Boolean(activeSocks) || previewMcpConfig.tcpCaptureEnabled;
-    const socksPort = activeSocks?.listenPort ?? (previewMcpConfig.tcpCaptureEnabled ? 1080 : null);
+    const socksPort = activeSocks?.listenPort ?? (previewMcpConfig.tcpCaptureEnabled ? 8080 : null);
     const socksUrl = socksPort ? `socks5h://127.0.0.1:${socksPort}` : null;
     const connected = previewAiClients.filter((c) => c.connected);
     const drifted = connected.filter((c) => !c.inSync);
@@ -6718,13 +6686,13 @@ let previewMcpConfig: McpConfigDto = {
   redactSecrets: true,
   enforceScopeForActive: false,
   agentProxyEnabled: false,
-  tcpCaptureEnabled: false,
+  tcpCaptureEnabled: true,
 };
 
 function buildPreviewMcpStatus(): McpStatusDto {
   const addr = `${previewMcpConfig.host}:${previewMcpConfig.port}`;
   const activeSocks = previewTcpListeners.find((l) => l.running && l.mode === "socks5");
-  const socksPort = activeSocks?.listenPort ?? (previewMcpConfig.tcpCaptureEnabled ? 1080 : null);
+  const socksPort = activeSocks?.listenPort ?? (previewMcpConfig.tcpCaptureEnabled ? 8080 : null);
   const socksUrl = socksPort ? `socks5h://127.0.0.1:${socksPort}` : null;
   const tools: McpToolInfoDto[] = PREVIEW_MCP_TOOLS.map((spec) => ({
     name: spec.name,

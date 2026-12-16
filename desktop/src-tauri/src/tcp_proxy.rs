@@ -15,6 +15,7 @@ const MAX_TCP_HISTORY: usize = 2000;
 const TCP_CODEC_KEY: &str = "tcp.codec.v2.json";
 const TCP_CODEC_PROFILES_KEY: &str = "tcp.codec.profiles.v1.json";
 pub const MANAGED_SOCKS5_NAME: &str = "Managed SOCKS5 Capture";
+#[allow(dead_code)]
 pub const DEFAULT_SOCKS5_PORT: u16 = 1080;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1227,9 +1228,19 @@ fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<Tcp
 }
 
 fn upgrade_upstream_tls(
+    sock: TcpStream,
+    host: &str,
+    tls_sni_override: Option<&str>,
+    timeout_ms: u64,
+) -> io::Result<StreamEndpoint> {
+    upgrade_upstream_tls_with_alpn(sock, host, tls_sni_override, None, timeout_ms)
+}
+
+fn upgrade_upstream_tls_with_alpn(
     mut sock: TcpStream,
     host: &str,
     tls_sni_override: Option<&str>,
+    alpn: Option<&str>,
     timeout_ms: u64,
 ) -> io::Result<StreamEndpoint> {
     let _ = sock.set_nonblocking(false);
@@ -1239,7 +1250,12 @@ fn upgrade_upstream_tls(
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
         .unwrap_or(host);
-    let cli_cfg = network_config::context(sni_host, &[])?;
+    let mut cli_cfg = network_config::context(sni_host, &[])?;
+    if let Some(proto) = alpn.filter(|p| !p.trim().is_empty()) {
+        let mut owned = (*cli_cfg).clone();
+        owned.alpn_protocols = vec![proto.as_bytes().to_vec()];
+        cli_cfg = Arc::new(owned);
+    }
     let server_name = if let Ok(ip) = sni_host.parse::<IpAddr>() {
         ServerName::IpAddress(ip.into())
     } else {
@@ -1799,6 +1815,351 @@ fn handle_tcp_connection(
     active_counter.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// Handles a non-HTTP TCP/TLS tunnel handed off from the unified proxy port (`:8080`)
+/// after content-driven classification determines the stream is NOT HTTP/1.x or WebSocket
+/// (e.g., gRPC/HTTP2, MQTT, Redis, PostgreSQL, MySQL, SSH, DNS, Protobuf, custom binary).
+pub fn handle_unified_tunnel(
+    state: Arc<AppState>,
+    tunnel: rustsuite_core::proxy::proxy_server::NonHttpTunnel,
+) {
+    use rustsuite_core::proxy::proxy_server::TunnelClient;
+
+    let conn_id = state.tcp.next_conn_id.fetch_add(1, Ordering::SeqCst);
+    let listener_name = format!("Unified :{}", tunnel.listener_port);
+    let display_host = tunnel
+        .sni
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&tunnel.target_host)
+        .to_string();
+    let target_label = format!("{}:{}", display_host, tunnel.target_port);
+    let capture_enabled = state.mcp.config.read().unwrap().tcp_capture_enabled;
+
+    let result: io::Result<()> = (|| {
+        let mut client_ep = match tunnel.client {
+            TunnelClient::Plain(s) => {
+                let _ = s.set_nodelay(true);
+                StreamEndpoint::Plain(s)
+            }
+            TunnelClient::Tls(s, conn) => {
+                let _ = s.set_nodelay(true);
+                StreamEndpoint::TlsServer(s, conn)
+            }
+        };
+
+        let upstream_raw = match tunnel.upstream {
+            Some(s) => s,
+            None => dial_tcp_multi_addr(&tunnel.target_host, tunnel.target_port, 6000)?,
+        };
+        let upstream_sni = if !display_host.is_empty() && display_host.parse::<IpAddr>().is_err() {
+            Some(display_host.as_str())
+        } else {
+            None
+        };
+        let want_h2_alpn = tunnel.negotiated_alpn.as_deref() == Some("h2")
+            || tunnel.initial_client_bytes.starts_with(b"PRI * HTTP/2.0");
+        let mut upstream_ep = if tunnel.is_tls {
+            upgrade_upstream_tls_with_alpn(
+                upstream_raw,
+                &tunnel.target_host,
+                upstream_sni,
+                if want_h2_alpn { Some("h2") } else { None },
+                8000,
+            )?
+        } else {
+            StreamEndpoint::Plain(upstream_raw)
+        };
+
+        client_ep.set_nonblocking(true)?;
+        upstream_ep.set_nonblocking(true)?;
+
+        // When TCP capture logging is explicitly turned off, still relay transparently so no app breaks
+        if !capture_enabled {
+            if !tunnel.initial_client_bytes.is_empty() {
+                upstream_ep.write_all_reliable(&tunnel.initial_client_bytes)?;
+            }
+            let mut tmp = [0u8; 16 * 1024];
+            let mut client_eof = false;
+            let mut upstream_eof = false;
+            loop {
+                let mut progressed = false;
+                if !client_eof {
+                    match client_ep.try_read(&mut tmp) {
+                        Ok(0) => {
+                            client_eof = true;
+                            upstream_ep.shutdown_write();
+                        }
+                        Ok(n) => {
+                            progressed = true;
+                            if upstream_ep.write_all_reliable(&tmp[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(_) => {
+                            client_eof = true;
+                            upstream_ep.shutdown_write();
+                        }
+                    }
+                }
+                if !upstream_eof {
+                    match upstream_ep.try_read(&mut tmp) {
+                        Ok(0) => {
+                            upstream_eof = true;
+                            client_ep.shutdown_write();
+                        }
+                        Ok(n) => {
+                            progressed = true;
+                            if client_ep.write_all_reliable(&tmp[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(_) => {
+                            upstream_eof = true;
+                            client_ep.shutdown_write();
+                        }
+                    }
+                }
+                if client_eof && upstream_eof {
+                    break;
+                }
+                if !progressed {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+            client_ep.shutdown();
+            upstream_ep.shutdown();
+            return Ok(());
+        }
+
+        let mut c2s_buf: Vec<u8> = tunnel.initial_client_bytes;
+        let mut s2c_buf: Vec<u8> = Vec::new();
+        let mut tmp = [0u8; 16 * 1024];
+        let mut client_eof = false;
+        let mut upstream_eof = false;
+        let tls_flag = tunnel.is_tls;
+
+        // Immediately inspect & forward any initial client bytes already read during protocol classification!
+        while let Some(frame) = protocols::pop_next_frame(&mut c2s_buf, "auto", "auto") {
+            match maybe_intercept_packet(
+                &state,
+                0,
+                conn_id,
+                &listener_name,
+                "C->S",
+                &target_label,
+                tls_flag,
+                "auto",
+                frame,
+            ) {
+                InterceptDecision::Forward(out_bytes, edited) => {
+                    upstream_ep.write_all_reliable(&out_bytes)?;
+                    push_tcp_packet(
+                        &state,
+                        0,
+                        conn_id,
+                        &listener_name,
+                        "C->S",
+                        &target_label,
+                        tls_flag,
+                        "auto",
+                        &out_bytes,
+                        edited,
+                    );
+                }
+                InterceptDecision::Drop => {}
+            }
+        }
+
+        loop {
+            let mut progressed = false;
+
+            if !client_eof {
+                match client_ep.try_read(&mut tmp) {
+                    Ok(0) => {
+                        client_eof = true;
+                        if !c2s_buf.is_empty() {
+                            let tail = std::mem::take(&mut c2s_buf);
+                            if let InterceptDecision::Forward(out_bytes, edited) =
+                                maybe_intercept_packet(
+                                    &state,
+                                    0,
+                                    conn_id,
+                                    &listener_name,
+                                    "C->S",
+                                    &target_label,
+                                    tls_flag,
+                                    "auto",
+                                    tail,
+                                )
+                            {
+                                let _ = upstream_ep.write_all_reliable(&out_bytes);
+                                push_tcp_packet(
+                                    &state,
+                                    0,
+                                    conn_id,
+                                    &listener_name,
+                                    "C->S",
+                                    &target_label,
+                                    tls_flag,
+                                    "auto",
+                                    &out_bytes,
+                                    edited,
+                                );
+                            }
+                        }
+                        upstream_ep.shutdown_write();
+                    }
+                    Ok(n) => {
+                        progressed = true;
+                        c2s_buf.extend_from_slice(&tmp[..n]);
+                        while let Some(frame) =
+                            protocols::pop_next_frame(&mut c2s_buf, "auto", "auto")
+                        {
+                            match maybe_intercept_packet(
+                                &state,
+                                0,
+                                conn_id,
+                                &listener_name,
+                                "C->S",
+                                &target_label,
+                                tls_flag,
+                                "auto",
+                                frame,
+                            ) {
+                                InterceptDecision::Forward(out_bytes, edited) => {
+                                    upstream_ep.write_all_reliable(&out_bytes)?;
+                                    push_tcp_packet(
+                                        &state,
+                                        0,
+                                        conn_id,
+                                        &listener_name,
+                                        "C->S",
+                                        &target_label,
+                                        tls_flag,
+                                        "auto",
+                                        &out_bytes,
+                                        edited,
+                                    );
+                                }
+                                InterceptDecision::Drop => {}
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(_) => {
+                        client_eof = true;
+                        upstream_ep.shutdown_write();
+                    }
+                }
+            }
+
+            if !upstream_eof {
+                match upstream_ep.try_read(&mut tmp) {
+                    Ok(0) => {
+                        upstream_eof = true;
+                        if !s2c_buf.is_empty() {
+                            let tail = std::mem::take(&mut s2c_buf);
+                            if let InterceptDecision::Forward(out_bytes, edited) =
+                                maybe_intercept_packet(
+                                    &state,
+                                    0,
+                                    conn_id,
+                                    &listener_name,
+                                    "S->C",
+                                    &target_label,
+                                    tls_flag,
+                                    "auto",
+                                    tail,
+                                )
+                            {
+                                let _ = client_ep.write_all_reliable(&out_bytes);
+                                push_tcp_packet(
+                                    &state,
+                                    0,
+                                    conn_id,
+                                    &listener_name,
+                                    "S->C",
+                                    &target_label,
+                                    tls_flag,
+                                    "auto",
+                                    &out_bytes,
+                                    edited,
+                                );
+                            }
+                        }
+                        client_ep.shutdown_write();
+                    }
+                    Ok(n) => {
+                        progressed = true;
+                        s2c_buf.extend_from_slice(&tmp[..n]);
+                        while let Some(frame) =
+                            protocols::pop_next_frame(&mut s2c_buf, "auto", "auto")
+                        {
+                            match maybe_intercept_packet(
+                                &state,
+                                0,
+                                conn_id,
+                                &listener_name,
+                                "S->C",
+                                &target_label,
+                                tls_flag,
+                                "auto",
+                                frame,
+                            ) {
+                                InterceptDecision::Forward(out_bytes, edited) => {
+                                    client_ep.write_all_reliable(&out_bytes)?;
+                                    push_tcp_packet(
+                                        &state,
+                                        0,
+                                        conn_id,
+                                        &listener_name,
+                                        "S->C",
+                                        &target_label,
+                                        tls_flag,
+                                        "auto",
+                                        &out_bytes,
+                                        edited,
+                                    );
+                                }
+                                InterceptDecision::Drop => {}
+                            }
+                        }
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                    Err(_) => {
+                        upstream_eof = true;
+                        client_ep.shutdown_write();
+                    }
+                }
+            }
+
+            if client_eof && upstream_eof {
+                break;
+            }
+            if !progressed {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        client_ep.shutdown();
+        upstream_ep.shutdown();
+        Ok(())
+    })();
+
+    state.tcp.conn_protocols.lock().unwrap().remove(&conn_id);
+    if let Err(err) = result {
+        state.ctx.alert(
+            Some("tcp-proxy"),
+            Some(&format!(
+                "{} ({}) connection #{} ended: {}",
+                listener_name, tunnel.ingress, conn_id, err
+            )),
+        );
+    }
+}
+
 fn spawn_listener_thread(
     state: Arc<AppState>,
     listener_id: u64,
@@ -1996,6 +2357,11 @@ pub fn restore_tcp_session(state: &AppState, saved: &SavedTcpSessionDto) {
         let mut list = state.tcp.listeners.lock().unwrap();
         list.clear();
         for item in &saved.listeners {
+            // Migrate legacy projects: the unified :8080 proxy now handles SOCKS5 + HTTP/WS/TCP
+            // natively, so never resurrect a redundant managed :1080 listener on project load.
+            if item.config.mode == "socks5" && item.config.name == MANAGED_SOCKS5_NAME {
+                continue;
+            }
             max_lid = max_lid.max(item.id);
             let pkt_count = saved
                 .packets
@@ -2067,6 +2433,7 @@ pub fn restore_tcp_session(state: &AppState, saved: &SavedTcpSessionDto) {
         .emit_event("tcp-status-changed", current_tcp_status(state));
 }
 
+#[allow(dead_code)]
 pub fn pick_free_loopback_port(preferred: u16) -> u16 {
     let start = if preferred == 0 {
         DEFAULT_SOCKS5_PORT
@@ -2084,6 +2451,7 @@ pub fn pick_free_loopback_port(preferred: u16) -> u16 {
 
 /// Ensures at least one SOCKS5 TCP capture listener is running (auto-creating a managed
 /// `127.0.0.1:1080` listener with auto-TLS MITM if none exists).
+#[allow(dead_code)]
 pub fn ensure_managed_socks5_listener(state: &Arc<AppState>) -> Result<TcpListenerDto, String> {
     let existing = list_tcp_listeners(state);
     if let Some(running) = existing.iter().find(|l| l.running && l.mode == "socks5") {
@@ -2158,20 +2526,26 @@ pub fn ensure_managed_socks5_listener(state: &Arc<AppState>) -> Result<TcpListen
     Ok(created)
 }
 
-/// Stops any running managed SOCKS5 listener created by Agent/TCP Capture.
+/// Stops and removes any legacy managed `:1080` SOCKS5 listener so traffic uses the unified
+/// single-port `:8080` proxy listener.
 pub fn stop_managed_socks5_listener(state: &Arc<AppState>) {
     let mut changed = false;
     {
         let mut list = state.tcp.listeners.lock().unwrap();
-        for l in list.iter_mut() {
-            if l.running && l.config.mode == "socks5" && l.config.name == MANAGED_SOCKS5_NAME {
+        let before = list.len();
+        list.retain_mut(|l| {
+            if l.config.mode == "socks5" && l.config.name == MANAGED_SOCKS5_NAME {
                 if let Some(sf) = l.stop_flag.take() {
                     sf.store(true, Ordering::SeqCst);
                 }
                 l.running = false;
-                l.last_error = None;
-                changed = true;
+                false
+            } else {
+                true
             }
+        });
+        if list.len() != before {
+            changed = true;
         }
     }
     if changed {
@@ -2503,12 +2877,16 @@ pub fn tcp_listener_toggle(
     }
 }
 
-/// Sends a real local MQTT PUBLISH demo packet through the managed SOCKS5 listener to a
-/// temporary loopback echo server so the user immediately sees captured C->S and S->C frames
-/// in TCP History (and verifies end-to-end TCP capture in 1 click).
+/// Sends a real local MQTT PUBLISH demo packet through the unified proxy port (`:8080` SOCKS5)
+/// to a temporary loopback echo server so the user immediately sees captured C->S and S->C frames
+/// in TCP History (and verifies end-to-end single-port SOCKS5 -> TCP DPI routing in 1 click).
 pub fn send_live_demo_packet(state: &Arc<AppState>) -> Result<Vec<TcpPacketDto>, String> {
-    let socks = ensure_managed_socks5_listener(state)?;
-    crate::mcp::notify_proxy_topology_changed(state);
+    if !state.mcp.config.read().unwrap().tcp_capture_enabled {
+        let _ = crate::platform_proxy::set_tcp_capture_enabled(state, true);
+    }
+    let socks_port = crate::platform_proxy::active_socks5_listener_port(state)
+        .or_else(|| crate::mcp::active_proxy_listener_port(state).and_then(|p| u16::try_from(p).ok()))
+        .ok_or_else(|| "No unified proxy listener is running. Start a proxy listener in Proxy > Settings first.".to_string())?;
 
     let echo_listener = TcpListener::bind("127.0.0.1:0")
         .map_err(|e| format!("Failed to bind local TCP demo target: {}", e))?;
@@ -2523,7 +2901,7 @@ pub fn send_live_demo_packet(state: &Arc<AppState>) -> Result<Vec<TcpPacketDto>,
             let mut buf = [0u8; 4096];
             if let Ok(n) = s.read(&mut buf) {
                 if n > 0 {
-                    // Reply with a valid MQTT PUBACK-like or JSON echo payload
+                    // Reply with a valid MQTT PUBLISH ack payload
                     let ack = protocols::build_mqtt_publish(
                         "rustsuite/demo/ack",
                         br#"{"status":"captured","from":"echo-server"}"#,
@@ -2540,7 +2918,7 @@ pub fn send_live_demo_packet(state: &Arc<AppState>) -> Result<Vec<TcpPacketDto>,
 
     let demo_wire = protocols::build_mqtt_publish(
         "rustsuite/demo/ping",
-        br#"{"hello":"rust-suite-tcp","transport":"socks5"}"#,
+        br#"{"hello":"rust-suite-tcp","transport":"unified-socks5"}"#,
         0,
         false,
         false,
@@ -2548,10 +2926,10 @@ pub fn send_live_demo_packet(state: &Arc<AppState>) -> Result<Vec<TcpPacketDto>,
     );
 
     let mut client = TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], socks.listen_port)),
+        &std::net::SocketAddr::from(([127, 0, 0, 1], socks_port)),
         Duration::from_secs(2),
     )
-    .map_err(|e| format!("Failed to connect to SOCKS5 :{}: {}", socks.listen_port, e))?;
+    .map_err(|e| format!("Failed to connect to unified SOCKS5 :{}: {}", socks_port, e))?;
     let _ = client.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = client.set_write_timeout(Some(Duration::from_secs(2)));
 
@@ -2942,7 +3320,7 @@ mod tcp_proxy_tests {
         ));
         let _ = fs::create_dir_all(&tmp_ca);
         let proxy = ProxyServer::new(ctx.clone(), &tmp_ca).expect("proxy init");
-        Arc::new(AppState {
+        let state = Arc::new(AppState {
             ctx,
             proxy: Arc::clone(&proxy),
             next_id: AtomicU64::new(100),
@@ -2972,7 +3350,9 @@ mod tcp_proxy_tests {
             mcp: Arc::new(mcp::McpManager::new(mcp::McpConfigDto::default())),
             tcp: Arc::new(TcpProxyManager::new()),
             attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
-        })
+        });
+        crate::bind_unified_non_http_handler(&state);
+        state
     }
 
     #[test]
@@ -3165,12 +3545,10 @@ mod tcp_proxy_tests {
 
         stop_managed_socks5_listener(&state);
         let after_stop = list_tcp_listeners(&state);
-        assert_eq!(after_stop.len(), 1);
-        assert!(!after_stop[0].running);
+        assert!(after_stop.is_empty(), "legacy managed SOCKS5 listener should be removed cleanly");
 
-        // Starting again restarts the same managed listener
+        // Starting again creates a fresh listener if explicitly requested
         let restarted = ensure_managed_socks5_listener(&state).expect("restart managed socks5");
-        assert_eq!(restarted.id, first.id);
         assert!(restarted.running);
 
         // Live 3-point capture diagnostics must verify real RFC 1928 SOCKS5 TCP roundtrip
@@ -3559,6 +3937,268 @@ mod tcp_proxy_tests {
             hist.iter().map(|p| (&p.protocol, &p.summary)).collect::<Vec<_>>()
         );
 
+        stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn unified_single_port_routes_http_ws_and_tcp_by_wire_content() {
+        use rustsuite_core::proxy::proxy_listener::ProxyListener;
+
+        let state = make_tcp_test_state();
+        // Start ONE unified proxy listener on a free port (NO separate :1080 listener!)
+        let unified_port = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        {
+            let mut list = state.proxy.listeners().lock().unwrap();
+            list.clear();
+            list.push(Arc::new(Mutex::new(ProxyListener::new_with_port(
+                unified_port as i32,
+            ))));
+        }
+        state.proxy.start_all();
+        assert!(list_tcp_listeners(&state).is_empty(), "no separate :1080 listener needed");
+        assert_eq!(
+            crate::platform_proxy::active_socks5_listener_port(&state),
+            Some(unified_port),
+            "active SOCKS5 port must unify to the single proxy port"
+        );
+
+        fn socks5_dial(proxy_port: u16, host: &str, port: u16) -> (TcpStream, u8) {
+            let mut s = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let _ = s.set_write_timeout(Some(Duration::from_secs(3)));
+            s.write_all(&[0x05, 0x01, 0x00]).unwrap();
+            let mut r1 = [0u8; 2];
+            s.read_exact(&mut r1).unwrap();
+            assert_eq!(r1, [0x05, 0x00]);
+            let mut req = vec![0x05, 0x01, 0x00, 0x03, host.len() as u8];
+            req.extend_from_slice(host.as_bytes());
+            req.extend_from_slice(&port.to_be_bytes());
+            s.write_all(&req).unwrap();
+            let mut r2 = [0u8; 10];
+            s.read_exact(&mut r2).unwrap();
+            (s, r2[1])
+        }
+
+        // 1. Self-loop guard: SOCKS5 CONNECT to unified_port itself MUST be refused (REP=0x02)
+        let (_loop_s, loop_rep) = socks5_dial(unified_port, "127.0.0.1", unified_port);
+        assert_eq!(loop_rep, 0x02, "self-loop must return SOCKS5 REP=0x02");
+
+        // 2. HTTP over SOCKS5 -> MUST route to Proxy HTTP History (NOT TCP tab!)
+        let http_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_port = http_srv.local_addr().unwrap().port();
+        let http_done = Arc::new(AtomicBool::new(false));
+        let http_done_bg = Arc::clone(&http_done);
+        let http_thread = thread::spawn(move || {
+            let _ = http_srv.set_nonblocking(true);
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            while !http_done_bg.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                if let Ok((mut s, _)) = http_srv.accept() {
+                    let _ = s.set_nonblocking(false);
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+                    let mut buf = [0u8; 1024];
+                    if let Ok(n) = s.read(&mut buf) {
+                        if n > 0 {
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhello-socks",
+                            );
+                        }
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        let (mut cs_http, rep_http) = socks5_dial(unified_port, "127.0.0.1", http_port);
+        assert_eq!(rep_http, 0x00);
+        cs_http
+            .write_all(
+                format!(
+                    "GET /from-socks5 HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                    http_port
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut resp = String::new();
+        let _ = cs_http.read_to_string(&mut resp);
+        assert!(resp.contains("hello-socks"), "resp: {}", resp);
+        drop(cs_http);
+        http_done.store(true, Ordering::SeqCst);
+        let _ = http_thread.join();
+
+        // 3. WebSocket over SOCKS5 -> MUST route to Proxy HTTP + WebSockets History (NOT TCP tab!)
+        let ws_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let ws_port = ws_srv.local_addr().unwrap().port();
+        let ws_done = Arc::new(AtomicBool::new(false));
+        let ws_done_bg = Arc::clone(&ws_done);
+        let ws_thread = thread::spawn(move || {
+            let _ = ws_srv.set_nonblocking(true);
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            while !ws_done_bg.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                if let Ok((mut s, _)) = ws_srv.accept() {
+                    let _ = s.set_nonblocking(false);
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 2048];
+                    if let Ok(n) = s.read(&mut buf) {
+                        if n > 0 {
+                            // RFC 6455 fixed accept for Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==
+                            let _ = s.write_all(
+                                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n",
+                            );
+                            let mut frame = [0u8; 64];
+                            let _ = s.read(&mut frame);
+                            // Reply unmasked text frame "pong"
+                            let _ = s.write_all(&[0x81, 0x04, b'p', b'o', b'n', b'g']);
+                            thread::sleep(Duration::from_millis(50));
+                        }
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        let (mut cs_ws, rep_ws) = socks5_dial(unified_port, "127.0.0.1", ws_port);
+        assert_eq!(rep_ws, 0x00);
+        cs_ws
+            .write_all(
+                format!(
+                    "GET /ws-socks HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+                    ws_port
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut ws_resp = [0u8; 512];
+        let wn = cs_ws.read(&mut ws_resp).unwrap();
+        assert!(
+            String::from_utf8_lossy(&ws_resp[..wn]).contains("101 Switching Protocols"),
+            "WS over SOCKS5 must upgrade cleanly"
+        );
+        // Send masked text frame "ping" (mask = 0x11223344)
+        let mask = [0x11u8, 0x22, 0x33, 0x44];
+        let payload = b"ping";
+        let mut masked_frame = vec![0x81, 0x80 | payload.len() as u8];
+        masked_frame.extend_from_slice(&mask);
+        for (i, b) in payload.iter().enumerate() {
+            masked_frame.push(b ^ mask[i % 4]);
+        }
+        cs_ws.write_all(&masked_frame).unwrap();
+        let mut ws_reply = [0u8; 32];
+        let rn = cs_ws.read(&mut ws_reply).unwrap();
+        assert!(rn >= 6 && &ws_reply[2..6] == b"pong");
+        drop(cs_ws);
+        ws_done.store(true, Ordering::SeqCst);
+        let _ = ws_thread.join();
+
+        // 4. Non-HTTP MQTT over SOCKS5 -> MUST route to TCP History (NOT Proxy HTTP!)
+        let demo_hist = send_live_demo_packet(&state).expect("unified demo mqtt over :8080");
+        assert!(demo_hist.iter().any(|p| p.protocol == "mqtt" && p.direction == "C->S"));
+        assert!(demo_hist.iter().any(|p| p.protocol == "mqtt" && p.direction == "S->C"));
+
+        // 5. Non-HTTP MQTT inside HTTP CONNECT -> MUST route to TCP History (NOT fail as HTTP!)
+        let mqtt_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mqtt_port = mqtt_srv.local_addr().unwrap().port();
+        let mqtt_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = mqtt_srv.accept() {
+                let mut buf = [0u8; 512];
+                if let Ok(n) = s.read(&mut buf) {
+                    if n > 0 {
+                        let _ = s.write_all(&[0x40, 0x02, 0x00, 0x01]);
+                    }
+                }
+            }
+        });
+        let mut cs_conn = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
+        let _ = cs_conn.set_read_timeout(Some(Duration::from_secs(2)));
+        cs_conn
+            .write_all(
+                format!(
+                    "CONNECT 127.0.0.1:{} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+                    mqtt_port, mqtt_port
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut conn_hdr = [0u8; 128];
+        let cn = cs_conn.read(&mut conn_hdr).unwrap();
+        assert!(String::from_utf8_lossy(&conn_hdr[..cn]).contains("200 Connection established"));
+        let mqtt_wire = protocols::build_mqtt_publish("connect/topic", b"hi", 0, false, false, None);
+        cs_conn.write_all(&mqtt_wire).unwrap();
+        let mut ack_b = [0u8; 16];
+        let an = cs_conn.read(&mut ack_b).unwrap();
+        assert_eq!(&ack_b[..an], &[0x40, 0x02, 0x00, 0x01]);
+        drop(cs_conn);
+        let _ = mqtt_thread.join();
+
+        // 6. Speculative Chrome preconnect EOF during TLS MUST NOT blacklist host even when autoadd=true
+        state
+            .ctx
+            .settings()
+            .set(TlsPassThrough::AUTO_ADD_KEY, "true");
+        {
+            let mut cs_pre = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
+            cs_pre
+                .write_all(b"CONNECT preconnect-safe.example:443 HTTP/1.1\r\nHost: preconnect-safe.example:443\r\n\r\n")
+                .unwrap();
+            let mut h = [0u8; 128];
+            let _ = cs_pre.read(&mut h);
+            // Send partial TLS record header and immediately close (EOF, NOT a TLS alert)
+            let _ = cs_pre.write_all(&[0x16, 0x03, 0x01, 0x00, 0x40]);
+            let _ = cs_pre.shutdown(Shutdown::Both);
+        }
+
+        thread::sleep(Duration::from_millis(120));
+
+        // Verify content-driven separation across Proxy HTTP, Proxy WS, TCP, and TLS passthrough!
+        let http_entries = state.ctx.store().all();
+        assert!(
+            http_entries
+                .iter()
+                .any(|e| e.request().is_some_and(|r| r.path() == "/from-socks5")),
+            "HTTP request sent via SOCKS5 must appear in Proxy HTTP History!"
+        );
+        assert!(
+            http_entries
+                .iter()
+                .any(|e| e.request().is_some_and(|r| r.path() == "/ws-socks")),
+            "WebSocket upgrade sent via SOCKS5 must appear in Proxy HTTP History!"
+        );
+        let ws_frames = state.ctx.ws_store().all();
+        assert!(
+            ws_frames.len() >= 2,
+            "WebSocket frames sent via SOCKS5 must appear in Proxy WebSockets History, got {}",
+            ws_frames.len()
+        );
+        let tcp_hist = list_tcp_history(&state);
+        assert!(
+            !tcp_hist.iter().any(|p| p.protocol == "http" || p.protocol == "websocket"),
+            "HTTP and WebSocket over SOCKS5 must NEVER leak into TCP History: {:?}",
+            tcp_hist.iter().map(|p| (&p.protocol, &p.target)).collect::<Vec<_>>()
+        );
+        assert!(
+            tcp_hist.iter().any(|p| p.summary.contains("connect/topic")),
+            "Non-HTTP MQTT inside HTTP CONNECT must land in TCP History!"
+        );
+        let pt = TlsPassThrough::entries(&state.ctx.settings());
+        assert!(
+            !pt.iter().any(|h| h == "preconnect-safe.example"),
+            "Abrupt EOF preconnect cancellation must NEVER auto-blacklist host: {:?}",
+            pt
+        );
+
+        // 7. Live capture diagnostics probe BOTH HTTP and SOCKS5 on the same single unified port
+        let diag = crate::platform_proxy::diagnose_capture(&state);
+        assert!(diag.live_probe_ok, "HTTP probe failed: {}", diag.live_probe_detail);
+        assert!(diag.socks5_probe_ok, "Unified SOCKS5 probe failed: {}", diag.socks5_probe_detail);
+        assert_eq!(
+            diag.socks5_url.as_deref(),
+            Some(format!("socks5h://127.0.0.1:{}", unified_port).as_str())
+        );
+
+        state.proxy.stop_all();
         stop_all_tcp_listeners(&state);
     }
 }

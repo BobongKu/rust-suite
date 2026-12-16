@@ -51,7 +51,12 @@ pub fn restore_from_persisted_state(state: &PersistedCaptureState, state_file_pa
             if !state.mac_backups.is_empty() {
                 super::macos::restore_system_proxy(&state.mac_backups);
             } else {
-                let socks_ports = [state.socks_port.map(|p| p as i32).unwrap_or(1080), 1080];
+                let socks_ports = [
+                    state.socks_port.map(|p| p as i32).unwrap_or(state.proxy_port),
+                    state.proxy_port,
+                    8080,
+                    1080,
+                ];
                 let _ = super::macos::recover_orphaned_system_proxy(
                     &[state.proxy_port, 8080],
                     &socks_ports,

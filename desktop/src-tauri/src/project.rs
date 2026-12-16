@@ -897,9 +897,8 @@ pub fn project_startup_info(state: State<'_, Arc<AppState>>) -> ProjectStartupIn
 }
 
 fn restore_managed_tcp_capture_if_enabled(state: &Arc<AppState>) {
-    if state.mcp.config.read().unwrap().tcp_capture_enabled {
-        let _ = crate::tcp_proxy::ensure_managed_socks5_listener(state);
-    }
+    // Retire any legacy separate :1080 listener from older project files; unified :8080 handles all protocols
+    crate::tcp_proxy::stop_managed_socks5_listener(state);
     crate::mcp::notify_proxy_topology_changed(state);
 }
 

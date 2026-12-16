@@ -2014,6 +2014,26 @@ fn record_and_emit(app: &AppHandle, state: &Arc<AppState>, entry: LogEntry) {
 
 // ---- Live Observers & Listeners ----
 
+struct TauriNonHttpTunnelHandler {
+    state: std::sync::Weak<AppState>,
+}
+
+impl rustsuite_core::proxy::proxy_server::NonHttpTunnelHandler for TauriNonHttpTunnelHandler {
+    fn handle_tunnel(&self, tunnel: rustsuite_core::proxy::proxy_server::NonHttpTunnel) {
+        if let Some(state) = self.state.upgrade() {
+            tcp_proxy::handle_unified_tunnel(state, tunnel);
+        }
+    }
+}
+
+pub(crate) fn bind_unified_non_http_handler(state: &Arc<AppState>) {
+    state
+        .proxy
+        .set_non_http_handler(Some(Arc::new(TauriNonHttpTunnelHandler {
+            state: Arc::downgrade(state),
+        })));
+}
+
 struct TauriProxyObserver {
     app: AppHandle,
 }
@@ -11849,11 +11869,10 @@ fn main() {
         )),
         attack_surface: Arc::new(attack_surface::AttackSurfaceManager::new()),
     });
+    bind_unified_non_http_handler(&state);
     sync_effective_tls_passthrough(&state);
     mcp::recover_stale_proxy_state_on_startup(&state);
-    if state.mcp.config.read().unwrap().tcp_capture_enabled {
-        let _ = tcp_proxy::ensure_managed_socks5_listener(&state);
-    }
+    tcp_proxy::stop_managed_socks5_listener(&state);
     mcp::sync_live_agent_files(&state);
 
     let state_for_exit = Arc::clone(&state);

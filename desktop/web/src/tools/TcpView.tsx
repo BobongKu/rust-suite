@@ -1583,28 +1583,30 @@ export function TcpView({
               </Button>
             )}
 
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none tabular-nums",
-                status.runningListeners > 0
-                  ? "border-border bg-background text-foreground"
-                  : "border-border bg-secondary text-muted-foreground",
-              )}
-            >
+            {listeners.length > 0 && (
               <span
                 className={cn(
-                  "h-1.5 w-1.5 rounded-full",
-                  status.runningListeners > 0 ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
+                  "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none tabular-nums",
+                  status.runningListeners > 0
+                    ? "border-border bg-background text-foreground"
+                    : "border-border bg-secondary text-muted-foreground",
                 )}
-                aria-hidden="true"
-              />
-              <span>
-                {t("tcp.listenersRunning", {
-                  running: status.runningListeners,
-                  total: listeners.length,
-                })}
+              >
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    status.runningListeners > 0 ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
+                  )}
+                  aria-hidden="true"
+                />
+                <span>
+                  {t("tcp.listenersRunning", {
+                    running: status.runningListeners,
+                    total: listeners.length,
+                  })}
+                </span>
               </span>
-            </span>
+            )}
 
             <Button
               type="button"
@@ -1816,7 +1818,7 @@ export function TcpView({
                             {
                               key: "nc",
                               label: t("tcp.quickSocksExampleNc"),
-                              cmd: `nc -X 5 -x 127.0.0.1:${activeSocksPort ?? 1080} example.com 80`,
+                              cmd: `nc -X 5 -x 127.0.0.1:${activeSocksPort ?? 8080} 127.0.0.1 6379`,
                             },
                             {
                               key: "wrap",

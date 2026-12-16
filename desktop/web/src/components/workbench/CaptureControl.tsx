@@ -347,6 +347,11 @@ export function CaptureControl({
                 </button>
               );
             })}
+            {mode === "system" && (
+              <p className="px-2.5 pt-1 pb-0.5 text-[11px] leading-snug text-muted-foreground">
+                {t("capture.systemExistingTabsHint")}
+              </p>
+            )}
           </div>
 
           {/* 3. One-Click Isolated Launchers */}
@@ -576,7 +581,7 @@ export function CaptureControl({
                                 ? t("capture.diagnoseTcpOk", {
                                     addr:
                                       diag.socks5Url?.replace(/^socks5h?:\/\//, "") ??
-                                      "127.0.0.1:1080",
+                                      "127.0.0.1:8080",
                                   })
                                 : t("capture.diagnoseTcpFail")}
                           </span>

@@ -7,14 +7,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::io::{self, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use fancy_regex::Regex as FancyRegex;
 use flate2::read::{GzDecoder, ZlibDecoder};
@@ -44,6 +44,34 @@ use crate::proxy::web_socket_connection::{ClientSide, WebSocketConnection};
 pub trait Observer: Send + Sync {
     fn exchange_logged(&self, entry: &LogEntry);
     fn status_changed(&self, text: &str);
+}
+
+/// Client-side transport handed off to a non-HTTP TCP/TLS inspector when content-driven
+/// routing on the unified proxy port determines a tunnel is NOT HTTP/1.x or WebSocket.
+pub enum TunnelClient {
+    Plain(TcpStream),
+    Tls(TcpStream, ServerConnection),
+}
+
+/// A live established non-HTTP tunnel handed off from the unified `:8080` listener
+/// (whether it arrived via SOCKS5, SOCKS4, HTTP CONNECT, or direct TLS).
+pub struct NonHttpTunnel {
+    pub listener_port: i32,
+    pub target_host: String,
+    pub target_port: u16,
+    pub sni: Option<String>,
+    pub is_tls: bool,
+    pub client: TunnelClient,
+    pub upstream: Option<TcpStream>,
+    pub initial_client_bytes: Vec<u8>,
+    pub negotiated_alpn: Option<String>,
+    pub ingress: &'static str,
+}
+
+/// Handler registered by the desktop/TCP engine to inspect, intercept, and relay non-HTTP
+/// traffic captured through the unified proxy port.
+pub trait NonHttpTunnelHandler: Send + Sync {
+    fn handle_tunnel(&self, tunnel: NonHttpTunnel);
 }
 
 // Note: Java's Semaphore(MAX_CONNECTIONS) has no std equivalent; a bounded permit counter
@@ -215,6 +243,7 @@ pub struct ProxyServer {
     pub strip_security_headers: AtomicBool,
 
     observer: RwLock<Option<Arc<dyn Observer>>>,
+    non_http_handler: RwLock<Option<Arc<dyn NonHttpTunnelHandler>>>,
     show_by_token: Mutex<StagedMap>,
     pending_show_by_url: Mutex<HashMap<String, Vec<u8>>>,
     listener_hooks: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
@@ -369,6 +398,7 @@ impl ProxyServer {
             remove_object_tags: AtomicBool::new(false),
             strip_security_headers: AtomicBool::new(false),
             observer: RwLock::new(None),
+            non_http_handler: RwLock::new(None),
             show_by_token: Mutex::new(StagedMap::new()),
             pending_show_by_url: Mutex::new(HashMap::new()),
             listener_hooks: Mutex::new(Vec::new()),
@@ -405,6 +435,13 @@ impl ProxyServer {
 
     pub fn set_observer(&self, o: Option<Arc<dyn Observer>>) {
         *self.observer.write().unwrap() = o;
+    }
+
+    /// Register a handler that receives non-HTTP tunnels (gRPC/H2, MQTT, Redis, DB, SSH,
+    /// raw binary, etc.) arriving over the unified proxy port via SOCKS5, SOCKS4, HTTP CONNECT,
+    /// or direct TLS.
+    pub fn set_non_http_handler(&self, h: Option<Arc<dyn NonHttpTunnelHandler>>) {
+        *self.non_http_handler.write().unwrap() = h;
     }
 
     #[allow(dead_code)]
@@ -1285,6 +1322,638 @@ impl Write for SplitServerTlsWriter {
     }
 }
 
+// ---------------- unified ingress & protocol-classification helpers ----------------
+
+struct PrefixedReader<R> {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: R,
+}
+
+impl<R: Read> PrefixedReader<R> {
+    fn new(prefix: Vec<u8>, inner: R) -> Self {
+        Self {
+            prefix,
+            pos: 0,
+            inner,
+        }
+    }
+}
+
+impl<R: Read> Read for PrefixedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.prefix.len() {
+            let avail = self.prefix.len() - self.pos;
+            let n = avail.min(buf.len());
+            buf[..n].copy_from_slice(&self.prefix[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        self.inner.read(buf)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HttpPrefix {
+    ConfirmedHttp,
+    NeedMoreBytes,
+    DefinitelyNotHttp,
+}
+
+/// HTTP/1.x request method tokens (explicitly excluding `PRI` so HTTP/2 / gRPC connection
+/// prefaces `PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n` route cleanly to the TCP/gRPC engine).
+const HTTP1_METHODS: &[&[u8]] = &[
+    b"GET ",
+    b"POST ",
+    b"PUT ",
+    b"DELETE ",
+    b"HEAD ",
+    b"OPTIONS ",
+    b"PATCH ",
+    b"TRACE ",
+    b"CONNECT ",
+    b"PROPFIND ",
+    b"PROPPATCH ",
+    b"MKCOL ",
+    b"COPY ",
+    b"MOVE ",
+    b"LOCK ",
+    b"UNLOCK ",
+    b"REPORT ",
+    b"SEARCH ",
+    b"PURGE ",
+    b"MKCALENDAR ",
+];
+
+/// Classifies whether an initial decrypted or plaintext payload starts with an HTTP/1.x request
+/// (including WebSocket upgrades `GET /... HTTP/1.1`), vs a non-HTTP protocol.
+pub fn classify_http1_prefix(buf: &[u8]) -> HttpPrefix {
+    if buf.is_empty() {
+        return HttpPrefix::NeedMoreBytes;
+    }
+    // Quick reject for non-ASCII / control / binary bytes (MQTT, TLS, Postgres, MySQL, Protobuf, etc.)
+    if !buf[0].is_ascii_uppercase() {
+        return HttpPrefix::DefinitelyNotHttp;
+    }
+    for method in HTTP1_METHODS {
+        if buf.len() >= method.len() {
+            if buf.starts_with(method) {
+                // Verify the request-target byte immediately after the space is valid HTTP token/URI ASCII
+                if buf.len() == method.len() {
+                    return HttpPrefix::NeedMoreBytes;
+                }
+                let next = buf[method.len()];
+                if (0x21..=0x7e).contains(&next) {
+                    return HttpPrefix::ConfirmedHttp;
+                }
+                return HttpPrefix::DefinitelyNotHttp;
+            }
+        } else if method.starts_with(buf) {
+            return HttpPrefix::NeedMoreBytes;
+        }
+    }
+    HttpPrefix::DefinitelyNotHttp
+}
+
+/// Extracts SNI hostname and offered ALPN protocol names from a raw TLS ClientHello record
+/// (supports post-quantum ClientHellos like X25519MLKEM768 up to 4096+ bytes).
+pub fn extract_tls_client_hello_info(data: &[u8]) -> (Option<String>, Vec<String>) {
+    let mut sni: Option<String> = None;
+    let mut alpn: Vec<String> = Vec::new();
+    // TLS record header (5 bytes): 0x16, version(2), len(2)
+    if data.len() < 43 || data[0] != 0x16 || data[1] != 0x03 {
+        return (sni, alpn);
+    }
+    // Handshake header (4 bytes): type=0x01 (ClientHello), len(3)
+    if data[5] != 0x01 {
+        return (sni, alpn);
+    }
+    let mut pos = 5 + 4 + 2 + 32; // record + handshake + client_version + random
+    if pos >= data.len() {
+        return (sni, alpn);
+    }
+    // Session ID
+    let sid_len = data[pos] as usize;
+    pos += 1 + sid_len;
+    if pos + 2 > data.len() {
+        return (sni, alpn);
+    }
+    // Cipher suites
+    let cs_len = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+    pos += 2 + cs_len;
+    if pos + 1 > data.len() {
+        return (sni, alpn);
+    }
+    // Compression methods
+    let comp_len = data[pos] as usize;
+    pos += 1 + comp_len;
+    if pos + 2 > data.len() {
+        return (sni, alpn);
+    }
+    // Extensions length
+    let ext_total = u16::from_be_bytes([data[pos], data[pos + 1]]) as usize;
+    pos += 2;
+    let ext_end = (pos + ext_total).min(data.len());
+    while pos + 4 <= ext_end {
+        let ext_type = u16::from_be_bytes([data[pos], data[pos + 1]]);
+        let ext_len = u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+        pos += 4;
+        if pos + ext_len > ext_end {
+            break;
+        }
+        let body = &data[pos..pos + ext_len];
+        if ext_type == 0x0000 && body.len() >= 5 {
+            // server_name extension
+            let list_len = u16::from_be_bytes([body[0], body[1]]) as usize;
+            let mut p = 2;
+            let list_end = (2 + list_len).min(body.len());
+            while p + 3 <= list_end {
+                let name_type = body[p];
+                let name_len = u16::from_be_bytes([body[p + 1], body[p + 2]]) as usize;
+                p += 3;
+                if name_type == 0x00 && p + name_len <= list_end {
+                    if let Ok(name) = std::str::from_utf8(&body[p..p + name_len]) {
+                        let trimmed = name.trim();
+                        if !trimmed.is_empty() {
+                            sni = Some(trimmed.to_string());
+                        }
+                    }
+                    break;
+                }
+                p += name_len;
+            }
+        } else if ext_type == 0x0010 && body.len() >= 3 {
+            // application_layer_protocol_negotiation (ALPN)
+            let list_len = u16::from_be_bytes([body[0], body[1]]) as usize;
+            let mut p = 2;
+            let list_end = (2 + list_len).min(body.len());
+            while p < list_end {
+                let proto_len = body[p] as usize;
+                p += 1;
+                if proto_len > 0 && p + proto_len <= list_end {
+                    if let Ok(proto) = std::str::from_utf8(&body[p..p + proto_len]) {
+                        alpn.push(proto.to_string());
+                    }
+                }
+                p += proto_len;
+            }
+        }
+        pos += ext_len;
+    }
+    (sni, alpn)
+}
+
+/// True only when a TLS handshake failure reflects an actual client TLS alert or protocol/cert
+/// rejection (NOT speculative browser preconnect cancellations like EOF / ConnectionReset / Timeout).
+pub fn is_client_tls_protocol_error(err: &io::Error) -> bool {
+    match err.kind() {
+        ErrorKind::UnexpectedEof
+        | ErrorKind::ConnectionReset
+        | ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::TimedOut
+        | ErrorKind::WouldBlock => false,
+        ErrorKind::InvalidData => true,
+        _ => {
+            let msg = err.to_string().to_ascii_lowercase();
+            msg.contains("alert")
+                || msg.contains("certificate")
+                || msg.contains("handshake")
+                || msg.contains("tls")
+                || msg.contains("corrupt")
+                || msg.contains("inappropriate")
+        }
+    }
+}
+
+fn parse_connect_target(target: &str) -> (&str, i32) {
+    let t = target.trim();
+    if let Some(rest) = t.strip_prefix('[') {
+        if let Some(end_b) = rest.find(']') {
+            let host = &rest[..end_b];
+            let port = rest[end_b + 1..]
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<i32>().ok())
+                .unwrap_or(443);
+            return (host, port);
+        }
+    }
+    if let Some(c) = t.rfind(':') {
+        if c > 0 {
+            if let Ok(p) = t[c + 1..].parse::<i32>() {
+                return (&t[..c], p);
+            }
+        }
+    }
+    (t, 443)
+}
+
+fn is_self_loop_target(host: &str, port: u16, listener_port: i32) -> bool {
+    if listener_port <= 0 || i32::from(port) != listener_port {
+        return false;
+    }
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0"
+}
+
+fn is_server_speaks_first_tls_port(port: u16) -> bool {
+    matches!(port, 465 | 990 | 993 | 995 | 6697)
+}
+
+fn is_standard_web_port(port: u16) -> bool {
+    matches!(
+        port,
+        80 | 443 | 3000 | 3001 | 4000 | 5000 | 5173 | 8000 | 8080 | 8443 | 8888 | 9000
+    )
+}
+
+fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<TcpStream> {
+    let clean = host.trim().trim_start_matches('[').trim_end_matches(']');
+    let addr_str = if clean.contains(':') {
+        format!("[{}]:{}", clean, port)
+    } else {
+        format!("{}:{}", clean, port)
+    };
+    let mut addrs: Vec<SocketAddr> = addr_str.to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(io::Error::new(
+            ErrorKind::AddrNotAvailable,
+            format!("Cannot resolve {}", addr_str),
+        ));
+    }
+    if clean.eq_ignore_ascii_case("localhost") {
+        addrs.sort_by_key(|a| !a.is_ipv4());
+    }
+    let per_addr_ms = if addrs.len() > 1 {
+        (timeout_ms / addrs.len() as u64).clamp(400, 3000)
+    } else {
+        timeout_ms
+    };
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(per_addr_ms)) {
+            Ok(sock) => {
+                let _ = sock.set_nodelay(true);
+                return Ok(sock);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other(format!("Failed to connect {}", addr_str))))
+}
+
+fn send_socks5_reply(stream: &mut TcpStream, rep: u8, bind_addr: Option<SocketAddr>) -> io::Result<()> {
+    let mut pkt = Vec::with_capacity(22);
+    pkt.push(0x05);
+    pkt.push(rep);
+    pkt.push(0x00);
+    match bind_addr {
+        Some(SocketAddr::V4(v4)) => {
+            pkt.push(0x01);
+            pkt.extend_from_slice(&v4.ip().octets());
+            pkt.extend_from_slice(&v4.port().to_be_bytes());
+        }
+        Some(SocketAddr::V6(v6)) => {
+            pkt.push(0x04);
+            pkt.extend_from_slice(&v6.ip().octets());
+            pkt.extend_from_slice(&v6.port().to_be_bytes());
+        }
+        None => {
+            pkt.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+    stream.write_all(&pkt)?;
+    stream.flush()
+}
+
+fn socks5_error_code(err: &io::Error) -> u8 {
+    match err.kind() {
+        ErrorKind::ConnectionRefused => 0x05,
+        ErrorKind::TimedOut | ErrorKind::AddrNotAvailable => 0x04,
+        ErrorKind::PermissionDenied => 0x02,
+        _ => 0x01,
+    }
+}
+
+fn read_socks5_connect(stream: &mut TcpStream) -> io::Result<(String, u16)> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut hdr = [0u8; 2];
+    stream.read_exact(&mut hdr)?;
+    if hdr[0] != 0x05 {
+        return Err(io::Error::other(format!("Unsupported SOCKS version {}", hdr[0])));
+    }
+    let mut methods = vec![0u8; hdr[1] as usize];
+    stream.read_exact(&mut methods)?;
+    stream.write_all(&[0x05, 0x00])?;
+    stream.flush()?;
+
+    let mut req_hdr = [0u8; 4];
+    stream.read_exact(&mut req_hdr)?;
+    if req_hdr[0] != 0x05 || req_hdr[1] != 0x01 {
+        let _ = send_socks5_reply(stream, 0x07, None);
+        return Err(io::Error::other("Only SOCKS5 CONNECT command is supported"));
+    }
+    let target_host = match req_hdr[3] {
+        0x01 => {
+            let mut ip = [0u8; 4];
+            stream.read_exact(&mut ip)?;
+            Ipv4Addr::from(ip).to_string()
+        }
+        0x03 => {
+            let mut len_b = [0u8; 1];
+            stream.read_exact(&mut len_b)?;
+            let mut domain = vec![0u8; len_b[0] as usize];
+            stream.read_exact(&mut domain)?;
+            String::from_utf8(domain).map_err(|_| io::Error::other("Invalid SOCKS5 domain UTF-8"))?
+        }
+        0x04 => {
+            let mut ip = [0u8; 16];
+            stream.read_exact(&mut ip)?;
+            Ipv6Addr::from(ip).to_string()
+        }
+        other => {
+            let _ = send_socks5_reply(stream, 0x08, None);
+            return Err(io::Error::other(format!("Unsupported SOCKS5 ATYP {}", other)));
+        }
+    };
+    let mut port_b = [0u8; 2];
+    stream.read_exact(&mut port_b)?;
+    Ok((target_host, u16::from_be_bytes(port_b)))
+}
+
+fn read_cstring_bounded(stream: &mut TcpStream, max_len: usize) -> io::Result<String> {
+    let mut out = Vec::new();
+    let mut b = [0u8; 1];
+    while out.len() < max_len {
+        stream.read_exact(&mut b)?;
+        if b[0] == 0 {
+            return String::from_utf8(out).map_err(|_| io::Error::other("Invalid SOCKS4 string"));
+        }
+        out.push(b[0]);
+    }
+    Err(io::Error::other("SOCKS4 field too long"))
+}
+
+fn read_socks4_connect(stream: &mut TcpStream) -> io::Result<(String, u16)> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut hdr = [0u8; 8];
+    stream.read_exact(&mut hdr)?;
+    if hdr[0] != 0x04 || hdr[1] != 0x01 {
+        let _ = stream.write_all(&[0x00, 0x5b, 0, 0, 0, 0, 0, 0]);
+        return Err(io::Error::other("Only SOCKS4 CONNECT command is supported"));
+    }
+    let port = u16::from_be_bytes([hdr[2], hdr[3]]);
+    let ip = [hdr[4], hdr[5], hdr[6], hdr[7]];
+    let _userid = read_cstring_bounded(stream, 256)?;
+    let host = if ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] != 0 {
+        // SOCKS4a domain extension
+        read_cstring_bounded(stream, 256)?
+    } else {
+        Ipv4Addr::from(ip).to_string()
+    };
+    Ok((host, port))
+}
+
+enum TunnelPeek {
+    ClientTls(Vec<u8>),
+    ClientPlain,
+    ServerFirst,
+    SilentTimeout,
+    Eof,
+}
+
+fn peek_tls_client_hello_full(client: &TcpStream, initial_len: usize, buf: &mut [u8; 4096]) -> Vec<u8> {
+    let mut total = initial_len;
+    // Wait briefly (up to 20ms) if the full TLS ClientHello record hasn't arrived yet so SNI + ALPN are intact
+    let record_len = if total >= 5 {
+        5 + u16::from_be_bytes([buf[3], buf[4]]) as usize
+    } else {
+        64
+    };
+    let want = record_len.min(buf.len());
+    if total < want {
+        let _ = client.set_nonblocking(true);
+        let deadline = Instant::now() + Duration::from_millis(20);
+        while Instant::now() < deadline && total < want {
+            match client.peek(buf) {
+                Ok(m) if m > total => total = m,
+                Ok(_) => thread::sleep(Duration::from_millis(1)),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(1)),
+                Err(_) => break,
+            }
+        }
+        let _ = client.set_nonblocking(false);
+    }
+    buf[..total].to_vec()
+}
+
+fn race_peek_tunnel(client: &TcpStream, upstream: Option<&TcpStream>) -> TunnelPeek {
+    let mut cbuf = [0u8; 4096];
+    let mut sbuf = [0u8; 64];
+
+    // If there is no pre-dialed upstream (HTTP CONNECT / direct-tls), block cleanly on client.peek
+    // (preserving full Chrome speculative preconnect patience with zero busy-wait!)
+    let Some(up) = upstream else {
+        let _ = client.set_nonblocking(false);
+        return match client.peek(&mut cbuf) {
+            Ok(0) => TunnelPeek::Eof,
+            Ok(n) => {
+                if cbuf[0] == 0x16 && (n < 2 || cbuf[1] == 0x03) {
+                    let hello = peek_tls_client_hello_full(client, n, &mut cbuf);
+                    if hello.len() >= 3 && hello[0] == 0x16 && hello[1] == 0x03 && hello[2] <= 0x04 {
+                        TunnelPeek::ClientTls(hello)
+                    } else {
+                        TunnelPeek::ClientPlain
+                    }
+                } else {
+                    TunnelPeek::ClientPlain
+                }
+            }
+            Err(_) => TunnelPeek::Eof,
+        };
+    };
+
+    // Pre-dialed upstream (SOCKS5 / SOCKS4): 0ms race between client first-bytes and server banner!
+    let _ = client.set_nonblocking(true);
+    let _ = up.set_nonblocking(true);
+    let deadline = Instant::now() + Duration::from_millis(150);
+    let mut outcome = TunnelPeek::SilentTimeout;
+
+    while Instant::now() < deadline {
+        match client.peek(&mut cbuf) {
+            Ok(0) => {
+                outcome = TunnelPeek::Eof;
+                break;
+            }
+            Ok(n) if n >= 3 => {
+                if cbuf[0] == 0x16 && cbuf[1] == 0x03 && cbuf[2] <= 0x04 {
+                    let hello = peek_tls_client_hello_full(client, n, &mut cbuf);
+                    outcome = TunnelPeek::ClientTls(hello);
+                } else {
+                    outcome = TunnelPeek::ClientPlain;
+                }
+                break;
+            }
+            Ok(n) if n > 0 && cbuf[0] != 0x16 => {
+                outcome = TunnelPeek::ClientPlain;
+                break;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => {
+                outcome = TunnelPeek::Eof;
+                break;
+            }
+        }
+
+        match up.peek(&mut sbuf) {
+            Ok(0) => {
+                outcome = TunnelPeek::ServerFirst;
+                break;
+            }
+            Ok(_) => {
+                // Server spoke first (SSH, MySQL, SMTP, FTP, IMAP, POP3) -> plaintext TCP in 0ms!
+                outcome = TunnelPeek::ServerFirst;
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => {
+                outcome = TunnelPeek::ServerFirst;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let _ = client.set_nonblocking(false);
+    let _ = up.set_nonblocking(false);
+    outcome
+}
+
+fn read_tls_chunk(
+    conn: &mut ServerConnection,
+    sock: &mut TcpStream,
+    buf: &mut [u8],
+) -> io::Result<usize> {
+    let mut raw = [0u8; 16384];
+    loop {
+        while conn.wants_write() {
+            let mut out = Vec::new();
+            conn.write_tls(&mut out)?;
+            if !out.is_empty() {
+                sock.write_all(&out)?;
+                sock.flush()?;
+            }
+        }
+        match conn.reader().read(buf) {
+            Ok(n) => return Ok(n),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                let n = sock.read(&mut raw)?;
+                if n == 0 {
+                    return Ok(0);
+                }
+                let mut slice = &raw[..n];
+                while !slice.is_empty() {
+                    let taken = conn.read_tls(&mut slice)?;
+                    if taken == 0 {
+                        break;
+                    }
+                    conn.process_new_packets()
+                        .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Reads enough initial decrypted bytes from a TLS server connection to classify HTTP/1.x vs non-HTTP
+/// without ever stalling binary/server-first protocols or dropping speculative Chrome preconnects.
+fn read_initial_tls_for_classification(
+    conn: &mut ServerConnection,
+    sock: &mut TcpStream,
+    initial_timeout: Option<Duration>,
+) -> io::Result<(Vec<u8>, HttpPrefix)> {
+    let mut acc = Vec::new();
+    let mut tmp = [0u8; 4096];
+
+    let _ = sock.set_read_timeout(initial_timeout);
+    match read_tls_chunk(conn, sock, &mut tmp) {
+        Ok(0) => return Ok((acc, HttpPrefix::DefinitelyNotHttp)),
+        Ok(n) => acc.extend_from_slice(&tmp[..n]),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::WouldBlock | ErrorKind::TimedOut
+            ) =>
+        {
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+            return Ok((acc, HttpPrefix::DefinitelyNotHttp));
+        }
+        Err(e) => return Err(e),
+    }
+
+    let mut cls = classify_http1_prefix(&acc);
+    if cls == HttpPrefix::NeedMoreBytes {
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+        while cls == HttpPrefix::NeedMoreBytes && acc.len() < 24 {
+            match read_tls_chunk(conn, sock, &mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    acc.extend_from_slice(&tmp[..n]);
+                    cls = classify_http1_prefix(&acc);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+    Ok((acc, cls))
+}
+
+fn read_initial_plain_for_classification(
+    sock: &mut TcpStream,
+    initial_timeout: Option<Duration>,
+) -> io::Result<(Vec<u8>, HttpPrefix)> {
+    let mut acc = Vec::new();
+    let mut tmp = [0u8; 4096];
+
+    let _ = sock.set_read_timeout(initial_timeout);
+    match sock.read(&mut tmp) {
+        Ok(0) => return Ok((acc, HttpPrefix::DefinitelyNotHttp)),
+        Ok(n) => acc.extend_from_slice(&tmp[..n]),
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::WouldBlock | ErrorKind::TimedOut
+            ) =>
+        {
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+            return Ok((acc, HttpPrefix::DefinitelyNotHttp));
+        }
+        Err(e) => return Err(e),
+    }
+
+    let mut cls = classify_http1_prefix(&acc);
+    if cls == HttpPrefix::NeedMoreBytes {
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
+        while cls == HttpPrefix::NeedMoreBytes && acc.len() < 24 {
+            match sock.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    acc.extend_from_slice(&tmp[..n]);
+                    cls = classify_http1_prefix(&acc);
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+    Ok((acc, cls))
+}
+
 // ---------------- per-connection handling ----------------
 
 struct Connection {
@@ -1302,10 +1971,36 @@ impl Connection {
         }
     }
 
+    fn listener_port(&self) -> i32 {
+        self.client
+            .local_addr()
+            .map(|a| i32::from(a.port()))
+            .unwrap_or(self.cfg.port)
+    }
+
     fn run(self) {
         let res: io::Result<()> = (|| {
+            let _ = self.client.set_nodelay(true);
             self.client
                 .set_read_timeout(Some(Duration::from_millis(120_000)))?;
+
+            // Zero-latency first-byte ingress multiplexing on ONE unified port:
+            //   0x05 -> SOCKS5 (RFC 1928)
+            //   0x04 -> SOCKS4 / 4a
+            //   0x16 -> Direct transparent TLS (SNI)
+            //   ASCII -> HTTP Proxy / HTTP CONNECT
+            let mut first_byte = [0u8; 1];
+            match self.client.peek(&mut first_byte) {
+                Ok(0) => return Ok(()),
+                Ok(_) => match first_byte[0] {
+                    0x05 => return self.handle_socks5(),
+                    0x04 => return self.handle_socks4(),
+                    0x16 => return self.handle_direct_tls(),
+                    _ => {}
+                },
+                Err(e) => return Err(e),
+            }
+
             let mut client_in = TcpHandle(Arc::clone(&self.client));
             let mut client_out = SharedWriter::new(Box::new(TcpHandle(Arc::clone(&self.client))));
 
@@ -1336,7 +2031,95 @@ impl Connection {
         if let Err(e) = res {
             debug::log(&format!("proxy exchange failed: {}", e));
         }
-        let _ = self.client.shutdown(std::net::Shutdown::Both);
+        let _ = self.client.shutdown(Shutdown::Both);
+    }
+
+    fn handle_socks5(&self) -> io::Result<()> {
+        let mut sock = self.client.try_clone()?;
+        let (target_host, target_port) = read_socks5_connect(&mut sock)?;
+        let lp = self.listener_port();
+        if is_self_loop_target(&target_host, target_port, lp) {
+            let _ = send_socks5_reply(&mut sock, 0x02, None);
+            return Ok(());
+        }
+        let virtual_local = self.is_local_request(&HttpService::new(
+            target_host.clone(),
+            i32::from(target_port),
+            false,
+        ));
+        let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
+        // On standard web ports (80/443/8080/8443/3000/etc.), clients always speak first
+        // (HTTP / WS / TLS). Skipping throwaway pre-dial avoids a wasted phantom TCP connect
+        // and double WAN RTT when content-driven routing hands HTTP/WS to ProxyServer!
+        // On non-web ports (SSH/MySQL/SMTP/Redis/DB/custom), dial-before-reply preserves
+        // exact RFC 1928 REP=0x05 errors and 0ms server-speaks-first banner detection.
+        let skip_predial =
+            virtual_local || has_upstream_proxy || is_standard_web_port(target_port);
+        let pre_dialed = if skip_predial {
+            send_socks5_reply(&mut sock, 0x00, None)?;
+            None
+        } else {
+            match dial_tcp_multi_addr(&target_host, target_port, 6000) {
+                Ok(up) => {
+                    send_socks5_reply(&mut sock, 0x00, up.local_addr().ok())?;
+                    Some(up)
+                }
+                Err(e) => {
+                    let _ = send_socks5_reply(&mut sock, socks5_error_code(&e), None);
+                    return Err(e);
+                }
+            }
+        };
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+        self.handle_established_tunnel(&target_host, target_port, pre_dialed, "socks5")
+    }
+
+    fn handle_socks4(&self) -> io::Result<()> {
+        let mut sock = self.client.try_clone()?;
+        let (target_host, target_port) = read_socks4_connect(&mut sock)?;
+        let lp = self.listener_port();
+        if is_self_loop_target(&target_host, target_port, lp) {
+            let _ = sock.write_all(&[0x00, 0x5b, 0, 0, 0, 0, 0, 0]);
+            return Ok(());
+        }
+        let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
+        let pre_dialed = if has_upstream_proxy || is_standard_web_port(target_port) {
+            sock.write_all(&[0x00, 0x5a, 0, 0, 0, 0, 0, 0])?;
+            sock.flush()?;
+            None
+        } else {
+            match dial_tcp_multi_addr(&target_host, target_port, 6000) {
+                Ok(up) => {
+                    sock.write_all(&[0x00, 0x5a, 0, 0, 0, 0, 0, 0])?;
+                    sock.flush()?;
+                    Some(up)
+                }
+                Err(e) => {
+                    let _ = sock.write_all(&[0x00, 0x5b, 0, 0, 0, 0, 0, 0]);
+                    return Err(e);
+                }
+            }
+        };
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+        self.handle_established_tunnel(&target_host, target_port, pre_dialed, "socks4")
+    }
+
+    fn handle_direct_tls(&self) -> io::Result<()> {
+        let mut buf = [0u8; 4096];
+        let n = self.client.peek(&mut buf)?;
+        if n < 5 {
+            return Ok(());
+        }
+        let hello = peek_tls_client_hello_full(&self.client, n, &mut buf);
+        let (sni, _) = extract_tls_client_hello_info(&hello);
+        let Some(host) = sni else {
+            return Ok(());
+        };
+        let lp = self.listener_port();
+        if is_self_loop_target(&host, 443, lp) {
+            return Ok(());
+        }
+        self.handle_established_tunnel(&host, 443, None, "direct-tls")
     }
 
     fn handle_connect(
@@ -1346,17 +2129,16 @@ impl Connection {
         client_out: &mut SharedWriter,
     ) -> io::Result<()> {
         let target = req.request_target();
-        let mut host = target.as_str();
-        let mut port = 443;
-        if let Some(c) = target.rfind(':') {
-            if c > 0 {
-                host = &target[..c];
-                if let Ok(p) = target[c + 1..].parse::<i32>() {
-                    port = p;
-                }
-            }
+        let (host, port) = parse_connect_target(&target);
+        let port_u16 = u16::try_from(port).unwrap_or(443);
+        let lp = self.listener_port();
+        if is_self_loop_target(host, port_u16, lp) {
+            client_out.write_all(&latin1_bytes(Some(
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )))?;
+            client_out.flush()?;
+            return Ok(());
         }
-        let tunnel_service = HttpService::new(host.to_string(), port, true);
         if TlsPassThrough::matches(
             &TlsPassThrough::entries(&self.server.ctx.settings()),
             host,
@@ -1370,123 +2152,274 @@ impl Connection {
         )))?;
         client_out.flush()?;
 
-        // RFC 6455: browsers issue HTTP CONNECT even for plaintext `ws://` tunnels.
-        // Peek the first byte before starting TLS MITM; a TLS ClientHello starts with 0x16.
-        let mut peek_buf = [0u8; 1];
-        if self.client.peek(&mut peek_buf).ok() == Some(1) && peek_buf[0] != 0x16 {
-            let plain_service = HttpService::new(host.to_string(), port, false);
-            let mut pin = BufReader::with_capacity(32768, self.client.try_clone()?);
-            loop {
-                let head = match ProxyServer::read_head(&mut pin) {
-                    Ok(h) => h,
-                    Err(e)
-                        if e.get_ref()
-                            .and_then(|r| r.downcast_ref::<HeadTooLarge>())
-                            .is_some() =>
-                    {
-                        ProxyServer::refuse_head(&mut client_out.clone());
-                        break;
-                    }
-                    Err(_) => break,
+        self.handle_established_tunnel(host, port_u16, None, "http-connect")
+    }
+
+    /// Unified content-driven router for every tunneled connection (HTTP CONNECT, SOCKS5, SOCKS4,
+    /// or direct TLS):
+    /// 1. Honors TLS pass-through on target host AND sniffed SNI (zero MITM splice)
+    /// 2. Detects TLS vs plaintext vs server-speaks-first in 0ms
+    /// 3. Unwraps TLS with SNI + smart ALPN (HTTP/1.1 for browsers, h2 for gRPC-only clients)
+    /// 4. Routes HTTP/1.x & WebSocket into `ProxyServer` (HTTP/WS history) and EVERYTHING else
+    ///    into `NonHttpTunnelHandler` (TCP tab with 22-protocol DPI).
+    fn handle_established_tunnel(
+        &self,
+        target_host: &str,
+        target_port: u16,
+        mut pre_dialed: Option<TcpStream>,
+        ingress: &'static str,
+    ) -> io::Result<()> {
+        let pt_entries = TlsPassThrough::entries(&self.server.ctx.settings());
+        if TlsPassThrough::matches(&pt_entries, target_host, i32::from(target_port)) {
+            return self.splice_raw_passthrough(target_host, target_port, pre_dialed);
+        }
+
+        let peek = race_peek_tunnel(&self.client, pre_dialed.as_ref());
+        match peek {
+            TunnelPeek::Eof => return Ok(()),
+            TunnelPeek::ServerFirst | TunnelPeek::SilentTimeout => {
+                // Server spoke first (SSH/MySQL/SMTP/FTP/IMAP/POP3) or silent interactive TCP -> TCP engine!
+                let client_sock = self.client.try_clone()?;
+                return self.dispatch_non_http(NonHttpTunnel {
+                    listener_port: self.listener_port(),
+                    target_host: target_host.to_string(),
+                    target_port,
+                    sni: None,
+                    is_tls: false,
+                    client: TunnelClient::Plain(client_sock),
+                    upstream: pre_dialed,
+                    initial_client_bytes: Vec::new(),
+                    negotiated_alpn: None,
+                    ingress,
+                });
+            }
+            TunnelPeek::ClientPlain => {
+                let mut client_sock = self.client.try_clone()?;
+                let wait = if ingress == "http-connect" || is_standard_web_port(target_port) {
+                    Some(Duration::from_millis(120_000))
+                } else {
+                    Some(Duration::from_millis(300))
                 };
-                if head.is_empty() {
-                    break;
+                let (initial, cls) = read_initial_plain_for_classification(&mut client_sock, wait)?;
+                if initial.is_empty() && cls != HttpPrefix::ConfirmedHttp {
+                    return Ok(());
                 }
-                let m = HttpMessage::new(head);
-                if !self.handle_plain(&m, &mut pin, client_out.clone(), false, Some(&plain_service))? {
-                    break;
+                if cls == HttpPrefix::ConfirmedHttp {
+                    if let Some(up) = pre_dialed.take() {
+                        let _ = up.shutdown(Shutdown::Both);
+                    }
+                    let plain_service =
+                        HttpService::new(target_host.to_string(), i32::from(target_port), false);
+                    let mut pin = BufReader::with_capacity(
+                        32768,
+                        PrefixedReader::new(initial, client_sock),
+                    );
+                    let client_out =
+                        SharedWriter::new(Box::new(TcpHandle(Arc::clone(&self.client))));
+                    return self.serve_http_stream(&mut pin, client_out, false, &plain_service);
                 }
+                return self.dispatch_non_http(NonHttpTunnel {
+                    listener_port: self.listener_port(),
+                    target_host: target_host.to_string(),
+                    target_port,
+                    sni: None,
+                    is_tls: false,
+                    client: TunnelClient::Plain(client_sock),
+                    upstream: pre_dialed,
+                    initial_client_bytes: initial,
+                    negotiated_alpn: None,
+                    ingress,
+                });
             }
-            return Ok(());
+            TunnelPeek::ClientTls(hello_bytes) => {
+                let (sni, alpn_offers) = extract_tls_client_hello_info(&hello_bytes);
+                let effective_host = sni
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(target_host)
+                    .to_string();
+
+                // Re-check TLS pass-through against sniffed SNI (handles socks5:// IP-only targets!)
+                if effective_host != target_host
+                    && TlsPassThrough::matches(&pt_entries, &effective_host, i32::from(target_port))
+                {
+                    return self.splice_raw_passthrough(target_host, target_port, pre_dialed);
+                }
+
+                // Smart ALPN: pure h2/gRPC clients (offering `h2` without `http/1.1`) negotiate `h2`;
+                // browsers and HTTP/WS clients offering `http/1.1` stay on HTTP/1.1 for full Proxy MITM.
+                let pure_h2 = alpn_offers.iter().any(|p| p == "h2")
+                    && !alpn_offers.iter().any(|p| p == "http/1.1");
+                let alpn_slice: &[&[u8]] = if pure_h2 { &[b"h2"] } else { &[] };
+
+                let ssl_cfg = match self.server.ca.context_for_with_alpn(
+                    &effective_host,
+                    Some(&self.cfg),
+                    alpn_slice,
+                ) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.server.ctx.alert(
+                            Some("proxy"),
+                            Some(&format!(
+                                "listener on port {} could not load its certificate: {}",
+                                self.cfg.port, e
+                            )),
+                        );
+                        return Ok(());
+                    }
+                };
+
+                let tunnel_service =
+                    HttpService::new(effective_host.clone(), i32::from(target_port), true);
+
+                let handle_tls_client_failure = |host: &str, err: &io::Error| {
+                    // Never blacklist a domain because a browser cancelled a speculative preconnect
+                    // (EOF / ConnectionReset / BrokenPipe / Timeout). Only genuine TLS alert or
+                    // protocol errors may trigger auto-add.
+                    if !is_client_tls_protocol_error(err) {
+                        return;
+                    }
+                    if !TlsPassThrough::auto_add(&self.server.ctx.settings()) {
+                        return;
+                    }
+                    let scope = self.server.ctx.scope();
+                    let in_explicit_scope =
+                        !scope.is_empty() && scope.is_in_scope(Some(&tunnel_service), None);
+                    if in_explicit_scope {
+                        self.server.ctx.alert(
+                            Some("proxy"),
+                            Some(&format!(
+                                "TLS negotiation with the client failed for in-scope host {}; skipped TLS pass-through auto-add so capture stays active (trust the Rust Suite CA in your client or OS)",
+                                host
+                            )),
+                        );
+                        return;
+                    }
+                    if TlsPassThrough::add(&self.server.ctx.settings(), host) {
+                        self.server.ctx.alert(
+                            Some("proxy"),
+                            Some(&format!(
+                                "TLS negotiation with the client failed for {}; added it to the TLS pass-through list",
+                                host
+                            )),
+                        );
+                    }
+                };
+
+                let mut server_conn = match ServerConnection::new(ssl_cfg) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let io_err = io::Error::new(ErrorKind::InvalidData, e);
+                        handle_tls_client_failure(&effective_host, &io_err);
+                        return Ok(());
+                    }
+                };
+
+                let mut tls_sock = self.client.try_clone()?;
+                let _ = tls_sock.set_read_timeout(Some(Duration::from_millis(120_000)));
+                let handshake_res: io::Result<()> = (|| {
+                    while server_conn.is_handshaking() {
+                        server_conn.complete_io(&mut tls_sock)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(err) = handshake_res {
+                    handle_tls_client_failure(&effective_host, &err);
+                    return Ok(());
+                }
+
+                let negotiated_alpn = server_conn
+                    .alpn_protocol()
+                    .and_then(|p| std::str::from_utf8(p).ok())
+                    .map(|s| s.to_string());
+
+                // Pure h2/gRPC or server-speaks-first TLS ports (SMTPS/IMAPS/POP3S/IRCS) go straight to TCP engine!
+                if pure_h2 || is_server_speaks_first_tls_port(target_port) {
+                    return self.dispatch_non_http(NonHttpTunnel {
+                        listener_port: self.listener_port(),
+                        target_host: target_host.to_string(),
+                        target_port,
+                        sni: Some(effective_host),
+                        is_tls: true,
+                        client: TunnelClient::Tls(tls_sock, server_conn),
+                        upstream: pre_dialed,
+                        initial_client_bytes: Vec::new(),
+                        negotiated_alpn,
+                        ingress,
+                    });
+                }
+
+                // Read first decrypted payload to route by actual wire protocol (not port!)
+                let wait = if ingress == "http-connect" || is_standard_web_port(target_port) {
+                    Some(Duration::from_millis(120_000))
+                } else {
+                    Some(Duration::from_millis(300))
+                };
+                let (initial, cls) =
+                    read_initial_tls_for_classification(&mut server_conn, &mut tls_sock, wait)?;
+
+                if cls == HttpPrefix::ConfirmedHttp {
+                    if let Some(up) = pre_dialed.take() {
+                        let _ = up.shutdown(Shutdown::Both);
+                    }
+                    let conn_arc = Arc::new(Mutex::new(server_conn));
+                    let write_sock = Arc::new(Mutex::new(tls_sock.try_clone()?));
+                    let mut tin = BufReader::with_capacity(
+                        32768,
+                        PrefixedReader::new(
+                            initial,
+                            SplitServerTlsReader {
+                                conn: Arc::clone(&conn_arc),
+                                read_sock: tls_sock,
+                                write_sock: Arc::clone(&write_sock),
+                            },
+                        ),
+                    );
+                    let tout = SharedWriter::new(Box::new(SplitServerTlsWriter {
+                        conn: conn_arc,
+                        write_sock,
+                    }));
+                    return self.serve_http_stream(&mut tin, tout, true, &tunnel_service);
+                }
+
+                // Empty EOF right after TLS handshake (e.g., idle probe/preconnect closed) -> drop quietly
+                if initial.is_empty() && (ingress == "http-connect" || is_standard_web_port(target_port)) {
+                    return Ok(());
+                }
+
+                return self.dispatch_non_http(NonHttpTunnel {
+                    listener_port: self.listener_port(),
+                    target_host: target_host.to_string(),
+                    target_port,
+                    sni: Some(effective_host),
+                    is_tls: true,
+                    client: TunnelClient::Tls(tls_sock, server_conn),
+                    upstream: pre_dialed,
+                    initial_client_bytes: initial,
+                    negotiated_alpn,
+                    ingress,
+                });
+            }
         }
+    }
 
-        let ssl_cfg = match self.server.ca.context_for(host, Some(&self.cfg)) {
-            Ok(c) => c,
-            Err(e) => {
-                self.server.ctx.alert(
-                    Some("proxy"),
-                    Some(&format!(
-                        "listener on port {} could not load its certificate: {}",
-                        self.cfg.port, e
-                    )),
-                );
-                return Ok(());
-            }
-        };
-
-        let handle_tls_client_failure = |host: &str| {
-            if !TlsPassThrough::auto_add(&self.server.ctx.settings()) {
-                return;
-            }
-            let scope = self.server.ctx.scope();
-            let in_explicit_scope =
-                !scope.is_empty() && scope.is_in_scope(Some(&tunnel_service), None);
-            if in_explicit_scope {
-                self.server.ctx.alert(
-                    Some("proxy"),
-                    Some(&format!(
-                        "TLS negotiation with the client failed for in-scope host {}; skipped TLS pass-through auto-add so capture stays active (trust the Rust Suite CA in your client or OS)",
-                        host
-                    )),
-                );
-                return;
-            }
-            if TlsPassThrough::add(&self.server.ctx.settings(), host) {
-                self.server.ctx.alert(
-                    Some("proxy"),
-                    Some(&format!(
-                        "TLS negotiation with the client failed for {}; added it to the TLS pass-through list",
-                        host
-                    )),
-                );
-            }
-        };
-
-        let mut server_conn = match ServerConnection::new(ssl_cfg) {
-            Ok(c) => c,
-            Err(_) => {
-                handle_tls_client_failure(host);
-                return Ok(());
-            }
-        };
-
-        let mut tls_sock = self.client.try_clone()?;
-        let _ = tls_sock.set_read_timeout(Some(Duration::from_millis(120_000)));
-        let handshake_res: io::Result<()> = (|| {
-            while server_conn.is_handshaking() {
-                server_conn.complete_io(&mut tls_sock)?;
-            }
-            Ok(())
-        })();
-        if handshake_res.is_err() {
-            handle_tls_client_failure(host);
-            return Ok(());
-        }
-
-        let conn_arc = Arc::new(Mutex::new(server_conn));
-        let write_sock = Arc::new(Mutex::new(tls_sock.try_clone()?));
-        let mut tin = BufReader::with_capacity(
-            32768,
-            SplitServerTlsReader {
-                conn: Arc::clone(&conn_arc),
-                read_sock: tls_sock,
-                write_sock: Arc::clone(&write_sock),
-            },
-        );
-        let mut tout = SharedWriter::new(Box::new(SplitServerTlsWriter {
-            conn: conn_arc,
-            write_sock,
-        }));
-
+    fn serve_http_stream(
+        &self,
+        input: &mut dyn Read,
+        mut out: SharedWriter,
+        secure: bool,
+        service: &HttpService,
+    ) -> io::Result<()> {
         loop {
-            let head = match ProxyServer::read_head(&mut tin) {
+            let head = match ProxyServer::read_head(input) {
                 Ok(h) => h,
                 Err(e)
                     if e.get_ref()
                         .and_then(|r| r.downcast_ref::<HeadTooLarge>())
                         .is_some() =>
                 {
-                    ProxyServer::refuse_head(&mut tout);
+                    ProxyServer::refuse_head(&mut out);
                     break;
                 }
                 Err(_) => break,
@@ -1495,9 +2428,66 @@ impl Connection {
                 break;
             }
             let m = HttpMessage::new(head);
-            if !self.handle_plain(&m, &mut tin, tout.clone(), true, Some(&tunnel_service))? {
+            if !self.handle_plain(&m, input, out.clone(), secure, Some(service))? {
                 break;
             }
+        }
+        Ok(())
+    }
+
+    fn splice_raw_passthrough(
+        &self,
+        host: &str,
+        port: u16,
+        pre_dialed: Option<TcpStream>,
+    ) -> io::Result<()> {
+        let up = match pre_dialed {
+            Some(s) => s,
+            None => dial_tcp_multi_addr(host, port, 15_000)?,
+        };
+        let _ = self.client.set_read_timeout(None);
+        let _ = up.set_read_timeout(None);
+        let mut up_in = up.try_clone()?;
+        let mut up_out = up;
+        let mut client_in = TcpHandle(Arc::clone(&self.client));
+        let mut client_out = TcpHandle(Arc::clone(&self.client));
+        let client_close = Arc::clone(&self.client);
+        let up_close = up_in.try_clone()?;
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let back = thread::Builder::new()
+            .name("proxy-passthrough".to_string())
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                Self::pump(&mut up_in, &mut client_out);
+                let _ = client_close.shutdown(Shutdown::Write);
+                let _ = done_tx.send(());
+            });
+        Self::pump(&mut client_in, &mut up_out);
+        let _ = up_close.shutdown(Shutdown::Write);
+        if let Ok(handle) = back {
+            if done_rx.recv_timeout(Duration::from_secs(2)).is_ok() {
+                let _ = handle.join();
+            }
+        }
+        Ok(())
+    }
+
+    fn dispatch_non_http(&self, tunnel: NonHttpTunnel) -> io::Result<()> {
+        if let Some(handler) = self.server.non_http_handler.read().unwrap().clone() {
+            handler.handle_tunnel(tunnel);
+            return Ok(());
+        }
+        // Fallback transparent relay when running core without a registered TCP inspector
+        if !tunnel.is_tls {
+            let mut up = match tunnel.upstream {
+                Some(s) => s,
+                None => dial_tcp_multi_addr(&tunnel.target_host, tunnel.target_port, 6000)?,
+            };
+            if !tunnel.initial_client_bytes.is_empty() {
+                up.write_all(&tunnel.initial_client_bytes)?;
+                up.flush()?;
+            }
+            return self.splice_raw_passthrough(&tunnel.target_host, tunnel.target_port, Some(up));
         }
         Ok(())
     }

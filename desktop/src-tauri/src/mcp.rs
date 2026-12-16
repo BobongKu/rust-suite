@@ -42,7 +42,7 @@ pub struct McpConfigDto {
     pub enforce_scope_for_active: bool,
     #[serde(default)]
     pub agent_proxy_enabled: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub tcp_capture_enabled: bool,
 }
 
@@ -71,7 +71,7 @@ impl Default for McpConfigDto {
             redact_secrets: true,
             enforce_scope_for_active: false,
             agent_proxy_enabled: false,
-            tcp_capture_enabled: false,
+            tcp_capture_enabled: true,
         }
     }
 }
@@ -631,7 +631,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "manage_tcp_listener",
             risk: "write",
-            description: "Enable/disable Rust Suite's managed SOCKS5 TCP capture listener (:1080 with Auto-TLS SNI MITM) or open a local TCP port-forward listener for a target host:port.",
+            description: "Enable/disable non-HTTP TCP/SOCKS5 capture on Rust Suite's unified proxy port (:8080 with Auto-TLS SNI MITM and content-driven HTTP/WS vs TCP routing) or open a local TCP port-forward listener for a target host:port.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "required": ["action"],
@@ -1341,12 +1341,8 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
     let active_sse = state.mcp.sse_sessions.lock().unwrap().len();
     let base = crate::platform_proxy::runtime_base_dir(state);
     let proxy_url = active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p));
-    let socks5_listener = crate::tcp_proxy::list_tcp_listeners(state)
-        .into_iter()
-        .find(|l| l.running && l.mode == "socks5");
-    let socks5_port = socks5_listener.as_ref().map(|l| l.listen_port);
-    let socks5_url = socks5_listener
-        .map(|l| format!("socks5h://{}:{}", l.bind_host, l.listen_port));
+    let socks5_port = crate::platform_proxy::active_socks5_listener_port(state);
+    let socks5_url = crate::platform_proxy::active_socks5_listener_url(state);
     let tcp_capture_enabled = cfg.tcp_capture_enabled || socks5_port.is_some();
     let system_socks_enabled = state.mcp.capture.system_socks_enabled();
     let proxychains_conf_path = base.join("proxychains.conf").to_string_lossy().to_string();
@@ -2854,7 +2850,7 @@ pub(crate) fn execute_tool(
                             "tcpWrapperPath": st.tcp_wrapper_path,
                             "proxychainsConfPath": st.proxychains_conf_path,
                         }),
-                        format!("enabled managed SOCKS5 capture ({})", socks),
+                        format!("enabled unified SOCKS5/TCP capture ({})", socks),
                     ))
                 }
                 "disable_socks5" => {
@@ -2865,7 +2861,7 @@ pub(crate) fn execute_tool(
                             "action": "disable_socks5",
                             "socks5Url": st.socks5_url,
                         }),
-                        "disabled managed SOCKS5 capture".to_string(),
+                        "disabled unified SOCKS5/TCP capture".to_string(),
                     ))
                 }
                 "add_forward" => {

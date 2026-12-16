@@ -1267,10 +1267,12 @@ export function WorkbenchShell({
               <span>
                 {tcpInterceptActive
                   ? t("shell.statusTcpIntercept")
-                  : captureStatus?.socks5Port
-                    ? t("shell.statusTcpRunning", { port: captureStatus.socks5Port })
-                    : tcpRunning
-                      ? t("shell.statusTcpActive")
+                  : tcpRunning
+                    ? t("shell.statusTcpActive")
+                    : captureStatus?.socks5Port
+                      ? captureStatus.socks5Port === proxyStatus.port
+                        ? t("shell.statusTcpAuto")
+                        : t("shell.statusTcpRunning", { port: captureStatus.socks5Port })
                       : t("shell.statusTcpStandby")}
               </span>
             </Button>
