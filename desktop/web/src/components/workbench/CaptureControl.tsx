@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -38,6 +39,9 @@ interface CaptureControlProps {
   onStatusChange: (next: McpStatusDto) => void;
   tunStatus?: TunStatusDto;
   onTunStatusChange?: (next: TunStatusDto) => void;
+  tcpRunning?: boolean;
+  tcpInterceptActive?: boolean;
+  onOpenTcpTab: () => void;
   onLaunchBrowser: () => void;
   onNotifyError?: (message: string) => void;
 }
@@ -245,13 +249,15 @@ export function CaptureControl({
   onStatusChange,
   tunStatus,
   onTunStatusChange,
+  tcpRunning = false,
+  tcpInterceptActive = false,
+  onOpenTcpTab,
   onLaunchBrowser,
   onNotifyError,
 }: CaptureControlProps) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
   const [showOptions, setShowOptions] = React.useState(false);
-  const [sysBusy, setSysBusy] = React.useState(false);
   const [caBusy, setCaBusy] = React.useState(false);
   const [clearBusy, setClearBusy] = React.useState(false);
   const [diagBusy, setDiagBusy] = React.useState(false);
@@ -259,16 +265,15 @@ export function CaptureControl({
   const [terminalNote, setTerminalNote] = React.useState<string | null>(null);
   const [localError, setLocalError] = React.useState<string | null>(null);
 
-  // Opt-in 2-step Transparent TUN Install -> Run dialogs
+  // Opt-in 2-step Transparent TUN Install -> Run dialogs + Uninstall confirm
   const [installDialogOpen, setInstallDialogOpen] = React.useState(false);
+  const [uninstallConfirmOpen, setUninstallConfirmOpen] = React.useState(false);
   const [tunBusy, setTunBusy] = React.useState(false);
 
-  const systemProxyOn = Boolean(status.systemProxyEnabled || status.captureMode === "system");
-  const cliModeOn = !systemProxyOn && status.captureMode === "cli";
-  const isActive = systemProxyOn || cliModeOn || Boolean(tunStatus?.running);
+  const tunRunning = Boolean(tunStatus?.running);
+  const caUntrusted = Boolean(status.osCaTrustSupported && !status.caTrustedInOs);
   const needsAttention =
-    status.autoBypassedHosts.length > 0 ||
-    (isActive && status.osCaTrustSupported && !status.caTrustedInOs);
+    status.autoBypassedHosts.length > 0 || (tunRunning && caUntrusted);
 
   const reportError = React.useCallback(
     (err: unknown) => {
@@ -291,24 +296,6 @@ export function CaptureControl({
       }
     },
     [onStatusChange, onTunStatusChange],
-  );
-
-  const handleToggleSystemProxy = React.useCallback(
-    async (checked: boolean) => {
-      if (sysBusy) return;
-      setSysBusy(true);
-      setLocalError(null);
-      setDiag(null);
-      try {
-        const next = await backend.proxyCaptureSetMode(checked ? "system" : "off");
-        onStatusChange(next);
-      } catch (err) {
-        reportError(err);
-      } finally {
-        setSysBusy(false);
-      }
-    },
-    [sysBusy, onStatusChange, reportError],
   );
 
   const handleToggleBypassLlm = React.useCallback(
@@ -397,12 +384,30 @@ export function CaptureControl({
     [tunBusy, onTunStatusChange, reportError],
   );
 
-  const pillLabel = systemProxyOn
-    ? t("capture.pillSystem")
-    : cliModeOn
-      ? t("capture.pillCli")
-      : t("capture.pillOff");
-  const activeError = localError || status.systemProxyError;
+  const handleConfirmUninstall = React.useCallback(async () => {
+    if (tunBusy) return;
+    setTunBusy(true);
+    setLocalError(null);
+    try {
+      const next = await backend.tunUninstall();
+      onTunStatusChange?.(next);
+      setUninstallConfirmOpen(false);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setTunBusy(false);
+    }
+  }, [tunBusy, onTunStatusChange, reportError]);
+
+  const pillLabel = tcpInterceptActive
+    ? t("shell.statusTcpIntercept")
+    : tunRunning
+      ? t("shell.statusTcpTunOn", { iface: tunStatus?.interfaceName ?? "utun" })
+      : tcpRunning
+        ? t("shell.statusTcpActive")
+        : t("shell.statusTcpStandby");
+
+  const activeError = localError || tunStatus?.lastError;
 
   return (
     <>
@@ -415,22 +420,22 @@ export function CaptureControl({
             aria-label={t("capture.ariaLabel")}
             title={`${t("capture.title")} — ${t("capture.subtitle")}`}
             className={cn(
-              "h-6 gap-1.5 rounded-sm px-2 text-xs font-medium text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground",
+              "h-6 gap-1.5 rounded-sm px-2 font-mono text-xs font-medium tabular-nums text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground",
               open && "bg-sidebar-accent text-foreground",
             )}
           >
             <span
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                needsAttention
+                tcpInterceptActive || needsAttention
                   ? "bg-[var(--warn-fg)]"
-                  : systemProxyOn || cliModeOn
+                  : tunRunning || tcpRunning
                     ? "bg-[var(--ok-fg)]"
                     : "bg-muted-foreground/60",
               )}
               aria-hidden="true"
             />
-            <span className="max-w-[144px] truncate">{pillLabel}</span>
+            <span className="max-w-[160px] truncate">{pillLabel}</span>
             <ChevronUp className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
@@ -439,20 +444,21 @@ export function CaptureControl({
           side="top"
           align="center"
           sideOffset={6}
-          className="w-[336px] p-0"
+          className="w-[344px] p-0"
         >
           <div className="divide-y divide-border">
             {/* 1. Compact Header */}
             <div className="bg-[var(--chrome)] px-3 py-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-foreground">
-                  {t("capture.title")}
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                  <Network className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>{t("capture.title")}</span>
                 </span>
                 <div className="flex items-center gap-1.5">
-                  {status.watchdogActive && (
+                  {tunStatus?.installed && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                       <ShieldCheck className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
-                      <span>{t("capture.watchdogOn")}</span>
+                      <span>{t("tun.splitRouteBadge")}</span>
                     </span>
                   )}
                   <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
@@ -467,94 +473,9 @@ export function CaptureControl({
               </p>
             </div>
 
-            {/* 2. Primary Zero-Sudo System Proxy Switch */}
-            <div className="space-y-1.5 px-3 py-2.5">
-              <label className="flex cursor-pointer items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-foreground">
-                    {t("capture.systemProxyToggle")}
-                  </div>
-                  <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                    {status.systemProxySupported
-                      ? t("capture.systemProxyToggleDesc")
-                      : t("capture.modeSystemUnsupported")}
-                  </div>
-                </div>
-                <Switch
-                  checked={systemProxyOn}
-                  disabled={sysBusy || !status.systemProxySupported}
-                  onCheckedChange={(checked) => void handleToggleSystemProxy(checked)}
-                  aria-label={t("capture.systemProxyToggle")}
-                />
-              </label>
-              {systemProxyOn && (
-                <p className="text-[11px] leading-snug text-muted-foreground">
-                  {t("capture.systemExistingTabsHint")}
-                </p>
-              )}
-              {cliModeOn && (
-                <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-secondary/40 px-2.5 py-1.5 text-[11px]">
-                  <span className="min-w-0 leading-snug text-muted-foreground">
-                    {t("capture.cliModeActive")}
-                  </span>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={sysBusy}
-                    onClick={() => void handleToggleSystemProxy(false)}
-                    className="h-5 shrink-0 px-2 text-[11px]"
-                  >
-                    {t("capture.cliModeDisable")}
-                  </Button>
-                </div>
-              )}
-            </div>
-
-            {/* 3. One-Click Isolated Launchers */}
-            <div className="space-y-1.5 px-3 py-2.5">
-              <div className="grid grid-cols-2 gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={!status.proxyUrl}
-                  onClick={() => void handleOpenTerminal()}
-                  className="h-7 justify-center gap-1.5 text-xs"
-                >
-                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>{t("capture.openTerminal")}</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={!status.proxyUrl}
-                  onClick={() => {
-                    setOpen(false);
-                    onLaunchBrowser();
-                  }}
-                  className="h-7 justify-center gap-1.5 text-xs"
-                >
-                  <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>{t("capture.openBrowser")}</span>
-                </Button>
-              </div>
-              {terminalNote && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="flex items-center gap-1.5 text-[11px] text-[var(--ok-fg)]"
-                >
-                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>{terminalNote}</span>
-                </div>
-              )}
-            </div>
-
-            {/* 4. Opt-in Transparent TUN Section */}
+            {/* 2. Primary Transparent TUN Switch (System-Wide HTTP/HTTPS + TCP) */}
             {tunStatus && (
-              <div className="px-3 py-2.5">
+              <div className="space-y-2.5 px-3 py-2.5">
                 {!tunStatus.installed ? (
                   <button
                     type="button"
@@ -584,33 +505,116 @@ export function CaptureControl({
                     </div>
                   </button>
                 ) : (
-                  <label className="flex cursor-pointer items-center justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                        <Network className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                        <span>{t("tun.menuTitle")}</span>
+                  <>
+                    <label className="flex cursor-pointer items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          {t("tun.toggleLabel")}
+                        </div>
+                        <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                          {tunStatus.running
+                            ? t("tun.statusRunning", {
+                                iface: tunStatus.interfaceName ?? "utun",
+                                outbound: tunStatus.outboundInterface ?? "default",
+                              })
+                            : t("tun.statusStopped")}
+                        </div>
                       </div>
-                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                        {tunStatus.running
-                          ? t("tun.statusRunning", {
-                              iface: tunStatus.interfaceName ?? "utun",
-                              outbound: tunStatus.outboundInterface ?? "default",
-                            })
-                          : t("tun.statusStopped")}
+                      <Switch
+                        checked={tunStatus.running}
+                        disabled={tunBusy}
+                        onCheckedChange={(checked) => void handleToggleTunInline(checked)}
+                        aria-label={t("tun.toggleLabel")}
+                      />
+                    </label>
+                    {tunStatus.running && (
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                        <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
+                          <div className="text-muted-foreground">{t("tun.statFlows")}</div>
+                          <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
+                            {tunStatus.activeFlows} / {tunStatus.totalTcpFlows}
+                          </div>
+                        </div>
+                        <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
+                          <div className="text-muted-foreground">{t("tun.statQuic")}</div>
+                          <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
+                            {tunStatus.droppedQuicPackets}
+                          </div>
+                        </div>
+                        <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
+                          <div className="text-muted-foreground">{t("tun.statDns")}</div>
+                          <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
+                            {tunStatus.dnsCachedHosts}
+                          </div>
+                        </div>
+                        <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
+                          <div className="text-muted-foreground">{t("tun.statLlm")}</div>
+                          <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
+                            {tunStatus.bypassedLlmFlows}
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                    <Switch
-                      checked={tunStatus.running}
-                      disabled={tunBusy}
-                      onCheckedChange={(checked) => void handleToggleTunInline(checked)}
-                      aria-label={t("tun.toggleLabel")}
-                    />
-                  </label>
+                    )}
+                  </>
                 )}
               </div>
             )}
 
-            {/* 5. Quiet Footer + Progressive Disclosure Options */}
+            {/* 3. Isolated Launchers + Direct TCP Tab Shortcut */}
+            <div className="space-y-1.5 px-3 py-2.5">
+              <div className="grid grid-cols-3 gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!status.proxyUrl}
+                  onClick={() => void handleOpenTerminal()}
+                  className="h-7 justify-center gap-1 px-1.5 text-[11px]"
+                >
+                  <Terminal className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{t("capture.openTerminal")}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!status.proxyUrl}
+                  onClick={() => {
+                    setOpen(false);
+                    onLaunchBrowser();
+                  }}
+                  className="h-7 justify-center gap-1 px-1.5 text-[11px]"
+                >
+                  <Globe className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{t("capture.openBrowser")}</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setOpen(false);
+                    onOpenTcpTab();
+                  }}
+                  className="h-7 justify-center gap-1 px-1.5 text-[11px]"
+                >
+                  <ArrowUpRight className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{t("capture.openTcpTab")}</span>
+                </Button>
+              </div>
+              {terminalNote && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-1.5 text-[11px] text-[var(--ok-fg)]"
+                >
+                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{terminalNote}</span>
+                </div>
+              )}
+            </div>
+
+            {/* 4. Quiet Footer (OS CA Trust + Progressive Disclosure Options) */}
             <div className="bg-[var(--chrome)]/40">
               <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -820,6 +824,25 @@ export function CaptureControl({
                       </div>
                     )}
                   </div>
+
+                  {tunStatus?.installed && (
+                    <div className="flex items-center justify-between gap-2 px-3 py-2">
+                      <span className="text-xs text-muted-foreground">
+                        {t("tun.menuTitle")}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={tunBusy}
+                        onClick={() => setUninstallConfirmOpen(true)}
+                        className="h-6 gap-1 px-2 text-xs text-muted-foreground hover:text-[var(--err-fg)]"
+                      >
+                        <Trash2 className="h-3 w-3" aria-hidden="true" />
+                        <span>{t("tun.uninstallBtn")}</span>
+                      </Button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -878,227 +901,6 @@ export function CaptureControl({
         onTunStatusChange={onTunStatusChange}
         onNotifyError={onNotifyError}
       />
-    </>
-  );
-}
-
-interface TunStatusPillProps {
-  tunStatus: TunStatusDto;
-  onTunStatusChange: (next: TunStatusDto) => void;
-  caUntrusted?: boolean;
-  onNotifyError?: (message: string) => void;
-}
-
-/**
- * Dynamic bottom-status-bar TUN menu pill.
- * Only mounted when `tunStatus.installed === true`!
- */
-export function TunStatusPill({
-  tunStatus,
-  onTunStatusChange,
-  caUntrusted = false,
-  onNotifyError,
-}: TunStatusPillProps) {
-  const { t } = useI18n();
-  const [open, setOpen] = React.useState(false);
-  const [busy, setBusy] = React.useState(false);
-  const [uninstallConfirmOpen, setUninstallConfirmOpen] = React.useState(false);
-  const [localError, setLocalError] = React.useState<string | null>(null);
-
-  const handleOpenChange = React.useCallback(
-    (nextOpen: boolean) => {
-      setOpen(nextOpen);
-      if (nextOpen) {
-        setLocalError(null);
-        void backend.tunStatus().then(onTunStatusChange).catch(() => {});
-      }
-    },
-    [onTunStatusChange],
-  );
-
-  const handleToggle = React.useCallback(
-    async (checked: boolean) => {
-      if (busy) return;
-      setBusy(true);
-      setLocalError(null);
-      try {
-        const next = checked ? await backend.tunStart() : await backend.tunStop();
-        onTunStatusChange(next);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setLocalError(msg);
-        onNotifyError?.(msg);
-      } finally {
-        setBusy(false);
-      }
-    },
-    [busy, onTunStatusChange, onNotifyError],
-  );
-
-  const handleConfirmUninstall = React.useCallback(async () => {
-    if (busy) return;
-    setBusy(true);
-    setLocalError(null);
-    try {
-      const next = await backend.tunUninstall();
-      onTunStatusChange(next);
-      setUninstallConfirmOpen(false);
-      setOpen(false);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setLocalError(msg);
-      onNotifyError?.(msg);
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, onTunStatusChange, onNotifyError]);
-
-  const activeError = localError || tunStatus.lastError;
-  const pillLabel = tunStatus.running
-    ? t("tun.pillRunning", { iface: tunStatus.interfaceName ?? "utun" })
-    : t("tun.pillOff");
-
-  return (
-    <>
-      <Popover open={open} onOpenChange={handleOpenChange}>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            aria-label={t("tun.pillAriaLabel")}
-            title={t("tun.menuSubtitle")}
-            className={cn(
-              "h-6 gap-1.5 rounded-sm px-2 font-mono text-xs font-medium tabular-nums text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground",
-              open && "bg-sidebar-accent text-foreground",
-            )}
-          >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 shrink-0 rounded-full",
-                tunStatus.running
-                  ? caUntrusted
-                    ? "bg-[var(--warn-fg)]"
-                    : "bg-[var(--ok-fg)]"
-                  : "bg-muted-foreground/60",
-              )}
-              aria-hidden="true"
-            />
-            <span>{pillLabel}</span>
-            <ChevronUp className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-          </Button>
-        </PopoverTrigger>
-
-        <PopoverContent side="top" align="center" sideOffset={6} className="w-[312px] p-0">
-          <div className="divide-y divide-border">
-            <div className="bg-[var(--chrome)] px-3 py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                  <Network className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>{t("tun.menuTitle")}</span>
-                </span>
-                <span className="font-mono text-[11px] uppercase text-muted-foreground">
-                  {tunStatus.platform}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                {t("tun.menuSubtitle")}
-              </p>
-            </div>
-
-            <div className="px-3 py-2.5">
-              <label className="flex cursor-pointer items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-foreground">
-                    {t("tun.toggleLabel")}
-                  </div>
-                  <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
-                    {tunStatus.running
-                      ? t("tun.statusRunning", {
-                          iface: tunStatus.interfaceName ?? "utun",
-                          outbound: tunStatus.outboundInterface ?? "default",
-                        })
-                      : t("tun.statusStopped")}
-                  </div>
-                </div>
-                <Switch
-                  checked={tunStatus.running}
-                  disabled={busy}
-                  onCheckedChange={(checked) => void handleToggle(checked)}
-                  aria-label={t("tun.toggleLabel")}
-                />
-              </label>
-            </div>
-
-            {tunStatus.running && (
-              <div className="grid grid-cols-2 gap-1.5 px-3 py-2.5 text-[11px]">
-                <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
-                  <div className="text-muted-foreground">{t("tun.statFlows")}</div>
-                  <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
-                    {tunStatus.activeFlows} / {tunStatus.totalTcpFlows}
-                  </div>
-                </div>
-                <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
-                  <div className="text-muted-foreground">{t("tun.statQuic")}</div>
-                  <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
-                    {tunStatus.droppedQuicPackets}
-                  </div>
-                </div>
-                <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
-                  <div className="text-muted-foreground">{t("tun.statDns")}</div>
-                  <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
-                    {tunStatus.dnsCachedHosts}
-                  </div>
-                </div>
-                <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
-                  <div className="text-muted-foreground">{t("tun.statLlm")}</div>
-                  <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
-                    {tunStatus.bypassedLlmFlows}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {tunStatus.running && caUntrusted && (
-              <div
-                role="status"
-                className="flex items-start gap-1.5 bg-[var(--warn-bg)] px-3 py-2 text-[11px] text-[var(--warn-fg)]"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{t("capture.caMissingShort")}</span>
-              </div>
-            )}
-
-            {activeError && (
-              <div
-                role="alert"
-                className="flex items-start gap-1.5 bg-[var(--err-bg)] px-3 py-2 text-xs text-[var(--err-fg)]"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="break-all font-mono text-[11px]">{activeError}</span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between bg-[var(--chrome)]/40 px-3 py-1.5">
-              <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                <ShieldCheck className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
-                <span>{t("tun.splitRouteBadge")}</span>
-              </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={busy}
-                onClick={() => setUninstallConfirmOpen(true)}
-                className="h-6 gap-1 px-2 text-[11px] text-muted-foreground hover:text-[var(--err-fg)]"
-              >
-                <Trash2 className="h-3 w-3" aria-hidden="true" />
-                <span>{t("tun.uninstallBtn")}</span>
-              </Button>
-            </div>
-          </div>
-        </PopoverContent>
-      </Popover>
 
       <ConfirmDialog
         open={uninstallConfirmOpen}
@@ -1107,7 +909,7 @@ export function TunStatusPill({
         description={t("tun.uninstallConfirmDesc")}
         confirmLabel={t("tun.uninstallConfirmBtn")}
         destructive
-        busy={busy}
+        busy={tunBusy}
         onConfirm={handleConfirmUninstall}
       />
     </>

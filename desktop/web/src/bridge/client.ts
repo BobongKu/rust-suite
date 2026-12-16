@@ -11,7 +11,6 @@ import type {
   SurfacePrincipalDto,
   BrowserNoiseConfigDto,
   CaptureDiagnoseDto,
-  CaptureMode,
   DecodedMessageDto,
   DecoderAnalysisDto,
   DecoderStep,
@@ -4484,20 +4483,6 @@ export const backend = {
     return st;
   },
 
-  async proxyCaptureSetMode(mode: CaptureMode): Promise<McpStatusDto> {
-    if (isTauri()) return tauriInvoke("proxy_capture_set_mode", { mode });
-    previewMcpConfig = {
-      ...previewMcpConfig,
-      agentProxyEnabled: mode === "cli" || mode === "system",
-    };
-    previewSystemProxyEnabled = mode === "system";
-    const st = buildPreviewMcpStatus();
-    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
-    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
-    emitLocal("mcp-status-changed", st);
-    return st;
-  },
-
   async proxyLaunchTerminal(): Promise<string> {
     if (isTauri()) return tauriInvoke("proxy_launch_terminal");
     return "Terminal (preview)";
@@ -4505,11 +4490,6 @@ export const backend = {
 
   async proxyCaptureDiagnose(): Promise<CaptureDiagnoseDto> {
     if (isTauri()) return tauriInvoke("proxy_capture_diagnose");
-    const mode: CaptureMode = previewSystemProxyEnabled
-      ? "system"
-      : previewMcpConfig.agentProxyEnabled
-        ? "cli"
-        : "off";
     const activeSocks = previewTcpListeners.find((l) => l.running && l.mode === "socks5");
     const socksListening = Boolean(activeSocks) || previewMcpConfig.tcpCaptureEnabled;
     const socksPort = activeSocks?.listenPort ?? (previewMcpConfig.tcpCaptureEnabled ? 8080 : null);
@@ -4518,7 +4498,7 @@ export const backend = {
     const drifted = connected.filter((c) => !c.inSync);
     return {
       ok: drifted.length === 0,
-      captureMode: mode,
+      captureMode: "off",
       proxyListening: true,
       proxyUrl: "http://127.0.0.1:8080",
       interceptActive: false,
@@ -4526,10 +4506,10 @@ export const backend = {
       caBundleExists: true,
       caTrustedInOs: previewCaTrustedInOs,
       osCaTrustSupported: true,
-      cliBridgeActive: mode !== "off",
-      systemProxyActive: mode === "system",
-      systemSocksActive: mode === "system" && socksListening,
-      watchdogActive: mode !== "off",
+      cliBridgeActive: false,
+      systemProxyActive: false,
+      systemSocksActive: false,
+      watchdogActive: false,
       curlTlsBackend: "OpenSSL / LibreSSL (CA bundle)",
       autoBypassedHosts: [...previewAutoBypassedHosts],
       liveProbeOk: true,
@@ -4544,8 +4524,8 @@ export const backend = {
       pluginsOutOfSyncCount: drifted.length,
       pluginsOutOfSyncNames: drifted.map((c) => c.name),
       hints:
-        mode === "system" && !previewCaTrustedInOs
-          ? ["System + CLI mode is active, but Rust Suite CA is not yet trusted by the OS."]
+        previewTunStatus.running && !previewCaTrustedInOs
+          ? ["Transparent TUN capture is active, but Rust Suite CA is not yet trusted by the OS."]
           : [],
     };
   },
@@ -6712,7 +6692,6 @@ let previewMcpLogs: McpLogEntryDto[] = [
     ),
   },
 ];
-let previewSystemProxyEnabled = false;
 let previewCaTrustedInOs = false;
 let previewAutoBypassedHosts: string[] = [];
 let previewTunStatus: TunStatusDto = {
@@ -6792,7 +6771,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     socks5Url: socksUrl,
     socks5Port: socksPort,
     tcpCaptureEnabled: previewMcpConfig.tcpCaptureEnabled || socksPort !== null,
-    systemSocksEnabled: previewSystemProxyEnabled && socksPort !== null,
+    systemSocksEnabled: false,
     proxychainsConfPath: "~/.rustsuite/proxychains.conf",
     tcpWrapperPath: "~/.rustsuite/bin/rustsuite-tcp",
     caPemPath: "~/.rustsuite/ca/public/ca.pem",
@@ -6800,15 +6779,11 @@ function buildPreviewMcpStatus(): McpStatusDto {
     caSpki: "preview-spki-fingerprint",
     proxyEnvPath: "~/.rustsuite/proxy-active.env",
     runtimeJsonPath: "~/.rustsuite/runtime.json",
-    systemProxyEnabled: previewSystemProxyEnabled,
+    systemProxyEnabled: false,
     systemProxySupported: true,
     systemProxyError: null,
-    captureMode: previewSystemProxyEnabled
-      ? "system"
-      : previewMcpConfig.agentProxyEnabled
-        ? "cli"
-        : "off",
-    watchdogActive: previewSystemProxyEnabled || previewMcpConfig.agentProxyEnabled,
+    captureMode: "off",
+    watchdogActive: false,
     caTrustedInOs: previewCaTrustedInOs,
     osCaTrustSupported: true,
     autoBypassedHosts: [...previewAutoBypassedHosts],

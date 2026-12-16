@@ -224,6 +224,10 @@ pub fn load_initial_mcp_config(ctx: &SuiteContext) -> McpConfigDto {
         cfg.max_body_bytes = 16_384;
         migrated = true;
     }
+    if cfg.agent_proxy_enabled {
+        cfg.agent_proxy_enabled = false;
+        migrated = true;
+    }
     cfg.default_profile = normalize_profile(&cfg.default_profile).to_string();
     for tool in DEFAULT_DISABLED_MCP_TOOLS {
         if !cfg.seeded_disabled_defaults.iter().any(|s| s == tool) {

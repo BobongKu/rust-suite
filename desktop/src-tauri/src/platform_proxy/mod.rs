@@ -1097,8 +1097,13 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
     if intercept_active {
         hints.push("Proxy Intercept is ON — captured requests will pause in Proxy > Intercept until forwarded.".to_string());
     }
-    if mode == CaptureMode::System && !ca_trusted && os_ca_trust_supported() {
-        hints.push("System + CLI mode is active, but Rust Suite CA is not yet trusted by the OS. Click Trust CA for browser/app HTTPS capture.".to_string());
+    let tun_running = crate::tun_capture::current_tun_status(state).running;
+    if (tun_running || mode == CaptureMode::System) && !ca_trusted && os_ca_trust_supported() {
+        hints.push(if tun_running {
+            "Transparent TUN capture is active, but Rust Suite CA is not yet trusted by the OS. Click Trust CA for browser/app HTTPS capture.".to_string()
+        } else {
+            "System capture is active, but Rust Suite CA is not yet trusted by the OS. Click Trust CA for browser/app HTTPS capture.".to_string()
+        });
     }
     if mode == CaptureMode::Cli && curl_backend == CurlTlsBackend::WindowsSchannel && !ca_trusted {
         hints.push("Windows built-in curl.exe uses Schannel (Windows Root Store). Click Trust CA so curl.exe verifies HTTPS cleanly.".to_string());

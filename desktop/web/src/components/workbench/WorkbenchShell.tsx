@@ -40,7 +40,7 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { THEME_PRESETS } from "@/lib/themes";
 import { formatShortcut } from "@/lib/platform";
 import { BrandMark } from "@/components/workbench/BrandMark";
-import { CaptureControl, TunStatusPill } from "@/components/workbench/CaptureControl";
+import { CaptureControl } from "@/components/workbench/CaptureControl";
 import {
   WindowControls,
   isFramelessDesktopWindow,
@@ -306,7 +306,7 @@ export function WorkbenchShell({
   const baseCompact = collapsed;
   const hoverExpanded = baseCompact && prefs.expandSidebarOnHover && hovered;
   const isCompact = baseCompact && !hoverExpanded;
-  const tcpAutoCaptureActive = Boolean(tunStatus?.running || captureStatus?.systemSocksEnabled);
+  const tcpAutoCaptureActive = Boolean(tunStatus?.running);
   const tcpAnyLive = tcpRunning || tcpAutoCaptureActive;
 
   const sidebarWidthClass = isCompact ? "w-12 px-1.5" : "w-[168px] px-2";
@@ -1243,57 +1243,47 @@ export function WorkbenchShell({
               </span>
             </Button>
 
-            {captureStatus && onCaptureStatusChange && (
+            {captureStatus && onCaptureStatusChange ? (
               <CaptureControl
                 status={captureStatus}
                 onStatusChange={onCaptureStatusChange}
                 tunStatus={tunStatus}
                 onTunStatusChange={onTunStatusChange}
+                tcpRunning={tcpRunning}
+                tcpInterceptActive={tcpInterceptActive}
+                onOpenTcpTab={() => onSelectTool("tcp")}
                 onLaunchBrowser={handleTriggerLaunchBrowser}
                 onNotifyError={onCaptureNotifyError}
               />
-            )}
-
-            {tunStatus?.installed && onTunStatusChange && (
-              <TunStatusPill
-                tunStatus={tunStatus}
-                onTunStatusChange={onTunStatusChange}
-                caUntrusted={Boolean(
-                  captureStatus?.osCaTrustSupported && !captureStatus?.caTrustedInOs,
-                )}
-                onNotifyError={onCaptureNotifyError}
-              />
-            )}
-
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              onClick={() => onSelectTool("tcp")}
-              title={t("shell.statusTcpTitle")}
-              className="h-6 gap-1.5 px-2 font-mono text-xs font-medium tabular-nums text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
-            >
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 shrink-0 rounded-full",
-                  tcpInterceptActive
-                    ? "bg-[var(--warn-fg)]"
-                    : tcpAnyLive
-                      ? "bg-[var(--ok-fg)]"
-                      : "bg-muted-foreground/60",
-                )}
-                aria-hidden="true"
-              />
-              <span>
-                {tcpInterceptActive
-                  ? t("shell.statusTcpIntercept")
-                  : tcpAutoCaptureActive
-                    ? t("shell.statusTcpAuto")
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={() => onSelectTool("tcp")}
+                title={t("capture.subtitle")}
+                className="h-6 gap-1.5 px-2 font-mono text-xs font-medium tabular-nums text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
+              >
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 shrink-0 rounded-full",
+                    tcpInterceptActive
+                      ? "bg-[var(--warn-fg)]"
+                      : tcpAnyLive
+                        ? "bg-[var(--ok-fg)]"
+                        : "bg-muted-foreground/60",
+                  )}
+                  aria-hidden="true"
+                />
+                <span>
+                  {tcpInterceptActive
+                    ? t("shell.statusTcpIntercept")
                     : tcpRunning
                       ? t("shell.statusTcpActive")
                       : t("shell.statusTcpStandby")}
-              </span>
-            </Button>
+                </span>
+              </Button>
+            )}
 
             <Button
               type="button"
