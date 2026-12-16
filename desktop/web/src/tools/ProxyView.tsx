@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import {
@@ -33,6 +34,12 @@ import {
   toCurlCommand,
 } from "@/lib/http";
 import { backend, isTauri } from "@/bridge/client";
+import {
+  ensureEntryDetail,
+  entryHasResponse,
+  useHydratedEntry,
+  useRustBodySearch,
+} from "@/lib/entryDetailCache";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -687,23 +694,25 @@ export function ProxyView({
 
   const handleOpenResponseInBrowser = React.useCallback(
     (entry: HttpEntry) => {
-      const fullUrl = buildFullUrl(entry);
-      const { body } = splitHttp(entry.responseRaw);
-      if (!isTauri() && body.trim()) {
-        const blob = new Blob([body], { type: "text/html;charset=utf-8" });
-        const blobUrl = URL.createObjectURL(blob);
-        window.open(blobUrl, "_blank", "noopener,noreferrer");
-        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-        onAlert?.("proxy", `Opened response #${entry.id} in browser tab`);
-        return;
-      }
-      const targetUrl =
-        body.trim() && body.length <= 24_000
-          ? `data:text/html;charset=utf-8,${encodeURIComponent(body)}`
-          : fullUrl;
-      void backend.launchBrowser(targetUrl).then((err) => {
-        if (err) onAlert?.("browser", err);
-        else onAlert?.("proxy", `Opened response #${entry.id} in browser`);
+      void ensureEntryDetail(entry).then((full) => {
+        const fullUrl = buildFullUrl(full);
+        const { body } = splitHttp(full.responseRaw);
+        if (!isTauri() && body.trim()) {
+          const blob = new Blob([body], { type: "text/html;charset=utf-8" });
+          const blobUrl = URL.createObjectURL(blob);
+          window.open(blobUrl, "_blank", "noopener,noreferrer");
+          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+          onAlert?.("proxy", `Opened response #${full.id} in browser tab`);
+          return;
+        }
+        const targetUrl =
+          body.trim() && body.length <= 24_000
+            ? `data:text/html;charset=utf-8,${encodeURIComponent(body)}`
+            : fullUrl;
+        void backend.launchBrowser(targetUrl).then((err) => {
+          if (err) onAlert?.("browser", err);
+          else onAlert?.("proxy", `Opened response #${full.id} in browser`);
+        });
       });
     },
     [onAlert],
@@ -722,15 +731,17 @@ export function ProxyView({
 
   const handleCopyLinksInResponse = React.useCallback(
     (entry: HttpEntry) => {
-      const links = extractLinksFromResponse(entry.responseRaw);
-      if (links.length === 0) {
-        onAlert?.("proxy", `No links found in response #${entry.id}`);
-        return;
-      }
-      copyText(
-        links.join("\n"),
-        `Copied ${links.length} ${links.length === 1 ? "link" : "links"} from response #${entry.id}`,
-      );
+      void ensureEntryDetail(entry).then((full) => {
+        const links = extractLinksFromResponse(full.responseRaw);
+        if (links.length === 0) {
+          onAlert?.("proxy", `No links found in response #${full.id}`);
+          return;
+        }
+        copyText(
+          links.join("\n"),
+          `Copied ${links.length} ${links.length === 1 ? "link" : "links"} from response #${full.id}`,
+        );
+      });
     },
     [copyText, onAlert],
   );
@@ -740,16 +751,32 @@ export function ProxyView({
     return summarizeHttpFilter(httpFilter, "proxy");
   }, [filterOn, httpFilter, t]);
 
+  const entriesRevKey = `${entries.length}:${entries[0]?.id ?? 0}`;
+  const filterBodyMatchIds = useRustBodySearch(
+    filterOn ? httpFilter.searchTerm : "",
+    httpFilter.searchRegex,
+    httpFilter.searchCaseSensitive,
+    entriesRevKey,
+  );
+  const quickBodyMatchIds = useRustBodySearch(
+    quickSearch,
+    false,
+    false,
+    entriesRevKey,
+  );
+
   const filteredEntries = React.useMemo(() => {
     const base = filterOn
-      ? applyHttpFilter(entries, httpFilter)
+      ? applyHttpFilter(entries, httpFilter, undefined, filterBodyMatchIds)
       : entries;
     const q = quickSearch.trim().toLowerCase();
     const list = q
-      ? base.filter((e) =>
-          `${e.id} ${e.clientProcess ?? ""} ${e.clientPid ?? ""} ${e.host} ${e.method} ${e.url} ${e.title} ${e.notes} ${e.statusCode} ${e.mimeType}`
-            .toLowerCase()
-            .includes(q),
+      ? base.filter(
+          (e) =>
+            quickBodyMatchIds?.has(e.id) ||
+            `${e.id} ${e.clientProcess ?? ""} ${e.clientPid ?? ""} ${e.host} ${e.method} ${e.url} ${e.title} ${e.notes} ${e.statusCode} ${e.mimeType}`
+              .toLowerCase()
+              .includes(q),
         )
       : base;
 
@@ -762,7 +789,24 @@ export function ProxyView({
       }
       return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
     });
-  }, [entries, filterOn, httpFilter, quickSearch, sortCol, sortDesc]);
+  }, [
+    entries,
+    filterOn,
+    httpFilter,
+    filterBodyMatchIds,
+    quickSearch,
+    quickBodyMatchIds,
+    sortCol,
+    sortDesc,
+  ]);
+
+  const historyScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const historyVirtualizer = useVirtualizer({
+    count: filteredEntries.length,
+    getScrollElement: () => historyScrollRef.current,
+    estimateSize: () => 28,
+    overscan: 14,
+  });
 
   const selectedEntry = React.useMemo(
     () =>
@@ -771,6 +815,7 @@ export function ProxyView({
       null,
     [filteredEntries, selectedId],
   );
+  const hydratedSelectedEntry = useHydratedEntry(selectedEntry);
 
   const filteredWsFrames = React.useMemo(() => {
     const q = wsSearch.trim().toLowerCase();
@@ -1615,7 +1660,10 @@ export function ProxyView({
               className="flex-1 min-h-0"
             >
               <ResizablePanel defaultSize={38} minSize={18}>
-                <div className="h-full overflow-auto scroll-pt-8">
+                <div
+                  ref={historyScrollRef}
+                  className="h-full overflow-auto scroll-pt-8"
+                >
                   <DataGridTable grid={httpHistoryGrid}>
                     <thead>
                       <tr>
@@ -1821,37 +1869,65 @@ export function ProxyView({
                             </div>
                           </td>
                         </tr>
-                      ) : (
-                        filteredEntries.map((e, rowIdx) => {
-                          const sel = selectedEntry?.id === e.id;
-                          const ctx = makeContextActions(
-                            e,
-                          ) as RowContextActions;
-                          const fullUrl = buildFullUrl(e);
-                          const isEdited =
-                            e.edited || Boolean(e.originalRequestRaw);
-                          const cookiesPreview = visibleCols.cookies
-                            ? extractCookiesSummary(e)
-                            : "";
-                          return (
-                            <ContextMenu key={e.id}>
-                              <ContextMenuTrigger asChild>
-                                <tr
-                                  tabIndex={0}
-                                  aria-selected={sel}
-                                  onClick={() => setSelectedId(e.id)}
-                                  onContextMenu={() => setSelectedId(e.id)}
-                                  onKeyDown={(ev) =>
-                                    handleTableRowKeyDown(
-                                      ev,
-                                      () => setSelectedId(e.id),
-                                      (delta) => {
-                                        const next =
-                                          filteredEntries[rowIdx + delta];
-                                        if (next) setSelectedId(next.id);
-                                      },
-                                    )
-                                  }
+                      ) : (() => {
+                        const virtualRows = historyVirtualizer.getVirtualItems();
+                        const paddingTop =
+                          virtualRows.length > 0 ? virtualRows[0].start : 0;
+                        const paddingBottom =
+                          virtualRows.length > 0
+                            ? historyVirtualizer.getTotalSize() -
+                              virtualRows[virtualRows.length - 1].end
+                            : 0;
+                        const colSpan = httpHistoryGrid.visibleColumns.length;
+                        return (
+                          <>
+                            {paddingTop > 0 && (
+                              <tr aria-hidden="true">
+                                <td
+                                  colSpan={colSpan}
+                                  style={{ height: paddingTop, padding: 0, border: 0 }}
+                                />
+                              </tr>
+                            )}
+                            {virtualRows.map((vRow) => {
+                              const rowIdx = vRow.index;
+                              const e = filteredEntries[rowIdx];
+                              if (!e) return null;
+                              const sel = selectedEntry?.id === e.id;
+                              const ctx = makeContextActions(
+                                e,
+                              ) as RowContextActions;
+                              const fullUrl = buildFullUrl(e);
+                              const isEdited =
+                                e.edited || Boolean(e.originalRequestRaw);
+                              const cookiesPreview = visibleCols.cookies
+                                ? extractCookiesSummary(e)
+                                : "";
+                              return (
+                                <ContextMenu key={e.id}>
+                                  <ContextMenuTrigger asChild>
+                                    <tr
+                                      tabIndex={0}
+                                      aria-selected={sel}
+                                      onClick={() => setSelectedId(e.id)}
+                                      onContextMenu={() => setSelectedId(e.id)}
+                                      onKeyDown={(ev) =>
+                                        handleTableRowKeyDown(
+                                          ev,
+                                          () => setSelectedId(e.id),
+                                          (delta) => {
+                                            const nextIdx = rowIdx + delta;
+                                            const next = filteredEntries[nextIdx];
+                                            if (next) {
+                                              setSelectedId(next.id);
+                                              historyVirtualizer.scrollToIndex(
+                                                nextIdx,
+                                                { align: "auto" },
+                                              );
+                                            }
+                                          },
+                                        )
+                                      }
                                   data-selected={sel ? "true" : undefined}
                                   data-highlighted={
                                     e.highlight ? "true" : undefined
@@ -2146,27 +2222,33 @@ export function ProxyView({
                                 </ContextMenuItem>
                                 <ContextMenuItem
                                   disabled={!ctx.onSendToComparer}
-                                  onClick={() =>
-                                    ctx.onSendToComparer?.(e.requestRaw)
-                                  }
+                                  onClick={() => {
+                                    void ensureEntryDetail(e).then((full) =>
+                                      ctx.onSendToComparer?.(full.requestRaw),
+                                    );
+                                  }}
                                 >
                                   {t("common.sendToComparer")} ({t("editor.request")})
                                 </ContextMenuItem>
                                 <ContextMenuItem
                                   disabled={
-                                    !ctx.onSendToComparer || !e.responseRaw
+                                    !ctx.onSendToComparer || !entryHasResponse(e)
                                   }
-                                  onClick={() =>
-                                    ctx.onSendToComparer?.(e.responseRaw)
-                                  }
+                                  onClick={() => {
+                                    void ensureEntryDetail(e).then((full) =>
+                                      ctx.onSendToComparer?.(full.responseRaw),
+                                    );
+                                  }}
                                 >
                                   {t("common.sendToComparer")} ({t("editor.response")})
                                 </ContextMenuItem>
                                 <ContextMenuItem
                                   disabled={!ctx.onSendToDecoder}
-                                  onClick={() =>
-                                    ctx.onSendToDecoder?.(e.requestRaw)
-                                  }
+                                  onClick={() => {
+                                    void ensureEntryDetail(e).then((full) =>
+                                      ctx.onSendToDecoder?.(full.requestRaw),
+                                    );
+                                  }}
                                 >
                                   {t("common.sendToDecoder")}
                                 </ContextMenuItem>
@@ -2180,7 +2262,7 @@ export function ProxyView({
                                 <ContextMenuSeparator />
 
                                 <ContextMenuItem
-                                  disabled={!e.responseRaw}
+                                  disabled={!entryHasResponse(e)}
                                   onClick={() => handleOpenResponseInBrowser(e)}
                                 >
                                   <ExternalLink /> Open response in browser
@@ -2277,28 +2359,32 @@ export function ProxyView({
                                   <Copy /> {t("mindmap.copyUrl")}
                                 </ContextMenuItem>
                                 <ContextMenuItem
-                                  onClick={() =>
-                                    copyText(
-                                      toCurlCommand(e.host, e.requestRaw),
-                                      `Copied curl command for #${e.id}`,
-                                    )
-                                  }
+                                  onClick={() => {
+                                    void ensureEntryDetail(e).then((full) =>
+                                      copyText(
+                                        toCurlCommand(full.host, full.requestRaw),
+                                        `Copied curl command for #${full.id}`,
+                                      ),
+                                    );
+                                  }}
                                 >
                                   <Terminal /> {t("proxy.copyCurlBash")}
                                 </ContextMenuItem>
                                 <ContextMenuItem
-                                  disabled={!e.responseRaw}
+                                  disabled={!entryHasResponse(e)}
                                   onClick={() => handleCopyLinksInResponse(e)}
                                 >
                                   <Link2 /> {t("editor.copyLinks")}
                                 </ContextMenuItem>
                                 <ContextMenuItem
                                   onClick={() => {
-                                    saveHttpItemToFile(e);
-                                    onAlert?.(
-                                      "proxy",
-                                      `Saved item #${e.id} to file`,
-                                    );
+                                    void ensureEntryDetail(e).then((full) => {
+                                      saveHttpItemToFile(full);
+                                      onAlert?.(
+                                        "proxy",
+                                        `Saved item #${full.id} to file`,
+                                      );
+                                    });
                                   }}
                                 >
                                   <Download /> {t("common.save")}
@@ -2306,8 +2392,18 @@ export function ProxyView({
                                 </ContextMenuContent>
                               </ContextMenu>
                             );
-                          })
-                        )}
+                          })}
+                            {paddingBottom > 0 && (
+                              <tr aria-hidden="true">
+                                <td
+                                  colSpan={colSpan}
+                                  style={{ height: paddingBottom, padding: 0, border: 0 }}
+                                />
+                              </tr>
+                            )}
+                          </>
+                        );
+                      })()}
                       </tbody>
                     </DataGridTable>
                   </div>
@@ -2319,21 +2415,24 @@ export function ProxyView({
                 <div className="flex h-full min-h-0">
                   <div className="flex-1 min-w-0">
                     <MessagePair
-                      entryId={selectedEntry?.id}
-                      detectedCharset={selectedEntry?.detectedCharset}
-                      requestRaw={selectedEntry?.requestRaw ?? ""}
+                      entryId={hydratedSelectedEntry?.id}
+                      detectedCharset={hydratedSelectedEntry?.detectedCharset}
+                      requestRaw={hydratedSelectedEntry?.requestRaw ?? ""}
                       originalRequestRaw={
-                        selectedEntry?.originalRequestRaw ?? undefined
+                        hydratedSelectedEntry?.originalRequestRaw ?? undefined
                       }
-                      responseRaw={selectedEntry?.responseRaw ?? ""}
-                      requestTruncated={selectedEntry?.requestTruncated}
-                      responseTruncated={selectedEntry?.responseTruncated}
-                      requestTotalBytes={selectedEntry?.requestTotalBytes}
-                      responseTotalBytes={selectedEntry?.responseTotalBytes ?? selectedEntry?.length}
+                      responseRaw={hydratedSelectedEntry?.responseRaw ?? ""}
+                      requestTruncated={hydratedSelectedEntry?.requestTruncated}
+                      responseTruncated={hydratedSelectedEntry?.responseTruncated}
+                      requestTotalBytes={hydratedSelectedEntry?.requestTotalBytes}
+                      responseTotalBytes={
+                        hydratedSelectedEntry?.responseTotalBytes ??
+                        hydratedSelectedEntry?.length
+                      }
                       onSelectionChange={setSelectedText}
                       contextActions={
-                        selectedEntry
-                          ? makeContextActions(selectedEntry)
+                        hydratedSelectedEntry
+                          ? makeContextActions(hydratedSelectedEntry)
                           : undefined
                       }
                     />
@@ -2349,12 +2448,12 @@ export function ProxyView({
                         icon: <Shield />,
                         content: (
                           <InspectorPanel
-                            requestRaw={selectedEntry?.requestRaw ?? ""}
-                            responseRaw={selectedEntry?.responseRaw ?? ""}
+                            requestRaw={hydratedSelectedEntry?.requestRaw ?? ""}
+                            responseRaw={hydratedSelectedEntry?.responseRaw ?? ""}
                             selectedText={selectedText}
                             onSendToDecoder={
-                              selectedEntry
-                                ? makeContextActions(selectedEntry)
+                              hydratedSelectedEntry
+                                ? makeContextActions(hydratedSelectedEntry)
                                     .onSendToDecoder
                                 : undefined
                             }

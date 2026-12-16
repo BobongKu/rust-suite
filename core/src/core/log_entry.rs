@@ -10,6 +10,20 @@ use crate::core::http_message::HttpMessage;
 use crate::core::http_service::HttpService;
 use crate::core::project_store::{self, ProjectStore};
 
+/// Identifies which raw HTTP message part an external store (e.g. `redb`) should load.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EntryBodyPart {
+    Request,
+    Response,
+    OriginalRequest,
+    OriginalResponse,
+}
+
+/// Pluggable on-demand loader for offloaded HTTP entry bodies (e.g. single-file `redb` + LZ4).
+pub trait ExternalBodyLoader: Send + Sync {
+    fn load_entry_body(&self, entry_id: u64, part: EntryBodyPart) -> Option<Vec<u8>>;
+}
+
 /// One request/response exchange, as recorded by any tool.
 // Note: Java's nullable `tool`/`service` references are a String/HttpService here; a null
 // would have failed on first use (url() dereferences service), and a Rust String cannot be null.
@@ -72,6 +86,8 @@ struct State {
     // Note: Java holds a ProjectStore reference; the store the session shares is an
     // Arc<ProjectStore> here, and the reference assignment becomes Arc::clone.
     body_store: Option<Arc<ProjectStore>>,
+    external_loader: Option<Arc<dyn ExternalBodyLoader>>,
+    external_id: u64,
     req_off: i64,
     req_len: i32,
     resp_off: i64,
@@ -273,6 +289,8 @@ impl LogEntry {
                 body_truncated: false,
                 full_response_length: 0,
                 body_store: None,
+                external_loader: None,
+                external_id: 0,
                 req_off: -1,
                 req_len: 0,
                 resp_off: -1,
@@ -339,6 +357,8 @@ impl LogEntry {
                 body_truncated: st.body_truncated,
                 full_response_length: st.full_response_length,
                 body_store: None,
+                external_loader: None,
+                external_id: 0,
                 req_off: -1,
                 req_len: 0,
                 resp_off: -1,
@@ -388,27 +408,57 @@ impl LogEntry {
     // Note: Java returns the live message reference (or null); Rust returns a copy of
     // the resident message, or reloads it from the store.
     pub fn request(&self) -> Option<HttpMessage> {
-        let (r, off, len) = {
+        let (r, off, len, ext) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (st.request.as_ref().map(|m| m.copy()), st.req_off, st.req_len)
+            (
+                st.request.as_ref().map(|m| m.copy()),
+                st.req_off,
+                st.req_len,
+                st.external_loader
+                    .as_ref()
+                    .map(|l| (Arc::clone(l), st.external_id)),
+            )
         };
         match r {
             Some(r) => Some(r),
-            None => self.load(off, len),
+            None => {
+                if let Some((loader, ext_id)) = ext {
+                    if off >= 0 {
+                        return loader
+                            .load_entry_body(ext_id, EntryBodyPart::Request)
+                            .map(HttpMessage::new);
+                    }
+                    return None;
+                }
+                self.load(off, len)
+            }
         }
     }
     pub fn response(&self) -> Option<HttpMessage> {
-        let (r, off, len) = {
+        let (r, off, len, ext) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.response.as_ref().map(|m| m.copy()),
                 st.resp_off,
                 st.resp_len,
+                st.external_loader
+                    .as_ref()
+                    .map(|l| (Arc::clone(l), st.external_id)),
             )
         };
         match r {
             Some(r) => Some(r),
-            None => self.load(off, len),
+            None => {
+                if let Some((loader, ext_id)) = ext {
+                    if off >= 0 {
+                        return loader
+                            .load_entry_body(ext_id, EntryBodyPart::Response)
+                            .map(HttpMessage::new);
+                    }
+                    return None;
+                }
+                self.load(off, len)
+            }
         }
     }
 
@@ -428,6 +478,241 @@ impl LogEntry {
             Ok(b) => Some(HttpMessage::new(b)),
             Err(_) => None,
         }
+    }
+
+    /// Snapshot all metadata columns/lengths and drop in-heap raw bodies once persisted in an
+    /// external single-file store (such as `redb`). Subsequent `request()`/`response()` calls
+    /// reload the raw bytes on demand through `loader` without holding bodies in RAM.
+    pub fn detach_bodies_for_external(
+        &self,
+        external_id: u64,
+        loader: Arc<dyn ExternalBodyLoader>,
+    ) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = st.request.take() {
+            st.m_method = r.method();
+            st.m_target = r.request_target();
+            st.m_path = r.path();
+            st.m_query = r.query();
+            st.m_has_params = r.has_parameters();
+            st.m_extension = r.file_extension();
+            st.m_req_header_len = r.body_offset();
+            st.req_len = r.raw().len() as i32;
+            st.req_off = 0;
+        }
+        if let Some(r) = st.response.take() {
+            st.m_status = r.status_code();
+            st.m_resp_len = r.length();
+            st.m_resp_header_len = r.body_offset();
+            st.m_mime = r.mime_type();
+            st.m_title = r.html_title();
+            st.m_cookies = Self::cookies_of(&r);
+            st.resp_len = r.raw().len() as i32;
+            st.resp_off = 0;
+        }
+        if let Some(r) = st.original_request.take() {
+            st.orig_req_len = r.raw().len() as i32;
+            st.orig_req_off = 0;
+        }
+        if let Some(r) = st.original_response.take() {
+            st.orig_resp_len = r.raw().len() as i32;
+            st.orig_resp_off = 0;
+        }
+        st.external_loader = Some(loader);
+        st.external_id = external_id;
+        st.offloaded = true;
+    }
+
+    /// Rebind this entry to a new external body loader (for example after Save As or migrating
+    /// from a temporary project DB to a disk `.rsuite` DB).
+    pub fn rebind_external_loader(&self, external_id: u64, loader: Arc<dyn ExternalBodyLoader>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.external_id = external_id;
+        st.external_loader = Some(loader);
+    }
+
+    /// Total raw request/response bytes currently retained on the heap (0 when offloaded).
+    pub fn resident_bytes(&self) -> usize {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut total = 0usize;
+        if let Some(r) = &st.request {
+            total = total.saturating_add(r.raw().len());
+        }
+        if let Some(r) = &st.response {
+            total = total.saturating_add(r.raw().len());
+        }
+        if let Some(r) = &st.original_request {
+            total = total.saturating_add(r.raw().len());
+        }
+        if let Some(r) = &st.original_response {
+            total = total.saturating_add(r.raw().len());
+        }
+        total
+    }
+
+    /// Raw request length in bytes without loading an offloaded body from disk.
+    pub fn request_total_bytes(&self) -> usize {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &st.request {
+            Some(r) => r.raw().len(),
+            None => st.req_len.max(0) as usize,
+        }
+    }
+
+    /// Raw response length in bytes without loading an offloaded body from disk.
+    pub fn response_total_bytes(&self) -> usize {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &st.response {
+            Some(r) => r.raw().len(),
+            None => st.resp_len.max(0) as usize,
+        }
+    }
+
+    /// Whether a pre-modification original request exists, without loading it from disk.
+    pub fn has_original_request(&self) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.original_request.is_some() || st.orig_req_off >= 0
+    }
+
+    /// Serialize ONLY metadata (zero raw body bytes), populating all snapshot columns and
+    /// byte lengths so an external store can keep metadata and compressed bodies in separate tables.
+    pub fn index_bytes_metadata_only(&self) -> io::Result<Vec<u8>> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (
+            req_off,
+            req_len,
+            m_method,
+            m_target,
+            m_path,
+            m_query,
+            m_has_params,
+            m_extension,
+            m_req_header_len,
+        ) = match &st.request {
+            Some(r) => (
+                0,
+                r.raw().len() as i32,
+                r.method(),
+                r.request_target(),
+                r.path(),
+                r.query(),
+                r.has_parameters(),
+                r.file_extension(),
+                r.body_offset(),
+            ),
+            None => (
+                st.req_off,
+                st.req_len,
+                st.m_method.clone(),
+                st.m_target.clone(),
+                st.m_path.clone(),
+                st.m_query.clone(),
+                st.m_has_params,
+                st.m_extension.clone(),
+                st.m_req_header_len,
+            ),
+        };
+        let (
+            resp_off,
+            resp_len,
+            m_status,
+            m_resp_len,
+            m_resp_header_len,
+            m_mime,
+            m_title,
+            m_cookies,
+        ) = match &st.response {
+            Some(r) => (
+                0,
+                r.raw().len() as i32,
+                r.status_code(),
+                r.length(),
+                r.body_offset(),
+                r.mime_type(),
+                r.html_title(),
+                Self::cookies_of(r),
+            ),
+            None => (
+                st.resp_off,
+                st.resp_len,
+                st.m_status,
+                st.m_resp_len,
+                st.m_resp_header_len,
+                st.m_mime.clone(),
+                st.m_title.clone(),
+                st.m_cookies.clone(),
+            ),
+        };
+        let (orig_req_off, orig_req_len) = match &st.original_request {
+            Some(r) => (0, r.raw().len() as i32),
+            None => (st.orig_req_off, st.orig_req_len),
+        };
+        let (orig_resp_off, orig_resp_len) = match &st.original_response {
+            Some(r) => (0, r.raw().len() as i32),
+            None => (st.orig_resp_off, st.orig_resp_len),
+        };
+        let rec = Index {
+            number: self.number,
+            tool: self.tool.clone(),
+            service_host: self.service.host().to_string(),
+            service_port: self.service.port(),
+            service_secure: self.service.secure(),
+            request: None,
+            response: None,
+            original_request: None,
+            original_response: None,
+            time: match self.time.duration_since(UNIX_EPOCH) {
+                Ok(d) => d.as_millis() as i64,
+                Err(e) => -(e.duration().as_millis() as i64),
+            },
+            remote_ip: st.remote_ip.clone(),
+            edited: st.edited,
+            notes: st.notes.clone(),
+            off_site_map: st.off_site_map,
+            highlight: st.highlight.clone(),
+            duration_millis: st.duration_millis,
+            listener_port: st.listener_port,
+            client_pid: st.client_pid,
+            client_process: st.client_process.clone(),
+            error: st.error.clone(),
+            body_dropped: st.body_dropped,
+            body_truncated: st.body_truncated,
+            full_response_length: st.full_response_length,
+            req_off,
+            req_len,
+            resp_off,
+            resp_len,
+            orig_req_off,
+            orig_req_len,
+            orig_resp_off,
+            orig_resp_len,
+            offloaded: true,
+            m_method,
+            m_target,
+            m_path,
+            m_query,
+            m_has_params,
+            m_extension,
+            m_req_header_len,
+            m_status,
+            m_resp_len,
+            m_resp_header_len,
+            m_mime,
+            m_title,
+            m_cookies,
+        };
+        serde_json::to_vec(&rec).map_err(|e| io::Error::new(io::ErrorKind::Other, e))
+    }
+
+    /// Rebuild a metadata-only entry backed by an external on-demand body loader.
+    pub fn from_index_with_external_loader(
+        b: &[u8],
+        external_id: u64,
+        loader: Arc<dyn ExternalBodyLoader>,
+    ) -> io::Result<LogEntry> {
+        let e = Self::from_index(b, None)?;
+        e.rebind_external_loader(external_id, loader);
+        Ok(e)
     }
 
     /// Reconnect a restored entry to the store its body offsets point into.
@@ -574,6 +859,8 @@ impl LogEntry {
                 body_truncated: rec.body_truncated,
                 full_response_length: rec.full_response_length,
                 body_store: None,
+                external_loader: None,
+                external_id: 0,
                 req_off: rec.req_off,
                 req_len: rec.req_len,
                 resp_off: rec.resp_off,
@@ -714,17 +1001,30 @@ impl LogEntry {
         Ok(())
     }
     pub fn original_request(&self) -> Option<HttpMessage> {
-        let (r, off, len) = {
+        let (r, off, len, ext) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.original_request.as_ref().map(|m| m.copy()),
                 st.orig_req_off,
                 st.orig_req_len,
+                st.external_loader
+                    .as_ref()
+                    .map(|l| (Arc::clone(l), st.external_id)),
             )
         };
         match r {
             Some(o) => Some(o),
-            None => self.load(off, len),
+            None => {
+                if let Some((loader, ext_id)) = ext {
+                    if off >= 0 {
+                        return loader
+                            .load_entry_body(ext_id, EntryBodyPart::OriginalRequest)
+                            .map(HttpMessage::new);
+                    }
+                    return None;
+                }
+                self.load(off, len)
+            }
         }
     }
     /// The response as the server sent it, before any proxy response
@@ -732,17 +1032,30 @@ impl LogEntry {
     /// preference to [`LogEntry::response`], so that stripping a header to build a
     /// proof of concept never turns into a false "header missing" finding.
     pub fn original_response(&self) -> Option<HttpMessage> {
-        let (r, off, len) = {
+        let (r, off, len, ext) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             (
                 st.original_response.as_ref().map(|m| m.copy()),
                 st.orig_resp_off,
                 st.orig_resp_len,
+                st.external_loader
+                    .as_ref()
+                    .map(|l| (Arc::clone(l), st.external_id)),
             )
         };
         match r {
             Some(o) => Some(o),
-            None => self.load(off, len),
+            None => {
+                if let Some((loader, ext_id)) = ext {
+                    if off >= 0 {
+                        return loader
+                            .load_entry_body(ext_id, EntryBodyPart::OriginalResponse)
+                            .map(HttpMessage::new);
+                    }
+                    return None;
+                }
+                self.load(off, len)
+            }
         }
     }
     /// The response to scan: the server's original when present, else the current.

@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 use crate::core::bytes::{slice, to_hex};
 use crate::core::project_store::{self, ProjectStore};
 
+/// Pluggable on-demand loader for offloaded WebSocket frame payloads (e.g. `redb` + LZ4).
+pub trait ExternalWsPayloadLoader: Send + Sync {
+    fn load_ws_payload(&self, frame_id: u64) -> Option<Vec<u8>>;
+}
+
 /// One WebSocket frame observed by the proxy, in either direction.
 pub struct WebSocketMessage {
     // serialVersionUID has no Rust counterpart: Java serialization only.
@@ -45,6 +50,8 @@ struct State {
     // Note: Java holds a ProjectStore reference; the store the session shares is an
     // Arc<ProjectStore> here, and the reference assignment becomes Arc::clone.
     payload_store: Option<Arc<ProjectStore>>,
+    external_loader: Option<Arc<dyn ExternalWsPayloadLoader>>,
+    external_id: u64,
     off: i64,
     len: i32,
     offloaded: bool,
@@ -154,6 +161,8 @@ impl WebSocketMessage {
             state: Arc::new(Mutex::new(State {
                 payload: Some(payload.unwrap_or_default()),
                 payload_store: None,
+                external_loader: None,
+                external_id: 0,
                 off: -1,
                 len: 0,
                 offloaded: false,
@@ -191,6 +200,8 @@ impl WebSocketMessage {
             state: Arc::new(Mutex::new(State {
                 payload: Some(payload),
                 payload_store: None,
+                external_loader: None,
+                external_id: 0,
                 off: -1,
                 len: 0,
                 offloaded: false,
@@ -256,12 +267,26 @@ impl WebSocketMessage {
     // Note: Java returns the live byte[] reference; Rust returns a copy of the resident
     // bytes, and an offloaded frame loads them from the store just the same.
     pub fn payload(&self) -> Vec<u8> {
-        let (p, store, off, len) = {
+        let (p, store, off, len, ext) = {
             let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            (st.payload.clone(), st.payload_store.clone(), st.off, st.len)
+            (
+                st.payload.clone(),
+                st.payload_store.clone(),
+                st.off,
+                st.len,
+                st.external_loader
+                    .as_ref()
+                    .map(|l| (Arc::clone(l), st.external_id)),
+            )
         };
         if let Some(p) = p {
             return p;
+        }
+        if let Some((loader, ext_id)) = ext {
+            if off >= 0 {
+                return loader.load_ws_payload(ext_id).unwrap_or_default();
+            }
+            return Vec::new();
         }
         let store = match store {
             Some(store) => store,
@@ -331,6 +356,86 @@ impl WebSocketMessage {
             return cut;
         }
         t
+    }
+
+    /// Snapshot preview/length and release the in-heap payload once persisted in an external store.
+    pub fn detach_payload_for_external(
+        &self,
+        external_id: u64,
+        loader: Arc<dyn ExternalWsPayloadLoader>,
+    ) {
+        let maybe_payload = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.payload.clone()
+        };
+        let preview = maybe_payload.as_ref().map(|p| self.preview_of(p));
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = maybe_payload {
+            if let Some(pv) = preview {
+                st.m_preview = pv;
+            }
+            st.len = p.len() as i32;
+            st.off = 0;
+        }
+        st.external_loader = Some(loader);
+        st.external_id = external_id;
+        st.offloaded = true;
+        st.payload = None;
+    }
+
+    pub fn rebind_external_loader(
+        &self,
+        external_id: u64,
+        loader: Arc<dyn ExternalWsPayloadLoader>,
+    ) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.external_id = external_id;
+        st.external_loader = Some(loader);
+    }
+
+    pub fn resident_bytes(&self) -> usize {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.payload.as_ref().map(|p| p.len()).unwrap_or(0)
+    }
+
+    pub fn index_bytes_metadata_only(&self) -> io::Result<Vec<u8>> {
+        let (preview_computed, resident_len) = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match &st.payload {
+                Some(p) => (Some(self.preview_of(p)), Some(p.len() as i32)),
+                None => (None, None),
+            }
+        };
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let rec = Index {
+            connection_id: self.connection_id,
+            host: self.host.clone(),
+            direction: self.direction,
+            op: self.op,
+            time: self.time,
+            edited: self.edited,
+            payload: None,
+            off: if resident_len.is_some() { 0 } else { st.off },
+            len: resident_len.unwrap_or(st.len),
+            offloaded: true,
+            m_preview: preview_computed.unwrap_or_else(|| st.m_preview.clone()),
+            url: self.url.clone(),
+            tls: self.tls,
+            listener_port: self.listener_port,
+            notes: st.notes.clone(),
+            highlight: st.highlight.clone(),
+        };
+        serde_json::to_vec(&rec).map_err(|e| io::Error::new(io::ErrorKind::Other, e))
+    }
+
+    pub fn from_index_with_external_loader(
+        b: &[u8],
+        external_id: u64,
+        loader: Arc<dyn ExternalWsPayloadLoader>,
+    ) -> io::Result<WebSocketMessage> {
+        let m = Self::from_index(b, None)?;
+        m.rebind_external_loader(external_id, loader);
+        Ok(m)
     }
 
     /// Whether this frame's payload lives on disk rather than in the heap.
@@ -418,6 +523,8 @@ impl WebSocketMessage {
             state: Arc::new(Mutex::new(State {
                 payload: rec.payload,
                 payload_store: store,
+                external_loader: None,
+                external_id: 0,
                 off: rec.off,
                 len: rec.len,
                 offloaded: rec.offloaded,

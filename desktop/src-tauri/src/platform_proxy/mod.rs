@@ -403,7 +403,7 @@ fn build_persisted_state_locked(
     }
 }
 
-fn is_pid_alive(pid: u32) -> bool {
+pub(crate) fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }

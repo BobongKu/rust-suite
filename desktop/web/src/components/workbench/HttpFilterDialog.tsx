@@ -412,7 +412,13 @@ function classifyMimeKey(entry: HttpEntry): MimeKey | null {
     return "mimeOtherBinary";
   }
 
-  if (!mime && !entry.statusCode && entry.length <= 0 && entry.responseRaw.length === 0) {
+  if (
+    !mime &&
+    !entry.statusCode &&
+    entry.length <= 0 &&
+    entry.responseRaw.length === 0 &&
+    (entry.responseTotalBytes ?? 0) <= 0
+  ) {
     return null;
   }
   return "mimeOtherText";
@@ -431,6 +437,7 @@ export function applyHttpFilter(
   entries: HttpEntry[],
   filter: HttpFilterState,
   scopeMatcher?: (entry: HttpEntry) => boolean,
+  bodySearchMatchedIds?: Set<number> | null,
 ): HttpEntry[] {
   const anyMimeEnabled =
     filter.mimeHtml ||
@@ -480,7 +487,10 @@ export function applyHttpFilter(
 
   return entries.filter((entry) => {
     const hasResponse =
-      entry.statusCode > 0 || entry.length > 0 || entry.responseRaw.length > 0;
+      entry.statusCode > 0 ||
+      entry.length > 0 ||
+      entry.responseRaw.length > 0 ||
+      (entry.responseTotalBytes ?? 0) > 0;
 
     if (filter.inScopeOnly) {
       const inScope = scopeMatcher ? scopeMatcher(entry) : entry.inScope;
@@ -545,12 +555,14 @@ export function applyHttpFilter(
       }
     }
 
-    // Search term check
+    // Search term check (combines local metadata/raw match with Rust Bloom+redb body search results)
     if (rawTerm) {
       if (invalidRegex) return false;
       const hay = `${entry.host}${entry.url}\n${entry.title}\n${entry.notes}\n${entry.requestRaw}\n${entry.responseRaw}`;
       let matched: boolean;
-      if (searchRe) {
+      if (bodySearchMatchedIds?.has(entry.id)) {
+        matched = true;
+      } else if (searchRe) {
         matched = searchRe.test(hay);
       } else if (filter.searchCaseSensitive) {
         matched = hay.includes(rawTerm);

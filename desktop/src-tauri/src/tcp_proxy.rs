@@ -854,6 +854,7 @@ fn push_tcp_packet(
         rt.vars.retain(|cid, _| live_cids.contains(cid));
         rt.script_sessions.retain(|cid, _| live_cids.contains(cid));
     }
+    state.project_db.put_tcp_packet(&dto);
     state.tcp.emit_event("tcp-packet-added", dto.clone());
     crate::project::mark_project_dirty(state);
     dto
@@ -3150,6 +3151,12 @@ pub fn snapshot_tcp_session(state: &AppState) -> SavedTcpSessionDto {
     }
 }
 
+pub fn snapshot_tcp_session_meta_only(state: &AppState) -> SavedTcpSessionDto {
+    let mut snap = snapshot_tcp_session(state);
+    snap.packets.clear();
+    snap
+}
+
 pub fn clear_tcp_session(state: &AppState) {
     stop_all_tcp_listeners(state);
     state.tcp.listeners.lock().unwrap().clear();
@@ -3901,6 +3908,7 @@ pub fn tcp_history_list(state: State<'_, Arc<AppState>>) -> Vec<TcpPacketDto> {
 #[tauri::command]
 pub fn tcp_history_clear(state: State<'_, Arc<AppState>>) {
     state.tcp.history.lock().unwrap().clear();
+    state.project_db.clear_tcp_history();
     {
         let mut rt = state.tcp.runtime.lock().unwrap();
         rt.vars.clear();
@@ -4227,6 +4235,7 @@ mod tcp_proxy_tests {
             browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
             suppressed_noise_count: AtomicU64::new(0),
             project: RwLock::new(project::ProjectSessionState::default()),
+            project_db: Arc::new(crate::project_db::ProjectDbManager::new_ephemeral_for_tests()),
             workspace_state: RwLock::new(serde_json::Value::Null),
             mcp: Arc::new(mcp::McpManager::new(mcp::McpConfigDto::default())),
             tcp: Arc::new(TcpProxyManager::new()),

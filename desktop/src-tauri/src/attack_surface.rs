@@ -4470,6 +4470,7 @@ mod tests {
             browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
             suppressed_noise_count: AtomicU64::new(0),
             project: RwLock::new(crate::project::ProjectSessionState::default()),
+            project_db: Arc::new(crate::project_db::ProjectDbManager::new_ephemeral_for_tests()),
             workspace_state: RwLock::new(serde_json::Value::Null),
             mcp: Arc::new(crate::mcp::McpManager::new(crate::mcp::McpConfigDto::default())),
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),

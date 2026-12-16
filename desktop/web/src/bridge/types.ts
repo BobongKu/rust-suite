@@ -64,6 +64,19 @@ export interface HttpEntry {
   clientProcess?: string | null;
 }
 
+export interface HttpEntryDetailDto {
+  id: number;
+  detectedCharset: string;
+  protocol: string;
+  originalRequestRaw: string | null;
+  requestRaw: string;
+  responseRaw: string;
+  requestTruncated: boolean;
+  responseTruncated: boolean;
+  requestTotalBytes: number;
+  responseTotalBytes: number;
+}
+
 export interface InterceptItem {
   id: number;
   heldAt: string;

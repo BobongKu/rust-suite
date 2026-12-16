@@ -20,6 +20,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { splitHttp } from "@/lib/http";
+import { ensureEntryDetail, entryHasResponse } from "@/lib/entryDetailCache";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -446,20 +447,24 @@ export function SequencerView({
       if (!alive) return;
       const reqHost = selectedRequest.host.toLowerCase();
       const matched = history.find((entry) => {
-        if (!entry.responseRaw) return false;
+        if (!entryHasResponse(entry)) return false;
         const entryHost = entry.host.replace(/^https?:\/\//i, "").replace(/:\d+$/, "").toLowerCase();
         return (
-          entry.requestRaw === selectedRequest.rawRequest ||
+          (entry.requestRaw && entry.requestRaw === selectedRequest.rawRequest) ||
           (entryHost === reqHost &&
             entry.method.toUpperCase() === selectedRequest.method.toUpperCase() &&
             entry.url === selectedRequest.url)
         );
       });
-      if (matched?.responseRaw) {
-        setResolvedResponses((prev) => ({
-          ...prev,
-          [selectedRequest.id]: matched.responseRaw,
-        }));
+      if (matched) {
+        void ensureEntryDetail(matched).then((full) => {
+          if (alive && full.responseRaw) {
+            setResolvedResponses((prev) => ({
+              ...prev,
+              [selectedRequest.id]: full.responseRaw,
+            }));
+          }
+        });
       }
     });
     return () => {

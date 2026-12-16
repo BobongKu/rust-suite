@@ -1,6 +1,7 @@
 use super::*;
 
 pub const PROJECT_FORMAT_ID: &str = "rust-suite-project";
+#[cfg(test)]
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
 const MAX_RECENT_PROJECTS: usize = 20;
 const MAX_PROJECT_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -99,27 +100,27 @@ struct SavedWsFrameRecord {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SavedOrganizerRecord {
-    id: u64,
-    collection: String,
-    tool: String,
-    host: String,
-    status: String,
-    notes: String,
-    time: i64,
-    request_raw_b64: String,
-    response_raw_b64: String,
+pub(crate) struct SavedOrganizerRecord {
+    pub(crate) id: u64,
+    pub(crate) collection: String,
+    pub(crate) tool: String,
+    pub(crate) host: String,
+    pub(crate) status: String,
+    pub(crate) notes: String,
+    pub(crate) time: i64,
+    pub(crate) request_raw_b64: String,
+    pub(crate) response_raw_b64: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SavedAdvancedScopeRuleRecord {
-    enabled: bool,
-    kind: String, // "include" | "exclude"
-    protocol: String,
-    host: String,
-    port: String,
-    file: String,
+pub(crate) struct SavedAdvancedScopeRuleRecord {
+    pub(crate) enabled: bool,
+    pub(crate) kind: String, // "include" | "exclude"
+    pub(crate) protocol: String,
+    pub(crate) host: String,
+    pub(crate) port: String,
+    pub(crate) file: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -724,6 +725,167 @@ fn clear_live_session_stores(state: &AppState) {
     state.attack_surface.clear();
 }
 
+pub(crate) fn organizer_item_to_saved_record(
+    state: &AppState,
+    id: u64,
+    it: &OrganizerItem,
+) -> SavedOrganizerRecord {
+    let col = state
+        .organizer_item_collection
+        .read()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .or_else(|| it.collection.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Inbox".to_string());
+    let req_bytes = it
+        .request
+        .as_ref()
+        .map(|m| m.raw().to_vec())
+        .unwrap_or_default();
+    let resp_bytes = it
+        .response
+        .as_ref()
+        .map(|m| m.raw().to_vec())
+        .unwrap_or_default();
+    SavedOrganizerRecord {
+        id,
+        collection: col,
+        tool: it.source_tool.clone(),
+        host: it.service.as_ref().map(|s| s.url()).unwrap_or_default(),
+        status: it.status.clone().unwrap_or_else(|| "New".to_string()),
+        notes: it.notes.clone(),
+        time: it.time,
+        request_raw_b64: base64::engine::general_purpose::STANDARD.encode(req_bytes),
+        response_raw_b64: base64::engine::general_purpose::STANDARD.encode(resp_bytes),
+    }
+}
+
+fn build_project_db_state_snapshot(
+    state: &AppState,
+    empty_session: bool,
+) -> crate::project_db::ProjectDbStateSnapshot {
+    let tls_passthrough = TlsPassthroughConfigDto {
+        rules: state.tls_passthrough.read().unwrap().clone(),
+        auto_add: state.tls_passthrough_auto_add.load(Ordering::SeqCst),
+    };
+    let (scope_rules, advanced_scope_rules) = if empty_session {
+        (Vec::new(), Vec::new())
+    } else {
+        snapshot_scope_rules_split(state)
+    };
+    crate::project_db::ProjectDbStateSnapshot {
+        scope_rules,
+        advanced_scope_rules,
+        match_replace_rules: snapshot_match_replace(state),
+        proxy_options: snapshot_proxy_options(state),
+        tls_passthrough,
+        logger_config: state.logger_config.read().unwrap().clone(),
+        organizer_collections: if empty_session {
+            vec!["Inbox".to_string()]
+        } else {
+            state.organizer_collections.read().unwrap().clone()
+        },
+        browser_noise_enabled: state.browser_noise_enabled.load(Ordering::SeqCst),
+        browser_noise_hosts: state.browser_noise_hosts.read().unwrap().clone(),
+        browser_start_url: state.browser_start_url.read().unwrap().clone(),
+        workspace_state: if empty_session {
+            serde_json::Value::Null
+        } else {
+            state.workspace_state.read().unwrap().clone()
+        },
+        tcp_session_meta: if empty_session {
+            None
+        } else {
+            Some(crate::tcp_proxy::snapshot_tcp_session_meta_only(state))
+        },
+        attack_surface: if empty_session {
+            None
+        } else {
+            Some(state.attack_surface.snapshot_saved())
+        },
+    }
+}
+
+/// Ensures any live records inserted directly in memory (e.g. unit tests or legacy v1 import)
+/// are synchronized into the active `redb` session before a flush/export.
+fn sync_live_stores_to_db(state: &AppState) -> usize {
+    let active = state.project_db.active();
+    let deleted = state.deleted_ids.read().unwrap().clone();
+    let highlights = state.highlights.read().unwrap().clone();
+
+    let entries_snap: Vec<(u64, LogEntry)> = state.entry_index.lock().unwrap().clone();
+    let mut live_entry_count = 0usize;
+    for (id, entry) in &entries_snap {
+        if deleted.contains(id) {
+            if active.has_http_entry(*id) {
+                active.delete_http_entry(*id);
+            }
+            continue;
+        }
+        live_entry_count += 1;
+        if !active.has_http_entry(*id) {
+            let hl = highlights
+                .get(id)
+                .cloned()
+                .flatten()
+                .or_else(|| {
+                    let h = entry.highlight();
+                    if h.trim().is_empty() {
+                        None
+                    } else {
+                        Some(h)
+                    }
+                });
+            active.put_http_entry(*id, hl, entry);
+        }
+    }
+
+    let ws_snap: Vec<(u64, WebSocketMessage)> = state.ws_index.lock().unwrap().clone();
+    for (id, frame) in &ws_snap {
+        if !frame.offloaded() {
+            active.put_ws_frame(*id, frame);
+        }
+    }
+
+    let org_snap: Vec<(u64, Arc<OrganizerItem>)> = state.organizer_index.lock().unwrap().clone();
+    for (id, item) in &org_snap {
+        let rec = organizer_item_to_saved_record(state, *id, item);
+        active.put_organizer_item(&rec);
+    }
+
+    let tcp_pkts = crate::tcp_proxy::list_tcp_history(state);
+    for pkt in &tcp_pkts {
+        active.put_tcp_packet(pkt);
+    }
+
+    live_entry_count
+}
+
+fn rebind_all_entries_to_session(
+    state: &AppState,
+    session: &crate::project_db::ProjectDbSession,
+) {
+    let loader = session.loader();
+    let entry_loader: Arc<dyn rustsuite_core::core::log_entry::ExternalBodyLoader> = loader.clone();
+    let ws_loader: Arc<dyn rustsuite_core::core::web_socket_message::ExternalWsPayloadLoader> =
+        loader;
+    for (id, entry) in state.entry_index.lock().unwrap().iter() {
+        entry.rebind_external_loader(*id, Arc::clone(&entry_loader));
+    }
+    for (id, frame) in state.ws_index.lock().unwrap().iter() {
+        frame.rebind_external_loader(*id, Arc::clone(&ws_loader));
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
+    let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
+    ca == cb
+}
+
+#[cfg(test)]
 fn build_project_file_snapshot(state: &AppState, name: &str, created_at: i64) -> RustSuiteProjectFile {
     let deleted = state.deleted_ids.read().unwrap().clone();
     let highlights = state.highlights.read().unwrap().clone();
@@ -835,41 +997,10 @@ fn build_project_file_snapshot(state: &AppState, name: &str, created_at: i64) ->
     }
 }
 
-fn build_empty_project_file_snapshot(state: &AppState, name: &str, created_at: i64) -> RustSuiteProjectFile {
-    let tls_passthrough = TlsPassthroughConfigDto {
-        rules: state.tls_passthrough.read().unwrap().clone(),
-        auto_add: state.tls_passthrough_auto_add.load(Ordering::SeqCst),
-    };
-    RustSuiteProjectFile {
-        format: PROJECT_FORMAT_ID.to_string(),
-        version: PROJECT_FORMAT_VERSION,
-        name: name.to_string(),
-        created_at,
-        updated_at: created_at,
-        entries: Vec::new(),
-        ws_frames: Vec::new(),
-        scope_rules: Vec::new(),
-        advanced_scope_rules: Vec::new(),
-        match_replace_rules: snapshot_match_replace(state),
-        proxy_options: snapshot_proxy_options(state),
-        tls_passthrough,
-        logger_config: state.logger_config.read().unwrap().clone(),
-        organizer_collections: vec!["Inbox".to_string()],
-        organizer_items: Vec::new(),
-        browser_noise_enabled: state.browser_noise_enabled.load(Ordering::SeqCst),
-        browser_noise_hosts: state.browser_noise_hosts.read().unwrap().clone(),
-        browser_start_url: state.browser_start_url.read().unwrap().clone(),
-        workspace_state: serde_json::Value::Null,
-        tcp_session: None,
-        attack_surface: None,
-    }
-}
-
+#[cfg(test)]
 fn encode_project_file(snapshot: &RustSuiteProjectFile) -> Result<Vec<u8>, String> {
     let json_bytes = serde_json::to_vec(snapshot)
         .map_err(|e| format!("Failed to serialize project session: {}", e))?;
-    // Gzip-compress `.rsuite` files (fast compression) so real sessions shrink 10-30x on disk
-    // while `load_project_from_path` remains 100% backward-compatible with legacy plain-JSON files.
     let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     std::io::Write::write_all(&mut gz, &json_bytes)
         .map_err(|e| format!("Failed to compress project session: {}", e))?;
@@ -887,14 +1018,35 @@ pub fn save_project_to_path(
     let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let created_at = state.project.read().unwrap().created_at;
     let display_name = project_display_name(name, path);
-    let snapshot = build_project_file_snapshot(state, &display_name, created_at);
-    let entry_count = snapshot.entries.len();
-    let payload = encode_project_file(&snapshot)?;
-    write_file_atomic(path, &payload)?;
+    let now = now_epoch_ms();
+    let header = crate::project_db::ProjectDbHeader {
+        name: display_name.clone(),
+        created_at,
+        updated_at: now,
+    };
+    let state_snap = build_project_db_state_snapshot(state, false);
+    let entry_count = sync_live_stores_to_db(state);
+
+    let active = state.project_db.active();
+    let file_size = if !active.is_temp() && same_path(active.path(), path) {
+        // Fast path: live traffic is already incrementally persisted in `redb`; only flush
+        // lightweight header + state snapshot (~2-5ms even at 50,000+ entries).
+        active.save_state_and_flush(&header, &state_snap)?
+    } else {
+        // Save As, Temporary->Disk promotion, or legacy v1->v2 upgrade: export a compacted
+        // MVCC snapshot atomically, then open the target `.rsuite` v2 file as the active DB.
+        let blooms = active.snapshot_blooms();
+        let exported_size = active.export_compacted_to_path(path, &header, &state_snap)?;
+        let next_session =
+            crate::project_db::ProjectDbSession::open_disk_reusing_blooms(path, blooms)?;
+        rebind_all_entries_to_session(state, &next_session);
+        let old = state.project_db.swap_session(next_session);
+        old.shutdown_writer();
+        exported_size
+    };
 
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let file_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(payload.len() as u64);
-    let now = now_epoch_ms();
+    let actual_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(file_size);
     {
         let mut proj = state.project.write().unwrap();
         proj.mode = "disk".to_string();
@@ -903,7 +1055,7 @@ pub fn save_project_to_path(
         proj.auto_save = auto_save;
         proj.dirty = false;
         proj.last_saved_at_ms = Some(now);
-        proj.file_size_bytes = file_size;
+        proj.file_size_bytes = actual_size;
     }
 
     let store_path = recent_store
@@ -928,6 +1080,7 @@ pub fn auto_save_on_exit(state: &AppState) {
             let _ = save_project_to_path(state, Path::new(&p), &name, auto_save, None);
         }
     }
+    state.project_db.active().shutdown_writer();
 }
 
 fn read_project_file_bounded(
@@ -993,6 +1146,199 @@ pub fn load_project_from_path(
     if !path.is_file() {
         return Err(format!("Project file not found: {}", path.display()));
     }
+    if crate::project_db::is_redb_project_file(path) {
+        return load_project_v2_from_path(state, path, auto_save, pause_intercept, recent_store);
+    }
+    load_project_v1_from_path(state, path, auto_save, pause_intercept, recent_store)
+}
+
+fn load_project_v2_from_path(
+    state: &AppState,
+    path: &Path,
+    auto_save: bool,
+    pause_intercept: bool,
+    recent_store: Option<&Path>,
+) -> Result<ProjectOpenResultDto, String> {
+    let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // If reopening the currently active disk DB path, release its redb advisory lock first.
+    {
+        let active = state.project_db.active();
+        if !active.is_temp() && same_path(active.path(), path) {
+            let _ = active.flush();
+            let _ = state.project_db.reset_to_fresh_temporary();
+        }
+    }
+
+    let (next_session, loaded) = crate::project_db::ProjectDbSession::open_existing_disk(path)?;
+
+    clear_live_session_stores(state);
+
+    let mut max_id: u64 = 100;
+    let mut restored_entries: Vec<(u64, LogEntry)> = Vec::with_capacity(loaded.entries.len());
+    let mut core_entries: Vec<LogEntry> = Vec::with_capacity(loaded.entries.len());
+    let mut highlights_map: HashMap<u64, Option<String>> = HashMap::new();
+    let mut max_entry_num: i32 = 0;
+
+    for (id, hl_opt, entry) in loaded.entries {
+        max_id = max_id.max(id.saturating_add(1));
+        max_entry_num = max_entry_num.max(entry.number());
+        if let Some(hl) = hl_opt {
+            let norm = normalize_highlight_color(Some(hl));
+            entry.set_highlight(norm.clone());
+            highlights_map.insert(id, norm);
+        }
+        core_entries.push(entry.clone());
+        restored_entries.push((id, entry));
+    }
+    if max_entry_num > 0 {
+        LogEntry::set_counter(max_entry_num);
+    }
+    let entry_count = restored_entries.len();
+    *state.entry_index.lock().unwrap() = restored_entries;
+    *state.highlights.write().unwrap() = highlights_map;
+    state.ctx.store().replace_all(core_entries);
+
+    let mut restored_ws: Vec<(u64, WebSocketMessage)> = Vec::with_capacity(loaded.ws_frames.len());
+    let mut core_ws: Vec<WebSocketMessage> = Vec::with_capacity(loaded.ws_frames.len());
+    for (id, frame) in loaded.ws_frames {
+        max_id = max_id.max(id.saturating_add(1));
+        core_ws.push(frame.clone());
+        restored_ws.push((id, frame));
+    }
+    *state.ws_index.lock().unwrap() = restored_ws;
+    state.ctx.ws_store().replace_all(Some(core_ws));
+
+    let st = loaded.state;
+    apply_scope_rules_full(state, &st.scope_rules, &st.advanced_scope_rules);
+    apply_match_replace(state, &st.match_replace_rules);
+    apply_proxy_options(state, &st.proxy_options);
+    if pause_intercept {
+        state
+            .proxy
+            .intercepting_enabled
+            .store(false, Ordering::SeqCst);
+        state.proxy.intercept_queue().release_all();
+    }
+
+    *state.tls_passthrough.write().unwrap() = st.tls_passthrough.rules.clone();
+    state
+        .tls_passthrough_auto_add
+        .store(st.tls_passthrough.auto_add, Ordering::SeqCst);
+    *state.logger_config.write().unwrap() = st.logger_config.clone();
+
+    let mut cols = st.organizer_collections.clone();
+    if !cols.iter().any(|c| c.eq_ignore_ascii_case("inbox")) {
+        cols.insert(0, "Inbox".to_string());
+    }
+    *state.organizer_collections.write().unwrap() = cols;
+
+    let mut org_idx: Vec<(u64, Arc<OrganizerItem>)> =
+        Vec::with_capacity(loaded.organizer_items.len());
+    let mut org_core: Vec<Arc<OrganizerItem>> = Vec::with_capacity(loaded.organizer_items.len());
+    let mut org_col_map: HashMap<u64, String> = HashMap::new();
+    for item in &loaded.organizer_items {
+        max_id = max_id.max(item.id.saturating_add(1));
+        let col = if item.collection.trim().is_empty() {
+            "Inbox".to_string()
+        } else {
+            item.collection.trim().to_string()
+        };
+        ensure_collection_registered(state, &col);
+        let req_bytes = base64::engine::general_purpose::STANDARD
+            .decode(item.request_raw_b64.as_bytes())
+            .unwrap_or_default();
+        let resp_bytes = base64::engine::general_purpose::STANDARD
+            .decode(item.response_raw_b64.as_bytes())
+            .unwrap_or_default();
+        let mut org = OrganizerItem::new();
+        org.collection = Some(col.clone());
+        org.source_tool = item.tool.clone();
+        org.status = Some(item.status.clone());
+        org.notes = item.notes.clone();
+        org.service = HttpService::parse(&item.host);
+        org.request = Some(HttpMessage::new(req_bytes));
+        org.response = Some(HttpMessage::new(resp_bytes));
+        org.time = item.time;
+        let arc = Arc::new(org);
+        org_col_map.insert(item.id, col);
+        org_core.push(Arc::clone(&arc));
+        org_idx.push((item.id, arc));
+    }
+    *state.organizer_item_collection.write().unwrap() = org_col_map;
+    *state.organizer_index.lock().unwrap() = org_idx;
+    state.ctx.organizer().restore(Some(&org_core));
+
+    state
+        .browser_noise_enabled
+        .store(st.browser_noise_enabled, Ordering::SeqCst);
+    *state.browser_noise_hosts.write().unwrap() =
+        normalize_noise_hosts(st.browser_noise_hosts.clone());
+    let restored_start = st.browser_start_url.trim();
+    *state.browser_start_url.write().unwrap() =
+        if restored_start.is_empty() || restored_start.eq_ignore_ascii_case("about:blank") {
+            crate::browser_home::BUILTIN_START_PAGE_TOKEN.to_string()
+        } else {
+            restored_start.to_string()
+        };
+    sync_effective_tls_passthrough(state);
+
+    state.next_id.store(max_id, Ordering::SeqCst);
+    *state.workspace_state.write().unwrap() = st.workspace_state.clone();
+    if let Some(mut tcp_saved) = st.tcp_session_meta {
+        if tcp_saved.packets.is_empty() && !loaded.tcp_packets.is_empty() {
+            tcp_saved.packets = loaded.tcp_packets;
+        }
+        crate::tcp_proxy::restore_tcp_session(state, &tcp_saved);
+    } else if !loaded.tcp_packets.is_empty() {
+        let tcp_saved = crate::tcp_proxy::SavedTcpSessionDto {
+            packets: loaded.tcp_packets,
+            ..crate::tcp_proxy::SavedTcpSessionDto::default()
+        };
+        crate::tcp_proxy::restore_tcp_session(state, &tcp_saved);
+    }
+    if let Some(ref surface_saved) = st.attack_surface {
+        state.attack_surface.restore_saved(surface_saved);
+    } else {
+        state.attack_surface.bump_and_emit("project_loaded");
+    }
+
+    let old_session = state.project_db.swap_session(next_session);
+    old_session.shutdown_writer();
+
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let file_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+    let display_name = project_display_name(&loaded.header.name, &canonical);
+    {
+        let mut proj = state.project.write().unwrap();
+        proj.mode = "disk".to_string();
+        proj.name = display_name.clone();
+        proj.file_path = Some(canonical.to_string_lossy().to_string());
+        proj.auto_save = auto_save;
+        proj.dirty = false;
+        proj.created_at = loaded.header.created_at;
+        proj.last_saved_at_ms = Some(loaded.header.updated_at);
+        proj.file_size_bytes = file_size;
+    }
+
+    let store_path = recent_store
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(recent_projects_store_path);
+    record_recent_entry_in(&store_path, &display_name, &canonical, entry_count);
+
+    Ok(ProjectOpenResultDto {
+        session: current_session_dto(state),
+        workspace_state: st.workspace_state,
+        recent_projects: load_recent_entries_from(&store_path),
+    })
+}
+
+fn load_project_v1_from_path(
+    state: &AppState,
+    path: &Path,
+    auto_save: bool,
+    pause_intercept: bool,
+    recent_store: Option<&Path>,
+) -> Result<ProjectOpenResultDto, String> {
     let parsed = read_project_file_bounded(path, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_JSON_BYTES)?;
     if parsed.format != PROJECT_FORMAT_ID {
         return Err(format!(
@@ -1121,6 +1467,12 @@ pub fn load_project_from_path(
         state.attack_surface.bump_and_emit("project_loaded");
     }
 
+    // Back the imported v1 session with a fresh temporary redb store so live body offloading
+    // works immediately; the original v1 file on disk stays untouched until the user saves,
+    // at which point save_project_to_path atomically upgrades it to compacted .rsuite v2.
+    let _ = state.project_db.reset_to_fresh_temporary();
+    let _ = sync_live_stores_to_db(state);
+
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let file_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
     let display_name = project_display_name(&parsed.name, &canonical);
@@ -1173,6 +1525,7 @@ pub fn project_start_temporary(
     pause_intercept: bool,
 ) -> ProjectOpenResultDto {
     clear_live_session_stores(&state);
+    let _ = state.project_db.reset_to_fresh_temporary();
     restore_managed_tcp_capture_if_enabled(&state);
     if pause_intercept {
         state.proxy.intercepting_enabled.store(false, Ordering::SeqCst);
@@ -1210,19 +1563,24 @@ fn create_disk_project_at_path(
     let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let now = now_epoch_ms();
     let display_name = project_display_name(name, target);
-    // Build and atomically persist the empty initial project file BEFORE clearing live
+    // Build and atomically create the empty initial v2 `.rsuite` redb file BEFORE clearing live
     // session stores or mutating `state.project` so a write failure never wipes the active
     // session or leaves the old `.rsuite` pointer armed for auto-save overwrite.
-    let initial_snapshot = build_empty_project_file_snapshot(state, &display_name, now);
-    let payload = encode_project_file(&initial_snapshot)?;
-    write_file_atomic(target, &payload)?;
+    let header = crate::project_db::ProjectDbHeader {
+        name: display_name.clone(),
+        created_at: now,
+        updated_at: now,
+    };
+    let empty_state = build_project_db_state_snapshot(state, true);
+    let next_session =
+        crate::project_db::ProjectDbSession::create_empty_disk(target, &header, &empty_state)?;
 
     let canonical = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
-    let file_size = fs::metadata(&canonical)
-        .map(|m| m.len())
-        .unwrap_or(payload.len() as u64);
+    let file_size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
 
     clear_live_session_stores(state);
+    let old_session = state.project_db.swap_session(next_session);
+    old_session.shutdown_writer();
     restore_managed_tcp_capture_if_enabled(state);
     if pause_intercept {
         state.proxy.intercepting_enabled.store(false, Ordering::SeqCst);
@@ -1525,6 +1883,7 @@ mod project_tests {
             browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
             suppressed_noise_count: AtomicU64::new(0),
             project: RwLock::new(ProjectSessionState::default()),
+            project_db: Arc::new(crate::project_db::ProjectDbManager::new_ephemeral_for_tests()),
             workspace_state: RwLock::new(serde_json::Value::Null),
             mcp: Arc::new(crate::mcp::McpManager::new(
                 crate::mcp::McpConfigDto::default(),
@@ -1630,21 +1989,30 @@ mod project_tests {
         assert_eq!(saved.ws_count, 1);
         assert!(!saved.dirty);
         assert!(saved.file_size_bytes > 0);
-        // Saved .rsuite files must be gzip-compressed (magic 1f 8b)
-        let saved_raw = fs::read(&proj_file).unwrap();
-        assert!(saved_raw.len() >= 2 && saved_raw[0] == 0x1f && saved_raw[1] == 0x8b);
+        // Saved .rsuite v2 files must be single-file redb databases (magic `redb\x1A\n\xA9\r\n`)
+        assert!(crate::project_db::is_redb_project_file(&proj_file));
 
-        // Also verify legacy uncompressed plain-JSON .rsuite files still load cleanly!
-        let legacy_file = dir.join("legacy-plain.rsuite");
-        let mut dec = flate2::read::GzDecoder::new(&saved_raw[..]);
-        let mut plain_json = Vec::new();
-        std::io::Read::read_to_end(&mut dec, &mut plain_json).unwrap();
-        fs::write(&legacy_file, &plain_json).unwrap();
+        // Also verify legacy v1 gzip-compressed AND uncompressed plain-JSON .rsuite files still load cleanly!
+        let legacy_snap = build_project_file_snapshot(&state_a, "Legacy Acme", now_epoch_ms());
+        let legacy_gz_bytes = encode_project_file(&legacy_snap).expect("encode legacy v1 gz");
+        assert!(legacy_gz_bytes.len() >= 2 && legacy_gz_bytes[0] == 0x1f && legacy_gz_bytes[1] == 0x8b);
+        let legacy_gz_file = dir.join("legacy-v1-gz.rsuite");
+        fs::write(&legacy_gz_file, &legacy_gz_bytes).unwrap();
+        let legacy_plain_file = dir.join("legacy-v1-plain.rsuite");
+        let plain_json = serde_json::to_vec(&legacy_snap).unwrap();
+        fs::write(&legacy_plain_file, &plain_json).unwrap();
         let legacy_recent = dir.join("recent-legacy.json");
+        let state_legacy_gz = make_test_state();
+        let loaded_legacy_gz = load_project_from_path(&state_legacy_gz, &legacy_gz_file, false, true, Some(&legacy_recent))
+            .expect("legacy v1 gzip .rsuite must load cleanly");
+        assert_eq!(loaded_legacy_gz.session.entry_count, 1);
         let state_legacy = make_test_state();
-        let loaded_legacy = load_project_from_path(&state_legacy, &legacy_file, false, true, Some(&legacy_recent))
+        let loaded_legacy = load_project_from_path(&state_legacy, &legacy_plain_file, false, true, Some(&legacy_recent))
             .expect("legacy plain JSON .rsuite must load cleanly");
         assert_eq!(loaded_legacy.session.entry_count, 1);
+
+        // Close state_a's disk DB handle (simulating app exit) before reopening from a fresh AppState
+        state_a.project_db.reset_to_fresh_temporary().unwrap();
 
         let state_b = make_test_state();
         let loaded = load_project_from_path(&state_b, &proj_file, true, true, Some(&recent_store))
@@ -1660,9 +2028,13 @@ mod project_tests {
         let idx_b = state_b.entry_index.lock().unwrap();
         assert_eq!(idx_b.len(), 1);
         assert_eq!(idx_b[0].0, 105);
+        // v2 redb open must keep HTTP body bytes off the heap until requested on demand!
+        assert_eq!(idx_b[0].1.resident_bytes(), 0);
         assert_eq!(idx_b[0].1.notes(), "Verify MFA bypass");
         assert_eq!(idx_b[0].1.status(), 200);
         assert_eq!(idx_b[0].1.method(), "POST");
+        let lazy_req = idx_b[0].1.request().expect("on-demand lazy request load");
+        assert!(String::from_utf8_lossy(lazy_req.raw()).contains("/v1/login"));
 
         let scope_b = snapshot_scope_rules(&state_b);
         assert_eq!(scope_b.len(), 1);
@@ -1736,6 +2108,7 @@ mod project_tests {
         // Simulating auto-save on exit must keep the existing entry rather than wiping the previous .rsuite file
         save_project_to_path(&state, &old_proj, &proj.name, proj.auto_save, Some(&recent_store))
             .expect("re-saving previous project must keep live entries");
+        state.project_db.reset_to_fresh_temporary().unwrap();
         let verify_state = make_test_state();
         let reopened = load_project_from_path(&verify_state, &old_proj, false, true, Some(&recent_store))
             .expect("existing .rsuite must remain intact");
@@ -1839,6 +2212,7 @@ mod project_tests {
             assert_eq!(mode, 0o600, ".rsuite file must be owner-only 0600");
         }
 
+        state_a.project_db.reset_to_fresh_temporary().unwrap();
         let state_b = make_test_state();
         load_project_from_path(&state_b, &proj_file, false, true, Some(&recent_store))
             .expect("load");

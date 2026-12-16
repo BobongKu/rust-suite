@@ -2690,7 +2690,7 @@ pub(crate) fn execute_tool(
             };
             let mut matched = Vec::new();
             for (id, e) in entries_snap.iter().rev() {
-                let dto = entry_to_dto(*id, state, e);
+                let dto = entry_to_summary_dto(*id, state, e);
                 if in_scope_only && !dto.in_scope {
                     continue;
                 }
@@ -2715,34 +2715,41 @@ pub(crate) fn execute_tool(
                     }
                 }
                 if let Some(ref sq) = search_q {
-                    let req_hay = if cfg.redact_secrets {
-                        redact_http_secrets(&dto.request_raw)
-                    } else {
-                        dto.request_raw.clone()
-                    };
-                    let resp_hay = if cfg.redact_secrets {
-                        redact_http_secrets(&dto.response_raw)
-                    } else {
-                        dto.response_raw.clone()
-                    };
                     let url_hay = if cfg.redact_secrets {
                         redact_query_string_secrets(&dto.url)
                     } else {
                         dto.url.clone()
                     };
-                    let hay = format!(
-                        "{} {} {} {} {} {} {}",
+                    let meta_hay = format!(
+                        "{} {} {} {} {}",
                         dto.host,
                         url_hay,
                         dto.notes,
                         dto.client_process.as_deref().unwrap_or(""),
                         dto.client_pid.map(|p| p.to_string()).unwrap_or_default(),
-                        req_hay,
-                        resp_hay
                     )
                     .to_lowercase();
-                    if !hay.contains(sq) {
-                        continue;
+                    if !meta_hay.contains(sq) {
+                        let skip_bloom = cfg.redact_secrets && "[redacted]".contains(sq.as_str());
+                        if !skip_bloom && !state.project_db.bloom_might_contain(*id, sq) {
+                            continue;
+                        }
+                        let full = entry_to_dto(*id, state, e);
+                        let req_hay = if cfg.redact_secrets {
+                            redact_http_secrets(&full.request_raw)
+                        } else {
+                            full.request_raw
+                        };
+                        let resp_hay = if cfg.redact_secrets {
+                            redact_http_secrets(&full.response_raw)
+                        } else {
+                            full.response_raw
+                        };
+                        if !req_hay.to_lowercase().contains(sq)
+                            && !resp_hay.to_lowercase().contains(sq)
+                        {
+                            continue;
+                        }
                     }
                 }
                 matched.push(serde_json::json!({
@@ -2866,7 +2873,12 @@ pub(crate) fn execute_tool(
                     .collect()
             };
             let mut hits = Vec::new();
+            let skip_bloom = is_regex
+                || (cfg.redact_secrets && "[redacted]".contains(needle_lower.as_str()));
             for (id, e) in entries_snap.iter().rev() {
+                if !skip_bloom && !state.project_db.bloom_might_contain(*id, query) {
+                    continue;
+                }
                 let dto = entry_to_dto(*id, state, e);
                 let mut snippets = Vec::new();
                 let req_blob = if cfg.redact_secrets {
@@ -6692,6 +6704,7 @@ mod mcp_tests {
             browser_start_url: RwLock::new("about:blank".to_string()),
             suppressed_noise_count: AtomicU64::new(0),
             project: RwLock::new(project::ProjectSessionState::default()),
+            project_db: Arc::new(crate::project_db::ProjectDbManager::new_ephemeral_for_tests()),
             workspace_state: RwLock::new(serde_json::Value::Null),
             mcp: Arc::new(McpManager::new(cfg)),
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),

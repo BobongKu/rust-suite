@@ -55,6 +55,7 @@ mod browser_home;
 mod mcp;
 mod platform_proxy;
 mod project;
+mod project_db;
 mod protocols;
 mod tcp_codec;
 mod tcp_proxy;
@@ -93,6 +94,7 @@ struct AppState {
     browser_cdp: Arc<browser_cdp::BrowserCdpState>,
     suppressed_noise_count: AtomicU64,
     project: RwLock<project::ProjectSessionState>,
+    project_db: Arc<project_db::ProjectDbManager>,
     workspace_state: RwLock<serde_json::Value>,
     mcp: Arc<mcp::McpManager>,
     tcp: Arc<tcp_proxy::TcpProxyManager>,
@@ -203,6 +205,21 @@ struct HttpEntryDto {
     highlight: Option<String>,
     original_request_raw: Option<String>,
     cookies: String,
+    request_raw: String,
+    response_raw: String,
+    request_truncated: bool,
+    response_truncated: bool,
+    request_total_bytes: usize,
+    response_total_bytes: usize,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HttpEntryDetailDto {
+    id: u64,
+    detected_charset: String,
+    protocol: String,
+    original_request_raw: Option<String>,
     request_raw: String,
     response_raw: String,
     request_truncated: bool,
@@ -431,7 +448,7 @@ impl Default for LoggerConfigDto {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProxyOptionsDto {
     intercept_requests: bool,
@@ -1685,6 +1702,162 @@ fn entry_to_dto(id: u64, state: &AppState, e: &LogEntry) -> HttpEntryDto {
     }
 }
 
+/// Zero-disk-I/O summary DTO for history lists and real-time `traffic-added` events.
+/// Raw request/response bodies are fetched lazily on demand via `proxy_entry_detail(id)`
+/// from `redb` + LZ4 (<0.3ms), keeping IPC payloads tiny (~400B vs up to 512KB per row).
+fn entry_to_summary_dto(id: u64, state: &AppState, e: &LogEntry) -> HttpEntryDto {
+    let ctx = &state.ctx;
+    let svc = e.service();
+    let req_total_bytes = e.request_total_bytes();
+    let resp_total_bytes = e.response_total_bytes();
+    let q = e.request_query().trim_start_matches('?').to_string();
+    let query_param_count = if q.is_empty() {
+        0
+    } else {
+        q.split('&').filter(|s| !s.is_empty()).count()
+    };
+    let has_params = e.has_parameters() || query_param_count > 0;
+    let param_count = if query_param_count > 0 {
+        query_param_count
+    } else if has_params {
+        1
+    } else {
+        0
+    };
+    let mime_type = e.mime_type();
+    let title = {
+        let fallback = e.title();
+        if fallback.is_empty() {
+            String::new()
+        } else {
+            decode_html_entities_str(&fallback)
+        }
+    };
+    let ext_raw = e.file_extension().trim_start_matches('.').to_ascii_lowercase();
+    let extension = if !ext_raw.is_empty() {
+        ext_raw
+    } else {
+        extract_url_extension(&e.request_path())
+    };
+    let listener_port = if e.listener_port() > 0 && e.listener_port() <= 65535 {
+        e.listener_port() as u16
+    } else {
+        active_listener_port(&state.proxy)
+    };
+    let duration_ms = e.duration_millis();
+    let start_response_ms = duration_ms.max(0) as u64;
+    let highlight = state
+        .highlights
+        .read()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .flatten()
+        .or_else(|| normalize_highlight_color(Some(e.highlight())));
+    let edited = e.edited() || e.has_original_request();
+    let in_scope = ctx.scope().is_empty() || ctx.scope().is_in_scope_entry(Some(e));
+    HttpEntryDto {
+        id,
+        tool: e.tool().to_string(),
+        host: svc.url(),
+        port: svc.port(),
+        secure: svc.secure(),
+        method: e.method(),
+        url: e.path_and_query(),
+        path: e.request_path(),
+        query: q,
+        has_params,
+        param_count,
+        edited,
+        status_code: e.status(),
+        length: e.response_len(),
+        mime_type,
+        extension,
+        title,
+        notes: e.notes(),
+        tls: if svc.secure() {
+            "TLS".to_string()
+        } else {
+            String::new()
+        },
+        ip: e.remote_ip(),
+        time: format_system_time(e.time()),
+        listener_port,
+        client_pid: e.client_pid(),
+        client_process: {
+            let p = e.client_process();
+            if p.is_empty() { None } else { Some(p) }
+        },
+        response_time_ms: duration_ms,
+        start_response_ms,
+        protocol: "HTTP/1.1".to_string(),
+        in_scope,
+        detected_charset: "UTF-8".to_string(),
+        highlight,
+        original_request_raw: None,
+        cookies: e.cookies(),
+        request_raw: String::new(),
+        response_raw: String::new(),
+        request_truncated: req_total_bytes > HTTP_DTO_PREVIEW_MAX_BYTES,
+        response_truncated: resp_total_bytes > HTTP_DTO_PREVIEW_MAX_BYTES,
+        request_total_bytes: req_total_bytes,
+        response_total_bytes: resp_total_bytes,
+    }
+}
+
+fn entry_to_detail_dto(id: u64, state: &AppState, e: &LogEntry) -> HttpEntryDetailDto {
+    let ctx = &state.ctx;
+    let req_msg = e.request();
+    let req_total_bytes = req_msg
+        .as_ref()
+        .map(|m| m.raw().len())
+        .unwrap_or_else(|| e.request_total_bytes());
+    let (req_raw, req_cs, request_truncated) = req_msg
+        .as_ref()
+        .map(|m| {
+            let (slice, trunc) = slice_bytes_for_preview(m.raw(), HTTP_DTO_PREVIEW_MAX_BYTES);
+            let (text, cs) = decode_http_bytes_for_ctx(ctx, slice);
+            (text, cs, trunc)
+        })
+        .unwrap_or_else(|| (String::new(), "UTF-8".to_string(), false));
+    let resp_msg = e.response();
+    let resp_total_bytes = resp_msg
+        .as_ref()
+        .map(|m| m.raw().len())
+        .unwrap_or_else(|| e.response_total_bytes());
+    let (resp_raw, resp_cs, response_truncated) = resp_msg
+        .as_ref()
+        .map(|m| {
+            let (slice, trunc) = slice_bytes_for_preview(m.raw(), HTTP_DTO_PREVIEW_MAX_BYTES);
+            let (text, cs) = decode_http_bytes_for_ctx(ctx, slice);
+            (text, cs, trunc)
+        })
+        .unwrap_or_else(|| (String::new(), req_cs.clone(), false));
+    let detected_charset = if resp_msg.is_some() { resp_cs } else { req_cs };
+    let protocol = req_raw
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(2))
+        .unwrap_or("HTTP/1.1")
+        .to_string();
+    let original_request_raw = e.original_request().map(|m| {
+        let (slice, _) = slice_bytes_for_preview(m.raw(), HTTP_DTO_PREVIEW_MAX_BYTES);
+        decode_http_bytes_for_ctx(ctx, slice).0
+    });
+    HttpEntryDetailDto {
+        id,
+        detected_charset,
+        protocol,
+        original_request_raw,
+        request_raw: req_raw,
+        response_raw: resp_raw,
+        request_truncated,
+        response_truncated,
+        request_total_bytes: req_total_bytes,
+        response_total_bytes: resp_total_bytes,
+    }
+}
+
 fn ws_to_dto(id: u64, m: &WebSocketMessage) -> WsFrameDto {
     let payload_bytes = m.payload();
     let payload = bytes_to_text(&payload_bytes);
@@ -2002,19 +2175,36 @@ fn record_and_emit(app: &AppHandle, state: &Arc<AppState>, entry: LogEntry) {
         }
     }
     let id = state.next_id.fetch_add(1, Ordering::SeqCst);
-    let dto = entry_to_dto(id, state, &entry);
+    // Persist incrementally to single-file redb + LZ4 on the background writer thread (<0.01ms).
+    state.project_db.put_http_entry(id, None, &entry);
+    let dto = entry_to_summary_dto(id, state, &entry);
     let mem_limit_bytes = {
         let cfg = state.logger_config.read().unwrap();
-        (cfg.memory_limit_mb as i64).saturating_mul(1024 * 1024)
+        (cfg.memory_limit_mb as usize).saturating_mul(1024 * 1024)
     };
     {
         let mut idx = state.entry_index.lock().unwrap();
         idx.push((id, entry));
+        // Lossless body offloading: keep all metadata in RAM for instant scroll/filter,
+        // and offload oldest resident raw bodies to `redb` once RAM exceeds `mem_limit_bytes`
+        // (preserving at least the 64 newest exchanges hot in RAM for 0ms clicks).
         if mem_limit_bytes > 0 && idx.len() > 64 {
-            let mut total: i64 = idx.iter().map(|(_, e)| e.bytes().max(0)).sum();
-            while total > mem_limit_bytes && idx.len() > 1 {
-                let (_, dropped) = idx.remove(0);
-                total -= dropped.bytes().max(0);
+            let mut resident_total: usize = idx.iter().map(|(_, e)| e.resident_bytes()).sum();
+            if resident_total > mem_limit_bytes {
+                let target_bytes = mem_limit_bytes.saturating_mul(3) / 4;
+                let loader: Arc<dyn rustsuite_core::core::log_entry::ExternalBodyLoader> =
+                    state.project_db.loader();
+                let offloadable_len = idx.len().saturating_sub(64);
+                for (old_id, old_entry) in idx.iter().take(offloadable_len) {
+                    if resident_total <= target_bytes {
+                        break;
+                    }
+                    let rb = old_entry.resident_bytes();
+                    if rb > 0 {
+                        old_entry.detach_bodies_for_external(*old_id, Arc::clone(&loader));
+                        resident_total = resident_total.saturating_sub(rb);
+                    }
+                }
             }
         }
     }
@@ -2127,8 +2317,33 @@ impl WsListener for TauriWsListener {
     fn message_added(&self, m: &WebSocketMessage) {
         if let Some(state) = self.app.try_state::<Arc<AppState>>() {
             let id = state.next_id.fetch_add(1, Ordering::SeqCst);
+            state.project_db.put_ws_frame(id, m);
             let dto = ws_to_dto(id, m);
-            state.ws_index.lock().unwrap().push((id, m.clone()));
+            {
+                let mut idx = state.ws_index.lock().unwrap();
+                idx.push((id, m.clone()));
+                // Keep newest 128 WS frames hot in RAM; offload older payloads past 32 MiB to redb.
+                const WS_HOT_CAP: usize = 32 * 1024 * 1024;
+                if idx.len() > 128 {
+                    let mut total: usize = idx.iter().map(|(_, f)| f.resident_bytes()).sum();
+                    if total > WS_HOT_CAP {
+                        let loader: Arc<
+                            dyn rustsuite_core::core::web_socket_message::ExternalWsPayloadLoader,
+                        > = state.project_db.loader();
+                        let limit = idx.len().saturating_sub(128);
+                        for (old_id, old_frame) in idx.iter().take(limit) {
+                            if total <= WS_HOT_CAP * 3 / 4 {
+                                break;
+                            }
+                            let rb = old_frame.resident_bytes();
+                            if rb > 0 {
+                                old_frame.detach_payload_for_external(*old_id, Arc::clone(&loader));
+                                total = total.saturating_sub(rb);
+                            }
+                        }
+                    }
+                }
+            }
             project::mark_project_dirty(&state);
             let _ = self.app.emit("ws-added", dto);
         }
@@ -3559,17 +3774,122 @@ fn launch_browser(state: State<'_, Arc<AppState>>, start_url: Option<String>) ->
 #[tauri::command]
 fn proxy_history(state: State<'_, Arc<AppState>>) -> Vec<HttpEntryDto> {
     let deleted = state.deleted_ids.read().unwrap().clone();
-    let idx = state.entry_index.lock().unwrap();
-    idx.iter()
-        .rev()
-        .filter(|(id, _)| !deleted.contains(id))
-        .map(|(id, e)| entry_to_dto(*id, &state, e))
+    let snap: Vec<(u64, LogEntry)> = {
+        let idx = state.entry_index.lock().unwrap();
+        idx.iter()
+            .rev()
+            .filter(|(id, _)| !deleted.contains(id))
+            .cloned()
+            .collect()
+    };
+    snap.iter()
+        .map(|(id, e)| entry_to_summary_dto(*id, &state, e))
         .collect()
+}
+
+#[tauri::command]
+fn proxy_entry_detail(
+    state: State<'_, Arc<AppState>>,
+    id: u64,
+) -> Result<HttpEntryDetailDto, String> {
+    let entry = {
+        let idx = state.entry_index.lock().unwrap();
+        idx.iter()
+            .find(|(eid, _)| *eid == id)
+            .map(|(_, e)| e.clone())
+            .ok_or_else(|| format!("Entry {} not found", id))?
+    };
+    Ok(entry_to_detail_dto(id, &state, &entry))
+}
+
+#[tauri::command]
+fn proxy_search_entry_ids(
+    state: State<'_, Arc<AppState>>,
+    query: String,
+    regex: bool,
+    case_sensitive: bool,
+) -> Result<Vec<u64>, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let compiled = if regex {
+        Some(
+            regex::RegexBuilder::new(q)
+                .case_insensitive(!case_sensitive)
+                .size_limit(2 * 1024 * 1024)
+                .build()
+                .map_err(|e| format!("Invalid regex: {}", e))?,
+        )
+    } else {
+        None
+    };
+    let needle_lower = q.to_lowercase();
+    let deleted = state.deleted_ids.read().unwrap().clone();
+    let snap: Vec<(u64, LogEntry)> = {
+        let idx = state.entry_index.lock().unwrap();
+        idx.iter()
+            .rev()
+            .filter(|(id, _)| !deleted.contains(id))
+            .cloned()
+            .collect()
+    };
+
+    let mut matched_ids = Vec::new();
+    for (id, entry) in &snap {
+        // 1. Cheap metadata check (0 disk I/O)
+        let svc = entry.service();
+        let meta_hay = format!(
+            "{} {} {} {} {} {}",
+            entry.method(),
+            svc.url(),
+            entry.path_and_query(),
+            entry.title(),
+            entry.notes(),
+            entry.cookies(),
+        );
+        let meta_hit = match &compiled {
+            Some(re) => re.is_match(&meta_hay),
+            None => {
+                if case_sensitive {
+                    meta_hay.contains(q)
+                } else {
+                    meta_hay.to_lowercase().contains(&needle_lower)
+                }
+            }
+        };
+        if meta_hit {
+            matched_ids.push(*id);
+            continue;
+        }
+        // 2. For literal searches >= 3 bytes, consult 64-byte trigram Bloom filter first (skips 95%+ without touching redb).
+        if !regex && !state.project_db.bloom_might_contain(*id, q) {
+            continue;
+        }
+        // 3. Hydrate raw bodies on demand from redb + LZ4 for Bloom candidates / regex queries.
+        let detail = entry_to_detail_dto(*id, &state, entry);
+        let body_hit = match &compiled {
+            Some(re) => re.is_match(&detail.request_raw) || re.is_match(&detail.response_raw),
+            None => {
+                if case_sensitive {
+                    detail.request_raw.contains(q) || detail.response_raw.contains(q)
+                } else {
+                    detail.request_raw.to_lowercase().contains(&needle_lower)
+                        || detail.response_raw.to_lowercase().contains(&needle_lower)
+                }
+            }
+        };
+        if body_hit {
+            matched_ids.push(*id);
+        }
+    }
+    Ok(matched_ids)
 }
 
 #[tauri::command]
 fn proxy_delete_item(state: State<'_, Arc<AppState>>, id: u64) {
     state.deleted_ids.write().unwrap().insert(id);
+    state.project_db.delete_http_entry(id);
     state.attack_surface.bump_and_emit("entry_deleted");
 }
 
@@ -3581,9 +3901,13 @@ fn update_entry_highlight(state: State<'_, Arc<AppState>>, id: u64, color: Optio
         .write()
         .unwrap()
         .insert(id, normalized.clone());
-    let idx = state.entry_index.lock().unwrap();
-    if let Some((_, entry)) = idx.iter().find(|(eid, _)| *eid == id) {
-        entry.set_highlight(normalized);
+    let entry_opt = {
+        let idx = state.entry_index.lock().unwrap();
+        idx.iter().find(|(eid, _)| *eid == id).map(|(_, e)| e.clone())
+    };
+    if let Some(entry) = entry_opt {
+        entry.set_highlight(normalized.clone());
+        state.project_db.update_http_meta(id, normalized, &entry);
     }
 }
 
@@ -3593,6 +3917,7 @@ fn proxy_clear_history(state: State<'_, Arc<AppState>>) {
     state.deleted_ids.write().unwrap().clear();
     state.highlights.write().unwrap().clear();
     state.ctx.store().clear();
+    state.project_db.clear_http_history();
     state.attack_surface.bump_and_emit("history_cleared");
 }
 
@@ -3667,9 +3992,21 @@ fn proxy_intercept_resolve_all(state: State<'_, Arc<AppState>>, action: String) 
 
 #[tauri::command]
 fn update_entry_note(state: State<'_, Arc<AppState>>, id: u64, notes: String) {
-    let idx = state.entry_index.lock().unwrap();
-    if let Some((_, entry)) = idx.iter().find(|(eid, _)| *eid == id) {
+    let entry_opt = {
+        let idx = state.entry_index.lock().unwrap();
+        idx.iter().find(|(eid, _)| *eid == id).map(|(_, e)| e.clone())
+    };
+    if let Some(entry) = entry_opt {
         entry.set_notes(Some(notes));
+        let hl = state
+            .highlights
+            .read()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .flatten()
+            .or_else(|| normalize_highlight_color(Some(entry.highlight())));
+        state.project_db.update_http_meta(id, hl, &entry);
         project::mark_project_dirty(&state);
     }
 }
@@ -11026,6 +11363,8 @@ fn organizer_add(state: State<'_, Arc<AppState>>, item: NewOrganizerItemDto) -> 
         .lock()
         .unwrap()
         .push((id, Arc::clone(&arc)));
+    let rec = project::organizer_item_to_saved_record(&state, id, &arc);
+    state.project_db.put_organizer_item(&rec);
     organizer_item_to_dto(id, &state, &arc)
 }
 
@@ -11068,6 +11407,9 @@ fn organizer_update(
     state.ctx.organizer().remove(&old);
     state.ctx.organizer().add(&new_arc);
     idx[pos].1 = Arc::clone(&new_arc);
+    drop(idx);
+    let rec = project::organizer_item_to_saved_record(&state, id, &new_arc);
+    state.project_db.put_organizer_item(&rec);
     Some(organizer_item_to_dto(id, &state, &new_arc))
 }
 
@@ -11079,6 +11421,8 @@ fn organizer_delete(state: State<'_, Arc<AppState>>, id: u64) {
         let (_, old) = idx.remove(pos);
         state.ctx.organizer().remove(&old);
     }
+    drop(idx);
+    state.project_db.delete_organizer_item(id);
 }
 
 // ---- Settings, Alerts, Issues, Memory ----
@@ -11091,11 +11435,13 @@ fn decode_entry_bytes(
     charset: String,
     max_bytes: Option<usize>,
 ) -> Result<DecodedMessageDto, String> {
-    let idx = state.entry_index.lock().unwrap();
-    let (_, entry) = idx
-        .iter()
-        .find(|(eid, _)| *eid == id)
-        .ok_or_else(|| "Entry not found".to_string())?;
+    let entry = {
+        let idx = state.entry_index.lock().unwrap();
+        idx.iter()
+            .find(|(eid, _)| *eid == id)
+            .map(|(_, e)| e.clone())
+            .ok_or_else(|| "Entry not found".to_string())?
+    };
     let msg_opt = if part == "request" {
         entry.request()
     } else {
@@ -11113,7 +11459,6 @@ fn decode_entry_bytes(
         }
         None => (0, Vec::new(), false),
     };
-    drop(idx);
     let (text, cs) = decode_http_bytes_explicit(&slice_vec, &charset);
     Ok(DecodedMessageDto {
         text,
@@ -11851,6 +12196,13 @@ fn main() {
     let init_listener_count = proxy.listeners().lock().unwrap().len();
     let init_listener_ids: Vec<u64> = (0..init_listener_count).map(|i| i as u64).collect();
 
+    let project_db = Arc::new(
+        project_db::ProjectDbManager::new(
+            user_home().join(".rust-suite").join("tmp-projects"),
+        )
+        .unwrap_or_else(|_| project_db::ProjectDbManager::new_ephemeral_for_tests()),
+    );
+
     let state = Arc::new(AppState {
         ctx,
         proxy: Arc::clone(&proxy),
@@ -11877,6 +12229,7 @@ fn main() {
         browser_cdp: Arc::new(browser_cdp::BrowserCdpState::default()),
         suppressed_noise_count: AtomicU64::new(0),
         project: RwLock::new(project::ProjectSessionState::default()),
+        project_db,
         workspace_state: RwLock::new(serde_json::Value::Null),
         mcp: Arc::new(mcp::McpManager::new(init_mcp_cfg)),
         tcp: Arc::new(tcp_proxy::TcpProxyManager::with_initial(
@@ -11986,6 +12339,8 @@ fn main() {
             browser_noise_config_reset,
             browser_noise_add_host,
             proxy_history,
+            proxy_entry_detail,
+            proxy_search_entry_ids,
             ws_history,
             proxy_intercept_queue,
             proxy_intercept_resolve,

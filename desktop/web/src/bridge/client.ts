@@ -18,6 +18,7 @@ import type {
   DiffBlockDto,
   HighlightColor,
   HttpEntry,
+  HttpEntryDetailDto,
   InterceptItem,
   IntruderAttackRequest,
   IntruderAttackStarted,
@@ -3477,6 +3478,55 @@ export const backend = {
   async saveResponseRules(rules: ProxyRuleDto[]): Promise<void> {
     if (isTauri()) return tauriInvoke("proxy_response_rules_save", { rules });
     localResponseRules = [...rules];
+  },
+
+  async proxyEntryDetail(id: number): Promise<HttpEntryDetailDto> {
+    if (isTauri()) {
+      return tauriInvoke("proxy_entry_detail", { id });
+    }
+    const found = DEMO_ENTRIES.find((e) => e.id === id);
+    return {
+      id,
+      detectedCharset: found?.detectedCharset ?? "UTF-8",
+      protocol: found?.protocol ?? "HTTP/1.1",
+      originalRequestRaw: found?.originalRequestRaw ?? null,
+      requestRaw: found?.requestRaw ?? "",
+      responseRaw: found?.responseRaw ?? "",
+      requestTruncated: Boolean(found?.requestTruncated),
+      responseTruncated: Boolean(found?.responseTruncated),
+      requestTotalBytes: found?.requestTotalBytes ?? found?.requestRaw.length ?? 0,
+      responseTotalBytes: found?.responseTotalBytes ?? found?.responseRaw.length ?? 0,
+    };
+  },
+
+  async proxySearchEntryIds(
+    query: string,
+    regex: boolean,
+    caseSensitive: boolean,
+  ): Promise<number[]> {
+    if (isTauri()) {
+      return tauriInvoke("proxy_search_entry_ids", {
+        query,
+        regex,
+        caseSensitive,
+      });
+    }
+    const q = query.trim();
+    if (!q) return [];
+    let re: RegExp | null = null;
+    if (regex) {
+      try {
+        re = new RegExp(q, caseSensitive ? "" : "i");
+      } catch {
+        return [];
+      }
+    }
+    const lower = q.toLowerCase();
+    return DEMO_ENTRIES.filter((e) => {
+      const hay = `${e.method} ${e.host} ${e.url} ${e.title} ${e.notes} ${e.cookies ?? ""} ${e.requestRaw} ${e.responseRaw}`;
+      if (re) return re.test(hay);
+      return caseSensitive ? hay.includes(q) : hay.toLowerCase().includes(lower);
+    }).map((e) => e.id);
   },
 
   async decodeEntryBytes(

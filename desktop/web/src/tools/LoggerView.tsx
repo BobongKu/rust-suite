@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import {
@@ -78,6 +79,12 @@ import {
   type HttpFilterState,
 } from "@/components/workbench/HttpFilterDialog";
 import { backend, isTauri } from "@/bridge/client";
+import {
+  ensureEntryDetail,
+  entryHasResponse,
+  useHydratedEntry,
+  useRustBodySearch,
+} from "@/lib/entryDetailCache";
 import type { HighlightColor, HttpEntry } from "@/bridge/types";
 
 type RowContextActions = MessageContextActions & {
@@ -343,19 +350,44 @@ export function LoggerView({
       });
   }, [entries, deletedIds, highlightOverrides, noteOverrides]);
 
+  const entriesRevKey = `${activeEntries.length}:${activeEntries[0]?.id ?? 0}`;
+  const filterBodyMatchIds = useRustBodySearch(
+    viewFilter.searchTerm,
+    viewFilter.searchRegex,
+    viewFilter.searchCaseSensitive,
+    entriesRevKey,
+  );
+  const quickBodyMatchIds = useRustBodySearch(query, false, false, entriesRevKey);
+
   const filtered = React.useMemo(() => {
-    const base = applyHttpFilter(activeEntries, viewFilter);
+    const base = applyHttpFilter(
+      activeEntries,
+      viewFilter,
+      undefined,
+      filterBodyMatchIds,
+    );
     const q = query.trim().toLowerCase();
     if (!q) return base;
-    return base.filter((e) =>
-      `${e.id} ${e.tool} ${e.method} ${e.host} ${e.path} ${e.query} ${e.notes} ${e.statusCode}`
-        .toLowerCase()
-        .includes(q),
+    return base.filter(
+      (e) =>
+        quickBodyMatchIds?.has(e.id) ||
+        `${e.id} ${e.tool} ${e.method} ${e.host} ${e.path} ${e.query} ${e.notes} ${e.statusCode}`
+          .toLowerCase()
+          .includes(q),
     );
-  }, [activeEntries, viewFilter, query]);
+  }, [activeEntries, viewFilter, filterBodyMatchIds, query, quickBodyMatchIds]);
+
+  const loggerScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const loggerVirtualizer = useVirtualizer({
+    count: filtered.length,
+    getScrollElement: () => loggerScrollRef.current,
+    estimateSize: () => 28,
+    overscan: 14,
+  });
 
   const active =
     filtered.find((e) => e.id === selectedId) ?? filtered[0] ?? null;
+  const hydratedActive = useHydratedEntry(active);
 
   const handleToggleLogging = async (checked: boolean) => {
     setLoggingOn(checked);
@@ -426,20 +458,22 @@ export function LoggerView({
   };
 
   const handleOpenResponseInBrowser = React.useCallback((entry: HttpEntry) => {
-    const fullUrl = buildFullUrl(entry);
-    const { body } = splitHttp(entry.responseRaw);
-    if (!isTauri() && body.trim()) {
-      const blob = new Blob([body], { type: "text/html;charset=utf-8" });
-      const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, "_blank", "noopener,noreferrer");
-      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-      return;
-    }
-    const targetUrl =
-      body.trim() && body.length <= 24_000
-        ? `data:text/html;charset=utf-8,${encodeURIComponent(body)}`
-        : fullUrl;
-    void backend.launchBrowser(targetUrl);
+    void ensureEntryDetail(entry).then((full) => {
+      const fullUrl = buildFullUrl(full);
+      const { body } = splitHttp(full.responseRaw);
+      if (!isTauri() && body.trim()) {
+        const blob = new Blob([body], { type: "text/html;charset=utf-8" });
+        const blobUrl = URL.createObjectURL(blob);
+        window.open(blobUrl, "_blank", "noopener,noreferrer");
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+        return;
+      }
+      const targetUrl =
+        body.trim() && body.length <= 24_000
+          ? `data:text/html;charset=utf-8,${encodeURIComponent(body)}`
+          : fullUrl;
+      void backend.launchBrowser(targetUrl);
+    });
   }, []);
 
   const handleRequestInBrowser = React.useCallback((entry: HttpEntry) => {
@@ -637,7 +671,10 @@ export function LoggerView({
 
       <ResizablePanelGroup direction="vertical" className="flex-1 min-h-0">
         <ResizablePanel defaultSize={42} minSize={18}>
-          <div className="h-full overflow-auto scroll-pt-8">
+          <div
+            ref={loggerScrollRef}
+            className="h-full overflow-auto scroll-pt-8"
+          >
             <DataGridTable grid={loggerGrid}>
               <thead>
                 <tr>
@@ -727,47 +764,63 @@ export function LoggerView({
                       )}
                     </td>
                   </tr>
-                ) : (
-                  filtered.map((e, rowIdx) => {
-                    const sel = active?.id === e.id;
-                    const rowActions = makeContextActions(
-                      e,
-                    ) as RowContextActions;
-                    const fullUrl = buildFullUrl(e);
-                    const startTimerMs = e.startResponseMs ?? e.responseTimeMs;
-                    return (
-                      <ContextMenu key={e.id}>
-                        <ContextMenuTrigger asChild>
-                          <tr
-                            tabIndex={0}
-                            aria-selected={sel}
-                            onClick={() => setSelectedId(e.id)}
-                            onContextMenu={() => setSelectedId(e.id)}
-                            onKeyDown={(ev) => {
-                              if (ev.key === "Enter" || ev.key === " ") {
-                                ev.preventDefault();
-                                setSelectedId(e.id);
-                              } else if (
-                                ev.key === "ArrowDown" ||
-                                ev.key === "ArrowUp"
-                              ) {
-                                ev.preventDefault();
-                                const delta = ev.key === "ArrowDown" ? 1 : -1;
-                                const nextEntry = filtered[rowIdx + delta];
-                                if (!nextEntry) return;
-                                const tbody = ev.currentTarget.parentElement;
-                                const rows = tbody
-                                  ? Array.from(
-                                      tbody.querySelectorAll<HTMLTableRowElement>(
-                                        'tr[tabindex="0"]',
-                                      ),
-                                    )
-                                  : [];
-                                const curIdx = rows.indexOf(ev.currentTarget);
-                                rows[curIdx + delta]?.focus();
-                                setSelectedId(nextEntry.id);
-                              }
-                            }}
+                ) : (() => {
+                  const virtualRows = loggerVirtualizer.getVirtualItems();
+                  const paddingTop =
+                    virtualRows.length > 0 ? virtualRows[0].start : 0;
+                  const paddingBottom =
+                    virtualRows.length > 0
+                      ? loggerVirtualizer.getTotalSize() -
+                        virtualRows[virtualRows.length - 1].end
+                      : 0;
+                  const colSpan = loggerGrid.visibleColumns.length;
+                  return (
+                    <>
+                      {paddingTop > 0 && (
+                        <tr aria-hidden="true">
+                          <td
+                            colSpan={colSpan}
+                            style={{ height: paddingTop, padding: 0, border: 0 }}
+                          />
+                        </tr>
+                      )}
+                      {virtualRows.map((vRow) => {
+                        const rowIdx = vRow.index;
+                        const e = filtered[rowIdx];
+                        if (!e) return null;
+                        const sel = active?.id === e.id;
+                        const rowActions = makeContextActions(
+                          e,
+                        ) as RowContextActions;
+                        const fullUrl = buildFullUrl(e);
+                        const startTimerMs = e.startResponseMs ?? e.responseTimeMs;
+                        return (
+                          <ContextMenu key={e.id}>
+                            <ContextMenuTrigger asChild>
+                              <tr
+                                tabIndex={0}
+                                aria-selected={sel}
+                                onClick={() => setSelectedId(e.id)}
+                                onContextMenu={() => setSelectedId(e.id)}
+                                onKeyDown={(ev) => {
+                                  if (ev.key === "Enter" || ev.key === " ") {
+                                    ev.preventDefault();
+                                    setSelectedId(e.id);
+                                  } else if (
+                                    ev.key === "ArrowDown" ||
+                                    ev.key === "ArrowUp"
+                                  ) {
+                                    ev.preventDefault();
+                                    const delta = ev.key === "ArrowDown" ? 1 : -1;
+                                    const nextIdx = rowIdx + delta;
+                                    const nextEntry = filtered[nextIdx];
+                                    if (!nextEntry) return;
+                                    loggerVirtualizer.scrollToIndex(nextIdx, {
+                                      align: "auto",
+                                    });
+                                    setSelectedId(nextEntry.id);
+                                  }
+                                }}
                             data-selected={sel ? "true" : undefined}
                             data-highlighted={e.highlight ? "true" : undefined}
                             style={getRowHighlightStyle(e.highlight, sel)}
@@ -946,27 +999,33 @@ export function LoggerView({
                           </ContextMenuItem>
                           <ContextMenuItem
                             disabled={!rowActions.onSendToComparer}
-                            onClick={() =>
-                              rowActions.onSendToComparer?.(e.requestRaw)
-                            }
+                            onClick={() => {
+                              void ensureEntryDetail(e).then((full) =>
+                                rowActions.onSendToComparer?.(full.requestRaw),
+                              );
+                            }}
                           >
                             {t("common.sendToComparer")} ({t("editor.request")})
                           </ContextMenuItem>
                           <ContextMenuItem
                             disabled={
-                              !rowActions.onSendToComparer || !e.responseRaw
+                              !rowActions.onSendToComparer || !entryHasResponse(e)
                             }
-                            onClick={() =>
-                              rowActions.onSendToComparer?.(e.responseRaw)
-                            }
+                            onClick={() => {
+                              void ensureEntryDetail(e).then((full) =>
+                                rowActions.onSendToComparer?.(full.responseRaw),
+                              );
+                            }}
                           >
                             {t("common.sendToComparer")} ({t("editor.response")})
                           </ContextMenuItem>
                           <ContextMenuItem
                             disabled={!rowActions.onSendToDecoder}
-                            onClick={() =>
-                              rowActions.onSendToDecoder?.(e.requestRaw)
-                            }
+                            onClick={() => {
+                              void ensureEntryDetail(e).then((full) =>
+                                rowActions.onSendToDecoder?.(full.requestRaw),
+                              );
+                            }}
                           >
                             {t("common.sendToDecoder")}
                           </ContextMenuItem>
@@ -980,7 +1039,7 @@ export function LoggerView({
                           <ContextMenuSeparator />
 
                           <ContextMenuItem
-                            disabled={!e.responseRaw}
+                            disabled={!entryHasResponse(e)}
                             onClick={() => handleOpenResponseInBrowser(e)}
                           >
                             <ExternalLink /> Open response in browser
@@ -1075,34 +1134,40 @@ export function LoggerView({
                           </ContextMenuItem>
                           <ContextMenuItem
                             onClick={() => {
-                              void navigator.clipboard?.writeText(
-                                toCurlCommand(e.host, e.requestRaw),
-                              );
-                              announce(`${t("common.copied")}: ${t("proxy.copyCurlBash")}`);
+                              void ensureEntryDetail(e).then((full) => {
+                                void navigator.clipboard?.writeText(
+                                  toCurlCommand(full.host, full.requestRaw),
+                                );
+                                announce(`${t("common.copied")}: ${t("proxy.copyCurlBash")}`);
+                              });
                             }}
                           >
                             <Terminal /> {t("proxy.copyCurlBash")}
                           </ContextMenuItem>
                           <ContextMenuItem
-                            disabled={!e.responseRaw}
+                            disabled={!entryHasResponse(e)}
                             onClick={() => {
-                              const links = extractLinksFromResponse(
-                                e.responseRaw,
-                              );
-                              if (links.length > 0) {
-                                void navigator.clipboard?.writeText(
-                                  links.join("\n"),
+                              void ensureEntryDetail(e).then((full) => {
+                                const links = extractLinksFromResponse(
+                                  full.responseRaw,
                                 );
-                                announce(`${t("common.copied")}: ${t("editor.copyLinks")}`);
-                              }
+                                if (links.length > 0) {
+                                  void navigator.clipboard?.writeText(
+                                    links.join("\n"),
+                                  );
+                                  announce(`${t("common.copied")}: ${t("editor.copyLinks")}`);
+                                }
+                              });
                             }}
                           >
                             <Link2 /> {t("editor.copyLinks")}
                           </ContextMenuItem>
                           <ContextMenuItem
                             onClick={() => {
-                              saveHttpItemToFile(e);
-                              announce(`${t("common.save")} #${e.id}`);
+                              void ensureEntryDetail(e).then((full) => {
+                                saveHttpItemToFile(full);
+                                announce(`${t("common.save")} #${full.id}`);
+                              });
                             }}
                           >
                             <Download /> {t("common.save")}
@@ -1110,8 +1175,18 @@ export function LoggerView({
                         </ContextMenuContent>
                       </ContextMenu>
                     );
-                  })
-                )}
+                  })}
+                      {paddingBottom > 0 && (
+                        <tr aria-hidden="true">
+                          <td
+                            colSpan={colSpan}
+                            style={{ height: paddingBottom, padding: 0, border: 0 }}
+                          />
+                        </tr>
+                      )}
+                    </>
+                  );
+                })()}
               </tbody>
             </DataGridTable>
           </div>
@@ -1123,17 +1198,21 @@ export function LoggerView({
           <div className="flex h-full min-h-0">
             <div className="flex-1 min-w-0">
               <MessagePair
-                entryId={active?.id}
-                detectedCharset={active?.detectedCharset}
-                requestRaw={active?.requestRaw ?? ""}
-                originalRequestRaw={active?.originalRequestRaw ?? undefined}
-                responseRaw={active?.responseRaw ?? ""}
-                requestTruncated={active?.requestTruncated}
-                responseTruncated={active?.responseTruncated}
-                requestTotalBytes={active?.requestTotalBytes}
-                responseTotalBytes={active?.responseTotalBytes ?? active?.length}
+                entryId={hydratedActive?.id}
+                detectedCharset={hydratedActive?.detectedCharset}
+                requestRaw={hydratedActive?.requestRaw ?? ""}
+                originalRequestRaw={hydratedActive?.originalRequestRaw ?? undefined}
+                responseRaw={hydratedActive?.responseRaw ?? ""}
+                requestTruncated={hydratedActive?.requestTruncated}
+                responseTruncated={hydratedActive?.responseTruncated}
+                requestTotalBytes={hydratedActive?.requestTotalBytes}
+                responseTotalBytes={
+                  hydratedActive?.responseTotalBytes ?? hydratedActive?.length
+                }
                 onSelectionChange={setSelectedText}
-                contextActions={active ? makeContextActions(active) : undefined}
+                contextActions={
+                  hydratedActive ? makeContextActions(hydratedActive) : undefined
+                }
               />
             </div>
             <RightRailDock
@@ -1148,12 +1227,12 @@ export function LoggerView({
                   icon: <Shield />,
                   content: (
                     <InspectorPanel
-                      requestRaw={active?.requestRaw ?? ""}
-                      responseRaw={active?.responseRaw ?? ""}
+                      requestRaw={hydratedActive?.requestRaw ?? ""}
+                      responseRaw={hydratedActive?.responseRaw ?? ""}
                       selectedText={selectedText}
                       onSendToDecoder={
-                        active
-                          ? makeContextActions(active).onSendToDecoder
+                        hydratedActive
+                          ? makeContextActions(hydratedActive).onSendToDecoder
                           : undefined
                       }
                       expandNonce={expandNonce}

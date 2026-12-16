@@ -1,5 +1,6 @@
 import * as React from "react";
 import { backend, isTauri, listenEvent } from "@/bridge/client";
+import { clearEntryDetailCache, fetchEntryDetail } from "@/lib/entryDetailCache";
 import { usePreferences, type ToolTabsMode } from "@/lib/preferences";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import type {
@@ -1076,6 +1077,7 @@ export default function App() {
   const handleProjectOpened = React.useCallback(
     (result: ProjectOpenResultDto) => {
       resetLiveBatches();
+      clearEntryDetailCache();
       skipNextSyncRef.current = true;
       setProjectEpoch((n) => n + 1);
       setProjectSession(result.session);
@@ -1242,6 +1244,7 @@ export default function App() {
 
   const handleClearHistory = () => {
     resetLiveBatches();
+    clearEntryDetailCache();
     knownEntryIdsRef.current.clear();
     setEntries([]);
     void backend.clearHistory();
@@ -1263,6 +1266,25 @@ export default function App() {
     (entry: MinimalExchange): MessageContextActions => {
       const hostName = normalizeHostName(entry.host);
       const hostUrl = normalizeHostUrl(entry.host, entry.secure);
+      const resolveRaw = async (): Promise<{
+        requestRaw: string;
+        responseRaw: string;
+        protocol: string;
+      }> => {
+        if (entry.requestRaw || entry.responseRaw || !entry.id || !isTauri()) {
+          return {
+            requestRaw: entry.requestRaw,
+            responseRaw: entry.responseRaw,
+            protocol: entry.protocol,
+          };
+        }
+        const detail = await fetchEntryDetail(entry.id);
+        return {
+          requestRaw: detail?.requestRaw ?? entry.requestRaw,
+          responseRaw: detail?.responseRaw ?? entry.responseRaw,
+          protocol: detail?.protocol ?? entry.protocol,
+        };
+      };
       const parsedLine = parseFirstLine(entry.requestRaw);
       const method = entry.method || parsedLine.method;
       const url = entry.url || parsedLine.url;
@@ -1271,64 +1293,72 @@ export default function App() {
       return {
         host: hostUrl,
         onSendToRepeater: () => {
-          repSeq.current += 1;
-          const id = `rep-${repSeq.current}`;
-          const tab: RepeaterTabModel = {
-            id,
-            title: String(repSeq.current),
-            host: hostName,
-            port: entry.port,
-            secure: entry.secure,
-            http2: entry.protocol.includes("2"),
-            requestRaw: entry.requestRaw,
-            responseRaw: entry.responseRaw,
-            notes: entry.notes,
-            statusLine: entry.id ? `Loaded from #${entry.id}` : "Loaded into Repeater",
-            history: [],
-            historyIdx: -1,
-          };
-          setRepeaterTabs((prev) => [...prev, tab]);
-          setActiveRepId(id);
-          setUnreadTools((prev) => ({ ...prev, repeater: activeToolRef.current !== "repeater" }));
-        },
-        onSendToIntruder: () => {
-          intSeq.current += 1;
-          const id = `int-${intSeq.current}`;
-          setIntruderTabs((prev) => [
-            ...prev,
-            {
+          void resolveRaw().then(({ requestRaw, responseRaw, protocol }) => {
+            repSeq.current += 1;
+            const id = `rep-${repSeq.current}`;
+            const tab: RepeaterTabModel = {
               id,
-              title: String(intSeq.current),
-              attackType: "Sniper",
-              target: buildIntruderTargetUrl(entry.host, entry.port, entry.secure),
-              updateHostHeader: true,
-              markedRequest: entry.requestRaw,
-              payloads: [],
-              threads: 8,
-              delayMs: 0,
-              http2: entry.protocol.includes("2"),
-              grepRegex: "",
-            },
-          ]);
-          setActiveIntId(id);
-          setUnreadTools((prev) => ({ ...prev, intruder: activeToolRef.current !== "intruder" }));
-        },
-        onSendToSequencer: () => {
-          seqReqCounter.current += 1;
-          const id = `seq-${seqReqCounter.current}`;
-          setSequencerRequests((prev) => [
-            ...prev,
-            {
-              id,
+              title: String(repSeq.current),
               host: hostName,
               port: entry.port,
               secure: entry.secure,
-              method,
-              url,
-              rawRequest: entry.requestRaw,
-            },
-          ]);
-          setUnreadTools((prev) => ({ ...prev, sequencer: activeToolRef.current !== "sequencer" }));
+              http2: protocol.includes("2"),
+              requestRaw,
+              responseRaw,
+              notes: entry.notes,
+              statusLine: entry.id ? `Loaded from #${entry.id}` : "Loaded into Repeater",
+              history: [],
+              historyIdx: -1,
+            };
+            setRepeaterTabs((prev) => [...prev, tab]);
+            setActiveRepId(id);
+            setUnreadTools((prev) => ({ ...prev, repeater: activeToolRef.current !== "repeater" }));
+          });
+        },
+        onSendToIntruder: () => {
+          void resolveRaw().then(({ requestRaw, protocol }) => {
+            intSeq.current += 1;
+            const id = `int-${intSeq.current}`;
+            setIntruderTabs((prev) => [
+              ...prev,
+              {
+                id,
+                title: String(intSeq.current),
+                attackType: "Sniper",
+                target: buildIntruderTargetUrl(entry.host, entry.port, entry.secure),
+                updateHostHeader: true,
+                markedRequest: requestRaw,
+                payloads: [],
+                threads: 8,
+                delayMs: 0,
+                http2: protocol.includes("2"),
+                grepRegex: "",
+              },
+            ]);
+            setActiveIntId(id);
+            setUnreadTools((prev) => ({ ...prev, intruder: activeToolRef.current !== "intruder" }));
+          });
+        },
+        onSendToSequencer: () => {
+          void resolveRaw().then(({ requestRaw, responseRaw }) => {
+            const p = parseFirstLine(requestRaw);
+            seqReqCounter.current += 1;
+            const id = `seq-${seqReqCounter.current}`;
+            setSequencerRequests((prev) => [
+              ...prev,
+              {
+                id,
+                host: hostName,
+                port: entry.port,
+                secure: entry.secure,
+                method: entry.method || p.method,
+                url: entry.url || p.url,
+                rawRequest: requestRaw,
+                responseRaw: responseRaw || undefined,
+              },
+            ]);
+            setUnreadTools((prev) => ({ ...prev, sequencer: activeToolRef.current !== "sequencer" }));
+          });
         },
         onSendToDecoder: (text) => {
           decSeq.current += 1;
@@ -1349,24 +1379,27 @@ export default function App() {
           setUnreadTools((prev) => ({ ...prev, comparer: activeToolRef.current !== "comparer" }));
         },
         onSendToOrganizer: () => {
-          void backend
-            .addOrganizer({
-              collection: "Inbox",
-              tool: entry.tool ?? activeToolRef.current,
-              status: "New",
-              host: hostUrl,
-              method,
-              url,
-              statusCode: entry.statusCode ?? 0,
-              length: entry.length ?? entry.responseRaw.length,
-              notes: entry.notes,
-              requestRaw: entry.requestRaw,
-              responseRaw: entry.responseRaw,
-            })
-            .then((added) => {
-              setOrganizerItems((prev) => [added, ...prev]);
-              setUnreadTools((prev) => ({ ...prev, organizer: activeToolRef.current !== "organizer" }));
-            });
+          void resolveRaw().then(({ requestRaw, responseRaw }) => {
+            const p = parseFirstLine(requestRaw);
+            void backend
+              .addOrganizer({
+                collection: "Inbox",
+                tool: entry.tool ?? activeToolRef.current,
+                status: "New",
+                host: hostUrl,
+                method: entry.method || p.method,
+                url: entry.url || p.url,
+                statusCode: entry.statusCode ?? 0,
+                length: entry.length ?? responseRaw.length,
+                notes: entry.notes,
+                requestRaw,
+                responseRaw,
+              })
+              .then((added) => {
+                setOrganizerItems((prev) => [added, ...prev]);
+                setUnreadTools((prev) => ({ ...prev, organizer: activeToolRef.current !== "organizer" }));
+              });
+          });
         },
         onAddToScope: () => {
           const next: ScopeRuleDto[] = [
