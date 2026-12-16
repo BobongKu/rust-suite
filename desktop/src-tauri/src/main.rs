@@ -2119,6 +2119,11 @@ impl AlertListener for TauriAlertListener {
                 message: a.message.clone(),
             };
             let _ = self.app.emit("alert-added", dto);
+            if a.tool == "proxy" && a.message.contains("pass-through") {
+                let _ = self
+                    .app
+                    .emit("mcp-status-changed", mcp::current_status_dto(&state));
+            }
         }
     }
 }
@@ -2522,6 +2527,7 @@ async fn proxy_ca_regenerate(
             .ca()
             .spki_fingerprint()
             .map_err(|e| e.to_string())?;
+        let _ = mcp::refresh_os_ca_trust(&state);
         mcp::sync_live_agent_files(&state);
         let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
         let _ = app.emit("mcp-status-changed", mcp::current_status_dto(&state));
@@ -11733,6 +11739,44 @@ fn ensure_rustsuite_ca_dir() -> PathBuf {
     rs_ca
 }
 
+#[cfg(unix)]
+mod signal_guard {
+    use std::ffi::c_int;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TERMINATE_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn on_terminate_signal(_sig: c_int) {
+        TERMINATE_REQUESTED.store(true, Ordering::SeqCst);
+    }
+
+    extern "C" {
+        fn signal(sig: c_int, handler: extern "C" fn(c_int)) -> usize;
+    }
+
+    pub fn install() {
+        const SIGINT: c_int = 2;
+        const SIGTERM: c_int = 15;
+        unsafe {
+            signal(SIGINT, on_terminate_signal);
+            signal(SIGTERM, on_terminate_signal);
+        }
+    }
+
+    pub fn requested() -> bool {
+        TERMINATE_REQUESTED.load(Ordering::SeqCst)
+    }
+}
+
+fn run_clean_shutdown(state: &Arc<AppState>) {
+    tcp_proxy::stop_all_tcp_listeners(state);
+    mcp::cleanup_on_exit(state);
+    project::auto_save_on_exit(state);
+    EmbeddedBrowser::shutdown();
+    state.ctx.collaborator().stop();
+    state.proxy.stop_all();
+}
+
 fn main() {
     let ctx = SuiteContext::new();
     network_config::bind(Some(ctx.settings()));
@@ -11800,15 +11844,28 @@ fn main() {
         attack_surface: Arc::new(attack_surface::AttackSurfaceManager::new()),
     });
     sync_effective_tls_passthrough(&state);
+    mcp::recover_stale_proxy_state_on_startup(&state);
     mcp::sync_live_agent_files(&state);
 
-    let proxy_for_exit = Arc::clone(&proxy);
-    let ctx_for_exit = state.ctx.clone();
     let state_for_exit = Arc::clone(&state);
 
     tauri::Builder::default()
         .manage(Arc::clone(&state))
         .setup(move |app| {
+            #[cfg(unix)]
+            {
+                signal_guard::install();
+                let st_sig = Arc::clone(&state);
+                let _ = thread::Builder::new()
+                    .name("rust-suite-signal-guard".to_string())
+                    .spawn(move || {
+                        while !signal_guard::requested() {
+                            thread::sleep(Duration::from_millis(120));
+                        }
+                        run_clean_shutdown(&st_sig);
+                        std::process::exit(0);
+                    });
+            }
             let handle = app.handle().clone();
             state
                 .proxy
@@ -11944,6 +12001,8 @@ fn main() {
             mcp::mcp_stop,
             mcp::mcp_config_save,
             mcp::mcp_set_system_proxy,
+            mcp::mcp_set_os_ca_trust,
+            mcp::mcp_clear_auto_bypassed_hosts,
             mcp::mcp_rotate_token,
             mcp::mcp_logs_list,
             mcp::mcp_logs_clear,
@@ -11985,12 +12044,7 @@ fn main() {
         .expect("error while building Rust Suite desktop application")
         .run(move |_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
-                tcp_proxy::stop_all_tcp_listeners(&state_for_exit);
-                mcp::cleanup_on_exit(&state_for_exit);
-                project::auto_save_on_exit(&state_for_exit);
-                EmbeddedBrowser::shutdown();
-                ctx_for_exit.collaborator().stop();
-                proxy_for_exit.stop_all();
+                run_clean_shutdown(&state_for_exit);
             }
         });
 }

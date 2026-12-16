@@ -14,14 +14,21 @@ impl TlsPassThrough {
     pub const LIST_KEY: &'static str = "proxy.tls.passthrough";
     /// Add a host to the list by itself when its client refuses the proxy's certificate.
     pub const AUTO_ADD_KEY: &'static str = "proxy.tls.passthrough.autoadd";
-    /// Major LLM inference & AI coding API hosts bypassed by default when AI proxy bypass is enabled,
-    /// preventing self-MITM, API key capture, and prompt-history feedback loops.
+    /// Major LLM inference & AI coding-agent control-plane hosts bypassed by default when AI proxy
+    /// bypass is enabled, preventing self-MITM, API key capture, and prompt-history feedback loops.
     pub const DEFAULT_LLM_API_BYPASS_HOSTS: &'static [&'static str] = &[
         "api.openai.com",
+        "chatgpt.com",
         "api.anthropic.com",
+        "claude.ai",
         "api.deepseek.com",
         "generativelanguage.googleapis.com",
         "aiplatform.googleapis.com",
+        "cloudcode-pa.googleapis.com",
+        "daily-cloudcode-pa.googleapis.com",
+        "*.cloudcode-pa.googleapis.com",
+        "aicode.googleapis.com",
+        "oauth2.googleapis.com",
         "openrouter.ai",
         "api.groq.com",
         "api.mistral.ai",
@@ -29,7 +36,14 @@ impl TlsPassThrough {
         "api.fireworks.ai",
         "api.cohere.com",
         "api.x.ai",
+        "api.perplexity.ai",
+        "api.cursor.sh",
+        "api2.cursor.sh",
+        "api.github.com",
         "api.githubcopilot.com",
+        "api.individual.githubcopilot.com",
+        "api.business.githubcopilot.com",
+        "api.enterprise.githubcopilot.com",
         "copilot-proxy.githubusercontent.com",
         "bedrock-runtime.*.amazonaws.com",
     ];

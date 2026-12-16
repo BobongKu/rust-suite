@@ -238,6 +238,9 @@ export default function App() {
     systemProxyEnabled: false,
     systemProxySupported: false,
     systemProxyError: null,
+    caTrustedInOs: false,
+    osCaTrustSupported: false,
+    autoBypassedHosts: [],
     llmBypassHosts: [],
   });
   const [mcpLogs, setMcpLogs] = React.useState<McpLogEntryDto[]>([]);

@@ -788,6 +788,8 @@ export function McpView({
   const [snippetTab, setSnippetTab] = React.useState<ClientSnippetTab>("plugin");
   const [snippetProfile, setSnippetProfile] = React.useState<McpProfileId>("core");
   const [systemProxyBusy, setSystemProxyBusy] = React.useState(false);
+  const [caTrustBusy, setCaTrustBusy] = React.useState(false);
+  const [clearBypassBusy, setClearBypassBusy] = React.useState(false);
 
   // Activity history filters & inspector state
   const [historySearch, setHistorySearch] = React.useState("");
@@ -900,6 +902,35 @@ export function McpView({
     },
     [onStatusChange, reportError],
   );
+
+  const handleToggleOsCaTrust = React.useCallback(
+    async (trusted: boolean) => {
+      setCaTrustBusy(true);
+      setLocalError(null);
+      try {
+        const next = await backend.mcpSetOsCaTrust(trusted);
+        onStatusChange(next);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setCaTrustBusy(false);
+      }
+    },
+    [onStatusChange, reportError],
+  );
+
+  const handleClearAutoBypassed = React.useCallback(async () => {
+    setClearBypassBusy(true);
+    setLocalError(null);
+    try {
+      const next = await backend.mcpClearAutoBypassedHosts();
+      onStatusChange(next);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setClearBypassBusy(false);
+    }
+  }, [onStatusChange, reportError]);
 
   const handleRotateToken = React.useCallback(async () => {
     setLocalError(null);
@@ -2165,27 +2196,65 @@ export function McpView({
               <div className="grid grid-cols-1 divide-y divide-border border-t border-border bg-[var(--chrome)]/50 md:grid-cols-2 md:divide-x md:divide-y-0">
                 <div className="flex items-center justify-between gap-2 px-4 py-2">
                   <div className="min-w-0">
-                    <div className="text-xs font-medium text-muted-foreground">
-                      {t("mcp.caPublicBundle")}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        {t("mcp.caPublicBundle")}
+                      </span>
+                      {status.osCaTrustSupported && (
+                        <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full",
+                              status.caTrustedInOs
+                                ? "bg-[var(--ok-fg)]"
+                                : "bg-[var(--warn-fg)]",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {status.caTrustedInOs
+                              ? t("mcp.caTrustedBadge")
+                              : t("mcp.caUntrustedBadge")}
+                          </span>
+                        </span>
+                      )}
                     </div>
                     <div className="truncate font-mono text-xs text-foreground">
                       {status.caBundlePath || "~/.rustsuite/ca/public/ca-bundle.pem"}
                     </div>
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={() => copyText("ca-bundle", status.caBundlePath)}
-                    aria-label={t("common.copy")}
-                    title={status.caBundlePath}
-                  >
-                    {copiedKey === "ca-bundle" ? (
-                      <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {status.osCaTrustSupported && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={caTrustBusy}
+                        onClick={() => void handleToggleOsCaTrust(!status.caTrustedInOs)}
+                        className="h-6 px-2 text-xs"
+                      >
+                        {caTrustBusy
+                          ? t("mcp.caTrustBusy")
+                          : status.caTrustedInOs
+                            ? t("mcp.caUntrustBtn")
+                            : t("mcp.caTrustBtn")}
+                      </Button>
                     )}
-                  </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => copyText("ca-bundle", status.caBundlePath)}
+                      aria-label={t("common.copy")}
+                      title={status.caBundlePath}
+                    >
+                      {copiedKey === "ca-bundle" ? (
+                        <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 px-4 py-2">
@@ -2218,6 +2287,43 @@ export function McpView({
                   </Button>
                 </div>
               </div>
+
+              {status.autoBypassedHosts.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--warn-border)] bg-[var(--warn-bg)] px-4 py-2 text-xs text-[var(--warn-fg)]">
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold">
+                          {t("mcp.autoBypassedTitle", {
+                            count: status.autoBypassedHosts.length,
+                          })}
+                        </span>
+                        <span
+                          className="truncate font-mono"
+                          title={status.autoBypassedHosts.join(", ")}
+                        >
+                          {status.autoBypassedHosts.slice(0, 4).join(", ")}
+                          {status.autoBypassedHosts.length > 4
+                            ? ` +${status.autoBypassedHosts.length - 4}`
+                            : ""}
+                        </span>
+                      </div>
+                      <div className="opacity-90">{t("mcp.autoBypassedHint")}</div>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={clearBypassBusy}
+                    onClick={() => void handleClearAutoBypassed()}
+                    className="h-6 shrink-0 border-[var(--warn-border)] bg-background px-2 text-xs text-foreground"
+                  >
+                    {t("mcp.autoBypassedClear")}
+                  </Button>
+                </div>
+              )}
             </section>
 
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">

@@ -1414,20 +1414,38 @@ impl Connection {
             }
         };
 
+        let handle_tls_client_failure = |host: &str| {
+            if !TlsPassThrough::auto_add(&self.server.ctx.settings()) {
+                return;
+            }
+            let scope = self.server.ctx.scope();
+            let in_explicit_scope =
+                !scope.is_empty() && scope.is_in_scope(Some(&tunnel_service), None);
+            if in_explicit_scope {
+                self.server.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!(
+                        "TLS negotiation with the client failed for in-scope host {}; skipped TLS pass-through auto-add so capture stays active (trust the Rust Suite CA in your client or OS)",
+                        host
+                    )),
+                );
+                return;
+            }
+            if TlsPassThrough::add(&self.server.ctx.settings(), host) {
+                self.server.ctx.alert(
+                    Some("proxy"),
+                    Some(&format!(
+                        "TLS negotiation with the client failed for {}; added it to the TLS pass-through list",
+                        host
+                    )),
+                );
+            }
+        };
+
         let mut server_conn = match ServerConnection::new(ssl_cfg) {
             Ok(c) => c,
             Err(_) => {
-                if TlsPassThrough::auto_add(&self.server.ctx.settings())
-                    && TlsPassThrough::add(&self.server.ctx.settings(), host)
-                {
-                    self.server.ctx.alert(
-                        Some("proxy"),
-                        Some(&format!(
-                            "TLS negotiation with the client failed for {}; added it to the TLS pass-through list",
-                            host
-                        )),
-                    );
-                }
+                handle_tls_client_failure(host);
                 return Ok(());
             }
         };
@@ -1441,17 +1459,7 @@ impl Connection {
             Ok(())
         })();
         if handshake_res.is_err() {
-            if TlsPassThrough::auto_add(&self.server.ctx.settings())
-                && TlsPassThrough::add(&self.server.ctx.settings(), host)
-            {
-                self.server.ctx.alert(
-                    Some("proxy"),
-                    Some(&format!(
-                        "TLS negotiation with the client failed for {}; added it to the TLS pass-through list",
-                        host
-                    )),
-                );
-            }
+            handle_tls_client_failure(host);
             return Ok(());
         }
 

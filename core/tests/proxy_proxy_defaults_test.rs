@@ -210,3 +210,70 @@ fn public_ca_pem_and_bundle_files_and_http_cert_endpoints_work_without_leaking_k
     srv.stop_all();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn tls_passthrough_auto_add_skips_in_scope_targets_and_allows_out_of_scope() {
+    use rustsuite_core::core::scope::Rule as ScopeRule;
+    use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let ctx = SuiteContext::new();
+    ctx.settings().set(TlsPassThrough::AUTO_ADD_KEY, "true");
+    ctx.scope()
+        .include()
+        .write()
+        .unwrap()
+        .push(ScopeRule::prefix("https://inscope.example.test", false).unwrap());
+
+    let dir = std::env::temp_dir().join(format!(
+        "rustsuite-autoadd-scope-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let srv = ProxyServer::new(ctx.clone(), &dir).expect("proxy server init");
+
+    let free_port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port() as i32
+    };
+    let mut cfg = ProxyListener::new();
+    cfg.port = free_port;
+    let handle = std::sync::Arc::new(std::sync::Mutex::new(cfg));
+    srv.listeners().lock().unwrap().push(std::sync::Arc::clone(&handle));
+    assert!(srv.start(&handle));
+
+    // Trigger a failed TLS handshake after CONNECT (0x16 TLS record header followed by malformed record + close)
+    let trigger_failed_tls = |host: &str| {
+        let mut s = TcpStream::connect(("127.0.0.1", free_port as u16)).unwrap();
+        let req = format!("CONNECT {}:443 HTTP/1.1\r\nHost: {}:443\r\n\r\n", host, host);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut buf = [0u8; 256];
+        let n = s.read(&mut buf).unwrap();
+        let resp = String::from_utf8_lossy(&buf[..n]);
+        assert!(resp.contains("200 Connection established"), "{}", resp);
+        // Send TLS ClientHello record marker (0x16) with invalid handshake bytes, then close
+        let _ = s.write_all(&[0x16, 0x03, 0x01, 0x00, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        // Give the proxy handler thread a brief moment to process the TLS failure
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    };
+
+    trigger_failed_tls("inscope.example.test");
+    trigger_failed_tls("outofscope.example.test");
+
+    let entries = TlsPassThrough::entries(&ctx.settings());
+    assert!(
+        !entries.iter().any(|h| h == "inscope.example.test"),
+        "in-scope target must NEVER be silently auto-added to TLS pass-through: {:?}",
+        entries
+    );
+    assert!(
+        entries.iter().any(|h| h == "outofscope.example.test"),
+        "out-of-scope host should still honor auto-add when enabled: {:?}",
+        entries
+    );
+
+    srv.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}

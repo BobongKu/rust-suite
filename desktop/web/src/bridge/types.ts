@@ -756,6 +756,9 @@ export interface McpStatusDto {
   systemProxyEnabled: boolean;
   systemProxySupported: boolean;
   systemProxyError: string | null;
+  caTrustedInOs: boolean;
+  osCaTrustSupported: boolean;
+  autoBypassedHosts: string[];
   llmBypassHosts: string[];
 }
 

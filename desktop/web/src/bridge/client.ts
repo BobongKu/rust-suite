@@ -4411,6 +4411,22 @@ export const backend = {
     return st;
   },
 
+  async mcpSetOsCaTrust(trusted: boolean): Promise<McpStatusDto> {
+    if (isTauri()) return tauriInvoke("mcp_set_os_ca_trust", { trusted });
+    previewCaTrustedInOs = trusted;
+    const st = buildPreviewMcpStatus();
+    emitLocal("mcp-status-changed", st);
+    return st;
+  },
+
+  async mcpClearAutoBypassedHosts(): Promise<McpStatusDto> {
+    if (isTauri()) return tauriInvoke("mcp_clear_auto_bypassed_hosts");
+    previewAutoBypassedHosts = [];
+    const st = buildPreviewMcpStatus();
+    emitLocal("mcp-status-changed", st);
+    return st;
+  },
+
   async mcpRotateToken(): Promise<McpStatusDto> {
     if (isTauri()) return tauriInvoke("mcp_rotate_token");
     previewMcpConfig = {
@@ -6391,6 +6407,8 @@ let previewMcpLogs: McpLogEntryDto[] = [
   },
 ];
 let previewSystemProxyEnabled = false;
+let previewCaTrustedInOs = false;
+let previewAutoBypassedHosts: string[] = [];
 let previewMcpConfig: McpConfigDto = {
   host: "127.0.0.1",
   port: 9877,
@@ -6444,6 +6462,9 @@ function buildPreviewMcpStatus(): McpStatusDto {
     systemProxyEnabled: previewSystemProxyEnabled,
     systemProxySupported: true,
     systemProxyError: null,
+    caTrustedInOs: previewCaTrustedInOs,
+    osCaTrustSupported: true,
+    autoBypassedHosts: [...previewAutoBypassedHosts],
     llmBypassHosts: [
       "api.openai.com",
       "api.anthropic.com",
