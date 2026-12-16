@@ -55,20 +55,28 @@ struct ClientSpec {
 
 const CLIENT_SPECS: &[ClientSpec] = &[
     ClientSpec {
-        id: "claude-code",
-        name: "Claude Code",
+        id: "antigravity",
+        name: "Antigravity",
+    },
+    ClientSpec {
+        id: "opencode",
+        name: "OpenCode",
     },
     ClientSpec {
         id: "dsh",
         name: "DSH (DeepSeek)",
     },
     ClientSpec {
-        id: "cursor",
-        name: "Cursor",
+        id: "claude-code",
+        name: "Claude Code",
     },
     ClientSpec {
         id: "gemini",
-        name: "Gemini / Antigravity",
+        name: "Gemini CLI",
+    },
+    ClientSpec {
+        id: "cursor",
+        name: "Cursor",
     },
     ClientSpec {
         id: "codex",
@@ -108,13 +116,49 @@ fn dsh_home_dir(home: &Path) -> PathBuf {
 
 fn client_paths(id: &str, home: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
     match id {
+        "antigravity" => Some((
+            home.join(".gemini").join("config").join("mcp_config.json"),
+            vec![
+                home.join(".gemini").join("antigravity"),
+                home.join(".gemini").join("config"),
+                #[cfg(target_os = "macos")]
+                PathBuf::from("/Applications/Antigravity.app"),
+                #[cfg(target_os = "macos")]
+                PathBuf::from("/Applications/Antigravity IDE.app"),
+            ],
+        )),
+        "opencode" => {
+            let cfg_dir = if cfg!(target_os = "windows") {
+                app_data_dir(home).join("opencode")
+            } else {
+                home.join(".config").join("opencode")
+            };
+            Some((
+                cfg_dir.join("opencode.json"),
+                vec![
+                    cfg_dir,
+                    home.join(".opencode"),
+                    #[cfg(target_os = "macos")]
+                    PathBuf::from("/Applications/OpenCode.app"),
+                    #[cfg(target_os = "macos")]
+                    PathBuf::from("/opt/homebrew/bin/opencode"),
+                ],
+            ))
+        }
         "claude-code" => Some((
             home.join(".claude.json"),
             vec![home.join(".claude"), home.join(".claude.json")],
         )),
         "dsh" => {
             let dsh = dsh_home_dir(home);
-            Some((dsh.join("cordis.patch.yml"), vec![dsh]))
+            Some((
+                dsh.join("cordis.patch.yml"),
+                vec![
+                    dsh,
+                    #[cfg(target_os = "macos")]
+                    PathBuf::from("/Applications/DeepSeek Harness.app"),
+                ],
+            ))
         }
         "cursor" => Some((
             home.join(".cursor").join("mcp.json"),
@@ -126,7 +170,7 @@ fn client_paths(id: &str, home: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
         )),
         "gemini" => Some((
             home.join(".gemini").join("settings.json"),
-            vec![home.join(".gemini"), home.join(".gemini").join("antigravity")],
+            vec![home.join(".gemini").join("settings.json")],
         )),
         "codex" => Some((
             home.join(".codex").join("config.toml"),
@@ -153,6 +197,15 @@ fn client_paths(id: &str, home: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
 
 fn client_skills_dir(id: &str, home: &Path) -> Option<PathBuf> {
     match id {
+        "antigravity" => Some(home.join(".agents").join("skills")),
+        "opencode" => {
+            let base = if cfg!(target_os = "windows") {
+                app_data_dir(home).join("opencode")
+            } else {
+                home.join(".config").join("opencode")
+            };
+            Some(base.join("skills"))
+        }
         "claude-code" => Some(home.join(".claude").join("skills")),
         "dsh" => Some(dsh_home_dir(home).join("skills")),
         "cursor" => Some(home.join(".cursor").join("skills")),
@@ -337,6 +390,30 @@ fn inspect_json_client(path: &Path, url_key: &str) -> (bool, Option<String>, Opt
     (true, url, auth)
 }
 
+fn inspect_opencode_client(path: &Path) -> (bool, Option<String>, Option<String>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (false, None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (false, None, None);
+    };
+    let entry = val
+        .get("mcp")
+        .and_then(|m| m.get("servers"))
+        .and_then(|s| s.get(RUST_SUITE_SERVER_KEY))
+        .or_else(|| val.get("mcp").and_then(|m| m.get(RUST_SUITE_SERVER_KEY)));
+    let Some(entry) = entry else {
+        return (false, None, None);
+    };
+    let url = entry.get("url").and_then(|v| v.as_str()).map(|s| s.to_string());
+    let auth = entry
+        .get("headers")
+        .and_then(|h| h.get("Authorization"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    (true, url, auth)
+}
+
 fn inspect_dsh_client(path: &Path) -> (bool, Option<String>, Option<String>) {
     let Ok(raw) = fs::read_to_string(path) else {
         return (false, None, None);
@@ -348,6 +425,13 @@ fn inspect_dsh_client(path: &Path) -> (bool, Option<String>, Option<String>) {
         return (false, None, None);
     }
     let scope = extract_managed_block(&raw).unwrap_or(raw);
+    // DSH requires `insert` to be a YAML list (`- id: rust-suite-mcp`); treat legacy object
+    // syntax (`insert:\n    id: rust-suite-mcp`) as out-of-sync so auto-sync upgrades it.
+    let valid_array_syntax = scope.lines().any(|l| l.trim() == "- id: rust-suite-mcp")
+        || scope.contains("\"insert\":[");
+    if !valid_array_syntax {
+        return (true, None, None);
+    }
     let mut url = None;
     let mut auth = None;
     for line in scope.lines() {
@@ -393,7 +477,8 @@ fn inspect_codex_client(path: &Path) -> (bool, Option<String>, Option<String>) {
 
 fn inspect_client_config(id: &str, config_path: &Path) -> (bool, Option<String>, Option<String>) {
     match id {
-        "claude-code" | "cursor" => inspect_json_client(config_path, "url"),
+        "antigravity" | "claude-code" | "cursor" => inspect_json_client(config_path, "url"),
+        "opencode" => inspect_opencode_client(config_path),
         "gemini" => inspect_json_client(config_path, "httpUrl"),
         "windsurf" => inspect_json_client(config_path, "serverUrl"),
         "dsh" => inspect_dsh_client(config_path),
@@ -446,6 +531,69 @@ fn merge_json_mcp_server(
         .map_err(|e| format!("Serialize JSON failed: {}", e))?;
     write_file_atomic(path, format!("{}\n", formatted).as_bytes(), false)
         .map_err(|e| format!("Failed writing {}: {}", path.display(), e))
+}
+
+fn merge_opencode_mcp_server(
+    path: &Path,
+    connect: bool,
+    server_entry: serde_json::Value,
+) -> Result<(), String> {
+    let mut root = match fs::read_to_string(path) {
+        Ok(raw) if !raw.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|e| format!("Existing config {} is not valid JSON: {}", path.display(), e))?,
+        _ => serde_json::json!({}),
+    };
+    let Some(obj) = root.as_object_mut() else {
+        return Err(format!("Config {} root must be a JSON object.", path.display()));
+    };
+    if connect {
+        let mcp = obj
+            .entry("mcp".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        let Some(mcp_obj) = mcp.as_object_mut() else {
+            return Err(format!("'mcp' in {} is not a JSON object.", path.display()));
+        };
+        mcp_obj.remove(RUST_SUITE_SERVER_KEY);
+        let servers = mcp_obj
+            .entry("servers".to_string())
+            .or_insert_with(|| serde_json::json!({}));
+        let Some(servers_obj) = servers.as_object_mut() else {
+            return Err(format!("'mcp.servers' in {} is not a JSON object.", path.display()));
+        };
+        servers_obj.insert(RUST_SUITE_SERVER_KEY.to_string(), server_entry);
+    } else if let Some(mcp_obj) = obj.get_mut("mcp").and_then(|v| v.as_object_mut()) {
+        if let Some(servers_obj) = mcp_obj.get_mut("servers").and_then(|v| v.as_object_mut()) {
+            servers_obj.remove(RUST_SUITE_SERVER_KEY);
+        }
+        mcp_obj.remove(RUST_SUITE_SERVER_KEY);
+    }
+    let formatted = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("Serialize JSON failed: {}", e))?;
+    write_file_atomic(path, format!("{}\n", formatted).as_bytes(), false)
+        .map_err(|e| format!("Failed writing {}: {}", path.display(), e))
+}
+
+pub fn any_client_connected_in_live_home(state: &AppState) -> bool {
+    let Some(home) = crate::platform_proxy::live_home_for_dotfiles(state) else {
+        return false;
+    };
+    list_clients_in_home(&home, None, None)
+        .into_iter()
+        .any(|c| c.connected)
+}
+
+fn ensure_mcp_running_for_plugins(state: &Arc<AppState>) -> Result<(), String> {
+    let mut cfg = state.mcp.config.read().unwrap().clone();
+    if !cfg.auto_start {
+        cfg.auto_start = true;
+        *state.mcp.config.write().unwrap() = cfg.clone();
+        mcp::persist_mcp_config(state, &cfg);
+    }
+    let is_running = mcp::current_status_dto(state).running;
+    if !is_running {
+        let _ = mcp::start_server(state)?;
+    }
+    Ok(())
 }
 
 pub fn list_clients_in_home(
@@ -535,6 +683,29 @@ pub fn toggle_client_in_home(
     };
 
     match id {
+        "antigravity" => {
+            let mut entry = serde_json::json!({
+                "url": profiled_url,
+            });
+            if let Some(tok) = auth_token {
+                entry["headers"] = serde_json::json!({
+                    "Authorization": format!("Bearer {}", tok),
+                });
+            }
+            merge_json_mcp_server(&cfg_path, connect, entry)?;
+        }
+        "opencode" => {
+            let mut entry = serde_json::json!({
+                "type": "remote",
+                "url": profiled_url,
+            });
+            if let Some(tok) = auth_token {
+                entry["headers"] = serde_json::json!({
+                    "Authorization": format!("Bearer {}", tok),
+                });
+            }
+            merge_opencode_mcp_server(&cfg_path, connect, entry)?;
+        }
         "claude-code" => {
             let mut entry = serde_json::json!({
                 "type": "http",
@@ -584,13 +755,14 @@ pub fn toggle_client_in_home(
             if connect {
                 let auth_block = match auth_token {
                     Some(tok) => format!(
-                        "      headers:\n        Authorization: \"Bearer {}\"\n",
+                        "        headers:\n          Authorization: \"Bearer {}\"\n",
                         shell_escape_double_quoted(tok)
                     ),
                     None => String::new(),
                 };
+                // DSH cordis.patch.yml requires `insert` to be an array of plugin entries.
                 let yaml = format!(
-                    "- insert:\n    id: rust-suite-mcp\n    name: \"@deepseek-ai/dsh-mcp-client\"\n    config:\n      serverName: rustsuite\n      transport: streamable-http\n      url: \"{}\"\n      toolLoading: on-demand\n{}",
+                    "- insert:\n    - id: rust-suite-mcp\n      name: \"@deepseek-ai/dsh-mcp-client\"\n      config:\n        serverName: rustsuite\n        transport: streamable-http\n        url: \"{}\"\n        toolLoading: on-demand\n{}",
                     shell_escape_double_quoted(profiled_url),
                     auth_block,
                 );
@@ -633,8 +805,11 @@ pub fn ai_clients_list(state: State<'_, Arc<AppState>>) -> Vec<AiClientDto> {
 
 #[tauri::command]
 pub fn ai_clients_sync_all(state: State<'_, Arc<AppState>>) -> Result<Vec<AiClientDto>, String> {
-    let (profiled_url, auth_tok) = expected_mcp_target(&state);
     let home = user_home();
+    if list_clients_in_home(&home, None, None).iter().any(|c| c.connected) {
+        ensure_mcp_running_for_plugins(&state)?;
+    }
+    let (profiled_url, auth_tok) = expected_mcp_target(&state);
     let _ = sync_connected_clients_in_home(&home, &profiled_url, auth_tok.as_deref());
     let clients = list_clients_in_home(&home, Some(&profiled_url), auth_tok.as_deref());
     state.mcp.emit_event("ai-clients-changed", clients.clone());
@@ -650,16 +825,7 @@ pub fn ai_client_toggle(
     // Zero-config UX: connecting any AI client automatically ensures the local AI server
     // is running and enabled on startup so the user never has to toggle a server switch first.
     if connect {
-        let mut cfg = state.mcp.config.read().unwrap().clone();
-        if !cfg.auto_start {
-            cfg.auto_start = true;
-            *state.mcp.config.write().unwrap() = cfg.clone();
-            mcp::persist_mcp_config(&state, &cfg);
-        }
-        let is_running = mcp::current_status_dto(&state).running;
-        if !is_running {
-            let _ = mcp::start_server(&state)?;
-        }
+        ensure_mcp_running_for_plugins(&state)?;
     }
 
     let (profiled_url, auth_tok) = expected_mcp_target(&state);
@@ -687,6 +853,8 @@ mod ai_clients_tests {
         fs::create_dir_all(home.join(".dsh")).unwrap();
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::create_dir_all(home.join(".cursor")).unwrap();
+        fs::create_dir_all(home.join(".gemini").join("config")).unwrap();
+        fs::create_dir_all(home.join(".config").join("opencode")).unwrap();
 
         // Seed existing user configs
         fs::write(
@@ -695,8 +863,18 @@ mod ai_clients_tests {
         )
         .unwrap();
         fs::write(
+            home.join(".gemini").join("config").join("mcp_config.json"),
+            r#"{"mcpServers":{"browse":{"command":"/usr/local/bin/browse","args":["mcp"]}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            home.join(".config").join("opencode").join("opencode.json"),
+            r#"{"mcp":{"servers":{"browse":{"type":"local","command":["browse","mcp"]}}},"shell":"zsh"}"#,
+        )
+        .unwrap();
+        fs::write(
             home.join(".dsh").join("cordis.patch.yml"),
-            "- id: existing-plugin\n  config: {}\n",
+            "- {\"id\":\"existing-plugin\",\"config\":{}}\n",
         )
         .unwrap();
         fs::write(
@@ -706,13 +884,16 @@ mod ai_clients_tests {
         .unwrap();
 
         let initial = list_clients_in_home(&home, None, None);
+        assert!(initial.iter().find(|c| c.id == "antigravity").unwrap().detected);
+        assert!(initial.iter().find(|c| c.id == "opencode").unwrap().detected);
         assert!(initial.iter().find(|c| c.id == "claude-code").unwrap().detected);
         assert!(!initial.iter().find(|c| c.id == "claude-code").unwrap().connected);
 
         let url = "http://127.0.0.1:9877/mcp?profile=core";
 
-        // Connect Claude Code, DSH, Codex, Cursor
-        for cid in ["claude-code", "dsh", "codex", "cursor"] {
+        // Connect Antigravity, OpenCode, Claude Code, DSH, Codex, Cursor
+        let test_ids = ["antigravity", "opencode", "claude-code", "dsh", "codex", "cursor"];
+        for cid in test_ids {
             let list = toggle_client_in_home(&home, cid, true, url, None).unwrap();
             let entry = list.iter().find(|c| c.id == cid).unwrap();
             assert!(entry.connected, "{} must be connected", cid);
@@ -721,11 +902,29 @@ mod ai_clients_tests {
             assert_eq!(entry.skills_total, 3);
             assert_eq!(entry.configured_url.as_deref(), Some(url));
         }
+        assert!(home.join(".agents/skills/rust-suite-triage/SKILL.md").exists());
+        assert!(home.join(".config/opencode/skills/rust-suite-triage/SKILL.md").exists());
         assert!(home.join(".claude/skills/rust-suite-triage/SKILL.md").exists());
         assert!(home.join(".dsh/skills/rust-suite-tcp-codec/SKILL.md").exists());
         assert!(home.join(".codex/skills/rust-suite-browser-verify/SKILL.md").exists());
 
-        // Verify existing keys preserved
+        // Verify existing keys preserved and exact schemas match
+        let agy_json: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(home.join(".gemini/config/mcp_config.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(agy_json["mcpServers"]["browse"].is_object());
+        assert_eq!(agy_json["mcpServers"]["rust-suite"]["url"], url);
+
+        let oc_json: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(home.join(".config/opencode/opencode.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(oc_json["shell"], "zsh");
+        assert!(oc_json["mcp"]["servers"]["browse"].is_object());
+        assert_eq!(oc_json["mcp"]["servers"]["rust-suite"]["type"], "remote");
+        assert_eq!(oc_json["mcp"]["servers"]["rust-suite"]["url"], url);
+
         let claude_json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(claude_json["theme"], "dark");
@@ -734,7 +933,7 @@ mod ai_clients_tests {
 
         let dsh_yml = fs::read_to_string(home.join(".dsh").join("cordis.patch.yml")).unwrap();
         assert!(dsh_yml.contains("existing-plugin"));
-        assert!(dsh_yml.contains("rust-suite-mcp"));
+        assert!(dsh_yml.contains("- id: rust-suite-mcp"), "DSH insert MUST be a YAML array: {}", dsh_yml);
 
         let codex_toml = fs::read_to_string(home.join(".codex").join("config.toml")).unwrap();
         assert!(codex_toml.contains("model = \"o3\""));
@@ -743,7 +942,7 @@ mod ai_clients_tests {
         // Port & auth token change must be detected as out-of-sync and auto-synced cleanly
         let new_url = "http://127.0.0.1:9911/mcp?profile=core";
         let drifted = list_clients_in_home(&home, Some(new_url), Some("secret-tok-123"));
-        for cid in ["claude-code", "dsh", "codex", "cursor"] {
+        for cid in test_ids {
             let entry = drifted.iter().find(|c| c.id == cid).unwrap();
             assert!(entry.connected);
             assert!(!entry.in_sync, "{} must report drift after port/token change", cid);
@@ -751,10 +950,10 @@ mod ai_clients_tests {
         }
 
         let updated = sync_connected_clients_in_home(&home, new_url, Some("secret-tok-123"));
-        assert_eq!(updated.len(), 4);
+        assert_eq!(updated.len(), 6);
 
         let synced = list_clients_in_home(&home, Some(new_url), Some("secret-tok-123"));
-        for cid in ["claude-code", "dsh", "codex", "cursor"] {
+        for cid in test_ids {
             let entry = synced.iter().find(|c| c.id == cid).unwrap();
             assert!(entry.connected);
             assert!(entry.in_sync, "{} must be in sync after auto-sync", cid);
@@ -770,6 +969,7 @@ mod ai_clients_tests {
         );
         let dsh_synced = fs::read_to_string(home.join(".dsh").join("cordis.patch.yml")).unwrap();
         assert!(dsh_synced.contains("existing-plugin"));
+        assert!(dsh_synced.contains("- id: rust-suite-mcp"));
         assert!(dsh_synced.contains(new_url));
         assert!(dsh_synced.contains("Bearer secret-tok-123"));
         let codex_synced = fs::read_to_string(home.join(".codex").join("config.toml")).unwrap();
@@ -777,19 +977,28 @@ mod ai_clients_tests {
         assert!(codex_synced.contains(new_url));
         assert!(codex_synced.contains("Bearer secret-tok-123"));
 
-        // Disconnect all 4 and verify clean restoration (including bundled skills removal)
-        for cid in ["claude-code", "dsh", "codex", "cursor"] {
+        // Disconnect all 6 and verify clean restoration (including bundled skills removal)
+        for cid in test_ids {
             let list = toggle_client_in_home(&home, cid, false, new_url, Some("secret-tok-123")).unwrap();
             let entry = list.iter().find(|c| c.id == cid).unwrap();
             assert!(!entry.connected, "{} must be disconnected", cid);
             assert_eq!(entry.skills_installed, 0, "{} skills must be cleaned up on remove", cid);
         }
+        assert!(!home.join(".agents/skills/rust-suite-triage").exists());
+        assert!(!home.join(".config/opencode/skills/rust-suite-triage").exists());
         assert!(!home.join(".claude/skills/rust-suite-triage").exists());
         assert!(!home.join(".dsh/skills/rust-suite-tcp-codec").exists());
         let claude_after: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert!(claude_after["mcpServers"]["existing"].is_object());
         assert!(claude_after["mcpServers"].get("rust-suite").is_none());
+
+        let oc_after: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(home.join(".config/opencode/opencode.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(oc_after["mcp"]["servers"]["browse"].is_object());
+        assert!(oc_after["mcp"]["servers"].get("rust-suite").is_none());
 
         let dsh_after = fs::read_to_string(home.join(".dsh").join("cordis.patch.yml")).unwrap();
         assert!(dsh_after.contains("existing-plugin"));

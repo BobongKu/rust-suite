@@ -11913,7 +11913,7 @@ fn main() {
                 }
                 let _ = win.show();
             }
-            if mcp_auto_start {
+            if mcp_auto_start || ai_clients::any_client_connected_in_live_home(&state) {
                 let _ = mcp::start_server(&state);
             }
             Ok(())

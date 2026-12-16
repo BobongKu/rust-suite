@@ -6677,9 +6677,11 @@ let previewSystemProxyEnabled = false;
 let previewCaTrustedInOs = false;
 let previewAutoBypassedHosts: string[] = [];
 let previewAiClients: AiClientDto[] = [
-  { id: "claude-code", name: "Claude Code", detected: true, connected: false, configPath: "~/.claude.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "antigravity", name: "Antigravity", detected: true, connected: false, configPath: "~/.gemini/config/mcp_config.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "opencode", name: "OpenCode", detected: true, connected: false, configPath: "~/.config/opencode/opencode.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
   { id: "dsh", name: "DSH (DeepSeek)", detected: true, connected: false, configPath: "~/.dsh/cordis.patch.yml", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
-  { id: "gemini", name: "Gemini / Antigravity", detected: true, connected: false, configPath: "~/.gemini/settings.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "claude-code", name: "Claude Code", detected: true, connected: false, configPath: "~/.claude.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "gemini", name: "Gemini CLI", detected: false, connected: false, configPath: "~/.gemini/settings.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
   { id: "cursor", name: "Cursor", detected: false, connected: false, configPath: "~/.cursor/mcp.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
   { id: "codex", name: "Codex CLI", detected: false, connected: false, configPath: "~/.codex/config.toml", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
   { id: "windsurf", name: "Windsurf", detected: false, connected: false, configPath: "~/.codeium/windsurf/mcp_config.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },

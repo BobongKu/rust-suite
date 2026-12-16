@@ -1228,17 +1228,25 @@ mod platform_proxy_tests {
         fs::write(&pem, "CERT").unwrap();
         fs::write(&bundle, "BUNDLE").unwrap();
 
-        dotfiles::sync_tcp_helper_files(&base, Some("socks5h://127.0.0.1:1089"), &pem, &bundle);
+        dotfiles::sync_tcp_helper_files(
+            &base,
+            Some("socks5h://127.0.0.1:1089"),
+            "localhost,127.0.0.1,opencode.ai",
+            &pem,
+            &bundle,
+        );
         let pc = fs::read_to_string(base.join("proxychains.conf")).unwrap();
         assert!(pc.contains("socks5 127.0.0.1 1089"));
         #[cfg(unix)]
         {
             let wrapper = fs::read_to_string(base.join("bin").join("rustsuite-tcp")).unwrap();
             assert!(wrapper.contains("socks5h://127.0.0.1:1089"));
+            assert!(wrapper.contains("NO_PROXY=\"localhost,127.0.0.1,opencode.ai\""));
+            assert!(wrapper.contains("NODE_USE_ENV_PROXY=\"1\""));
             assert!(wrapper.contains("proxychains4"));
         }
 
-        dotfiles::sync_tcp_helper_files(&base, None, &pem, &bundle);
+        dotfiles::sync_tcp_helper_files(&base, None, "localhost,127.0.0.1", &pem, &bundle);
         assert!(!base.join("proxychains.conf").exists());
         assert!(!base.join("bin").join("rustsuite-tcp").exists());
 

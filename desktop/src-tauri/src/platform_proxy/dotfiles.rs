@@ -427,6 +427,7 @@ pub fn parse_socks5_host_port(socks5_url: &str) -> Option<(String, u16)> {
 pub fn sync_tcp_helper_files(
     runtime_dir: &Path,
     socks5_url: Option<&str>,
+    no_proxy: &str,
     ca_pem_path: &Path,
     ca_bundle_path: &Path,
 ) {
@@ -468,10 +469,13 @@ pub fn sync_tcp_helper_files(
                      fi\n\
                      export ALL_PROXY=\"{}\"\n\
                      export all_proxy=\"{}\"\n\
+                     export NO_PROXY=\"{}\"\n\
+                     export no_proxy=\"{}\"\n\
                      export SSL_CERT_FILE=\"{}\"\n\
                      export REQUESTS_CA_BUNDLE=\"{}\"\n\
                      export CURL_CA_BUNDLE=\"{}\"\n\
                      export NODE_EXTRA_CA_CERTS=\"{}\"\n\
+                     export NODE_USE_ENV_PROXY=\"1\"\n\
                      if command -v proxychains4 >/dev/null 2>&1; then\n\
                        exec proxychains4 -q -f \"{}\" \"$@\"\n\
                      elif command -v proxychains >/dev/null 2>&1; then\n\
@@ -482,6 +486,8 @@ pub fn sync_tcp_helper_files(
                     s_url,
                     shell_escape_double_quoted(s_url),
                     shell_escape_double_quoted(s_url),
+                    shell_escape_double_quoted(no_proxy),
+                    shell_escape_double_quoted(no_proxy),
                     shell_escape_double_quoted(&ca_bundle_s),
                     shell_escape_double_quoted(&ca_bundle_s),
                     shell_escape_double_quoted(&ca_bundle_s),
@@ -524,7 +530,7 @@ pub fn sync_cli_bridge_files(
     let bash_env_path = runtime_dir.join("bash-env.sh");
 
     // Always keep proxychains.conf + bin/rustsuite-tcp synced with active SOCKS5 listener
-    sync_tcp_helper_files(runtime_dir, socks5_url, ca_pem_path, ca_bundle_path);
+    sync_tcp_helper_files(runtime_dir, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
 
     if enabled {
         if let Some(p_url) = proxy_url {

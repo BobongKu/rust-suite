@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const NODE: &str = "opensuite.v1";
@@ -10,6 +11,7 @@ const NODE: &str = "opensuite.v1";
 // the user's home. `opensuite.test.inMemorySettings` becomes OPENSUITE_TEST_IN_MEMORY_SETTINGS so
 // the test runner can keep settings in-process, as the Java test does.
 static TEST_STORE: OnceLock<bool> = OnceLock::new();
+static FORCE_TEST_STORE: AtomicBool = AtomicBool::new(false);
 static TEST_VALUES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 static FILE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -29,10 +31,18 @@ impl Settings {
         }
     }
 
+    /// Forces all `Settings` reads and writes in this process to use the isolated in-memory store
+    /// instead of `~/.opensuite/opensuite.v1.json`. Intended for unit/integration tests in
+    /// downstream crates where `core` is not built with `cfg(test)`.
+    pub fn enable_test_store() {
+        FORCE_TEST_STORE.store(true, Ordering::SeqCst);
+    }
+
     pub fn using_test_store() -> bool {
-        *TEST_STORE.get_or_init(|| {
-            std::env::var("OPENSUITE_TEST_IN_MEMORY_SETTINGS").is_ok()
-        })
+        FORCE_TEST_STORE.load(Ordering::SeqCst)
+            || *TEST_STORE.get_or_init(|| {
+                std::env::var("OPENSUITE_TEST_IN_MEMORY_SETTINGS").is_ok()
+            })
     }
 
     pub fn get(&self, key: &str, def: &str) -> String {

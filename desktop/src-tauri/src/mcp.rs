@@ -203,20 +203,24 @@ pub fn load_initial_mcp_config(ctx: &SuiteContext) -> McpConfigDto {
         return McpConfigDto::default();
     }
     let mut cfg: McpConfigDto = serde_json::from_str(&raw).unwrap_or_default();
+    let mut migrated = false;
     if cfg.host.trim().is_empty() {
         cfg.host = "127.0.0.1".to_string();
+        migrated = true;
     }
     if cfg.port == 0 {
         cfg.port = 9877;
+        migrated = true;
     }
     if cfg.auth_token.trim().is_empty() {
         cfg.auth_token = generate_auth_token();
+        migrated = true;
     }
     if cfg.max_body_bytes < 1024 {
         cfg.max_body_bytes = 16_384;
+        migrated = true;
     }
     cfg.default_profile = normalize_profile(&cfg.default_profile).to_string();
-    let mut migrated = false;
     for tool in DEFAULT_DISABLED_MCP_TOOLS {
         if !cfg.seeded_disabled_defaults.iter().any(|s| s == tool) {
             cfg.seeded_disabled_defaults.push((*tool).to_string());
@@ -5416,6 +5420,7 @@ mod mcp_tests {
     use super::*;
 
     fn make_mcp_test_state() -> Arc<AppState> {
+        rustsuite_core::core::settings::Settings::enable_test_store();
         let ctx = SuiteContext::new();
         let tmp_ca = std::env::temp_dir().join(format!(
             "rustsuite-mcp-ca-{}-{}",

@@ -1163,6 +1163,7 @@ mod project_tests {
     use super::*;
 
     fn make_test_state() -> Arc<AppState> {
+        rustsuite_core::core::settings::Settings::enable_test_store();
         let ctx = SuiteContext::new();
         let tmp_ca = std::env::temp_dir().join(format!(
             "rustsuite-proj-ca-{}-{}",
