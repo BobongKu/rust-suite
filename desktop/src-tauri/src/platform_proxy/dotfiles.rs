@@ -24,7 +24,13 @@ pub enum CurlTlsBackend {
 pub fn detect_curl_tls_backend() -> CurlTlsBackend {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(out) = Command::new("curl.exe").arg("--version").output() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = Command::new("curl.exe")
+            .arg("--version")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
             let text = String::from_utf8_lossy(&out.stdout);
             if text.contains("Schannel") || text.contains("WinSSL") {
                 return CurlTlsBackend::WindowsSchannel;
@@ -193,7 +199,31 @@ pub fn write_file_atomic(path: &Path, bytes: &[u8], owner_only: bool) -> io::Res
         file.write_all(bytes)?;
         file.flush()?;
         drop(file);
-        fs::rename(&tmp, &target)?;
+        #[cfg(target_os = "windows")]
+        {
+            let mut last_err = None;
+            for attempt in 0..4 {
+                match fs::rename(&tmp, &target) {
+                    Ok(()) => {
+                        last_err = None;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = Some(e);
+                        if attempt < 3 {
+                            std::thread::sleep(std::time::Duration::from_millis(15));
+                        }
+                    }
+                }
+            }
+            if let Some(e) = last_err {
+                return Err(e);
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            fs::rename(&tmp, &target)?;
+        }
         if owner_only {
             PrivateFiles::restrict_file(&target);
         }

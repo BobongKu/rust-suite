@@ -88,26 +88,71 @@ const CLIENT_SPECS: &[ClientSpec] = &[
     },
 ];
 
-fn app_data_dir(home: &Path) -> PathBuf {
+fn paths_equal(a: &Path, b: &Path) -> bool {
     #[cfg(target_os = "windows")]
     {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            if !appdata.trim().is_empty() {
-                return PathBuf::from(appdata);
-            }
-        }
-        return home.join("AppData").join("Roaming");
+        a.to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['\\', '/']))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        home.to_path_buf()
+        a == b
     }
+}
+
+fn is_live_home(home: &Path) -> bool {
+    paths_equal(home, &user_home())
+}
+
+#[cfg(target_os = "windows")]
+fn live_env_dir(home: &Path, var: &str) -> Option<PathBuf> {
+    if !is_live_home(home) {
+        return None;
+    }
+    std::env::var(var)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn opencode_config_dir(home: &Path) -> PathBuf {
+    let canonical = home.join(".config").join("opencode");
+    #[cfg(target_os = "windows")]
+    {
+        if !canonical.join("opencode.json").exists() && !canonical.exists() {
+            if let Some(appdata) = live_env_dir(home, "APPDATA") {
+                let legacy = appdata.join("opencode");
+                if legacy.join("opencode.json").exists() {
+                    return legacy;
+                }
+            }
+        }
+    }
+    canonical
+}
+
+fn windsurf_config_dir(home: &Path) -> PathBuf {
+    let canonical = home.join(".codeium").join("windsurf");
+    #[cfg(target_os = "windows")]
+    {
+        if !canonical.join("mcp_config.json").exists() && !canonical.exists() {
+            if let Some(appdata) = live_env_dir(home, "APPDATA") {
+                let legacy = appdata.join("codeium").join("windsurf");
+                if legacy.join("mcp_config.json").exists() {
+                    return legacy;
+                }
+            }
+        }
+    }
+    canonical
 }
 
 fn dsh_home_dir(home: &Path) -> PathBuf {
     if let Ok(custom) = std::env::var("DSH_HOME") {
         let trimmed = custom.trim();
-        if !trimmed.is_empty() && home == user_home() {
+        if !trimmed.is_empty() && is_live_home(home) {
             return PathBuf::from(trimmed);
         }
     }
@@ -116,80 +161,117 @@ fn dsh_home_dir(home: &Path) -> PathBuf {
 
 fn client_paths(id: &str, home: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
     match id {
-        "antigravity" => Some((
-            home.join(".gemini").join("config").join("mcp_config.json"),
-            vec![
+        "antigravity" => {
+            let mut probes = vec![
                 home.join(".gemini").join("antigravity"),
                 home.join(".gemini").join("config"),
                 #[cfg(target_os = "macos")]
                 PathBuf::from("/Applications/Antigravity.app"),
                 #[cfg(target_os = "macos")]
                 PathBuf::from("/Applications/Antigravity IDE.app"),
-            ],
-        )),
-        "opencode" => {
-            let cfg_dir = if cfg!(target_os = "windows") {
-                app_data_dir(home).join("opencode")
-            } else {
-                home.join(".config").join("opencode")
-            };
+            ];
+            #[cfg(target_os = "windows")]
+            if let Some(local) = live_env_dir(home, "LOCALAPPDATA") {
+                probes.push(local.join("Programs").join("Antigravity"));
+            }
             Some((
-                cfg_dir.join("opencode.json"),
-                vec![
-                    cfg_dir,
-                    home.join(".opencode"),
-                    #[cfg(target_os = "macos")]
-                    PathBuf::from("/Applications/OpenCode.app"),
-                    #[cfg(target_os = "macos")]
-                    PathBuf::from("/opt/homebrew/bin/opencode"),
-                ],
+                home.join(".gemini").join("config").join("mcp_config.json"),
+                probes,
             ))
         }
-        "claude-code" => Some((
-            home.join(".claude.json"),
-            vec![home.join(".claude"), home.join(".claude.json")],
-        )),
+        "opencode" => {
+            let cfg_dir = opencode_config_dir(home);
+            let mut probes = vec![
+                cfg_dir.clone(),
+                home.join(".opencode"),
+                #[cfg(target_os = "macos")]
+                PathBuf::from("/Applications/OpenCode.app"),
+                #[cfg(target_os = "macos")]
+                PathBuf::from("/opt/homebrew/bin/opencode"),
+            ];
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(appdata) = live_env_dir(home, "APPDATA") {
+                    probes.push(appdata.join("opencode"));
+                    probes.push(appdata.join("npm").join("opencode.cmd"));
+                }
+                if let Some(local) = live_env_dir(home, "LOCALAPPDATA") {
+                    probes.push(local.join("OpenCode"));
+                }
+            }
+            Some((cfg_dir.join("opencode.json"), probes))
+        }
+        "claude-code" => {
+            let mut probes = vec![home.join(".claude"), home.join(".claude.json")];
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(appdata) = live_env_dir(home, "APPDATA") {
+                    probes.push(appdata.join("npm").join("claude.cmd"));
+                }
+                if let Some(local) = live_env_dir(home, "LOCALAPPDATA") {
+                    probes.push(local.join("Programs").join("claude-code"));
+                }
+            }
+            Some((home.join(".claude.json"), probes))
+        }
         "dsh" => {
             let dsh = dsh_home_dir(home);
-            Some((
-                dsh.join("cordis.patch.yml"),
-                vec![
-                    dsh,
-                    #[cfg(target_os = "macos")]
-                    PathBuf::from("/Applications/DeepSeek Harness.app"),
-                ],
-            ))
+            let mut probes = vec![
+                dsh.clone(),
+                #[cfg(target_os = "macos")]
+                PathBuf::from("/Applications/DeepSeek Harness.app"),
+            ];
+            #[cfg(target_os = "windows")]
+            if let Some(local) = live_env_dir(home, "LOCALAPPDATA") {
+                probes.push(local.join("Programs").join("DeepSeek Harness"));
+            }
+            Some((dsh.join("cordis.patch.yml"), probes))
         }
-        "cursor" => Some((
-            home.join(".cursor").join("mcp.json"),
-            vec![
+        "cursor" => {
+            let mut probes = vec![
                 home.join(".cursor"),
                 #[cfg(target_os = "macos")]
                 PathBuf::from("/Applications/Cursor.app"),
-            ],
-        )),
-        "gemini" => Some((
-            home.join(".gemini").join("settings.json"),
-            vec![home.join(".gemini").join("settings.json")],
-        )),
-        "codex" => Some((
-            home.join(".codex").join("config.toml"),
-            vec![home.join(".codex")],
-        )),
+            ];
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(local) = live_env_dir(home, "LOCALAPPDATA") {
+                    probes.push(local.join("Programs").join("cursor"));
+                }
+                if let Some(appdata) = live_env_dir(home, "APPDATA") {
+                    probes.push(appdata.join("Cursor"));
+                }
+            }
+            Some((home.join(".cursor").join("mcp.json"), probes))
+        }
+        "gemini" => {
+            let mut probes = vec![home.join(".gemini").join("settings.json")];
+            #[cfg(target_os = "windows")]
+            if let Some(appdata) = live_env_dir(home, "APPDATA") {
+                probes.push(appdata.join("npm").join("gemini.cmd"));
+            }
+            Some((home.join(".gemini").join("settings.json"), probes))
+        }
+        "codex" => {
+            let mut probes = vec![home.join(".codex")];
+            #[cfg(target_os = "windows")]
+            if let Some(appdata) = live_env_dir(home, "APPDATA") {
+                probes.push(appdata.join("npm").join("codex.cmd"));
+            }
+            Some((home.join(".codex").join("config.toml"), probes))
+        }
         "windsurf" => {
-            let base = if cfg!(target_os = "windows") {
-                app_data_dir(home).join("codeium").join("windsurf")
-            } else {
-                home.join(".codeium").join("windsurf")
-            };
-            Some((
-                base.join("mcp_config.json"),
-                vec![
-                    base,
-                    #[cfg(target_os = "macos")]
-                    PathBuf::from("/Applications/Windsurf.app"),
-                ],
-            ))
+            let base = windsurf_config_dir(home);
+            let mut probes = vec![
+                base.clone(),
+                #[cfg(target_os = "macos")]
+                PathBuf::from("/Applications/Windsurf.app"),
+            ];
+            #[cfg(target_os = "windows")]
+            if let Some(local) = live_env_dir(home, "LOCALAPPDATA") {
+                probes.push(local.join("Programs").join("Windsurf"));
+            }
+            Some((base.join("mcp_config.json"), probes))
         }
         _ => None,
     }
@@ -198,27 +280,13 @@ fn client_paths(id: &str, home: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
 fn client_skills_dir(id: &str, home: &Path) -> Option<PathBuf> {
     match id {
         "antigravity" => Some(home.join(".agents").join("skills")),
-        "opencode" => {
-            let base = if cfg!(target_os = "windows") {
-                app_data_dir(home).join("opencode")
-            } else {
-                home.join(".config").join("opencode")
-            };
-            Some(base.join("skills"))
-        }
+        "opencode" => Some(opencode_config_dir(home).join("skills")),
         "claude-code" => Some(home.join(".claude").join("skills")),
         "dsh" => Some(dsh_home_dir(home).join("skills")),
         "cursor" => Some(home.join(".cursor").join("skills")),
         "gemini" => Some(home.join(".gemini").join("skills")),
         "codex" => Some(home.join(".codex").join("skills")),
-        "windsurf" => {
-            let base = if cfg!(target_os = "windows") {
-                app_data_dir(home).join("codeium").join("windsurf")
-            } else {
-                home.join(".codeium").join("windsurf")
-            };
-            Some(base.join("skills"))
-        }
+        "windsurf" => Some(windsurf_config_dir(home).join("skills")),
         _ => None,
     }
 }

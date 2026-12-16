@@ -117,9 +117,11 @@ pub fn load_initial_tun_installed(ctx: &rustsuite_core::core::suite_context::Sui
 }
 
 pub fn tun_supported_on_platform() -> bool {
-    // macOS (native utun) and Linux (/dev/net/tun) have full runtime drivers; Windows Wintun
-    // adapter loop is not yet wired into the release bundle, so report false honestly on Windows.
-    cfg!(any(target_os = "macos", target_os = "linux"))
+    cfg!(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "windows"
+    ))
 }
 
 pub fn tun_platform_name() -> &'static str {
@@ -457,9 +459,17 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
     // 3. Wait for elevated `--tun-helper` to connect back on ctrl_port and authenticate.
     //    - On Linux (`pkexec`), `helper_child` runs asynchronously while the polkit dialog is open,
     //      so allow 60s and poll `child.try_wait()` to detect cancellation immediately.
+    //    - On Windows, first-time Wintun NDIS driver installation after UAC approval can take 15-25s,
+    //      so allow 30s (breaks immediately as soon as the helper connects or reports an error).
     //    - If an unauthenticated loopback peer connects to `ctrl_port`, ignore it and keep accepting
     //      until `deadline`.
-    let wait_secs = if guard.helper_child.is_some() { 60 } else { 10 };
+    let wait_secs = if guard.helper_child.is_some() {
+        60
+    } else if cfg!(target_os = "windows") {
+        30
+    } else {
+        10
+    };
     let deadline = Instant::now() + Duration::from_secs(wait_secs);
     let mut authed_handshake: Option<(BufReader<TcpStream>, TcpStream, Option<String>)> = None;
     let mut helper_error: Option<String> = None;
@@ -480,9 +490,14 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
         match ctrl_listener.accept() {
             Ok((stream, _)) => {
                 let _ = stream.set_nonblocking(false);
+                let max_handshake_read = if cfg!(target_os = "windows") {
+                    Duration::from_secs(25)
+                } else {
+                    Duration::from_secs(3)
+                };
                 let remaining = deadline
                     .saturating_duration_since(Instant::now())
-                    .clamp(Duration::from_millis(200), Duration::from_secs(3));
+                    .clamp(Duration::from_millis(200), max_handshake_read);
                 let _ = stream.set_read_timeout(Some(remaining));
                 let Ok(writer) = stream.try_clone() else {
                     continue;
@@ -683,7 +698,7 @@ pub fn stop_tun(state: &Arc<AppState>) -> TunStatusDto {
 // Privileged `--tun-helper <session.json>` Entry Point (Runs in Elevated Subprocess)
 // =========================================================================
 
-#[cfg(unix)]
+#[cfg(any(unix, target_os = "windows"))]
 static HELPER_TERMINATE: AtomicBool = AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -710,12 +725,38 @@ fn install_helper_signal_handlers() {
     }
 }
 
+#[cfg(target_os = "windows")]
+extern "system" fn handle_windows_helper_ctrl(ctrl_type: u32) -> i32 {
+    match ctrl_type {
+        0 | 1 | 2 | 5 | 6 => {
+            HELPER_TERMINATE.store(true, Ordering::SeqCst);
+            1
+        }
+        _ => 0,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn install_helper_signal_handlers() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+    HELPER_TERMINATE.store(false, Ordering::SeqCst);
+    unsafe {
+        SetConsoleCtrlHandler(Some(handle_windows_helper_ctrl), 1);
+    }
+}
+
 fn helper_terminated() -> bool {
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "windows"))]
     {
         HELPER_TERMINATE.load(Ordering::SeqCst)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, target_os = "windows")))]
     {
         false
     }
@@ -840,7 +881,24 @@ fn parent_alive(pid: u32) -> bool {
         let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE as u32
+        }
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
     {
         let _ = pid;
         true
@@ -857,16 +915,20 @@ pub fn maybe_run_tun_helper_from_args() -> bool {
     true
 }
 
-fn open_os_tun_driver(outbound_iface_hint: Option<&str>) -> Result<Box<dyn TunDriver>, String> {
+fn open_os_tun_driver(
+    outbound_iface_hint: Option<&str>,
+    runtime_tun_dir: Option<&Path>,
+) -> Result<Box<dyn TunDriver>, String> {
     #[cfg(target_os = "macos")]
     {
+        let _ = runtime_tun_dir;
         macos::MacUtunDriver::open_and_configure(outbound_iface_hint)
             .map(|d| Box::new(d) as Box<dyn TunDriver>)
             .map_err(|e| format!("Failed to open macOS utun: {}", e))
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = outbound_iface_hint;
+        let _ = (outbound_iface_hint, runtime_tun_dir);
         linux::LinuxTunDriver::open_and_configure()
             .map(|d| Box::new(d) as Box<dyn TunDriver>)
             .map_err(|e| format!("Failed to open Linux /dev/net/tun: {}", e))
@@ -874,19 +936,22 @@ fn open_os_tun_driver(outbound_iface_hint: Option<&str>) -> Result<Box<dyn TunDr
     #[cfg(target_os = "windows")]
     {
         let _ = outbound_iface_hint;
-        Err("Windows Wintun runtime loop requires signed wintun.dll adapter binding.".to_string())
+        windows::WinTunDriver::open_and_configure(runtime_tun_dir)
+            .map(|d| Box::new(d) as Box<dyn TunDriver>)
+            .map_err(|e| format!("Failed to open Windows Wintun adapter: {}", e))
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = outbound_iface_hint;
+        let _ = (outbound_iface_hint, runtime_tun_dir);
         Err("Unsupported platform for TUN driver.".to_string())
     }
 }
 
 fn run_tun_helper(session_path: &Path) {
-    #[cfg(unix)]
+    #[cfg(any(unix, target_os = "windows"))]
     install_helper_signal_handlers();
 
+    let runtime_tun_dir = session_path.parent().map(Path::to_path_buf);
     let cfg = match read_and_consume_session_file(session_path) {
         Ok(c) => c,
         Err(_) => return,
@@ -900,7 +965,10 @@ fn run_tun_helper(session_path: &Path) {
         Err(_) => return,
     };
 
-    let mut driver = match open_os_tun_driver(cfg.outbound_iface_name.as_deref()) {
+    let mut driver = match open_os_tun_driver(
+        cfg.outbound_iface_name.as_deref(),
+        runtime_tun_dir.as_deref(),
+    ) {
         Ok(d) => d,
         Err(err) => {
             let msg = serde_json::json!({ "token": cfg.handoff_token, "error": err });

@@ -12009,10 +12009,22 @@ fn memory_stats() -> MemoryStatsDto {
 }
 
 fn user_home() -> PathBuf {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
 }
 
 fn load_initial_tls_passthrough(ctx: &SuiteContext) -> (Vec<TlsPassthroughRuleDto>, bool) {
@@ -12144,6 +12156,41 @@ mod signal_guard {
     }
 }
 
+#[cfg(target_os = "windows")]
+mod signal_guard {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static TERMINATE_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
+        match ctrl_type {
+            0 | 1 | 2 | 5 | 6 => {
+                TERMINATE_REQUESTED.store(true, Ordering::SeqCst);
+                1
+            }
+            _ => 0,
+        }
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(
+            handler: Option<extern "system" fn(u32) -> i32>,
+            add: i32,
+        ) -> i32;
+    }
+
+    pub fn install() {
+        unsafe {
+            SetConsoleCtrlHandler(Some(console_ctrl_handler), 1);
+        }
+    }
+
+    pub fn requested() -> bool {
+        TERMINATE_REQUESTED.load(Ordering::SeqCst)
+    }
+}
+
 fn run_clean_shutdown(state: &Arc<AppState>) {
     tun_capture::stop_tun(state);
     tcp_proxy::stop_all_tcp_listeners(state);
@@ -12250,7 +12297,7 @@ fn main() {
     tauri::Builder::default()
         .manage(Arc::clone(&state))
         .setup(move |app| {
-            #[cfg(unix)]
+            #[cfg(any(unix, target_os = "windows"))]
             {
                 signal_guard::install();
                 let st_sig = Arc::clone(&state);

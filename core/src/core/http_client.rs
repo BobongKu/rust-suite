@@ -1099,6 +1099,32 @@ fn read_timeout(ms: i32) -> Option<Duration> {
 
 // ---- the connection ----
 
+/// Shared ownership of a single OS TCP socket handle (`Arc<TcpStream>`).
+///
+/// Crucially, on Windows Winsock2, `TcpStream::try_clone()` (`WSADuplicateSocket`) allocates a
+/// second `SOCKET` handle whose `SO_RCVTIMEO` state is NOT shared with the original handle — so
+/// `TimeoutHandle::set_read_timeout()` on a cloned socket fails to shorten blocking reads on
+/// streaming/SSE responses. Sharing one `Arc<TcpStream>` guarantees `set_read_timeout()` and
+/// `shutdown()` always act on the exact live OS socket across Windows, macOS, and Linux.
+#[derive(Clone)]
+struct SharedTcp(Arc<TcpStream>);
+
+impl Read for SharedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for SharedTcp {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
 /// A connected socket: plain, or with TLS layered on it.
 // Note: Java has Socket and SSLSocket; this is the one type the suite passes around for both,
 // with the stream mechanics of read_response and the WebSocket relay on top of it.
@@ -1108,23 +1134,27 @@ pub struct Socket {
 }
 
 enum Inner {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    Plain(SharedTcp),
+    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, SharedTcp>>),
 }
 
 impl Socket {
-    // Note: helper of this port; Java had it inline or in a nested member.
-    fn tcp(&self) -> &TcpStream {
+    fn shared_tcp(&self) -> &SharedTcp {
         match &self.inner {
             Inner::Plain(s) => s,
             Inner::Tls(s) => &s.sock,
         }
     }
 
-    // Note: Java hands the Socket itself to close(); a cloned handle shuts down the same
-    // connection while the original socket is borrowed by a blocking read or write.
+    // Note: helper of this port; Java had it inline or in a nested member.
+    fn tcp(&self) -> &TcpStream {
+        &self.shared_tcp().0
+    }
+
+    // Note: Java hands the Socket itself to close(); sharing the underlying `Arc<TcpStream>` lets
+    // timeouts and shutdown act on the exact OS socket while the original is borrowed for I/O.
     pub fn close_handle(&self) -> io::Result<TimeoutHandle> {
-        Ok(TimeoutHandle(Arc::new(self.tcp().try_clone()?)))
+        Ok(TimeoutHandle(Arc::clone(&self.shared_tcp().0)))
     }
 
     // Note: helper of this port; Java had it inline or in a nested member.
@@ -1160,12 +1190,12 @@ impl Socket {
         let handle = self.close_handle()?;
         match self.inner {
             Inner::Plain(sock) => {
-                let reader = sock.try_clone()?;
+                let reader = sock.clone();
                 Ok((Box::new(reader), Box::new(sock), handle))
             }
             Inner::Tls(stream) => {
                 let rustls::StreamOwned { conn, sock } = *stream;
-                let read_sock = sock.try_clone()?;
+                let read_sock = sock.clone();
                 let conn = Arc::new(Mutex::new(conn));
                 let write_sock = Arc::new(Mutex::new(sock));
                 let reader = SplitClientTlsReader {
@@ -1184,8 +1214,8 @@ impl Socket {
 // connection lock while waiting on network reads.
 struct SplitClientTlsReader {
     conn: Arc<Mutex<rustls::ClientConnection>>,
-    read_sock: TcpStream,
-    write_sock: Arc<Mutex<TcpStream>>,
+    read_sock: SharedTcp,
+    write_sock: Arc<Mutex<SharedTcp>>,
 }
 
 impl Read for SplitClientTlsReader {
@@ -1258,7 +1288,7 @@ impl Read for SplitClientTlsReader {
 // Note: full-duplex blocking Writer over rustls::ClientConnection paired with SplitClientTlsReader.
 struct SplitClientTlsWriter {
     conn: Arc<Mutex<rustls::ClientConnection>>,
-    write_sock: Arc<Mutex<TcpStream>>,
+    write_sock: Arc<Mutex<SharedTcp>>,
 }
 
 impl Write for SplitClientTlsWriter {
@@ -1522,7 +1552,7 @@ fn connect_via(
         tcp.set_write_timeout(None)
             .map_err(ConnectError::from_io)?;
         return Ok(Socket {
-            inner: Inner::Plain(tcp),
+            inner: Inner::Plain(SharedTcp(Arc::new(tcp))),
             alpn: None,
         });
     }
@@ -1533,19 +1563,21 @@ fn connect_via(
         .map_err(|_| ConnectError::Tls("the host cannot be named in TLS".to_string()))?;
     let conn = rustls::ClientConnection::new(cfg, name)
         .map_err(|e| ConnectError::Tls(e.to_string()))?;
-    let mut stream = rustls::StreamOwned::new(conn, tcp);
+    let mut stream = rustls::StreamOwned::new(conn, SharedTcp(Arc::new(tcp)));
     while stream.conn.is_handshaking() {
         if let Err(e) = stream.conn.complete_io(&mut stream.sock) {
-            stream.sock.shutdown(std::net::Shutdown::Both).ok();
+            stream.sock.0.shutdown(std::net::Shutdown::Both).ok();
             return Err(ConnectError::Tls(e.to_string()));
         }
     }
     stream
         .sock
+        .0
         .set_read_timeout(read_timeout(read_timeout_ms))
         .map_err(ConnectError::from_io)?;
     stream
         .sock
+        .0
         .set_write_timeout(None)
         .map_err(ConnectError::from_io)?;
     let alpn = stream.conn.alpn_protocol().map(|p| p.to_vec());
@@ -2566,7 +2598,7 @@ mod tests {
         for i in 0..accept_count {
             let tcp = TcpStream::connect(addr).unwrap();
             let sock = Socket {
-                inner: Inner::Plain(tcp),
+                inner: Inner::Plain(SharedTcp(Arc::new(tcp))),
                 alpn: None,
             };
             store_idle_socket(format!("{prefix}{i}"), sock);

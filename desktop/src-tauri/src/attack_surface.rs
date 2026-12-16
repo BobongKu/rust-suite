@@ -4807,6 +4807,7 @@ mod tests {
         assert!(reloaded_ep.annotation.human_priority);
         assert!(reloaded.pinned_paths.contains(&"/api/v1/transfer".to_string()));
 
+        let _ = state.project_db.reset_to_fresh_temporary();
         let _ = fs::remove_file(&proj_path);
         let _ = fs::remove_file(&recent_path);
     }

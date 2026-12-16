@@ -483,6 +483,36 @@ fn ensure_owner_only_file(path: &Path) {
         use std::os::unix::fs::PermissionsExt;
         let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
     }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn rename_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for attempt in 0..8 {
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let retryable = e.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(e.raw_os_error(), Some(5 | 32 | 33));
+                    last_err = Some(e);
+                    if !retryable || attempt == 7 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20 * (attempt + 1) as u64));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(src, dst)
+    }
 }
 
 fn unique_sibling_temp_path(target: &Path, tag: &str) -> PathBuf {
@@ -608,7 +638,7 @@ impl ProjectDbSession {
             write_header_and_state(&db, header, state)?;
             drop(db);
             ensure_owner_only_file(&tmp);
-            fs::rename(&tmp, target)
+            rename_replace_file(&tmp, target)
                 .map_err(|e| format!("Failed to move project DB to {}: {}", target.display(), e))?;
             Ok(())
         })();
@@ -1040,7 +1070,7 @@ impl ProjectDbSession {
             drop(rtx);
             drop(new_db);
             ensure_owner_only_file(&tmp);
-            fs::rename(&tmp, dest).map_err(|e| {
+            rename_replace_file(&tmp, dest).map_err(|e| {
                 format!(
                     "Failed to atomically move project DB to {}: {}",
                     dest.display(),

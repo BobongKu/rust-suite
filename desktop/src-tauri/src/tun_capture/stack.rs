@@ -341,6 +341,8 @@ impl TunStack {
             };
             if let Ok(sock) = sock_res {
                 let _ = sock.set_nonblocking(true);
+                #[cfg(target_os = "windows")]
+                disable_windows_udp_connreset(&sock);
                 self.udp_nat.insert(
                     key,
                     UdpNatEntry {
@@ -802,6 +804,27 @@ fn is_would_block_or_connecting(e: &std::io::Error, connecting: bool) -> bool {
             || matches!(e.raw_os_error(), Some(36 | 37 | 57 | 115 | 10035 | 10057));
     }
     false
+}
+
+#[cfg(target_os = "windows")]
+fn disable_windows_udp_connreset(sock: &UdpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{WSAIoctl, SIO_UDP_CONNRESET};
+    let mut enable: u32 = 0;
+    let mut bytes_returned: u32 = 0;
+    unsafe {
+        let _ = WSAIoctl(
+            sock.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            (&mut enable as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+            None,
+        );
+    }
 }
 
 fn nonblocking_outbound_connect(

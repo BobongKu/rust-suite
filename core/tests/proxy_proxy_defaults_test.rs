@@ -150,6 +150,7 @@ fn the_status_line_says_plainly_when_nothing_is_listening() {
 
 #[test]
 fn public_ca_pem_and_bundle_files_and_http_cert_endpoints_work_without_leaking_keys() {
+    std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
     let dir = std::env::temp_dir().join(format!(
         "rustsuite-ca-pub-test-{}",
         std::process::id()
@@ -169,6 +170,15 @@ fn public_ca_pem_and_bundle_files_and_http_cert_endpoints_work_without_leaking_k
     assert!(!pem.contains("PRIVATE KEY"));
     assert!(bundle.contains(&pem));
     assert!(!bundle.contains("PRIVATE KEY"));
+    #[cfg(target_os = "windows")]
+    {
+        let cert_count = bundle.matches("-----BEGIN CERTIFICATE-----").count();
+        assert!(
+            cert_count > 5,
+            "Windows ca-bundle.pem must include OS Root/AuthRoot CAs alongside Rust Suite CA, found {}",
+            cert_count
+        );
+    }
 
     // Pick an available ephemeral loopback port and test /cert/pem, /cert/bundle.pem, /cert/spki
     let free_port = {
@@ -213,6 +223,7 @@ fn public_ca_pem_and_bundle_files_and_http_cert_endpoints_work_without_leaking_k
 
 #[test]
 fn tls_passthrough_auto_add_skips_in_scope_targets_and_allows_out_of_scope() {
+    std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
     use rustsuite_core::core::scope::Rule as ScopeRule;
     use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
     use std::io::{Read, Write};

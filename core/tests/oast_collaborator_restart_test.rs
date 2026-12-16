@@ -253,9 +253,83 @@ fn pollers() -> usize {
     n
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(target_os = "windows")]
 fn pollers() -> usize {
-    unimplemented!("counting OS threads by name is only implemented for macOS and Linux")
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+
+    const TH32CS_SNAPTHREAD: u32 = 0x0000_0004;
+    const THREAD_QUERY_LIMITED_INFORMATION: u32 = 0x0800;
+
+    #[repr(C)]
+    struct ThreadEntry32 {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_thread_id: u32,
+        th32_owner_process_id: u32,
+        tp_base_pri: i32,
+        tp_delta_pri: i32,
+        dw_flags: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
+        fn Thread32First(h_snapshot: *mut c_void, lpte: *mut ThreadEntry32) -> i32;
+        fn Thread32Next(h_snapshot: *mut c_void, lpte: *mut ThreadEntry32) -> i32;
+        fn OpenThread(dw_desired_access: u32, b_inherit_handle: i32, dw_thread_id: u32) -> *mut c_void;
+        fn GetThreadDescription(h_thread: *mut c_void, ppsz_thread_description: *mut *mut u16) -> i32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    let pid = std::process::id();
+    let invalid = -1isize as *mut c_void;
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snap.is_null() || snap == invalid {
+        return 0;
+    }
+    let mut entry: ThreadEntry32 = unsafe { zeroed() };
+    entry.dw_size = size_of::<ThreadEntry32>() as u32;
+    let mut n = 0usize;
+    let mut ok = unsafe { Thread32First(snap, &mut entry) };
+    while ok != 0 {
+        if entry.th32_owner_process_id == pid {
+            let h_thread =
+                unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, entry.th32_thread_id) };
+            if !h_thread.is_null() {
+                let mut desc_ptr: *mut u16 = std::ptr::null_mut();
+                let hr = unsafe { GetThreadDescription(h_thread, &mut desc_ptr) };
+                if hr >= 0 && !desc_ptr.is_null() {
+                    let mut len = 0usize;
+                    while unsafe { *desc_ptr.add(len) } != 0 {
+                        len += 1;
+                    }
+                    let slice = unsafe { std::slice::from_raw_parts(desc_ptr, len) };
+                    if String::from_utf16_lossy(slice) == "oast-poller" {
+                        n += 1;
+                    }
+                    unsafe {
+                        LocalFree(desc_ptr.cast());
+                    }
+                }
+                unsafe {
+                    CloseHandle(h_thread);
+                }
+            }
+        }
+        entry.dw_size = size_of::<ThreadEntry32>() as u32;
+        ok = unsafe { Thread32Next(snap, &mut entry) };
+    }
+    unsafe {
+        CloseHandle(snap);
+    }
+    n
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+fn pollers() -> usize {
+    unimplemented!("counting OS threads by name is only implemented for macOS, Linux, and Windows")
 }
 
 // Note: Thread.sleep(ms); Rust has no InterruptedException, so the interrupt handler is gone.

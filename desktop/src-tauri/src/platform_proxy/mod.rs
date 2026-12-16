@@ -205,7 +205,15 @@ pub fn runtime_base_dir(state: &AppState) -> PathBuf {
 pub fn live_home_for_dotfiles(state: &AppState) -> Option<PathBuf> {
     let base = runtime_base_dir(state);
     let real_home = user_home();
-    if base == real_home.join(".rustsuite") {
+    let expected = real_home.join(".rustsuite");
+    #[cfg(target_os = "windows")]
+    let is_live = base
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .eq_ignore_ascii_case(expected.to_string_lossy().trim_end_matches(['\\', '/']));
+    #[cfg(not(target_os = "windows"))]
+    let is_live = base == expected;
+    if is_live {
         Some(real_home)
     } else {
         None
@@ -1122,6 +1130,14 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
             "{} host(s) were auto-bypassed after TLS handshake failures; click Clear & re-capture if any target is missing.",
             auto_bypassed_hosts.len()
         ));
+    }
+    #[cfg(target_os = "windows")]
+    if ca_bundle_exists {
+        if let Ok(bundle_txt) = fs::read_to_string(&ca_bundle_path) {
+            if bundle_txt.matches("-----BEGIN CERTIFICATE-----").count() < 2 {
+                hints.push("ca-bundle.pem is missing Windows Root Store certificates; restart Rust Suite or regenerate CA to refresh the bundle.".to_string());
+            }
+        }
     }
 
     let ok = proxy_listening

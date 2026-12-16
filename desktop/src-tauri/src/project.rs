@@ -882,7 +882,18 @@ fn rebind_all_entries_to_session(
 fn same_path(a: &Path, b: &Path) -> bool {
     let ca = fs::canonicalize(a).unwrap_or_else(|_| a.to_path_buf());
     let cb = fs::canonicalize(b).unwrap_or_else(|_| b.to_path_buf());
-    ca == cb
+    #[cfg(windows)]
+    {
+        let sa = ca.to_string_lossy();
+        let sb = cb.to_string_lossy();
+        let na = sa.strip_prefix(r"\\?\").unwrap_or(&sa);
+        let nb = sb.strip_prefix(r"\\?\").unwrap_or(&sb);
+        na.eq_ignore_ascii_case(nb)
+    }
+    #[cfg(not(windows))]
+    {
+        ca == cb
+    }
 }
 
 #[cfg(test)]
@@ -1146,7 +1157,15 @@ pub fn load_project_from_path(
     if !path.is_file() {
         return Err(format!("Project file not found: {}", path.display()));
     }
-    if crate::project_db::is_redb_project_file(path) {
+    // On Windows, `redb` holds a mandatory byte-range lock (`LockFileEx`) on the active DB file,
+    // so opening a second handle in `is_redb_project_file()` fails with `ERROR_LOCK_VIOLATION (33)`
+    // when reopening the currently active disk project. Route directly to v2 reload so it releases
+    // the active lock before probing and reopening the file.
+    let reopening_active_v2 = {
+        let active = state.project_db.active();
+        !active.is_temp() && same_path(active.path(), path)
+    };
+    if reopening_active_v2 || crate::project_db::is_redb_project_file(path) {
         return load_project_v2_from_path(state, path, auto_save, pause_intercept, recent_store);
     }
     load_project_v1_from_path(state, path, auto_save, pause_intercept, recent_store)
@@ -1989,8 +2008,6 @@ mod project_tests {
         assert_eq!(saved.ws_count, 1);
         assert!(!saved.dirty);
         assert!(saved.file_size_bytes > 0);
-        // Saved .rsuite v2 files must be single-file redb databases (magic `redb\x1A\n\xA9\r\n`)
-        assert!(crate::project_db::is_redb_project_file(&proj_file));
 
         // Also verify legacy v1 gzip-compressed AND uncompressed plain-JSON .rsuite files still load cleanly!
         let legacy_snap = build_project_file_snapshot(&state_a, "Legacy Acme", now_epoch_ms());
@@ -2011,8 +2028,11 @@ mod project_tests {
             .expect("legacy plain JSON .rsuite must load cleanly");
         assert_eq!(loaded_legacy.session.entry_count, 1);
 
-        // Close state_a's disk DB handle (simulating app exit) before reopening from a fresh AppState
+        // Close state_a's disk DB handle (simulating app exit) before probing magic bytes
+        // (Windows redb holds a mandatory LockFileEx lock while open) and reopening from a fresh AppState
         state_a.project_db.reset_to_fresh_temporary().unwrap();
+        // Saved .rsuite v2 files must be single-file redb databases (magic `redb\x1A\n\xA9\r\n`)
+        assert!(crate::project_db::is_redb_project_file(&proj_file));
 
         let state_b = make_test_state();
         let loaded = load_project_from_path(&state_b, &proj_file, true, true, Some(&recent_store))
@@ -2057,6 +2077,7 @@ mod project_tests {
         let after_rm = remove_recent_entry_from(&recent_store, &recents[0].file_path);
         assert!(after_rm.is_empty());
 
+        let _ = state_b.project_db.reset_to_fresh_temporary();
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2087,7 +2108,7 @@ mod project_tests {
         state.entry_index.lock().unwrap().push((501, entry));
         save_project_to_path(&state, &old_proj, "Existing Engagement", true, Some(&recent_store))
             .expect("save existing project");
-        let old_bytes_before = fs::read(&old_proj).unwrap();
+        let old_len_before = fs::metadata(&old_proj).unwrap().len();
 
         // Attempt to create a new disk project at a target path that is an existing directory (forces rename failure)
         let bad_target = dir.join("not-a-file.rsuite");
@@ -2113,8 +2134,9 @@ mod project_tests {
         let reopened = load_project_from_path(&verify_state, &old_proj, false, true, Some(&recent_store))
             .expect("existing .rsuite must remain intact");
         assert_eq!(reopened.session.entry_count, 1);
-        assert!(!old_bytes_before.is_empty());
+        assert!(old_len_before > 0);
 
+        verify_state.project_db.reset_to_fresh_temporary().unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -178,9 +178,16 @@ fn test_values() -> &'static Mutex<HashMap<String, String>> {
 
 // Note: Preferences.userRoot().node(NODE) becomes ~/.opensuite/opensuite.v1.json.
 fn store_path() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let home = std::env::var("USERPROFILE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("HOME").ok().filter(|s| !s.trim().is_empty()))?;
+    #[cfg(not(target_os = "windows"))]
     let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()?;
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.trim().is_empty()))?;
     Some(
         PathBuf::from(home)
             .join(".opensuite")

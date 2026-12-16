@@ -24,6 +24,7 @@ impl Write for SharedBuffer {
 
 #[test]
 fn a_relay_can_be_injected_towards_server_and_client_masked_correctly() {
+    std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
     let ctx = SuiteContext::new();
     let to_server = Arc::new(Mutex::new(Vec::new()));
     let to_client = Arc::new(Mutex::new(Vec::new()));

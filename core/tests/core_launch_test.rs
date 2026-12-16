@@ -42,10 +42,16 @@ impl<F: FnOnce()> Drop for Finally<F> {
     }
 }
 
-fn restore_tmpdir(before: Option<OsString>) {
-    match before {
-        Some(v) => std::env::set_var("TMPDIR", v),
-        None => std::env::remove_var("TMPDIR"),
+fn restore_temp_vars(before: &(Option<OsString>, Option<OsString>, Option<OsString>)) {
+    for (key, val) in [
+        ("TMPDIR", &before.0),
+        ("TMP", &before.1),
+        ("TEMP", &before.2),
+    ] {
+        match val {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
     }
 }
 
@@ -91,35 +97,39 @@ fn temporary_files_go_to_the_chosen_folder_or_stay_put_if_it_cannot_be_used() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
     let s = Arc::new(Settings::new());
-    let before_var = std::env::var_os("TMPDIR");
-    let before = std::env::temp_dir().to_string_lossy().into_owned();
+    let before_vars = (
+        std::env::var_os("TMPDIR"),
+        std::env::var_os("TMP"),
+        std::env::var_os("TEMP"),
+    );
+    let before = std::env::temp_dir();
     let dir = temp("ot-temp").join("made-on-demand");
     let _finally = Finally::new({
         let s = Arc::clone(&s);
-        let before_var = before_var.clone();
+        let before_vars = before_vars.clone();
         move || {
-            restore_tmpdir(before_var);
+            restore_temp_vars(&before_vars);
             s.remove(Launch::TEMP_DIR);
             s.remove(Launch::TEMP_MODE);
         }
     });
     s.set(Launch::TEMP_DIR, &dir.to_string_lossy());
     assert!(
-        before == Launch::apply_temp_dir(&s),
+        before == Path::new(&Launch::apply_temp_dir(&s)),
         "default mode ignores the folder"
     );
     s.set(Launch::TEMP_MODE, "custom");
     assert!(
-        dir.to_string_lossy() == Launch::apply_temp_dir(&s) && dir.is_dir(),
+        dir == Path::new(&Launch::apply_temp_dir(&s)) && dir.is_dir(),
         "custom folder, created"
     );
-    restore_tmpdir(before_var.clone());
+    restore_temp_vars(&before_vars);
     // A folder cannot be made under a plain file, on any system.
     let blocker = temp("ot-temp").join("a-file");
     fs::write(&blocker, "x").unwrap();
     s.set(Launch::TEMP_DIR, &blocker.join("x").to_string_lossy());
     assert!(
-        before == Launch::apply_temp_dir(&s),
+        before == Path::new(&Launch::apply_temp_dir(&s)),
         "an unusable folder leaves the default"
     );
 }

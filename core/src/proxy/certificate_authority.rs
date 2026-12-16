@@ -381,6 +381,7 @@ impl CertificateAuthority {
         )
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn read_system_ca_bundle_pem() -> Option<String> {
         const CANDIDATES: &[&str] = &[
             "/etc/ssl/cert.pem",
@@ -399,14 +400,92 @@ impl CertificateAuthority {
         None
     }
 
+    #[cfg(target_os = "windows")]
+    fn read_system_ca_bundle_pem() -> Option<String> {
+        use std::collections::HashSet;
+        use std::ffi::c_void;
+
+        #[repr(C)]
+        struct CertContext {
+            dw_cert_encoding_type: u32,
+            pb_cert_encoded: *const u8,
+            cb_cert_encoded: u32,
+            p_cert_info: *const c_void,
+            h_cert_store: *mut c_void,
+        }
+
+        #[link(name = "crypt32")]
+        extern "system" {
+            fn CertOpenSystemStoreW(h_prov: usize, sz_subsystem_protocol: *const u16) -> *mut c_void;
+            fn CertEnumCertificatesInStore(
+                h_cert_store: *mut c_void,
+                p_prev_cert_context: *const CertContext,
+            ) -> *const CertContext;
+            fn CertCloseStore(h_cert_store: *mut c_void, dw_flags: u32) -> i32;
+        }
+
+        fn read_store_ders(store_name: &str) -> Vec<Vec<u8>> {
+            let wide: Vec<u16> = store_name.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut out = Vec::new();
+            unsafe {
+                let store = CertOpenSystemStoreW(0, wide.as_ptr());
+                if store.is_null() {
+                    return out;
+                }
+                let mut prev: *const CertContext = std::ptr::null();
+                loop {
+                    let ctx = CertEnumCertificatesInStore(store, prev);
+                    if ctx.is_null() {
+                        break;
+                    }
+                    let c = &*ctx;
+                    if !c.pb_cert_encoded.is_null() && c.cb_cert_encoded > 0 {
+                        let slice = std::slice::from_raw_parts(
+                            c.pb_cert_encoded,
+                            c.cb_cert_encoded as usize,
+                        );
+                        out.push(slice.to_vec());
+                    }
+                    prev = ctx;
+                }
+                CertCloseStore(store, 0);
+            }
+            out
+        }
+
+        let disallowed: HashSet<Vec<u8>> = read_store_ders("Disallowed").into_iter().collect();
+        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let mut pem = String::new();
+        for store_name in ["ROOT", "AuthRoot"] {
+            for der in read_store_ders(store_name) {
+                if disallowed.contains(&der) || !seen.insert(der.clone()) {
+                    continue;
+                }
+                if let Ok((_, cert)) = x509_parser::parse_x509_certificate(&der) {
+                    if !cert.validity().is_valid() {
+                        continue;
+                    }
+                    pem.push_str(&Self::encode_cert_der_as_pem(&der));
+                }
+            }
+        }
+        if pem.contains("-----BEGIN CERTIFICATE-----") {
+            Some(pem)
+        } else {
+            None
+        }
+    }
+
     fn build_ca_bundle_pem(ca_pem: &str) -> String {
         match Self::read_system_ca_bundle_pem() {
             Some(mut sys) => {
                 if !sys.ends_with('\n') {
                     sys.push('\n');
                 }
-                sys.push_str("\n# Rust Suite Local Proxy CA\n");
-                sys.push_str(ca_pem);
+                if !sys.contains(ca_pem.trim()) {
+                    sys.push_str("\n# Rust Suite Local Proxy CA\n");
+                    sys.push_str(ca_pem);
+                }
                 sys
             }
             None => ca_pem.to_string(),
@@ -414,12 +493,18 @@ impl CertificateAuthority {
     }
 
     fn write_public_file_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = path.with_extension(format!(
-            "tmp.{}",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            "tmp.{}.{}.{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            seq
         ));
         let res = (|| -> io::Result<()> {
             fs::write(&tmp, content)?;
@@ -428,7 +513,31 @@ impl CertificateAuthority {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
             }
-            fs::rename(&tmp, path)?;
+            #[cfg(target_os = "windows")]
+            {
+                let mut last_err = None;
+                for attempt in 0..4 {
+                    match fs::rename(&tmp, path) {
+                        Ok(()) => {
+                            last_err = None;
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = Some(e);
+                            if attempt < 3 {
+                                std::thread::sleep(std::time::Duration::from_millis(15));
+                            }
+                        }
+                    }
+                }
+                if let Some(e) = last_err {
+                    return Err(e);
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                fs::rename(&tmp, path)?;
+            }
             Ok(())
         })();
         let _ = fs::remove_file(&tmp);

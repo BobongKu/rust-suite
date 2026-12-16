@@ -63,6 +63,11 @@ impl Launch {
                             std::env::current_dir()?.join(&p)
                         };
                         std::env::set_var("TMPDIR", &absolute);
+                        #[cfg(windows)]
+                        {
+                            std::env::set_var("TMP", &absolute);
+                            std::env::set_var("TEMP", &absolute);
+                        }
                         std::env::set_var("opensuite.tempMode", "custom"); // the engine then works there too
                     } else {
                         debug::log(&format!(
@@ -132,6 +137,9 @@ impl Launch {
     pub fn memory_file_mb() -> i32 {
         let read = (|| -> Option<i32> {
             // Note: System.getProperty("user.home") maps to HOME, or USERPROFILE on Windows.
+            #[cfg(windows)]
+            let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+            #[cfg(not(windows))]
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
             let v = fs::read_to_string(
                 PathBuf::from(home)
@@ -183,6 +191,11 @@ impl Launch {
         }
         // Note: Java concatenates a missing user.home as "null"; HOME/USERPROFILE is the
         // corresponding process setting here.
+        #[cfg(windows)]
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| "null".to_string());
+        #[cfg(not(windows))]
         let home = std::env::var("HOME")
             .or_else(|_| std::env::var("USERPROFILE"))
             .unwrap_or_else(|_| "null".to_string());

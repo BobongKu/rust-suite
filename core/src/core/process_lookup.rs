@@ -477,6 +477,8 @@ mod windows {
             }
             let rows_ptr = std::ptr::addr_of!((*raw).table).cast::<MIB_TCPROW_OWNER_PID>();
             let rows = std::slice::from_raw_parts(rows_ptr, count);
+            let self_pid = std::process::id();
+            let mut fallback_self: Option<ClientProcess> = None;
             for row in rows {
                 let lport = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);
                 let rport = u16::from_be((row.dwRemotePort & 0xFFFF) as u16);
@@ -485,13 +487,23 @@ mod windows {
                     && (row.dwLocalAddr == want_ip || row.dwLocalAddr == 0)
                 {
                     let pid = row.dwOwningPid;
-                    return Some(ClientProcess {
+                    if pid == 0 {
+                        continue;
+                    }
+                    let found = ClientProcess {
                         pid,
                         name: process_name(pid),
-                    });
+                    };
+                    if pid == self_pid {
+                        fallback_self = Some(found);
+                    } else {
+                        return Some(found);
+                    }
                 }
             }
+            return fallback_self;
         }
+        #[allow(unreachable_code)]
         None
     }
 }

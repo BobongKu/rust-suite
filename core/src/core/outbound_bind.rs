@@ -212,4 +212,19 @@ mod tests {
         )
         .expect("non-root IP_BOUND_IF must succeed on macOS");
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_non_admin_ip_unicast_if_succeeds_on_loopback_iface() {
+        let sock = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        bind_socket_to_interface(
+            &sock,
+            false,
+            &OutboundInterface {
+                name: "Loopback".to_string(),
+                index: 1,
+            },
+        )
+        .expect("non-admin IP_UNICAST_IF must succeed on Windows");
+    }
 }
