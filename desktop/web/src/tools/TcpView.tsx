@@ -83,11 +83,47 @@ interface TcpViewProps {
 }
 
 type TcpSubTab = "history" | "intercept" | "repeater" | "listeners";
-type ProtocolFilter = "all" | "mqtt" | "grpc" | "protobuf" | "text" | "binary";
+type ProtocolFilter = string;
 type DirFilter = "all" | "C->S" | "S->C";
-type InspectorMode = "decrypted" | "parsed" | "hex" | "utf8" | "euckr";
-type BuilderMode = "mqtt" | "protobuf" | "hex" | "utf8";
+type InspectorMode = "decrypted" | "parsed" | "stream" | "hex" | "utf8" | "euckr";
+type BuilderMode = "utf8" | "hex" | "mqtt" | "protobuf";
 type MqttTemplateKind = "publish" | "connect" | "subscribe";
+
+const PROTOCOL_DISPLAY_LABELS: Record<string, string> = {
+  tls: "TLS",
+  http: "HTTP",
+  http2: "HTTP/2",
+  websocket: "WS",
+  grpc: "gRPC",
+  protobuf: "Protobuf",
+  jsonrpc: "JSON-RPC",
+  json: "JSON",
+  msgpack: "MsgPack",
+  redis: "Redis",
+  mysql: "MySQL",
+  postgres: "PostgreSQL",
+  mongodb: "MongoDB",
+  memcached: "Memcached",
+  mqtt: "MQTT",
+  amqp: "AMQP",
+  stomp: "STOMP",
+  ssh: "SSH",
+  dns: "DNS",
+  smtp: "SMTP",
+  ftp: "FTP",
+  imap: "IMAP",
+  pop3: "POP3",
+  smb: "SMB",
+  ldap: "LDAP",
+  socks: "SOCKS",
+  text: "Text",
+  binary: "Binary",
+};
+
+function formatProtocolLabel(protocol: string): string {
+  const key = protocol.trim().toLowerCase();
+  return PROTOCOL_DISPLAY_LABELS[key] ?? (key ? key.toUpperCase() : "Binary");
+}
 
 function base64ToBytes(b64: string): Uint8Array {
   try {
@@ -178,16 +214,7 @@ function fieldsToEdits(fields: ProtobufFieldDto[]): ProtobufFieldEditDto[] {
 }
 
 function ProtocolBadge({ protocol }: { protocol: string }) {
-  const label =
-    protocol === "mqtt"
-      ? "MQTT"
-      : protocol === "grpc"
-        ? "gRPC"
-        : protocol === "protobuf"
-          ? "Protobuf"
-          : protocol === "binary"
-            ? "Binary"
-            : "Text";
+  const label = formatProtocolLabel(protocol);
   return (
     <span className="inline-flex items-center rounded-sm border border-border bg-secondary/75 px-1.5 py-0.5 font-mono text-xs font-medium leading-none text-foreground whitespace-nowrap">
       {label}
@@ -388,6 +415,10 @@ function PacketInspectionPane({
   decryptedParsed,
   decryptedAlgorithm,
   decryptError,
+  streamPackets,
+  connectionId,
+  onCopyStream,
+  copiedStream,
 }: {
   rawBase64: string;
   parsed: ProtocolInspectionDto;
@@ -396,7 +427,117 @@ function PacketInspectionPane({
   decryptedParsed?: ProtocolInspectionDto | null;
   decryptedAlgorithm?: string | null;
   decryptError?: string | null;
+  streamPackets?: TcpPacketDto[];
+  connectionId?: number;
+  onCopyStream?: (text: string) => void;
+  copiedStream?: boolean;
 }) {
+  const { t } = useI18n();
+  const [streamAsHex, setStreamAsHex] = React.useState(false);
+
+  if (mode === "stream") {
+    const items = streamPackets ?? [];
+    const fullText = items
+      .map(
+        (p) =>
+          `[${p.time} ${p.direction} ${p.length}B ${formatProtocolLabel(p.protocol)}]\n${
+            streamAsHex ? formatHexDump(p.rawBase64) : p.parsed.textUtf8 || formatHexDump(p.rawBase64)
+          }`,
+      )
+      .join("\n\n");
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 text-xs">
+          <span className="font-mono font-medium text-foreground tabular-nums">
+            {t("tcp.streamHeader", { id: connectionId ?? 0, count: items.length })}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
+              <button
+                type="button"
+                aria-pressed={!streamAsHex}
+                onClick={() => setStreamAsHex(false)}
+                className={cn(
+                  "h-5 rounded-sm px-2 text-[11px] font-medium cursor-pointer",
+                  !streamAsHex
+                    ? "bg-background text-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                UTF-8
+              </button>
+              <button
+                type="button"
+                aria-pressed={streamAsHex}
+                onClick={() => setStreamAsHex(true)}
+                className={cn(
+                  "h-5 rounded-sm px-2 text-[11px] font-medium cursor-pointer",
+                  streamAsHex
+                    ? "bg-background text-foreground shadow-2xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Hex
+              </button>
+            </div>
+            {onCopyStream && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                onClick={() => onCopyStream(fullText)}
+                className="h-6 gap-1 px-2 text-[11px]"
+              >
+                {copiedStream ? (
+                  <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>{t("tcp.streamCopy")}</span>
+              </Button>
+            )}
+          </div>
+        </div>
+        <div
+          tabIndex={0}
+          aria-label={t("tcp.viewStream")}
+          className="min-h-0 flex-1 space-y-2.5 overflow-auto p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          {items.map((p) => {
+            const isOut = p.direction === "C->S";
+            return (
+              <div
+                key={p.id}
+                className={cn(
+                  "overflow-hidden rounded-md border",
+                  isOut
+                    ? "border-border bg-card"
+                    : "border-border/80 bg-[var(--chrome)]/35",
+                )}
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-[var(--chrome)]/60 px-2.5 py-1 text-[11px]">
+                  <div className="flex items-center gap-2">
+                    <DirectionBadge direction={p.direction} />
+                    <ProtocolBadge protocol={p.protocol} />
+                    <span className="font-mono text-muted-foreground tabular-nums">
+                      #{p.id} · {p.time} · {p.length} B
+                    </span>
+                  </div>
+                  <span className="truncate font-mono text-muted-foreground">{p.summary}</span>
+                </div>
+                <pre className="http-editor-text overflow-x-auto p-2.5 text-foreground whitespace-pre-wrap break-all">
+                  {streamAsHex
+                    ? formatHexDump(p.rawBase64)
+                    : p.decryptedParsed?.textUtf8 || p.parsed.textUtf8 || formatHexDump(p.rawBase64)}
+                </pre>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   if (mode === "decrypted") {
     if (decryptedBase64 && decryptedParsed) {
       return (
@@ -503,13 +644,30 @@ function PacketInspectionPane({
     );
   }
 
-  // Structured parsed view
+  // Auto-parsed DPI view (works across all 22+ signature-detected protocols + universal fallback)
+  const meta = parsed.meta;
   return (
     <div
       tabIndex={0}
       aria-label="Structured protocol view"
-      className="h-full overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="h-full space-y-3 overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
+      {meta && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)]/55 px-3 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="font-semibold text-foreground">{meta.displayName}</span>
+            <span className="text-muted-foreground">·</span>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {t("tcp.signatureLabel")}:{" "}
+              <span className="text-foreground">{meta.signature}</span>
+            </span>
+          </div>
+          <span className="shrink-0 rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
+            {meta.category}
+          </span>
+        </div>
+      )}
+
       {parsed.mqtt ? (
         <MqttDetailView mqtt={parsed.mqtt} />
       ) : parsed.grpc ? (
@@ -539,6 +697,52 @@ function PacketInspectionPane({
             Protobuf Wire-Format ({parsed.protobuf.length} fields)
           </div>
           <ProtobufTree fields={parsed.protobuf} />
+        </div>
+      ) : meta && meta.fields.length > 0 ? (
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="divide-y divide-border rounded-md border border-border bg-card">
+            {meta.fields.map((f, idx) => (
+              <div
+                key={`${f.label}-${idx}`}
+                className="grid grid-cols-[128px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-xs"
+              >
+                <span className="font-mono text-muted-foreground">{f.label}</span>
+                <span
+                  className={cn(
+                    "break-all font-mono whitespace-pre-wrap",
+                    f.kind === "secret"
+                      ? "font-semibold text-[var(--warn-fg)]"
+                      : f.kind === "highlight"
+                        ? "font-semibold text-foreground"
+                        : "text-foreground",
+                  )}
+                >
+                  {f.value}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
+            <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
+              <span>{parsed.detectedProtocol === "binary" ? "Hex" : "Payload"}</span>
+              <span className="font-mono tabular-nums">{parsed.byteLen} B</span>
+            </div>
+            <pre
+              tabIndex={0}
+              aria-label="Packet payload preview"
+              className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {parsed.detectedProtocol === "binary" ||
+              parsed.detectedProtocol === "tls" ||
+              parsed.detectedProtocol === "dns" ||
+              parsed.detectedProtocol === "smb" ||
+              parsed.detectedProtocol === "ldap" ||
+              parsed.detectedProtocol === "mongodb"
+                ? formatHexDump(rawBase64)
+                : formatMaybeJson(parsed.textUtf8 || formatHexDump(rawBase64))}
+            </pre>
+          </div>
         </div>
       ) : (
         <pre
@@ -773,14 +977,14 @@ export function TcpView({
   );
 
   const [repHost, setRepHost] = React.useState("127.0.0.1");
-  const [repPort, setRepPort] = React.useState("1883");
+  const [repPort, setRepPort] = React.useState("6379");
   const [repTls, setRepTls] = React.useState(false);
   const [repAutoEncrypt, setRepAutoEncrypt] = React.useState(false);
   const [repCodecSource, setRepCodecSource] = React.useState<string>("default");
   const [repProtocol, setRepProtocol] = React.useState<
     "auto" | "raw" | "mqtt" | "grpc" | "protobuf"
-  >("mqtt");
-  const [builderMode, setBuilderMode] = React.useState<BuilderMode>("mqtt");
+  >("auto");
+  const [builderMode, setBuilderMode] = React.useState<BuilderMode>("utf8");
   const [mqttTemplate, setMqttTemplate] = React.useState<MqttTemplateKind>("publish");
   const [repMqttTopic, setRepMqttTopic] = React.useState("devices/smartlock-04/cmd");
   const [repMqttQos, setRepMqttQos] = React.useState("1");
@@ -806,16 +1010,16 @@ export function TcpView({
   const [repRespView, setRepRespView] = React.useState<InspectorMode>("parsed");
 
   // Listeners form state
-  const [lName, setLName] = React.useState("MQTT Local Proxy");
+  const [lName, setLName] = React.useState("TCP Port Forward");
   const [lMode, setLMode] = React.useState<"forward" | "socks5">("forward");
   const [lBindHost, setLBindHost] = React.useState("127.0.0.1");
-  const [lListenPort, setLListenPort] = React.useState("18830");
+  const [lListenPort, setLListenPort] = React.useState("9000");
   const [lTargetHost, setLTargetHost] = React.useState("127.0.0.1");
-  const [lTargetPort, setLTargetPort] = React.useState("1883");
+  const [lTargetPort, setLTargetPort] = React.useState("6379");
   const [lClientTls, setLClientTls] = React.useState(false);
   const [lUpstreamTls, setLUpstreamTls] = React.useState(false);
-  const [lProtocol, setLProtocol] = React.useState<TcpListenerConfigDto["protocol"]>("mqtt");
-  const [lFraming, setLFraming] = React.useState<TcpListenerConfigDto["framing"]>("mqtt");
+  const [lProtocol, setLProtocol] = React.useState<TcpListenerConfigDto["protocol"]>("auto");
+  const [lFraming, setLFraming] = React.useState<TcpListenerConfigDto["framing"]>("auto");
   const [lCodec, setLCodec] = React.useState<TcpCodecConfigDto>(() => createDefaultTcpCodec());
   const [addingListener, setAddingListener] = React.useState(false);
   const [listenerFormOpen, setListenerFormOpen] = React.useState(listeners.length === 0);
@@ -829,13 +1033,27 @@ export function TcpView({
     [onNotifyError],
   );
 
+  const detectedProtocolFilters = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of packets) {
+      counts.set(p.protocol, (counts.get(p.protocol) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [packets]);
+
+  React.useEffect(() => {
+    if (protoFilter !== "all" && !detectedProtocolFilters.some(([id]) => id === protoFilter)) {
+      setProtoFilter("all");
+    }
+  }, [protoFilter, detectedProtocolFilters]);
+
   const filteredPackets = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...packets].reverse().filter((p) => {
       if (protoFilter !== "all" && p.protocol !== protoFilter) return false;
       if (dirFilter !== "all" && p.direction !== dirFilter) return false;
       if (!q) return true;
-      return `${p.target} ${p.listenerName} ${p.protocol} ${p.summary} ${p.textPreview} ${p.decryptedParsed?.textUtf8 ?? ""} ${p.notes}`
+      return `${p.target} ${p.listenerName} ${p.protocol} ${p.parsed.meta?.displayName ?? ""} ${p.parsed.meta?.signature ?? ""} ${p.summary} ${p.textPreview} ${p.decryptedParsed?.textUtf8 ?? ""} ${p.notes}`
         .toLowerCase()
         .includes(q);
     });
@@ -848,6 +1066,13 @@ export function TcpView({
     }
     return filteredPackets[0] ?? null;
   }, [filteredPackets, selectedPacketId]);
+
+  const selectedStreamPackets = React.useMemo(() => {
+    if (!selectedPacket) return [];
+    return packets
+      .filter((p) => p.connectionId === selectedPacket.connectionId)
+      .sort((a, b) => a.packetSeq - b.packetSeq || a.id - b.id);
+  }, [packets, selectedPacket]);
 
   React.useEffect(() => {
     if (!selectedPacket) return;
@@ -1031,8 +1256,24 @@ export function TcpView({
         setBuilderMode("protobuf");
         setRepPbGrpcWrap(false);
         setRepPbFields(fieldsToEdits(pkt.parsed.protobuf));
+      } else if (
+        pkt.protocol === "text" ||
+        pkt.protocol === "redis" ||
+        pkt.protocol === "http" ||
+        pkt.protocol === "smtp" ||
+        pkt.protocol === "ftp" ||
+        pkt.protocol === "imap" ||
+        pkt.protocol === "pop3" ||
+        pkt.protocol === "ssh" ||
+        pkt.protocol === "stomp" ||
+        pkt.protocol === "json" ||
+        pkt.protocol === "jsonrpc"
+      ) {
+        setRepProtocol("auto");
+        setBuilderMode("utf8");
+        setRepRawUtf8(pkt.parsed.textUtf8);
       } else {
-        setRepProtocol("raw");
+        setRepProtocol("auto");
         setBuilderMode("hex");
         setRepRawHex(formatPlainHex(pkt.rawBase64));
       }
@@ -1418,30 +1659,34 @@ export function TcpView({
                 />
               </div>
 
-              <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
-                {(
-                  [
-                    ["all", t("common.all")],
-                    ["mqtt", "MQTT"],
-                    ["grpc", "gRPC"],
-                    ["protobuf", "Protobuf"],
-                    ["binary", "Binary"],
-                    ["text", "Text"],
-                  ] as [ProtocolFilter, string][]
-                ).map(([id, label]) => (
+              <div className="inline-flex flex-wrap items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+                <button
+                  type="button"
+                  aria-pressed={protoFilter === "all"}
+                  onClick={() => setProtoFilter("all")}
+                  className={cn(
+                    "h-6 rounded-sm px-2 text-xs font-medium tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    protoFilter === "all"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {t("common.all")} ({packets.length})
+                </button>
+                {detectedProtocolFilters.map(([id, count]) => (
                   <button
                     key={id}
                     type="button"
                     aria-pressed={protoFilter === id}
                     onClick={() => setProtoFilter(id)}
                     className={cn(
-                      "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "h-6 rounded-sm px-2 text-xs font-medium tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       protoFilter === id
                         ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground",
                     )}
                   >
-                    {label}
+                    {formatProtocolLabel(id)} ({count})
                   </button>
                 ))}
               </div>
@@ -2039,6 +2284,7 @@ export function TcpView({
                                     ][])
                                   : []),
                                 ["parsed", t("tcp.viewParsed")],
+                                ["stream", `${t("tcp.viewStream")} (${selectedStreamPackets.length})`],
                                 ["hex", t("tcp.viewHex")],
                                 ["utf8", t("tcp.viewUtf8")],
                                 ["euckr", t("tcp.viewEuckr")],
@@ -2072,6 +2318,10 @@ export function TcpView({
                           decryptedParsed={selectedPacket.decryptedParsed}
                           decryptedAlgorithm={selectedPacket.decryptedAlgorithm}
                           decryptError={selectedPacket.decryptError}
+                          streamPackets={selectedStreamPackets}
+                          connectionId={selectedPacket.connectionId}
+                          onCopyStream={(text) => copyText("tcp-stream", text)}
+                          copiedStream={copiedKey === "tcp-stream"}
                         />
                       </div>
                     </div>
@@ -2480,10 +2730,10 @@ export function TcpView({
             <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
               {(
                 [
+                  ["utf8", t("tcp.builderRawUtf8")],
+                  ["hex", t("tcp.builderRawHex")],
                   ["mqtt", t("tcp.builderMqtt")],
                   ["protobuf", t("tcp.builderProtobuf")],
-                  ["hex", t("tcp.builderRawHex")],
-                  ["utf8", t("tcp.builderRawUtf8")],
                 ] as [BuilderMode, string][]
               ).map(([m, label]) => (
                 <button

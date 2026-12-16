@@ -227,6 +227,7 @@ pub struct TcpProxyManager {
     connection_overrides: RwLock<HashMap<u64, BTreeMap<String, TcpKeyValueDto>>>,
     runtime: Mutex<CodecRuntimeState>,
     conn_seq: Mutex<HashMap<u64, u64>>,
+    conn_protocols: Mutex<HashMap<u64, String>>,
     app_handle: RwLock<Option<AppHandle>>,
 }
 
@@ -257,6 +258,7 @@ impl TcpProxyManager {
             connection_overrides: RwLock::new(HashMap::new()),
             runtime: Mutex::new(CodecRuntimeState::default()),
             conn_seq: Mutex::new(HashMap::new()),
+            conn_protocols: Mutex::new(HashMap::new()),
             app_handle: RwLock::new(None),
         }
     }
@@ -643,6 +645,27 @@ pub fn get_tcp_packets_by_ids(
     out
 }
 
+fn is_sticky_protocol(proto: &str) -> bool {
+    matches!(
+        proto,
+        "mysql"
+            | "postgres"
+            | "ssh"
+            | "http2"
+            | "websocket"
+            | "amqp"
+            | "mqtt"
+            | "smtp"
+            | "ftp"
+            | "imap"
+            | "pop3"
+            | "redis"
+            | "mongodb"
+            | "ldap"
+            | "smb"
+    )
+}
+
 fn push_tcp_packet(
     state: &AppState,
     listener_id: u64,
@@ -656,7 +679,26 @@ fn push_tcp_packet(
     edited: bool,
 ) -> TcpPacketDto {
     let packet_seq = next_packet_seq(state, connection_id);
-    let parsed = protocols::inspect_payload(bytes, protocol_hint);
+    let sticky_proto = state
+        .tcp
+        .conn_protocols
+        .lock()
+        .unwrap()
+        .get(&connection_id)
+        .cloned();
+    let parsed = protocols::inspect_payload_with_context(
+        bytes,
+        protocol_hint,
+        sticky_proto.as_deref(),
+    );
+    if is_sticky_protocol(&parsed.detected_protocol) {
+        state
+            .tcp
+            .conn_protocols
+            .lock()
+            .unwrap()
+            .insert(connection_id, parsed.detected_protocol.clone());
+    }
     let codec_cfg = resolve_codec_for_listener(state, listener_id);
 
     let (decrypted_base64, decrypted_parsed, decrypt_error, decrypted_algorithm) =
@@ -769,7 +811,26 @@ fn maybe_intercept_packet(
         let map = state.tcp.conn_seq.lock().unwrap();
         map.get(&connection_id).copied().unwrap_or(0) + 1
     };
-    let parsed = protocols::inspect_payload(&bytes, protocol_hint);
+    let sticky_proto = state
+        .tcp
+        .conn_protocols
+        .lock()
+        .unwrap()
+        .get(&connection_id)
+        .cloned();
+    let parsed = protocols::inspect_payload_with_context(
+        &bytes,
+        protocol_hint,
+        sticky_proto.as_deref(),
+    );
+    if is_sticky_protocol(&parsed.detected_protocol) {
+        state
+            .tcp
+            .conn_protocols
+            .lock()
+            .unwrap()
+            .insert(connection_id, parsed.detected_protocol.clone());
+    }
     let codec_cfg = resolve_codec_for_listener(state, listener_id);
 
     // Clone runtime for preview so stateful stream ciphers do not advance twice before push_tcp_packet
@@ -929,6 +990,48 @@ impl StreamEndpoint {
         }
     }
 
+    fn shutdown_write(&mut self) {
+        match self {
+            StreamEndpoint::Plain(s) => {
+                let _ = s.shutdown(Shutdown::Write);
+            }
+            StreamEndpoint::TlsServer(s, conn) => {
+                conn.send_close_notify();
+                for _ in 0..8 {
+                    if !conn.wants_write() {
+                        break;
+                    }
+                    match conn.write_tls(s) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let _ = s.shutdown(Shutdown::Write);
+            }
+            StreamEndpoint::TlsClient(s, conn) => {
+                conn.send_close_notify();
+                for _ in 0..8 {
+                    if !conn.wants_write() {
+                        break;
+                    }
+                    match conn.write_tls(s) {
+                        Ok(0) => break,
+                        Ok(_) => {}
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let _ = s.shutdown(Shutdown::Write);
+            }
+        }
+    }
+
     fn shutdown(&self) {
         match self {
             StreamEndpoint::Plain(s)
@@ -944,9 +1047,9 @@ impl StreamEndpoint {
             StreamEndpoint::Plain(sock) => sock.read(buf),
             StreamEndpoint::TlsServer(sock, conn) => {
                 match conn.reader().read(buf) {
-                    Ok(n) if n > 0 => return Ok(n),
+                    Ok(n) => return Ok(n),
                     Err(e) if e.kind() != ErrorKind::WouldBlock => return Err(e),
-                    _ => {}
+                    Err(_) => {}
                 }
                 match conn.read_tls(sock) {
                     Ok(0) => return Ok(0),
@@ -974,9 +1077,9 @@ impl StreamEndpoint {
             }
             StreamEndpoint::TlsClient(sock, conn) => {
                 match conn.reader().read(buf) {
-                    Ok(n) if n > 0 => return Ok(n),
+                    Ok(n) => return Ok(n),
                     Err(e) if e.kind() != ErrorKind::WouldBlock => return Err(e),
-                    _ => {}
+                    Err(_) => {}
                 }
                 match conn.read_tls(sock) {
                     Ok(0) => return Ok(0),
@@ -1091,23 +1194,45 @@ fn accept_client_tls(
     Ok((StreamEndpoint::TlsServer(sock, conn), cert_host))
 }
 
-fn connect_upstream(
+fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<TcpStream> {
+    let addr_str = format!("{}:{}", host, port);
+    let mut addrs: Vec<std::net::SocketAddr> = addr_str.to_socket_addrs()?.collect();
+    if addrs.is_empty() {
+        return Err(io::Error::new(
+            ErrorKind::AddrNotAvailable,
+            format!("Cannot resolve {}", addr_str),
+        ));
+    }
+    // On macOS, `localhost` resolves ::1 before 127.0.0.1; prefer IPv4 first for localhost
+    // while still falling back across every resolved address (IPv4 & IPv6).
+    if host.eq_ignore_ascii_case("localhost") {
+        addrs.sort_by_key(|a| !a.is_ipv4());
+    }
+    let per_addr_ms = if addrs.len() > 1 {
+        (timeout_ms / addrs.len() as u64).clamp(400, 3000)
+    } else {
+        timeout_ms
+    };
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, Duration::from_millis(per_addr_ms)) {
+            Ok(sock) => {
+                let _ = sock.set_nodelay(true);
+                return Ok(sock);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other(format!("Failed to connect {}", addr_str))))
+}
+
+fn upgrade_upstream_tls(
+    mut sock: TcpStream,
     host: &str,
-    port: u16,
-    use_tls: bool,
     tls_sni_override: Option<&str>,
     timeout_ms: u64,
 ) -> io::Result<StreamEndpoint> {
-    let addr_str = format!("{}:{}", host, port);
-    let addr = addr_str
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| io::Error::other(format!("Cannot resolve {}", addr_str)))?;
-    let mut sock = TcpStream::connect_timeout(&addr, Duration::from_millis(timeout_ms))?;
-    let _ = sock.set_nodelay(true);
-    if !use_tls {
-        return Ok(StreamEndpoint::Plain(sock));
-    }
+    let _ = sock.set_nonblocking(false);
     let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
     let _ = sock.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
     let sni_host = tls_sni_override
@@ -1129,8 +1254,22 @@ fn connect_upstream(
     Ok(StreamEndpoint::TlsClient(sock, conn))
 }
 
-/// RFC 1928 SOCKS5 NO-AUTH CONNECT handshake -> returns `(target_host, target_port)`.
-fn perform_socks5_handshake(stream: &mut TcpStream) -> io::Result<(String, u16)> {
+fn connect_upstream(
+    host: &str,
+    port: u16,
+    use_tls: bool,
+    tls_sni_override: Option<&str>,
+    timeout_ms: u64,
+) -> io::Result<StreamEndpoint> {
+    let sock = dial_tcp_multi_addr(host, port, timeout_ms)?;
+    if !use_tls {
+        return Ok(StreamEndpoint::Plain(sock));
+    }
+    upgrade_upstream_tls(sock, host, tls_sni_override, timeout_ms)
+}
+
+/// RFC 1928 SOCKS5 NO-AUTH CONNECT request reader (does NOT send final reply yet so we dial first!).
+fn read_socks5_connect_request(stream: &mut TcpStream) -> io::Result<(String, u16)> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
@@ -1151,7 +1290,7 @@ fn perform_socks5_handshake(stream: &mut TcpStream) -> io::Result<(String, u16)>
     let mut req_hdr = [0u8; 4];
     stream.read_exact(&mut req_hdr)?;
     if req_hdr[0] != 0x05 || req_hdr[1] != 0x01 {
-        let _ = stream.write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+        let _ = send_socks5_reply(stream, 0x07, None);
         return Err(io::Error::other("Only SOCKS5 CONNECT command is supported"));
     }
     let target_host = match req_hdr[3] {
@@ -1173,17 +1312,134 @@ fn perform_socks5_handshake(stream: &mut TcpStream) -> io::Result<(String, u16)>
             Ipv6Addr::from(ip).to_string()
         }
         other => {
-            let _ = stream.write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+            let _ = send_socks5_reply(stream, 0x08, None);
             return Err(io::Error::other(format!("Unsupported SOCKS5 ATYP {}", other)));
         }
     };
     let mut port_b = [0u8; 2];
     stream.read_exact(&mut port_b)?;
     let target_port = u16::from_be_bytes(port_b);
-
-    // Reply: succeeded
-    stream.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])?;
     Ok((target_host, target_port))
+}
+
+fn send_socks5_reply(
+    stream: &mut TcpStream,
+    rep: u8,
+    bind_addr: Option<std::net::SocketAddr>,
+) -> io::Result<()> {
+    let mut pkt = Vec::with_capacity(22);
+    pkt.push(0x05);
+    pkt.push(rep);
+    pkt.push(0x00);
+    match bind_addr {
+        Some(std::net::SocketAddr::V4(v4)) => {
+            pkt.push(0x01);
+            pkt.extend_from_slice(&v4.ip().octets());
+            pkt.extend_from_slice(&v4.port().to_be_bytes());
+        }
+        Some(std::net::SocketAddr::V6(v6)) => {
+            pkt.push(0x04);
+            pkt.extend_from_slice(&v6.ip().octets());
+            pkt.extend_from_slice(&v6.port().to_be_bytes());
+        }
+        None => {
+            pkt.extend_from_slice(&[0x01, 0, 0, 0, 0, 0, 0]);
+        }
+    }
+    stream.write_all(&pkt)
+}
+
+fn socks5_error_code(err: &io::Error) -> u8 {
+    match err.kind() {
+        ErrorKind::ConnectionRefused => 0x05,
+        ErrorKind::TimedOut | ErrorKind::AddrNotAvailable => 0x04,
+        ErrorKind::PermissionDenied => 0x02,
+        _ => 0x01,
+    }
+}
+
+enum RacePeekResult {
+    ClientTls(Option<String>),
+    Plain,
+}
+
+/// Zero-latency bidirectional race peek:
+/// - If upstream sends a greeting banner first (SSH, MySQL, SMTP, FTP, IMAP, POP3) -> Plain in 0ms!
+/// - If client sends TLS ClientHello (0x16 0x03 0x00..0x04) -> ClientTls(SNI) in 0ms!
+/// - If client sends non-TLS bytes (Redis, HTTP, MQTT, Postgres, custom binary) -> Plain in 0ms!
+/// - Only waits up to 150ms when BOTH sides are completely silent (interactive nc).
+fn race_detect_tls_or_banner(client: &TcpStream, upstream: &TcpStream) -> RacePeekResult {
+    let _ = client.set_nonblocking(true);
+    let _ = upstream.set_nonblocking(true);
+    let deadline = std::time::Instant::now() + Duration::from_millis(150);
+    let mut cbuf = [0u8; 2048];
+    let mut sbuf = [0u8; 64];
+    let mut outcome = RacePeekResult::Plain;
+
+    while std::time::Instant::now() < deadline {
+        match client.peek(&mut cbuf) {
+            Ok(0) => {
+                outcome = RacePeekResult::Plain;
+                break;
+            }
+            Ok(n) if n >= 3 => {
+                if cbuf[0] == 0x16 && cbuf[1] == 0x03 && cbuf[2] <= 0x04 {
+                    // Briefly wait up to 15ms if only record header arrived so SNI is present
+                    let mut total = n;
+                    if total < 43 {
+                        let sni_wait = std::time::Instant::now() + Duration::from_millis(15);
+                        while std::time::Instant::now() < sni_wait {
+                            if let Ok(m) = client.peek(&mut cbuf) {
+                                total = m;
+                                if total >= 43 {
+                                    break;
+                                }
+                            }
+                            thread::sleep(Duration::from_millis(1));
+                        }
+                    }
+                    let sni = if total > 5 {
+                        protocols::extract_tls_sni(&cbuf[..total])
+                    } else {
+                        None
+                    };
+                    outcome = RacePeekResult::ClientTls(sni);
+                } else {
+                    outcome = RacePeekResult::Plain;
+                }
+                break;
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => {
+                outcome = RacePeekResult::Plain;
+                break;
+            }
+        }
+
+        match upstream.peek(&mut sbuf) {
+            Ok(0) => {
+                outcome = RacePeekResult::Plain;
+                break;
+            }
+            Ok(_) => {
+                // Server spoke first (SSH/MySQL/SMTP/FTP/IMAP/POP3) -> definitely plaintext!
+                outcome = RacePeekResult::Plain;
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+            Err(_) => {
+                outcome = RacePeekResult::Plain;
+                break;
+            }
+        }
+
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let _ = client.set_nonblocking(false);
+    let _ = upstream.set_nonblocking(false);
+    outcome
 }
 
 fn handle_tcp_connection(
@@ -1202,31 +1458,31 @@ fn handle_tcp_connection(
 
     let result: io::Result<()> = (|| {
         let mut passthrough_bypass = false;
-        let (target_host, target_port, is_tls_client, is_tls_upstream, peeked_sni) =
+        let (target_host, target_port, upstream_raw, is_tls_client, is_tls_upstream, peeked_sni) =
             if cfg.mode == "socks5" {
-                let (h, p) = perform_socks5_handshake(&mut client_raw)?;
+                let (h, p) = read_socks5_connect_request(&mut client_raw)?;
+                let up_sock = match dial_tcp_multi_addr(&h, p, 6000) {
+                    Ok(sock) => sock,
+                    Err(e) => {
+                        let _ = send_socks5_reply(&mut client_raw, socks5_error_code(&e), None);
+                        return Err(e);
+                    }
+                };
+                send_socks5_reply(&mut client_raw, 0x00, up_sock.local_addr().ok())?;
+
                 let pt_entries = TlsPassThrough::entries(&state.ctx.settings());
                 if TlsPassThrough::matches(&pt_entries, &h, p as i32) {
                     passthrough_bypass = true;
-                    (h, p, false, false, None)
+                    (h, p, up_sock, false, false, None)
                 } else {
-                    // Rama PeekRouter pattern: peek up to 2048 bytes to detect TLS ClientHello and
-                    // extract SNI BEFORE deciding MITM vs blind passthrough (covers IP-based TLS).
-                    let mut auto_tls = false;
-                    let mut sni: Option<String> = None;
-                    if cfg.client_tls {
-                        let _ = client_raw.set_read_timeout(Some(Duration::from_millis(250)));
-                        let mut peek = [0u8; 2048];
-                        if let Ok(n) = client_raw.peek(&mut peek) {
-                            if n >= 2 && peek[0] == 0x16 && peek[1] == 0x03 {
-                                auto_tls = true;
-                                if n > 5 {
-                                    sni = protocols::extract_tls_sni(&peek[..n]);
-                                }
-                            }
+                    let (mut auto_tls, sni) = if cfg.client_tls {
+                        match race_detect_tls_or_banner(&client_raw, &up_sock) {
+                            RacePeekResult::ClientTls(s) => (true, s),
+                            RacePeekResult::Plain => (false, None),
                         }
-                        let _ = client_raw.set_read_timeout(None);
-                    }
+                    } else {
+                        (false, None)
+                    };
                     if let Some(ref sni_name) = sni {
                         if TlsPassThrough::matches(&pt_entries, sni_name, p as i32) {
                             passthrough_bypass = true;
@@ -1234,15 +1490,26 @@ fn handle_tcp_connection(
                         }
                     }
                     let up_tls = !passthrough_bypass && (auto_tls || cfg.upstream_tls);
-                    (h, p, auto_tls, up_tls, sni)
+                    (h, p, up_sock, auto_tls, up_tls, sni)
                 }
             } else {
+                let up_sock = dial_tcp_multi_addr(&cfg.target_host, cfg.target_port, 6000)?;
+                let (client_is_tls, sni) = if cfg.client_tls {
+                    match race_detect_tls_or_banner(&client_raw, &up_sock) {
+                        RacePeekResult::ClientTls(s) => (true, s),
+                        RacePeekResult::Plain => (false, None),
+                    }
+                } else {
+                    (false, None)
+                };
+                let up_is_tls = cfg.upstream_tls || client_is_tls;
                 (
                     cfg.target_host.clone(),
                     cfg.target_port,
-                    cfg.client_tls,
-                    cfg.upstream_tls,
-                    None,
+                    up_sock,
+                    client_is_tls,
+                    up_is_tls,
+                    sni,
                 )
             };
 
@@ -1267,13 +1534,11 @@ fn handle_tcp_connection(
         } else {
             peeked_sni.as_deref()
         };
-        let mut upstream_ep = connect_upstream(
-            &upstream_dial_host,
-            target_port,
-            is_tls_upstream,
-            upstream_sni,
-            8000,
-        )?;
+        let mut upstream_ep = if is_tls_upstream {
+            upgrade_upstream_tls(upstream_raw, &upstream_dial_host, upstream_sni, 8000)?
+        } else {
+            StreamEndpoint::Plain(upstream_raw)
+        };
 
         client_ep.set_nonblocking(true)?;
         upstream_ep.set_nonblocking(true)?;
@@ -1286,7 +1551,10 @@ fn handle_tcp_connection(
                 let mut progressed = false;
                 if !client_eof {
                     match client_ep.try_read(&mut tmp) {
-                        Ok(0) => client_eof = true,
+                        Ok(0) => {
+                            client_eof = true;
+                            upstream_ep.shutdown_write();
+                        }
                         Ok(n) => {
                             progressed = true;
                             if upstream_ep.write_all_reliable(&tmp[..n]).is_err() {
@@ -1294,12 +1562,18 @@ fn handle_tcp_connection(
                             }
                         }
                         Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                        Err(_) => client_eof = true,
+                        Err(_) => {
+                            client_eof = true;
+                            upstream_ep.shutdown_write();
+                        }
                     }
                 }
                 if !upstream_eof {
                     match upstream_ep.try_read(&mut tmp) {
-                        Ok(0) => upstream_eof = true,
+                        Ok(0) => {
+                            upstream_eof = true;
+                            client_ep.shutdown_write();
+                        }
                         Ok(n) => {
                             progressed = true;
                             if client_ep.write_all_reliable(&tmp[..n]).is_err() {
@@ -1307,14 +1581,17 @@ fn handle_tcp_connection(
                             }
                         }
                         Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                        Err(_) => upstream_eof = true,
+                        Err(_) => {
+                            upstream_eof = true;
+                            client_ep.shutdown_write();
+                        }
                     }
                 }
                 if client_eof && upstream_eof {
                     break;
                 }
                 if !progressed {
-                    thread::sleep(Duration::from_millis(8));
+                    thread::sleep(Duration::from_millis(1));
                 }
             }
             client_ep.shutdown();
@@ -1336,7 +1613,7 @@ fn handle_tcp_connection(
                 match client_ep.try_read(&mut tmp) {
                     Ok(0) => {
                         client_eof = true;
-                        // Flush any residual partial frame on EOF
+                        // Flush any residual partial frame on EOF, then propagate FIN half-close!
                         if !c2s_buf.is_empty() {
                             let tail = std::mem::take(&mut c2s_buf);
                             if let InterceptDecision::Forward(out_bytes, edited) =
@@ -1368,6 +1645,7 @@ fn handle_tcp_connection(
                                 packet_counter.fetch_add(1, Ordering::SeqCst);
                             }
                         }
+                        upstream_ep.shutdown_write();
                     }
                     Ok(n) => {
                         progressed = true;
@@ -1409,7 +1687,10 @@ fn handle_tcp_connection(
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                    Err(_) => client_eof = true,
+                    Err(_) => {
+                        client_eof = true;
+                        upstream_ep.shutdown_write();
+                    }
                 }
             }
 
@@ -1448,6 +1729,7 @@ fn handle_tcp_connection(
                                 packet_counter.fetch_add(1, Ordering::SeqCst);
                             }
                         }
+                        client_ep.shutdown_write();
                     }
                     Ok(n) => {
                         progressed = true;
@@ -1487,7 +1769,10 @@ fn handle_tcp_connection(
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
-                    Err(_) => upstream_eof = true,
+                    Err(_) => {
+                        upstream_eof = true;
+                        client_ep.shutdown_write();
+                    }
                 }
             }
 
@@ -1495,7 +1780,7 @@ fn handle_tcp_connection(
                 break;
             }
             if !progressed {
-                thread::sleep(Duration::from_millis(5));
+                thread::sleep(Duration::from_millis(1));
             }
         }
 
@@ -1504,6 +1789,7 @@ fn handle_tcp_connection(
         Ok(())
     })();
 
+    state.tcp.conn_protocols.lock().unwrap().remove(&conn_id);
     if let Err(err) = result {
         state.ctx.alert(
             Some("tcp-proxy"),
@@ -1688,6 +1974,7 @@ pub fn clear_tcp_session(state: &AppState) {
     state.tcp.history.lock().unwrap().clear();
     state.tcp.connection_overrides.write().unwrap().clear();
     state.tcp.conn_seq.lock().unwrap().clear();
+    state.tcp.conn_protocols.lock().unwrap().clear();
     {
         let mut rt = state.tcp.runtime.lock().unwrap();
         rt.clear_all_streams();
@@ -3132,5 +3419,146 @@ mod tcp_proxy_tests {
         assert!(verify.ok);
         assert_eq!(verify.parsed.text_utf8, String::from_utf8_lossy(tampered_pt));
         assert_eq!(verify.round_trip_ok, Some(true));
+    }
+
+    #[test]
+    fn socks5_handles_korean_half_close_localhost_server_banner_closed_port_and_sticky_dpi() {
+        let state = make_tcp_test_state();
+        let socks_cfg = TcpListenerConfigDto {
+            name: "Test SOCKS5".to_string(),
+            mode: "socks5".to_string(),
+            bind_host: "127.0.0.1".to_string(),
+            listen_port: 0,
+            target_host: String::new(),
+            target_port: 0,
+            client_tls: true,
+            upstream_tls: false,
+            protocol: "auto".to_string(),
+            framing: "auto".to_string(),
+            codec: TcpCodecConfigDto::default(),
+        };
+        let socks = add_and_start_listener(&state, socks_cfg, true).unwrap();
+        let socks_port = socks.listen_port;
+
+        fn socks5_dial(socks_port: u16, host: &str, port: u16) -> (TcpStream, u8) {
+            let mut s = TcpStream::connect(("127.0.0.1", socks_port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            s.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+            s.write_all(&[0x05, 0x01, 0x00]).unwrap();
+            let mut g = [0u8; 2];
+            s.read_exact(&mut g).unwrap();
+            assert_eq!(g, [0x05, 0x00]);
+            let mut req = vec![0x05, 0x01, 0x00, 0x03, host.len() as u8];
+            req.extend_from_slice(host.as_bytes());
+            req.extend_from_slice(&port.to_be_bytes());
+            s.write_all(&req).unwrap();
+            let mut hdr = [0u8; 4];
+            s.read_exact(&mut hdr).unwrap();
+            let rest_len = match hdr[3] {
+                1 => 6,
+                4 => 18,
+                _ => 6,
+            };
+            let mut rest = vec![0u8; rest_len];
+            s.read_exact(&mut rest).unwrap();
+            (s, hdr[1])
+        }
+
+        // 1. Korean UTF-8 > 64 bytes (previously panicked!)
+        let srv1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p1 = srv1.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut c, _)) = srv1.accept() {
+                let mut b = [0u8; 1024];
+                if let Ok(n) = c.read(&mut b) {
+                    let _ = c.write_all(b"OK:");
+                    let _ = c.write_all(&b[..n]);
+                }
+            }
+        });
+        let (mut c1, rc1) = socks5_dial(socks_port, "127.0.0.1", p1);
+        assert_eq!(rc1, 0x00);
+        let korean = "가나다라마바사아자차카타파하가나다라마바사아자차카타파하가나다라마바사아자차카타파하".as_bytes();
+        c1.write_all(korean).unwrap();
+        let mut r1 = [0u8; 512];
+        let n1 = c1.read(&mut r1).unwrap();
+        assert!(r1[..n1].starts_with(b"OK:"));
+        drop(c1);
+
+        // 2. Half-close (SHUT_WR -> server reads until EOF -> replies)
+        let srv2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p2 = srv2.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut c, _)) = srv2.accept() {
+                let mut all = Vec::new();
+                let _ = c.read_to_end(&mut all);
+                let _ = c.write_all(b"EOF:");
+                let _ = c.write_all(&all);
+            }
+        });
+        let (mut c2, rc2) = socks5_dial(socks_port, "localhost", p2); // Also tests localhost -> IPv4 fallback!
+        assert_eq!(rc2, 0x00);
+        c2.write_all(b"HALFCLOSE_OK").unwrap();
+        c2.shutdown(Shutdown::Write).unwrap();
+        let mut r2 = Vec::new();
+        c2.read_to_end(&mut r2).unwrap();
+        assert_eq!(r2, b"EOF:HALFCLOSE_OK");
+
+        // 3. Server-speaks-first (MySQL v10 greeting + sticky COM_QUERY, must NOT stall 250ms!)
+        let srv3 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p3 = srv3.local_addr().unwrap().port();
+        thread::spawn(move || {
+            if let Ok((mut c, _)) = srv3.accept() {
+                let body = b"\x0a8.0.36-Test\x00\x01\x00\x00\x00abcdefgh\x00\xff\xf7\x21\x02\x00";
+                let mut pkt = vec![body.len() as u8, 0, 0, 0];
+                pkt.extend_from_slice(body);
+                let _ = c.write_all(&pkt);
+                let mut qbuf = [0u8; 256];
+                if let Ok(n) = c.read(&mut qbuf) {
+                    if n > 0 {
+                        // Send MySQL OK packet
+                        let _ = c.write_all(&[7, 0, 0, 1, 0x00, 0, 0, 2, 0, 0, 0]);
+                    }
+                }
+            }
+        });
+        let t0 = std::time::Instant::now();
+        let (mut c3, rc3) = socks5_dial(socks_port, "127.0.0.1", p3);
+        assert_eq!(rc3, 0x00);
+        let mut banner = [0u8; 128];
+        let bn = c3.read(&mut banner).unwrap();
+        assert!(bn > 10);
+        let banner_ms = t0.elapsed().as_millis();
+        assert!(
+            banner_ms < 120,
+            "Server-speaks-first banner stalled too long: {}ms",
+            banner_ms
+        );
+        // Send MySQL COM_QUERY
+        let qbody = b"\x03SELECT 1";
+        let mut qpkt = vec![qbody.len() as u8, 0, 0, 0];
+        qpkt.extend_from_slice(qbody);
+        c3.write_all(&qpkt).unwrap();
+        let mut okb = [0u8; 32];
+        let _ = c3.read(&mut okb).unwrap();
+        drop(c3);
+
+        // 4. Closed port MUST return non-zero RFC 1928 error code (0x05 Connection Refused)
+        let probe_closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = probe_closed.local_addr().unwrap().port();
+        drop(probe_closed);
+        let (_c4, rc4) = socks5_dial(socks_port, "127.0.0.1", closed_port);
+        assert_ne!(rc4, 0x00, "Closed port must not return SOCKS5 SUCCEEDED (0x00)");
+
+        thread::sleep(Duration::from_millis(80));
+        let hist = list_tcp_history(&state);
+        let mysql_pkts: Vec<_> = hist.iter().filter(|p| p.protocol == "mysql").collect();
+        assert!(
+            mysql_pkts.len() >= 2,
+            "Expected sticky MySQL greeting + query/OK packets in history, got: {:?}",
+            hist.iter().map(|p| (&p.protocol, &p.summary)).collect::<Vec<_>>()
+        );
+
+        stop_all_tcp_listeners(&state);
     }
 }

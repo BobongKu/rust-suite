@@ -885,8 +885,23 @@ export interface GrpcFrameDto {
   rawPayloadHex: string;
 }
 
+export interface ProtocolFieldDto {
+  label: string;
+  value: string;
+  kind?: "meta" | "highlight" | "code" | "secret" | "hex" | string | null;
+}
+
+export interface ProtocolMetaDto {
+  protocolId: string;
+  displayName: string;
+  category: string;
+  signature: string;
+  confidence: string;
+  fields: ProtocolFieldDto[];
+}
+
 export interface ProtocolInspectionDto {
-  detectedProtocol: "mqtt" | "grpc" | "protobuf" | "text" | "binary";
+  detectedProtocol: string;
   summary: string;
   byteLen: number;
   hexPreview: string;
@@ -895,6 +910,7 @@ export interface ProtocolInspectionDto {
   mqtt?: MqttPacketDto | null;
   grpc?: GrpcFrameDto | null;
   protobuf?: ProtobufFieldDto[] | null;
+  meta?: ProtocolMetaDto | null;
 }
 
 export interface ProtobufFieldEditDto {
@@ -1096,7 +1112,7 @@ export interface TcpPacketDto {
   direction: "C->S" | "S->C";
   target: string;
   tls: boolean;
-  protocol: "mqtt" | "grpc" | "protobuf" | "text" | "binary";
+  protocol: string;
   summary: string;
   length: number;
   edited: boolean;
@@ -1122,7 +1138,7 @@ export interface TcpInterceptItemDto {
   direction: "C->S" | "S->C";
   target: string;
   tls: boolean;
-  protocol: "mqtt" | "grpc" | "protobuf" | "text" | "binary";
+  protocol: string;
   summary: string;
   length: number;
   rawBase64: string;

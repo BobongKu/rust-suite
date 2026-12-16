@@ -896,12 +896,20 @@ pub fn project_startup_info(state: State<'_, Arc<AppState>>) -> ProjectStartupIn
     }
 }
 
+fn restore_managed_tcp_capture_if_enabled(state: &Arc<AppState>) {
+    if state.mcp.config.read().unwrap().tcp_capture_enabled {
+        let _ = crate::tcp_proxy::ensure_managed_socks5_listener(state);
+    }
+    crate::mcp::notify_proxy_topology_changed(state);
+}
+
 #[tauri::command]
 pub fn project_start_temporary(
     state: State<'_, Arc<AppState>>,
     pause_intercept: bool,
 ) -> ProjectOpenResultDto {
     clear_live_session_stores(&state);
+    restore_managed_tcp_capture_if_enabled(&state);
     if pause_intercept {
         state.proxy.intercepting_enabled.store(false, Ordering::SeqCst);
         state.proxy.intercept_queue().release_all();
@@ -937,6 +945,7 @@ pub fn project_create_disk(
 ) -> Result<ProjectOpenResultDto, String> {
     let target = normalize_project_path(&file_path)?;
     clear_live_session_stores(&state);
+    restore_managed_tcp_capture_if_enabled(&state);
     if pause_intercept {
         state.proxy.intercepting_enabled.store(false, Ordering::SeqCst);
         state.proxy.intercept_queue().release_all();
@@ -962,7 +971,9 @@ pub fn project_open_disk(
     pause_intercept: bool,
 ) -> Result<ProjectOpenResultDto, String> {
     let target = normalize_project_path(&file_path)?;
-    load_project_from_path(&state, &target, auto_save, pause_intercept, None)
+    let res = load_project_from_path(&state, &target, auto_save, pause_intercept, None)?;
+    restore_managed_tcp_capture_if_enabled(&state);
+    Ok(res)
 }
 
 #[tauri::command]
