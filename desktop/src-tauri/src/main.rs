@@ -3263,6 +3263,7 @@ pub(crate) fn sync_effective_tls_passthrough(state: &AppState) {
 
     let settings = state.ctx.settings();
     TlsPassThrough::set_entries(&settings, &effective);
+    tun_capture::sync_live_tun_bypass(state);
 }
 
 fn current_browser_noise_dto(state: &AppState) -> BrowserNoiseConfigDto {

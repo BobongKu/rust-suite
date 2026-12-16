@@ -261,6 +261,44 @@ fn format_bypass_host_rule(host: &str, port: &str) -> Option<String> {
     }
 }
 
+fn build_tun_bypass_config(state: &AppState) -> (bool, Vec<String>) {
+    let bypass_llm_apis = state.mcp.config.read().unwrap().bypass_llm_apis;
+    let mut bypass_hosts: Vec<String> = Vec::new();
+    if bypass_llm_apis {
+        for h in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
+            bypass_hosts.push((*h).to_string());
+        }
+    }
+    for r in state.tls_passthrough.read().unwrap().iter() {
+        if r.enabled {
+            if let Some(entry) = format_bypass_host_rule(&r.host, &r.port) {
+                bypass_hosts.push(entry);
+            }
+        }
+    }
+    (bypass_llm_apis, bypass_hosts)
+}
+
+/// Pushes updated `bypass_llm_apis` & `bypass_hosts` settings to a live `--tun-helper`
+/// over the authenticated loopback control channel without restarting TUN or re-prompting UAC.
+pub fn sync_live_tun_bypass(state: &AppState) {
+    let (bypass_llm_apis, bypass_hosts) = build_tun_bypass_config(state);
+    let msg = serde_json::json!({
+        "cmd": "update_bypass",
+        "bypassLlmApis": bypass_llm_apis,
+        "bypassHosts": bypass_hosts,
+    });
+    let line = format!("{}\n", msg);
+    let mut g = state.tun.inner.lock().unwrap();
+    if !g.running {
+        return;
+    }
+    if let Some(ref mut w) = g.ctrl_writer {
+        let _ = w.write_all(line.as_bytes());
+        let _ = w.flush();
+    }
+}
+
 fn reap_child_in_background(mut child: Child, terminate_first: bool) {
     let _ = thread::Builder::new()
         .name("rustsuite-tun-reaper".to_string())
@@ -389,20 +427,7 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
     state.proxy.set_tun_handoff_token(Some(token.clone()));
     guard.token_armed = true;
 
-    let bypass_llm_apis = state.mcp.config.read().unwrap().bypass_llm_apis;
-    let mut bypass_hosts: Vec<String> = Vec::new();
-    if bypass_llm_apis {
-        for h in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
-            bypass_hosts.push((*h).to_string());
-        }
-    }
-    for r in state.tls_passthrough.read().unwrap().iter() {
-        if r.enabled {
-            if let Some(entry) = format_bypass_host_rule(&r.host, &r.port) {
-                bypass_hosts.push(entry);
-            }
-        }
-    }
+    let (bypass_llm_apis, bypass_hosts) = build_tun_bypass_config(state);
 
     let session_cfg = TunHelperSessionConfig {
         ctrl_port,
@@ -1042,23 +1067,86 @@ fn run_tun_helper(session_path: &Path) {
     );
 
     let mut last_heartbeat = Instant::now();
-    let mut ctrl_buf = [0u8; 256];
+    let mut ctrl_buf = [0u8; 4096];
+    let mut ctrl_pending: Vec<u8> = Vec::new();
+    const MAX_CTRL_PENDING: usize = 256 * 1024;
 
     loop {
         if helper_terminated() {
             break;
         }
-        // Check control channel for stop command or GUI disconnect
-        match ctrl.read(&mut ctrl_buf) {
-            Ok(0) => break, // GUI exited or closed control socket!
-            Ok(n) => {
-                let s = String::from_utf8_lossy(&ctrl_buf[..n]);
-                if s.contains("stop") {
+        // Check control channel for live commands (`stop`, `update_bypass`) or GUI disconnect
+        let mut stop_requested = false;
+        loop {
+            match ctrl.read(&mut ctrl_buf) {
+                Ok(0) => {
+                    stop_requested = true; // GUI exited or closed control socket!
+                    break;
+                }
+                Ok(n) => {
+                    if ctrl_pending.len().saturating_add(n) > MAX_CTRL_PENDING {
+                        ctrl_pending.clear();
+                    }
+                    ctrl_pending.extend_from_slice(&ctrl_buf[..n]);
+                    while let Some(pos) = ctrl_pending.iter().position(|&b| b == b'\n') {
+                        let line_bytes: Vec<u8> = ctrl_pending.drain(..=pos).collect();
+                        let line = String::from_utf8_lossy(&line_bytes);
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                            match v.get("cmd").and_then(|c| c.as_str()) {
+                                Some("stop") => {
+                                    stop_requested = true;
+                                    break;
+                                }
+                                Some("update_bypass") => {
+                                    let bypass_llm_apis = v
+                                        .get("bypassLlmApis")
+                                        .and_then(|b| b.as_bool())
+                                        .unwrap_or(false);
+                                    let bypass_hosts = v
+                                        .get("bypassHosts")
+                                        .and_then(|arr| arr.as_array())
+                                        .map(|items| {
+                                            items
+                                                .iter()
+                                                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                                .collect::<Vec<String>>()
+                                        })
+                                        .unwrap_or_default();
+                                    stack.update_bypass(
+                                        bypass_llm_apis,
+                                        bypass_hosts,
+                                        driver.as_mut(),
+                                    );
+                                }
+                                _ => {}
+                            }
+                        } else if trimmed.contains("stop") {
+                            stop_requested = true;
+                            break;
+                        }
+                    }
+                    if stop_requested {
+                        break;
+                    }
+                }
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::Interrupted =>
+                {
+                    break;
+                }
+                Err(_) => {
+                    stop_requested = true;
                     break;
                 }
             }
-            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-            Err(_) => break,
+        }
+        if stop_requested {
+            break;
         }
 
         let did_work = stack.step(driver.as_mut());

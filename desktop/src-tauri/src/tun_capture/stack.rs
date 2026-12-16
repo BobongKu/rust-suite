@@ -149,6 +149,10 @@ struct ActiveTcpFlow {
     last_send_queue: usize,
     eof_since: Option<Instant>,
     last_activity: Instant,
+    bypassed: bool,
+    is_self_process: bool,
+    client_proc_name: Option<String>,
+    target_host_hint: Option<String>,
 }
 
 struct UdpNatEntry {
@@ -211,6 +215,78 @@ impl TunStack {
         s.active_flows = self.flows.len();
         s.dns_cached_hosts = self.dns_cache.len();
         s
+    }
+
+    /// Updates `bypass_llm_apis` and `bypass_hosts` live while TUN is running (without restarting
+    /// the OS TUN adapter), immediately resetting any existing non-self TCP flows whose bypass
+    /// classification flipped so apps reconnect cleanly along the newly selected path.
+    pub fn update_bypass(
+        &mut self,
+        bypass_llm_apis: bool,
+        bypass_hosts: Vec<String>,
+        driver: &mut dyn TunDriver,
+    ) {
+        let changed = self.cfg.bypass_llm_apis != bypass_llm_apis
+            || self.cfg.bypass_hosts != bypass_hosts;
+        self.cfg.bypass_llm_apis = bypass_llm_apis;
+        self.cfg.bypass_hosts = bypass_hosts;
+        if !changed {
+            return;
+        }
+        let mut drop_keys = Vec::new();
+        for (&key, flow) in self.flows.iter() {
+            if flow.is_self_process {
+                continue;
+            }
+            let should_bypass_now = self.should_bypass_flow(
+                key,
+                flow.client_proc_name.as_deref(),
+                flow.target_host_hint.as_deref(),
+            );
+            if should_bypass_now != flow.bypassed {
+                drop_keys.push(key);
+            }
+        }
+        if drop_keys.is_empty() {
+            return;
+        }
+        for &key in &drop_keys {
+            if let Some(flow) = self.flows.get(&key) {
+                let sock = self.sockets.get_mut::<TcpSocket>(flow.handle);
+                sock.abort();
+            }
+        }
+        // Poll once BEFORE removing sockets so smoltcp emits TCP RST frames into tx_queue.
+        let now = self.smol_now();
+        let _ = self.iface.poll(now, &mut self.vdev, &mut self.sockets);
+        while let Some(out_pkt) = self.vdev.tx_queue.pop_front() {
+            let _ = driver.write_packet(&out_pkt);
+        }
+        for key in drop_keys {
+            if let Some(flow) = self.flows.remove(&key) {
+                let _ = flow.backend.shutdown(Shutdown::Both);
+                self.sockets.remove(flow.handle);
+            }
+        }
+    }
+
+    fn should_bypass_flow(
+        &self,
+        key: TcpFlowKey,
+        client_proc_name: Option<&str>,
+        dns_host: Option<&str>,
+    ) -> bool {
+        let is_bypassed_ai_process = self.cfg.bypass_llm_apis
+            && client_proc_name.is_some_and(is_bypassed_ai_agent_process);
+        is_bypassed_ai_process
+            || dns_host.is_some_and(|h| {
+                TlsPassThrough::matches(&self.cfg.bypass_hosts, h, i32::from(key.dst_port))
+            })
+            || TlsPassThrough::matches(
+                &self.cfg.bypass_hosts,
+                &key.dst_ip.to_string(),
+                i32::from(key.dst_port),
+            )
     }
 
     fn smol_now(&self) -> SmolInstant {
@@ -562,25 +638,11 @@ impl TunStack {
             key.dst_port,
         );
         let pid = client_proc.as_ref().map(|p| p.pid).unwrap_or(0);
+        let client_proc_name = client_proc.as_ref().map(|p| p.name.clone());
         // Never feed Rust Suite's own sockets back into :8080 — always bypass directly over physical NIC!
         let is_self_process = pid != 0 && (pid == self.cfg.parent_pid || pid == std::process::id());
-        let is_bypassed_ai_process = self.cfg.bypass_llm_apis
-            && client_proc
-                .as_ref()
-                .is_some_and(|p| is_bypassed_ai_agent_process(&p.name));
-
         let is_bypassed = is_self_process
-            || is_bypassed_ai_process
-            || dns_host
-                .as_deref()
-                .is_some_and(|h| {
-                    TlsPassThrough::matches(&self.cfg.bypass_hosts, h, i32::from(key.dst_port))
-                })
-            || TlsPassThrough::matches(
-                &self.cfg.bypass_hosts,
-                &key.dst_ip.to_string(),
-                i32::from(key.dst_port),
-            );
+            || self.should_bypass_flow(key, client_proc_name.as_deref(), dns_host.as_deref());
 
         let (backend, preface, connecting) = if is_bypassed {
             // Non-blocking direct outbound connect over physical NIC (zero jitter, zero MITM!)
@@ -653,6 +715,10 @@ impl TunStack {
             last_send_queue: 0,
             eof_since: None,
             last_activity: now,
+            bypassed: is_bypassed,
+            is_self_process,
+            client_proc_name,
+            target_host_hint: dns_host,
         })
     }
 
@@ -2003,5 +2069,77 @@ mod tests {
         assert!(!is_bypassed_ai_agent_process("curl"));
         assert!(!is_bypassed_ai_agent_process("node"));
         assert!(!is_bypassed_ai_agent_process("TFTClient-Win64-Shipping"));
+    }
+
+    #[test]
+    fn live_update_bypass_resets_only_flipped_flows_with_tcp_rst() {
+        use std::net::TcpListener;
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let mut stack = TunStack::new(
+            TunStackConfig {
+                proxy_port,
+                handoff_token: "live-tok".to_string(),
+                parent_pid: 0,
+                outbound_iface: None,
+                bypass_hosts: vec!["daily-cloudcode-pa.googleapis.com".to_string()],
+                bypass_llm_apis: true,
+                drop_quic_udp_443: true,
+            },
+            TUN_MTU,
+        );
+        let normal_ip = Ipv4Addr::new(93, 184, 216, 34);
+        let syn = build_ipv4_tcp_packet(TUN_LOCAL_IP, 54001, normal_ip, 443, 1000, 0, 0x02, &[]);
+        let mut drv = MockTunDriver {
+            inbound: VecDeque::from([syn]),
+            outbound: Vec::new(),
+        };
+        stack.step(&mut drv);
+        let srv_seq = drv
+            .outbound
+            .drain(..)
+            .find_map(|p| {
+                if p.len() >= 40 && p[9] == 6 && (p[33] & 0x12) == 0x12 {
+                    Some(u32::from_be_bytes([p[24], p[25], p[26], p[27]]))
+                } else {
+                    None
+                }
+            })
+            .expect("must receive SYN-ACK");
+        // Complete handshake so socket enters Established
+        drv.inbound.push_back(build_ipv4_tcp_packet(
+            TUN_LOCAL_IP,
+            54001,
+            normal_ip,
+            443,
+            1001,
+            srv_seq + 1,
+            0x10,
+            &[],
+        ));
+        stack.step(&mut drv);
+        drv.outbound.clear();
+        assert_eq!(stack.stats().active_flows, 1);
+
+        // Simulate an already-bypassed AI agent flow in `flows` alongside the normal flow
+        let key = TcpFlowKey {
+            src_ip: TUN_LOCAL_IP,
+            src_port: 54001,
+            dst_ip: normal_ip,
+            dst_port: 443,
+        };
+        if let Some(f) = stack.flows.get_mut(&key) {
+            f.bypassed = true;
+            f.client_proc_name = Some("language_server_windows_x64".to_string());
+        }
+
+        // Turning bypass_llm_apis OFF live must emit a TCP RST and drop the previously bypassed flow
+        stack.update_bypass(false, Vec::new(), &mut drv);
+        assert_eq!(stack.stats().active_flows, 0);
+        assert!(
+            drv.outbound.iter().any(|p| p.len() >= 40 && p[9] == 6 && (p[33] & 0x04) != 0),
+            "live bypass flip must emit TCP RST so client reconnects through :8080"
+        );
     }
 }
