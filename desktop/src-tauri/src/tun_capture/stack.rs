@@ -54,6 +54,7 @@ pub struct TunStackConfig {
     pub parent_pid: u32,
     pub outbound_iface: Option<OutboundInterface>,
     pub bypass_hosts: Vec<String>,
+    pub bypass_llm_apis: bool,
     pub drop_quic_udp_443: bool,
 }
 
@@ -287,7 +288,7 @@ impl TunStack {
         }
 
         match proto {
-            6 => self.handle_inbound_tcp(pkt, ihl, src_ip, dst_ip),
+            6 => self.handle_inbound_tcp(pkt, ihl, src_ip, dst_ip, driver),
             17 => self.handle_inbound_udp(pkt, ihl, src_ip, dst_ip, driver),
             _ => {}
         }
@@ -446,15 +447,19 @@ impl TunStack {
         ihl: usize,
         src_ip: Ipv4Addr,
         dst_ip: Ipv4Addr,
+        driver: &mut dyn TunDriver,
     ) {
         if pkt.len() < ihl + 20 {
             return;
         }
         let src_port = u16::from_be_bytes([pkt[ihl], pkt[ihl + 1]]);
         let dst_port = u16::from_be_bytes([pkt[ihl + 2], pkt[ihl + 3]]);
+        if src_port == 0 || dst_port == 0 {
+            return;
+        }
         let flags = pkt[ihl + 13];
         // Require pure SYN (SYN=1, ACK=0, RST=0, FIN=0) and non-zero ports
-        let is_syn = (flags & 0x17) == 0x02 && src_port != 0 && dst_port != 0;
+        let is_syn = (flags & 0x17) == 0x02;
 
         let key = TcpFlowKey {
             src_ip,
@@ -462,6 +467,17 @@ impl TunStack {
             dst_ip,
             dst_port,
         };
+
+        // Immediately reset orphan non-SYN packets (e.g. pre-TUN persistent HTTP/2 or gRPC
+        // sockets whose subsequent PSH|ACK packets get re-routed into TUN when split routes
+        // come up) so the owning app receives an instant ECONNRESET and reconnects cleanly
+        // over TUN instead of blackholing for minutes.
+        if !is_syn && !self.flows.contains_key(&key) {
+            if let Some(rst) = build_ipv4_tcp_rst(pkt, ihl) {
+                let _ = driver.write_packet(&rst);
+            }
+            return;
+        }
 
         // If a stale closed/finishing flow reused the exact same 4-tuple, evict it cleanly first
         if is_syn {
@@ -548,8 +564,13 @@ impl TunStack {
         let pid = client_proc.as_ref().map(|p| p.pid).unwrap_or(0);
         // Never feed Rust Suite's own sockets back into :8080 — always bypass directly over physical NIC!
         let is_self_process = pid != 0 && (pid == self.cfg.parent_pid || pid == std::process::id());
+        let is_bypassed_ai_process = self.cfg.bypass_llm_apis
+            && client_proc
+                .as_ref()
+                .is_some_and(|p| is_bypassed_ai_agent_process(&p.name));
 
         let is_bypassed = is_self_process
+            || is_bypassed_ai_process
             || dns_host
                 .as_deref()
                 .is_some_and(|h| {
@@ -775,7 +796,7 @@ impl TunStack {
                 flow.eof_since = None;
             }
 
-            let idle_expired = now.duration_since(flow.last_activity) > Duration::from_secs(120);
+            let idle_expired = now.duration_since(flow.last_activity) > Duration::from_secs(600);
             if state == TcpState::Closed || idle_expired {
                 if state != TcpState::Closed {
                     sock.abort();
@@ -793,6 +814,17 @@ impl TunStack {
 
         progressed
     }
+}
+
+fn is_bypassed_ai_agent_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    stem == "antigravity"
+        || stem == "antigravity ide"
+        || stem == "antigravity helper"
+        || stem == "language_server"
+        || stem.starts_with("language_server_")
+        || stem.starts_with("language_server-")
 }
 
 fn is_would_block_or_connecting(e: &std::io::Error, connecting: bool) -> bool {
@@ -898,6 +930,89 @@ pub fn build_icmp_port_unreachable(
     let icmp_ck = ipv4_checksum(&out[20..]);
     out[22..24].copy_from_slice(&icmp_ck.to_be_bytes());
     out
+}
+
+/// Synthesizes a valid RFC 793 §3.4 IPv4 + TCP `RST` (or `RST|ACK` when the incoming segment
+/// had no `ACK` flag) to immediately reset unknown/pre-TUN established sockets routed into TUN.
+/// Returns `None` for incoming `RST` packets or malformed TCP headers.
+pub fn build_ipv4_tcp_rst(orig_pkt: &[u8], orig_ihl: usize) -> Option<Vec<u8>> {
+    if orig_ihl < 20 || orig_pkt.len() < orig_ihl + 20 || (orig_pkt[0] >> 4) != 4 || orig_pkt[9] != 6 {
+        return None;
+    }
+    let tcp_hdr_len = ((orig_pkt[orig_ihl + 12] >> 4) as usize) * 4;
+    if tcp_hdr_len < 20 || orig_ihl + tcp_hdr_len > orig_pkt.len() {
+        return None;
+    }
+    let in_flags = orig_pkt[orig_ihl + 13];
+    // Never generate a RST in response to an incoming RST
+    if (in_flags & 0x04) != 0 {
+        return None;
+    }
+    let in_src_ip = Ipv4Addr::new(orig_pkt[12], orig_pkt[13], orig_pkt[14], orig_pkt[15]);
+    let in_dst_ip = Ipv4Addr::new(orig_pkt[16], orig_pkt[17], orig_pkt[18], orig_pkt[19]);
+    let in_src_port = u16::from_be_bytes([orig_pkt[orig_ihl], orig_pkt[orig_ihl + 1]]);
+    let in_dst_port = u16::from_be_bytes([orig_pkt[orig_ihl + 2], orig_pkt[orig_ihl + 3]]);
+    if in_src_port == 0 || in_dst_port == 0 {
+        return None;
+    }
+    let in_seq = u32::from_be_bytes([
+        orig_pkt[orig_ihl + 4],
+        orig_pkt[orig_ihl + 5],
+        orig_pkt[orig_ihl + 6],
+        orig_pkt[orig_ihl + 7],
+    ]);
+    let in_ack = u32::from_be_bytes([
+        orig_pkt[orig_ihl + 8],
+        orig_pkt[orig_ihl + 9],
+        orig_pkt[orig_ihl + 10],
+        orig_pkt[orig_ihl + 11],
+    ]);
+
+    let ip_total_len = u16::from_be_bytes([orig_pkt[2], orig_pkt[3]]) as usize;
+    let effective_len = ip_total_len.min(orig_pkt.len());
+    let payload_len = effective_len.saturating_sub(orig_ihl + tcp_hdr_len);
+
+    let (out_seq, out_ack, out_flags) = if (in_flags & 0x10) != 0 {
+        (in_ack, 0u32, 0x04u8) // RST
+    } else {
+        let seg_len = (payload_len as u32)
+            .wrapping_add(u32::from((in_flags & 0x02) != 0))
+            .wrapping_add(u32::from((in_flags & 0x01) != 0));
+        (0u32, in_seq.wrapping_add(seg_len), 0x14u8) // RST | ACK
+    };
+
+    let mut out = vec![0u8; 40];
+    // IPv4 header
+    out[0] = 0x45;
+    out[2..4].copy_from_slice(&40u16.to_be_bytes());
+    let ip_id = NEXT_IPV4_FRAG_ID.fetch_add(1, Ordering::Relaxed);
+    out[4..6].copy_from_slice(&ip_id.to_be_bytes());
+    out[6..8].copy_from_slice(&[0x40, 0x00]); // DF
+    out[8] = 64;
+    out[9] = 6; // TCP
+    out[12..16].copy_from_slice(&in_dst_ip.octets());
+    out[16..20].copy_from_slice(&in_src_ip.octets());
+    let ip_ck = ipv4_checksum(&out[..20]);
+    out[10..12].copy_from_slice(&ip_ck.to_be_bytes());
+
+    // TCP header
+    out[20..22].copy_from_slice(&in_dst_port.to_be_bytes());
+    out[22..24].copy_from_slice(&in_src_port.to_be_bytes());
+    out[24..28].copy_from_slice(&out_seq.to_be_bytes());
+    out[28..32].copy_from_slice(&out_ack.to_be_bytes());
+    out[32] = 0x50; // data offset = 20 bytes
+    out[33] = out_flags;
+
+    let mut pseudo = [0u8; 32];
+    pseudo[0..4].copy_from_slice(&in_dst_ip.octets());
+    pseudo[4..8].copy_from_slice(&in_src_ip.octets());
+    pseudo[8] = 0;
+    pseudo[9] = 6;
+    pseudo[10..12].copy_from_slice(&20u16.to_be_bytes());
+    pseudo[12..32].copy_from_slice(&out[20..40]);
+    let tcp_ck = ipv4_checksum(&pseudo);
+    out[36..38].copy_from_slice(&tcp_ck.to_be_bytes());
+    Some(out)
 }
 
 pub fn build_ipv4_udp_packet(
@@ -1294,6 +1409,7 @@ mod tests {
                 parent_pid: 0,
                 outbound_iface: None,
                 bypass_hosts: Vec::new(),
+                bypass_llm_apis: false,
                 drop_quic_udp_443: true,
             },
             TUN_MTU,
@@ -1403,6 +1519,7 @@ mod tests {
                 parent_pid: 0,
                 outbound_iface: None,
                 bypass_hosts: Vec::new(),
+                bypass_llm_apis: false,
                 drop_quic_udp_443: true,
             },
             TUN_MTU,
@@ -1626,6 +1743,7 @@ mod tests {
                 parent_pid: 0,
                 outbound_iface: None,
                 bypass_hosts: Vec::new(),
+                bypass_llm_apis: false,
                 drop_quic_udp_443: true,
             },
             TUN_MTU,
@@ -1687,6 +1805,7 @@ mod tests {
                 parent_pid: 0,
                 outbound_iface: None,
                 bypass_hosts: Vec::new(),
+                bypass_llm_apis: false,
                 drop_quic_udp_443: true,
             },
             TUN_MTU,
@@ -1780,5 +1899,109 @@ mod tests {
             "all 32 KiB of buffered response data must be delivered before close"
         );
         assert_eq!(received, expected_body);
+    }
+
+    #[test]
+    fn orphan_non_syn_tcp_packet_gets_immediate_rfc793_rst() {
+        let mut stack = TunStack::new(
+            TunStackConfig {
+                proxy_port: 8080,
+                handoff_token: "rst-tok".to_string(),
+                parent_pid: 0,
+                outbound_iface: None,
+                bypass_hosts: Vec::new(),
+                bypass_llm_apis: true,
+                drop_quic_udp_443: true,
+            },
+            TUN_MTU,
+        );
+        // Simulate a pre-TUN established socket bound to the physical NIC IP (not 10.198.0.1)
+        let phys_ip = Ipv4Addr::new(192, 168, 1, 50);
+        let remote_ip = Ipv4Addr::new(172, 217, 116, 4);
+        let psh_ack = build_ipv4_tcp_packet(
+            phys_ip,
+            56310,
+            remote_ip,
+            443,
+            9000,
+            42000,
+            0x18, // PSH | ACK
+            b"http2-data",
+        );
+        let bare_fin = build_ipv4_tcp_packet(
+            phys_ip,
+            56311,
+            remote_ip,
+            443,
+            7000,
+            0,
+            0x01, // FIN (no ACK)
+            b"abc",
+        );
+        let incoming_rst = build_ipv4_tcp_packet(
+            phys_ip,
+            56312,
+            remote_ip,
+            443,
+            100,
+            200,
+            0x04, // RST (must never trigger another RST)
+            &[],
+        );
+
+        let mut drv = MockTunDriver {
+            inbound: VecDeque::from([psh_ack, bare_fin, incoming_rst]),
+            outbound: Vec::new(),
+        };
+        assert!(stack.step(&mut drv));
+        assert_eq!(stack.stats().active_flows, 0);
+        assert_eq!(drv.outbound.len(), 2, "must emit exactly 2 RST replies (none for incoming RST)");
+
+        // 1. Verify PSH|ACK -> RST (seq = incoming ACK = 42000)
+        let r1 = &drv.outbound[0];
+        assert_eq!(r1.len(), 40);
+        assert_eq!(ipv4_checksum(&r1[..20]), 0, "RST IPv4 checksum must be valid");
+        assert_eq!(&r1[12..16], &remote_ip.octets());
+        assert_eq!(&r1[16..20], &phys_ip.octets());
+        assert_eq!(u16::from_be_bytes([r1[20], r1[21]]), 443);
+        assert_eq!(u16::from_be_bytes([r1[22], r1[23]]), 56310);
+        assert_eq!(u32::from_be_bytes([r1[24], r1[25], r1[26], r1[27]]), 42000);
+        assert_eq!(r1[33], 0x04, "ACKed orphan must receive plain RST");
+        let mut pseudo1 = [0u8; 32];
+        pseudo1[0..4].copy_from_slice(&r1[12..16]);
+        pseudo1[4..8].copy_from_slice(&r1[16..20]);
+        pseudo1[9] = 6;
+        pseudo1[10..12].copy_from_slice(&20u16.to_be_bytes());
+        pseudo1[12..32].copy_from_slice(&r1[20..40]);
+        assert_eq!(ipv4_checksum(&pseudo1), 0, "RST TCP checksum must be valid");
+
+        // 2. Verify un-ACKed FIN+3B -> RST|ACK (seq = 0, ack = 7000 + 3 + 1 = 7004)
+        let r2 = &drv.outbound[1];
+        assert_eq!(r2.len(), 40);
+        assert_eq!(ipv4_checksum(&r2[..20]), 0);
+        assert_eq!(u32::from_be_bytes([r2[24], r2[25], r2[26], r2[27]]), 0);
+        assert_eq!(u32::from_be_bytes([r2[28], r2[29], r2[30], r2[31]]), 7004);
+        assert_eq!(r2[33], 0x14, "un-ACKed orphan must receive RST|ACK");
+        let mut pseudo2 = [0u8; 32];
+        pseudo2[0..4].copy_from_slice(&r2[12..16]);
+        pseudo2[4..8].copy_from_slice(&r2[16..20]);
+        pseudo2[9] = 6;
+        pseudo2[10..12].copy_from_slice(&20u16.to_be_bytes());
+        pseudo2[12..32].copy_from_slice(&r2[20..40]);
+        assert_eq!(ipv4_checksum(&pseudo2), 0, "RST|ACK TCP checksum must be valid");
+    }
+
+    #[test]
+    fn ai_agent_process_bypass_matches_antigravity_and_language_server_only() {
+        assert!(is_bypassed_ai_agent_process("language_server_windows_x64"));
+        assert!(is_bypassed_ai_agent_process("language_server_windows_x64.exe"));
+        assert!(is_bypassed_ai_agent_process("language_server_macos_arm64"));
+        assert!(is_bypassed_ai_agent_process("language_server_linux_x64"));
+        assert!(is_bypassed_ai_agent_process("Antigravity"));
+        assert!(is_bypassed_ai_agent_process("Antigravity IDE"));
+        assert!(!is_bypassed_ai_agent_process("chrome"));
+        assert!(!is_bypassed_ai_agent_process("curl"));
+        assert!(!is_bypassed_ai_agent_process("node"));
+        assert!(!is_bypassed_ai_agent_process("TFTClient-Win64-Shipping"));
     }
 }

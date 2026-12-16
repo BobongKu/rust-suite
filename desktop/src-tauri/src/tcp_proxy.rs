@@ -16,7 +16,7 @@ use std::sync::Condvar;
 const MAX_TCP_HISTORY: usize = 2000;
 const MAX_TCP_ACTIVE_CONNECTIONS: usize = 1024;
 const RELAY_WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
-const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_OUTBOUND_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 const TCP_CODEC_KEY: &str = "tcp.codec.v2.json";
 const TCP_CODEC_PROFILES_KEY: &str = "tcp.codec.profiles.v1.json";
@@ -1644,9 +1644,12 @@ fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<Tcp
             format!("Cannot resolve {}", addr_str),
         ));
     }
-    // On macOS, `localhost` resolves ::1 before 127.0.0.1; prefer IPv4 first for localhost
+    // Prefer IPv4 first for `localhost` (macOS resolves ::1 first) AND whenever Transparent TUN
+    // outbound interface binding is active (TUN split routes / macOS `-ifscope` are IPv4-first),
     // while still falling back across every resolved address (IPv4 & IPv6).
-    if host.eq_ignore_ascii_case("localhost") {
+    if clean.eq_ignore_ascii_case("localhost")
+        || rustsuite_core::core::outbound_bind::outbound_interface().is_some()
+    {
         addrs.sort_by_key(|a| !a.is_ipv4());
     }
     let per_addr_ms = if addrs.len() > 1 {
@@ -2651,7 +2654,9 @@ pub fn handle_unified_tunnel(
                                 break;
                             }
                         }
-                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(ref e)
+                            if e.kind() == ErrorKind::WouldBlock
+                                || e.kind() == ErrorKind::Interrupted => {}
                         Err(_) => {
                             client_eof = true;
                             c2s_out.mark_eof();
@@ -2698,7 +2703,9 @@ pub fn handle_unified_tunnel(
                                 break;
                             }
                         }
-                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(ref e)
+                            if e.kind() == ErrorKind::WouldBlock
+                                || e.kind() == ErrorKind::Interrupted => {}
                         Err(_) => {
                             upstream_eof = true;
                             s2c_out.mark_eof();
@@ -2781,7 +2788,9 @@ pub fn handle_unified_tunnel(
                                 break;
                             }
                         }
-                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(ref e)
+                            if e.kind() == ErrorKind::WouldBlock
+                                || e.kind() == ErrorKind::Interrupted => {}
                         Err(_) => {
                             client_eof = true;
                             c2s_out.mark_eof();
@@ -2813,7 +2822,9 @@ pub fn handle_unified_tunnel(
                                 break;
                             }
                         }
-                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(ref e)
+                            if e.kind() == ErrorKind::WouldBlock
+                                || e.kind() == ErrorKind::Interrupted => {}
                         Err(_) => {
                             upstream_eof = true;
                             s2c_out.mark_eof();

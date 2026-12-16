@@ -1872,7 +1872,9 @@ enum TunnelPeek {
 
 fn peek_tls_client_hello_full(client: &TcpStream, initial_len: usize, buf: &mut [u8; 4096]) -> Vec<u8> {
     let mut total = initial_len;
-    // Wait briefly (up to 20ms) if the full TLS ClientHello record hasn't arrived yet so SNI + ALPN are intact
+    // Wait briefly (up to 150ms; exits immediately once the full record arrives) so multi-segment
+    // post-quantum ClientHellos (e.g. X25519MLKEM768) keep SNI + ALPN intact even under Windows'
+    // 15.6ms timer granularity.
     let record_len = if total >= 5 {
         5 + u16::from_be_bytes([buf[3], buf[4]]) as usize
     } else {
@@ -1881,7 +1883,7 @@ fn peek_tls_client_hello_full(client: &TcpStream, initial_len: usize, buf: &mut 
     let want = record_len.min(buf.len());
     if total < want {
         let _ = client.set_nonblocking(true);
-        let deadline = Instant::now() + Duration::from_millis(20);
+        let deadline = Instant::now() + Duration::from_millis(150);
         while Instant::now() < deadline && total < want {
             match client.peek(buf) {
                 Ok(m) if m > total => total = m,

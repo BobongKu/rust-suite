@@ -23,10 +23,21 @@ impl TlsPassThrough {
         "claude.ai",
         "api.deepseek.com",
         "generativelanguage.googleapis.com",
+        "*.generativelanguage.googleapis.com",
         "aiplatform.googleapis.com",
+        "*-aiplatform.googleapis.com",
         "cloudcode-pa.googleapis.com",
         "daily-cloudcode-pa.googleapis.com",
+        "*-cloudcode-pa.googleapis.com",
         "*.cloudcode-pa.googleapis.com",
+        "cloudcode-pa.sandbox.googleapis.com",
+        "*-cloudcode-pa.sandbox.googleapis.com",
+        "*.cloudcode-pa.sandbox.googleapis.com",
+        "cloudaicompanion.googleapis.com",
+        "*-cloudaicompanion.googleapis.com",
+        "antigravity-pa.googleapis.com",
+        "*-antigravity-pa.googleapis.com",
+        "*.antigravity.google",
         "aicode.googleapis.com",
         "oauth2.googleapis.com",
         "openrouter.ai",
@@ -226,5 +237,31 @@ mod tests {
             8443
         ));
         assert!(TlsPassThrough::matches_one("2001:db8::*", "2001:db8::1", 443));
+    }
+
+    #[test]
+    fn default_llm_bypass_covers_antigravity_and_cloudcode_sandbox_hosts() {
+        let entries: Vec<String> = TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        for host in [
+            "daily-cloudcode-pa.googleapis.com",
+            "daily-cloudcode-pa.sandbox.googleapis.com",
+            "autopush-cloudcode-pa.sandbox.googleapis.com",
+            "antigravity-pa.googleapis.com",
+            "api.antigravity.google",
+            "antigravity.google",
+            "us-central1-aiplatform.googleapis.com",
+            "cloudaicompanion.googleapis.com",
+        ] {
+            assert!(
+                TlsPassThrough::matches(&entries, host, 443),
+                "expected DEFAULT_LLM_API_BYPASS_HOSTS to match {}",
+                host
+            );
+        }
+        assert!(!TlsPassThrough::matches(&entries, "example.com", 443));
+        assert!(!TlsPassThrough::matches(&entries, "maps.googleapis.com", 443));
     }
 }

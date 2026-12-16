@@ -630,7 +630,10 @@ impl WinTunDriver {
         }
         driver.ip_row = Some(ip_row);
 
-        // 2. Configure IPv4 MTU (1500) and low interface metric (5)
+        // 2. Configure IPv4 MTU (1500), low interface metric (5), and Weak Host send/receive ONLY on
+        //    the virtual Wintun adapter so Windows delivers our synthesized TCP RSTs (for pre-TUN
+        //    established sockets bound to the physical NIC IP) and physical-IP-bound UDP/DNS replies
+        //    instead of silently dropping them under Windows' default Strong Host Model.
         let mut if_row: MIB_IPINTERFACE_ROW = unsafe { std::mem::zeroed() };
         unsafe {
             InitializeIpInterfaceEntry(&mut if_row);
@@ -641,6 +644,8 @@ impl WinTunDriver {
                 if_row.NlMtu = TUN_MTU as u32;
                 if_row.UseAutomaticMetric = 0;
                 if_row.Metric = 5;
+                if_row.WeakHostSend = 1;
+                if_row.WeakHostReceive = 1;
                 let _ = SetIpInterfaceEntry(&mut if_row);
             }
         }

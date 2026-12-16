@@ -64,6 +64,8 @@ struct TunHelperSessionConfig {
     outbound_iface_name: Option<String>,
     outbound_iface_index: Option<u32>,
     bypass_hosts: Vec<String>,
+    #[serde(default)]
+    bypass_llm_apis: bool,
     drop_quic_udp_443: bool,
 }
 
@@ -387,8 +389,9 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
     state.proxy.set_tun_handoff_token(Some(token.clone()));
     guard.token_armed = true;
 
+    let bypass_llm_apis = state.mcp.config.read().unwrap().bypass_llm_apis;
     let mut bypass_hosts: Vec<String> = Vec::new();
-    if state.mcp.config.read().unwrap().bypass_llm_apis {
+    if bypass_llm_apis {
         for h in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
             bypass_hosts.push((*h).to_string());
         }
@@ -409,6 +412,7 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
         outbound_iface_name: Some(outbound.name.clone()),
         outbound_iface_index: Some(outbound.index),
         bypass_hosts,
+        bypass_llm_apis,
         drop_quic_udp_443: true,
     };
     let base = runtime_base_dir(state);
@@ -947,9 +951,41 @@ fn open_os_tun_driver(
     }
 }
 
+#[cfg(target_os = "windows")]
+struct WindowsHighResTimerGuard(bool);
+
+#[cfg(target_os = "windows")]
+impl WindowsHighResTimerGuard {
+    fn acquire() -> Self {
+        #[link(name = "winmm")]
+        extern "system" {
+            fn timeBeginPeriod(u_period: u32) -> u32;
+        }
+        let ok = unsafe { timeBeginPeriod(1) } == 0;
+        Self(ok)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsHighResTimerGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            #[link(name = "winmm")]
+            extern "system" {
+                fn timeEndPeriod(u_period: u32) -> u32;
+            }
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+
 fn run_tun_helper(session_path: &Path) {
     #[cfg(any(unix, target_os = "windows"))]
     install_helper_signal_handlers();
+    #[cfg(target_os = "windows")]
+    let _timer_guard = WindowsHighResTimerGuard::acquire();
 
     let runtime_tun_dir = session_path.parent().map(Path::to_path_buf);
     let cfg = match read_and_consume_session_file(session_path) {
@@ -999,6 +1035,7 @@ fn run_tun_helper(session_path: &Path) {
             parent_pid: cfg.parent_pid,
             outbound_iface,
             bypass_hosts: cfg.bypass_hosts.clone(),
+            bypass_llm_apis: cfg.bypass_llm_apis,
             drop_quic_udp_443: cfg.drop_quic_udp_443,
         },
         driver.mtu(),
@@ -1127,6 +1164,7 @@ mod tests {
             outbound_iface_name: Some("en0".to_string()),
             outbound_iface_index: Some(1),
             bypass_hosts: vec!["example.com:443".to_string()],
+            bypass_llm_apis: true,
             drop_quic_udp_443: true,
         };
         let bytes = serde_json::to_vec(&cfg).unwrap();
