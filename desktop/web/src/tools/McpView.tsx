@@ -12,12 +12,14 @@ import {
   Search,
   Shield,
   Square,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { backend } from "@/bridge/client";
 import type {
+  CaptureMode,
   McpConfigDto,
   McpLogEntryDto,
   McpProfileId,
@@ -787,8 +789,7 @@ export function McpView({
   // Client setup tab & snippet profile
   const [snippetTab, setSnippetTab] = React.useState<ClientSnippetTab>("plugin");
   const [snippetProfile, setSnippetProfile] = React.useState<McpProfileId>("core");
-  const [systemProxyBusy, setSystemProxyBusy] = React.useState(false);
-  const [caTrustBusy, setCaTrustBusy] = React.useState(false);
+  const [captureModeBusy, setCaptureModeBusy] = React.useState(false);
   const [clearBypassBusy, setClearBypassBusy] = React.useState(false);
 
   // Activity history filters & inspector state
@@ -887,37 +888,30 @@ export function McpView({
     });
   }, [hostDraft, portDraft, maxBodyDraft, saveConfigPatch]);
 
-  const handleToggleSystemProxy = React.useCallback(
-    async (enabled: boolean) => {
-      setSystemProxyBusy(true);
+  const handleSetCaptureMode = React.useCallback(
+    async (mode: CaptureMode) => {
+      setCaptureModeBusy(true);
       setLocalError(null);
       try {
-        const next = await backend.mcpSetSystemProxy(enabled);
+        const next = await backend.proxyCaptureSetMode(mode);
         onStatusChange(next);
       } catch (err) {
         reportError(err);
       } finally {
-        setSystemProxyBusy(false);
+        setCaptureModeBusy(false);
       }
     },
     [onStatusChange, reportError],
   );
 
-  const handleToggleOsCaTrust = React.useCallback(
-    async (trusted: boolean) => {
-      setCaTrustBusy(true);
-      setLocalError(null);
-      try {
-        const next = await backend.mcpSetOsCaTrust(trusted);
-        onStatusChange(next);
-      } catch (err) {
-        reportError(err);
-      } finally {
-        setCaTrustBusy(false);
-      }
-    },
-    [onStatusChange, reportError],
-  );
+  const handleOpenProxyTerminal = React.useCallback(async () => {
+    setLocalError(null);
+    try {
+      await backend.proxyLaunchTerminal();
+    } catch (err) {
+      reportError(err);
+    }
+  }, [reportError]);
 
   const handleClearAutoBypassed = React.useCallback(async () => {
     setClearBypassBusy(true);
@@ -1079,8 +1073,14 @@ export function McpView({
     !isLoopbackHost(status.config.host) && !status.config.requireAuth;
 
   const activeError = localError || status.lastError || status.systemProxyError;
-  const anyLiveProxyActive =
-    status.config.agentProxyEnabled || status.systemProxyEnabled;
+  const captureMode: CaptureMode =
+    status.captureMode ??
+    (status.systemProxyEnabled
+      ? "system"
+      : status.config.agentProxyEnabled
+        ? "cli"
+        : "off");
+  const anyLiveProxyActive = captureMode !== "off";
 
   const subTabs = React.useMemo(
     () => [
@@ -2102,188 +2102,86 @@ export function McpView({
               </div>
             </div>
 
-            {/* Live Proxy Bridge (No Agent Restart) */}
+            {/* Unified Traffic Capture Summary Strip (controlled globally from TopBar) */}
             <section className="overflow-hidden rounded-lg border border-border bg-card">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-                <div className="flex items-center gap-2">
-                  <Radio className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  <h3 className="text-xs font-semibold text-foreground">
-                    {t("mcp.liveProxyTitle")}
-                  </h3>
-                  <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 text-xs font-medium text-foreground">
-                    <span
-                      className={cn(
-                        "h-1.5 w-1.5 rounded-full",
-                        anyLiveProxyActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
-                      )}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {anyLiveProxyActive ? t("mcp.proxyActiveBadge") : t("mcp.proxyOffBadge")}
-                    </span>
-                  </span>
-                </div>
-                {status.proxyUrl && (
-                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {status.proxyUrl}
-                    {status.socks5Url ? ` · ${status.socks5Url}` : ""}
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 divide-y divide-border lg:grid-cols-3 lg:divide-x lg:divide-y-0">
-                <label className="flex cursor-pointer items-start justify-between gap-3 px-4 py-3">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">
-                      {t("mcp.agentProxyToggle")}
-                    </div>
-                    <div className="text-xs leading-relaxed text-muted-foreground">
-                      {t("mcp.agentProxyHint")}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={status.config.agentProxyEnabled}
-                    onCheckedChange={(checked) =>
-                      void saveConfigPatch({ agentProxyEnabled: checked })
-                    }
-                    aria-label={t("mcp.agentProxyToggle")}
-                  />
-                </label>
-
-                <label
-                  className={cn(
-                    "flex items-start justify-between gap-3 px-4 py-3",
-                    status.systemProxySupported ? "cursor-pointer" : "opacity-65",
-                  )}
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">
-                      {t("mcp.systemProxyToggle")}
-                    </div>
-                    <div className="text-xs leading-relaxed text-muted-foreground">
-                      {status.systemProxySupported
-                        ? t("mcp.systemProxyHint")
-                        : t("mcp.systemProxyUnsupported")}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={status.systemProxyEnabled}
-                    disabled={!status.systemProxySupported || systemProxyBusy}
-                    onCheckedChange={(checked) => void handleToggleSystemProxy(checked)}
-                    aria-label={t("mcp.systemProxyToggle")}
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-start justify-between gap-3 px-4 py-3">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-xs font-medium text-foreground">
-                      {t("mcp.bypassLlmApis")}
-                    </div>
-                    <div className="text-xs leading-relaxed text-muted-foreground">
-                      {t("mcp.bypassLlmApisHint")}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={status.config.bypassLlmApis}
-                    onCheckedChange={(checked) =>
-                      void saveConfigPatch({ bypassLlmApis: checked })
-                    }
-                    aria-label={t("mcp.bypassLlmApis")}
-                  />
-                </label>
-              </div>
-
-              <div className="grid grid-cols-1 divide-y divide-border border-t border-border bg-[var(--chrome)]/50 md:grid-cols-2 md:divide-x md:divide-y-0">
-                <div className="flex items-center justify-between gap-2 px-4 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Radio className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {t("mcp.caPublicBundle")}
+                      <h3 className="text-xs font-semibold text-foreground">
+                        {t("capture.summaryTitle")}
+                      </h3>
+                      <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 text-xs font-medium text-foreground">
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            anyLiveProxyActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {captureMode === "system"
+                            ? t("capture.pillSystem")
+                            : captureMode === "cli"
+                              ? t("capture.pillCli")
+                              : t("capture.pillOff")}
+                        </span>
                       </span>
-                      {status.osCaTrustSupported && (
-                        <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium text-foreground">
-                          <span
-                            className={cn(
-                              "h-1.5 w-1.5 rounded-full",
-                              status.caTrustedInOs
-                                ? "bg-[var(--ok-fg)]"
-                                : "bg-[var(--warn-fg)]",
-                            )}
-                            aria-hidden="true"
-                          />
-                          <span>
-                            {status.caTrustedInOs
-                              ? t("mcp.caTrustedBadge")
-                              : t("mcp.caUntrustedBadge")}
-                          </span>
+                      {status.proxyUrl && (
+                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                          {status.proxyUrl}
+                          {status.socks5Url ? ` · ${status.socks5Url}` : ""}
                         </span>
                       )}
                     </div>
-                    <div className="truncate font-mono text-xs text-foreground">
-                      {status.caBundlePath || "~/.rustsuite/ca/public/ca-bundle.pem"}
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {status.osCaTrustSupported && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        disabled={caTrustBusy}
-                        onClick={() => void handleToggleOsCaTrust(!status.caTrustedInOs)}
-                        className="h-6 px-2 text-xs"
-                      >
-                        {caTrustBusy
-                          ? t("mcp.caTrustBusy")
-                          : status.caTrustedInOs
-                            ? t("mcp.caUntrustBtn")
-                            : t("mcp.caTrustBtn")}
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-xs"
-                      onClick={() => copyText("ca-bundle", status.caBundlePath)}
-                      aria-label={t("common.copy")}
-                      title={status.caBundlePath}
-                    >
-                      {copiedKey === "ca-bundle" ? (
-                        <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      {t("capture.summaryManageHint")}
+                    </p>
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 px-4 py-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-muted-foreground">
-                      {t("mcp.liveEnvFile")}
-                    </div>
-                    <div className="truncate font-mono text-xs text-foreground">
-                      {status.proxyEnvPath || "~/.rustsuite/proxy-active.env"}
-                    </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <div
+                    role="group"
+                    aria-label={t("capture.modeGroupLabel")}
+                    className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+                  >
+                    {(
+                      [
+                        ["off", t("capture.pillOff"), false],
+                        ["cli", t("capture.pillCli"), false],
+                        ["system", t("capture.pillSystem"), !status.systemProxySupported],
+                      ] as [CaptureMode, string, boolean][]
+                    ).map(([id, label, disabled]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={captureMode === id}
+                        disabled={captureModeBusy || disabled}
+                        onClick={() => void handleSetCaptureMode(id)}
+                        className={cn(
+                          "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          captureMode === id
+                            ? "bg-background text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground",
+                          (captureModeBusy || disabled) && "cursor-not-allowed opacity-50",
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
                   <Button
                     type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    onClick={() =>
-                      copyText(
-                        "proxy-env",
-                        `[ -f "${status.proxyEnvPath}" ] && . "${status.proxyEnvPath}"`,
-                      )
-                    }
-                    aria-label={t("common.copy")}
-                    title={status.proxyEnvPath}
+                    variant="outline"
+                    size="xs"
+                    disabled={!status.proxyUrl}
+                    onClick={() => void handleOpenProxyTerminal()}
+                    className="h-7 gap-1.5 px-2.5 text-xs"
                   >
-                    {copiedKey === "proxy-env" ? (
-                      <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
+                    <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>{t("capture.openTerminal")}</span>
                   </Button>
                 </div>
               </div>

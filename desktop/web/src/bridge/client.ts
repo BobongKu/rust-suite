@@ -8,6 +8,8 @@ import type {
   SurfaceEndpointDto,
   SurfacePrincipalDto,
   BrowserNoiseConfigDto,
+  CaptureDiagnoseDto,
+  CaptureMode,
   DecodedMessageDto,
   DecoderAnalysisDto,
   DecoderStep,
@@ -4427,6 +4429,54 @@ export const backend = {
     return st;
   },
 
+  async proxyCaptureSetMode(mode: CaptureMode): Promise<McpStatusDto> {
+    if (isTauri()) return tauriInvoke("proxy_capture_set_mode", { mode });
+    previewMcpConfig = {
+      ...previewMcpConfig,
+      agentProxyEnabled: mode === "cli" || mode === "system",
+    };
+    previewSystemProxyEnabled = mode === "system";
+    const st = buildPreviewMcpStatus();
+    emitLocal("mcp-status-changed", st);
+    return st;
+  },
+
+  async proxyLaunchTerminal(): Promise<string> {
+    if (isTauri()) return tauriInvoke("proxy_launch_terminal");
+    return "Terminal (preview)";
+  },
+
+  async proxyCaptureDiagnose(): Promise<CaptureDiagnoseDto> {
+    if (isTauri()) return tauriInvoke("proxy_capture_diagnose");
+    const mode: CaptureMode = previewSystemProxyEnabled
+      ? "system"
+      : previewMcpConfig.agentProxyEnabled
+        ? "cli"
+        : "off";
+    return {
+      ok: true,
+      captureMode: mode,
+      proxyListening: true,
+      proxyUrl: "http://127.0.0.1:8080",
+      interceptActive: false,
+      caPemExists: true,
+      caBundleExists: true,
+      caTrustedInOs: previewCaTrustedInOs,
+      osCaTrustSupported: true,
+      cliBridgeActive: mode !== "off",
+      systemProxyActive: mode === "system",
+      watchdogActive: mode !== "off",
+      curlTlsBackend: "OpenSSL / LibreSSL (CA bundle)",
+      autoBypassedHosts: [...previewAutoBypassedHosts],
+      liveProbeOk: true,
+      liveProbeDetail: "Proxy listener 127.0.0.1:8080 responded 200 OK (/cert/spki)",
+      hints:
+        mode === "system" && !previewCaTrustedInOs
+          ? ["System + CLI mode is active, but Rust Suite CA is not yet trusted by the OS."]
+          : [],
+    };
+  },
+
   async mcpRotateToken(): Promise<McpStatusDto> {
     if (isTauri()) return tauriInvoke("mcp_rotate_token");
     previewMcpConfig = {
@@ -6462,6 +6512,12 @@ function buildPreviewMcpStatus(): McpStatusDto {
     systemProxyEnabled: previewSystemProxyEnabled,
     systemProxySupported: true,
     systemProxyError: null,
+    captureMode: previewSystemProxyEnabled
+      ? "system"
+      : previewMcpConfig.agentProxyEnabled
+        ? "cli"
+        : "off",
+    watchdogActive: previewSystemProxyEnabled || previewMcpConfig.agentProxyEnabled,
     caTrustedInOs: previewCaTrustedInOs,
     osCaTrustSupported: true,
     autoBypassedHosts: [...previewAutoBypassedHosts],

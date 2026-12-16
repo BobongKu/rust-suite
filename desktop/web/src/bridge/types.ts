@@ -693,6 +693,27 @@ export interface ProjectOpenResultDto {
 
 export type McpRiskLevel = "read" | "write" | "active";
 export type McpProfileId = "core" | "surface" | "web" | "tcp" | "browser" | "full";
+export type CaptureMode = "off" | "cli" | "system";
+
+export interface CaptureDiagnoseDto {
+  ok: boolean;
+  captureMode: CaptureMode;
+  proxyListening: boolean;
+  proxyUrl: string | null;
+  interceptActive: boolean;
+  caPemExists: boolean;
+  caBundleExists: boolean;
+  caTrustedInOs: boolean;
+  osCaTrustSupported: boolean;
+  cliBridgeActive: boolean;
+  systemProxyActive: boolean;
+  watchdogActive: boolean;
+  curlTlsBackend: string;
+  autoBypassedHosts: string[];
+  liveProbeOk: boolean;
+  liveProbeDetail: string;
+  hints: string[];
+}
 
 export interface McpConfigDto {
   host: string;
@@ -756,6 +777,8 @@ export interface McpStatusDto {
   systemProxyEnabled: boolean;
   systemProxySupported: boolean;
   systemProxyError: string | null;
+  captureMode: CaptureMode;
+  watchdogActive: boolean;
   caTrustedInOs: boolean;
   osCaTrustSupported: boolean;
   autoBypassedHosts: string[];

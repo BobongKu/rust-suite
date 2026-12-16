@@ -40,6 +40,7 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { THEME_PRESETS } from "@/lib/themes";
 import { formatShortcut } from "@/lib/platform";
 import { BrandMark } from "@/components/workbench/BrandMark";
+import { CaptureControl } from "@/components/workbench/CaptureControl";
 import {
   WindowControls,
   isFramelessDesktopWindow,
@@ -59,6 +60,7 @@ import {
 import type {
   AlertItem,
   IssueItem,
+  McpStatusDto,
   MemoryStatsDto,
   ProjectSessionDto,
   ProxyStatusDto,
@@ -177,6 +179,9 @@ interface WorkbenchShellProps {
   activeTool: ToolId;
   onSelectTool: (tool: ToolId) => void;
   proxyStatus: ProxyStatusDto;
+  captureStatus?: McpStatusDto;
+  onCaptureStatusChange?: (next: McpStatusDto) => void;
+  onCaptureNotifyError?: (message: string) => void;
   tcpRunning?: boolean;
   tcpInterceptActive?: boolean;
   mcpRunning?: boolean;
@@ -216,6 +221,9 @@ export function WorkbenchShell({
   activeTool,
   onSelectTool,
   proxyStatus,
+  captureStatus,
+  onCaptureStatusChange,
+  onCaptureNotifyError,
   tcpRunning = false,
   tcpInterceptActive = false,
   mcpRunning = false,
@@ -549,7 +557,15 @@ export function WorkbenchShell({
 
         {/* Top-Right Action Icons + Integrated OS Window Controls */}
         <div className="flex items-center shrink-0">
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
+          {captureStatus && onCaptureStatusChange && (
+            <CaptureControl
+              status={captureStatus}
+              onStatusChange={onCaptureStatusChange}
+              onLaunchBrowser={onLaunchBrowser}
+              onNotifyError={onCaptureNotifyError}
+            />
+          )}
           <Button
             variant="ghost"
             size="icon"

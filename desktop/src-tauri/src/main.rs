@@ -52,6 +52,7 @@ mod attack_surface;
 mod browser_cdp;
 mod browser_home;
 mod mcp;
+mod platform_proxy;
 mod project;
 mod protocols;
 mod tcp_codec;
@@ -11778,6 +11779,10 @@ fn run_clean_shutdown(state: &Arc<AppState>) {
 }
 
 fn main() {
+    // Watchdog child fast-path: blocks on stdin pipe (~2MB RAM, 0% CPU) and restores
+    // OS proxy + dotfiles within milliseconds if the main app dies via SIGKILL / crash.
+    platform_proxy::watchdog::maybe_run_watchdog_from_args();
+
     let ctx = SuiteContext::new();
     network_config::bind(Some(ctx.settings()));
     {
@@ -12003,6 +12008,9 @@ fn main() {
             mcp::mcp_set_system_proxy,
             mcp::mcp_set_os_ca_trust,
             mcp::mcp_clear_auto_bypassed_hosts,
+            platform_proxy::proxy_capture_set_mode,
+            platform_proxy::proxy_launch_terminal,
+            platform_proxy::proxy_capture_diagnose,
             mcp::mcp_rotate_token,
             mcp::mcp_logs_list,
             mcp::mcp_logs_clear,

@@ -238,6 +238,8 @@ export default function App() {
     systemProxyEnabled: false,
     systemProxySupported: false,
     systemProxyError: null,
+    captureMode: "off",
+    watchdogActive: false,
     caTrustedInOs: false,
     osCaTrustSupported: false,
     autoBypassedHosts: [],
@@ -1295,6 +1297,9 @@ export default function App() {
         activeTool={activeTool}
         onSelectTool={selectTool}
         proxyStatus={proxyStatus}
+        captureStatus={mcpStatus}
+        onCaptureStatusChange={setMcpStatus}
+        onCaptureNotifyError={(msg) => pushAlert("proxy", msg)}
         tcpRunning={tcpStatus.runningListeners > 0}
         tcpInterceptActive={tcpStatus.interceptEnabled || tcpInterceptQueue.length > 0}
         mcpRunning={

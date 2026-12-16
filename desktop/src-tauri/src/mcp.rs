@@ -1,15 +1,12 @@
 use super::*;
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
-
-use rustsuite_core::core::private_files::PrivateFiles;
 
 const MCP_CONFIG_KEY: &str = "mcp.config.json";
 const MCP_SERVER_NAME: &str = "rust-suite-mcp";
-const MCP_SERVER_VERSION: &str = "0.2.1";
+pub(crate) const MCP_SERVER_VERSION: &str = "0.2.1";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_MCP_LOGS: usize = 500;
 const MAX_CONCURRENT_MCP_CONNS: usize = 64;
@@ -128,54 +125,12 @@ pub struct McpStatusDto {
     pub system_proxy_enabled: bool,
     pub system_proxy_supported: bool,
     pub system_proxy_error: Option<String>,
+    pub capture_mode: String,
+    pub watchdog_active: bool,
     pub ca_trusted_in_os: bool,
     pub os_ca_trust_supported: bool,
     pub auto_bypassed_hosts: Vec<String>,
     pub llm_bypass_hosts: Vec<String>,
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct MacProxyBackup {
-    service: String,
-    web_enabled: bool,
-    web_server: String,
-    web_port: String,
-    secure_enabled: bool,
-    secure_server: String,
-    secure_port: String,
-    bypass_domains: Vec<String>,
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WinProxyBackup {
-    proxy_enable: Option<String>,
-    proxy_server: Option<String>,
-    proxy_override: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PersistedSystemProxyBackup {
-    pid: u32,
-    proxy_port: i32,
-    #[cfg(target_os = "macos")]
-    #[serde(default)]
-    mac_backups: Vec<MacProxyBackup>,
-    #[cfg(target_os = "windows")]
-    #[serde(default)]
-    win_backup: Option<WinProxyBackup>,
-}
-
-#[derive(Default)]
-struct SystemProxyState {
-    enabled: bool,
-    last_error: Option<String>,
-    #[cfg(target_os = "macos")]
-    mac_backups: Vec<MacProxyBackup>,
-    #[cfg(target_os = "windows")]
-    win_backup: Option<WinProxyBackup>,
 }
 
 struct RunningHandle {
@@ -195,9 +150,7 @@ pub struct McpManager {
     last_error: RwLock<Option<String>>,
     app_handle: RwLock<Option<AppHandle>>,
     active_conns: Arc<AtomicUsize>,
-    system_proxy: Mutex<SystemProxyState>,
-    ca_trusted_in_os: AtomicBool,
-    cleanup_done: AtomicBool,
+    pub(crate) capture: crate::platform_proxy::CaptureBridgeManager,
 }
 
 impl McpManager {
@@ -213,9 +166,15 @@ impl McpManager {
             last_error: RwLock::new(None),
             app_handle: RwLock::new(None),
             active_conns: Arc::new(AtomicUsize::new(0)),
-            system_proxy: Mutex::new(SystemProxyState::default()),
-            ca_trusted_in_os: AtomicBool::new(false),
-            cleanup_done: AtomicBool::new(false),
+            capture: crate::platform_proxy::CaptureBridgeManager::new(),
+        }
+    }
+
+    pub(crate) fn running_binding(&self, cfg: &McpConfigDto) -> (bool, String) {
+        let guard = self.running.lock().unwrap();
+        match guard.as_ref() {
+            Some(h) => (true, h.bound_addr.clone()),
+            None => (false, format!("{}:{}", cfg.host, cfg.port)),
         }
     }
 
@@ -267,7 +226,7 @@ pub fn load_initial_mcp_config(ctx: &SuiteContext) -> McpConfigDto {
     cfg
 }
 
-fn persist_mcp_config(state: &AppState, cfg: &McpConfigDto) {
+pub(crate) fn persist_mcp_config(state: &AppState, cfg: &McpConfigDto) {
     if let Ok(json) = serde_json::to_string(cfg) {
         state.ctx.settings().set(MCP_CONFIG_KEY, &json);
     }
@@ -1263,1130 +1222,31 @@ fn check_active_target_guard(
     Ok(())
 }
 
-fn runtime_base_dir(state: &AppState) -> PathBuf {
-    let store = state.proxy.ca().store_path();
-    let ca_dir = store.parent().unwrap_or_else(|| Path::new("."));
-    if ca_dir.file_name().and_then(|n| n.to_str()) == Some("ca") {
-        ca_dir.parent().unwrap_or(ca_dir).to_path_buf()
-    } else {
-        ca_dir.to_path_buf()
-    }
-}
-
-fn active_socks5_listener_url(state: &AppState) -> Option<String> {
-    crate::tcp_proxy::list_tcp_listeners(state)
-        .into_iter()
-        .find(|l| l.running && l.mode == "socks5")
-        .map(|l| format!("socks5h://{}:{}", l.bind_host, l.listen_port))
-}
-
-fn build_no_proxy_value(bypass_llm_apis: bool) -> String {
-    let mut items: Vec<String> = vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-        "::1".to_string(),
-        "host.docker.internal".to_string(),
-        "gateway.docker.internal".to_string(),
-    ];
-    let mut seen: HashSet<String> = items.iter().map(|s| s.to_ascii_lowercase()).collect();
-    if bypass_llm_apis {
-        for host in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
-            let normalized = if let Some(rest) = host.strip_prefix("*.") {
-                if rest.is_empty() || rest.contains('*') {
-                    continue;
-                }
-                format!(".{}", rest)
-            } else if host.contains('*') {
-                continue;
-            } else {
-                (*host).to_string()
-            };
-            if seen.insert(normalized.to_ascii_lowercase()) {
-                items.push(normalized);
-            }
-        }
-    }
-    items.join(",")
-}
-
-fn write_file_atomic(path: &Path, bytes: &[u8], owner_only: bool) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!(
-        "tmp.{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
-    let res = (|| -> io::Result<()> {
-        if owner_only {
-            PrivateFiles::create_owner_only_file(&tmp)?;
-        }
-        fs::write(&tmp, bytes)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if owner_only { 0o600 } else { 0o644 };
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-        }
-        fs::rename(&tmp, path)?;
-        if owner_only {
-            PrivateFiles::restrict_file(path);
-        }
-        Ok(())
-    })();
-    let _ = fs::remove_file(&tmp);
-    res
-}
-
-const MANAGED_BLOCK_START: &str = "# >>> rust-suite-live-proxy >>>";
-const MANAGED_BLOCK_END: &str = "# <<< rust-suite-live-proxy <<<";
-
-fn strip_managed_block_str(existing: &str) -> String {
-    let mut out = String::with_capacity(existing.len());
-    let mut skipping = false;
-    for line in existing.split_inclusive('\n') {
-        let trimmed = line.trim();
-        if trimmed == MANAGED_BLOCK_START {
-            skipping = true;
-            continue;
-        }
-        if skipping {
-            if trimmed == MANAGED_BLOCK_END {
-                skipping = false;
-            }
-            continue;
-        }
-        out.push_str(line);
-    }
-    out
-}
-
-fn upsert_managed_block(path: &Path, block_body: &str) -> io::Result<()> {
-    let existing = fs::read_to_string(path).unwrap_or_default();
-    let mut cleaned = strip_managed_block_str(&existing);
-    while cleaned.ends_with("\n\n") {
-        cleaned.pop();
-    }
-    if !cleaned.is_empty() && !cleaned.ends_with('\n') {
-        cleaned.push('\n');
-    }
-    if !cleaned.is_empty() {
-        cleaned.push('\n');
-    }
-    cleaned.push_str(MANAGED_BLOCK_START);
-    cleaned.push('\n');
-    cleaned.push_str(block_body.trim_end_matches('\n'));
-    cleaned.push('\n');
-    cleaned.push_str(MANAGED_BLOCK_END);
-    cleaned.push('\n');
-    write_file_atomic(path, cleaned.as_bytes(), false)
-}
-
-fn remove_managed_block(path: &Path) -> io::Result<()> {
-    let Ok(existing) = fs::read_to_string(path) else {
-        return Ok(());
-    };
-    if !existing.contains(MANAGED_BLOCK_START) {
-        return Ok(());
-    }
-    let cleaned = strip_managed_block_str(&existing);
-    if cleaned.trim().is_empty() {
-        let _ = fs::remove_file(path);
-        return Ok(());
-    }
-    let trimmed_end = format!("{}\n", cleaned.trim_end());
-    write_file_atomic(path, trimmed_end.as_bytes(), false)
-}
-
-fn sync_shell_dotfiles_in_home(
-    home: &Path,
-    enabled: bool,
-    proxy_url: Option<&str>,
-    no_proxy: &str,
-    ca_bundle_path: &Path,
-) {
-    let curlrc = if cfg!(target_os = "windows") {
-        home.join("_curlrc")
-    } else {
-        home.join(".curlrc")
-    };
-    let wgetrc = home.join(".wgetrc");
-    let zshenv = home.join(".zshenv");
-
-    if enabled {
-        if let Some(p_url) = proxy_url {
-            let ca_bundle_s = ca_bundle_path.to_string_lossy();
-            let curl_block = format!(
-                "proxy = \"{}\"\nnoproxy = \"{}\"\ncacert = \"{}\"",
-                shell_escape_double_quoted(p_url),
-                shell_escape_double_quoted(no_proxy),
-                shell_escape_double_quoted(&ca_bundle_s),
-            );
-            let _ = upsert_managed_block(&curlrc, &curl_block);
-
-            #[cfg(unix)]
-            {
-                let wget_block = format!(
-                    "use_proxy = on\nhttp_proxy = {}\nhttps_proxy = {}\nno_proxy = {}\nca_certificate = {}",
-                    p_url, p_url, no_proxy, ca_bundle_s,
-                );
-                let _ = upsert_managed_block(&wgetrc, &wget_block);
-
-                let zsh_block = concat!(
-                    "[ -f \"$HOME/.rustsuite/proxy-active.env\" ] && . \"$HOME/.rustsuite/proxy-active.env\"\n",
-                    "[ -f \"$HOME/.rustsuite/bash-env.sh\" ] && export BASH_ENV=\"$HOME/.rustsuite/bash-env.sh\""
-                );
-                let _ = upsert_managed_block(&zshenv, zsh_block);
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = (&wgetrc, &zshenv);
-            }
-            return;
-        }
-    }
-
-    let _ = remove_managed_block(&curlrc);
-    #[cfg(unix)]
-    {
-        let _ = remove_managed_block(&wgetrc);
-        let _ = remove_managed_block(&zshenv);
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (&wgetrc, &zshenv);
-    }
-}
-
-fn live_home_for_dotfiles(state: &AppState) -> Option<PathBuf> {
-    let base = runtime_base_dir(state);
-    let real_home = user_home();
-    if base == real_home.join(".rustsuite") {
-        Some(real_home)
-    } else {
-        None
-    }
-}
-
-fn shell_escape_double_quoted(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
 pub fn sync_live_agent_files(state: &AppState) {
-    let base = runtime_base_dir(state);
-    let cfg = state.mcp.config.read().unwrap().clone();
-    let (mcp_running, bound_addr) = {
-        let guard = state.mcp.running.lock().unwrap();
-        match guard.as_ref() {
-            Some(h) => (true, h.bound_addr.clone()),
-            None => (false, format!("{}:{}", cfg.host, cfg.port)),
-        }
-    };
-    let proxy_url = active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p));
-    let socks5_url = active_socks5_listener_url(state);
-    let ca_pem_path = state.proxy.ca().public_ca_pem_path();
-    let ca_bundle_path = state.proxy.ca().public_ca_bundle_path();
-    let ca_spki = state.proxy.ca().spki_fingerprint().unwrap_or_default();
-    let env_path = base.join("proxy-active.env");
-    let ps1_path = base.join("proxy-active.ps1");
-    let bash_env_path = base.join("bash-env.sh");
-    let token_path = base.join("mcp.token");
-    let runtime_path = base.join("runtime.json");
-    let no_proxy = build_no_proxy_value(cfg.bypass_llm_apis);
-    let pid = std::process::id();
-
-    let _ = write_file_atomic(&token_path, format!("{}\n", cfg.auth_token).as_bytes(), true);
-
-    if cfg.agent_proxy_enabled {
-        if let Some(ref p_url) = proxy_url {
-            let ca_pem_s = ca_pem_path.to_string_lossy();
-            let ca_bundle_s = ca_bundle_path.to_string_lossy();
-            let mut sh = String::new();
-            sh.push_str(&format!(
-                "# Managed live by Rust Suite AI Proxy Bridge (PID {})\n",
-                pid
-            ));
-            sh.push_str("# Auto-removed when toggled OFF or on app exit; self-guarded if PID is gone.\n");
-            sh.push_str(&format!("if kill -0 {} 2>/dev/null; then\n", pid));
-            sh.push_str("  export _RUSTSUITE_PROXY_MANAGED=\"1\"\n");
-            sh.push_str(&format!("  export HTTP_PROXY=\"{}\"\n", shell_escape_double_quoted(p_url)));
-            sh.push_str(&format!("  export http_proxy=\"{}\"\n", shell_escape_double_quoted(p_url)));
-            sh.push_str(&format!("  export HTTPS_PROXY=\"{}\"\n", shell_escape_double_quoted(p_url)));
-            sh.push_str(&format!("  export https_proxy=\"{}\"\n", shell_escape_double_quoted(p_url)));
-            if let Some(ref s_url) = socks5_url {
-                sh.push_str(&format!("  export ALL_PROXY=\"{}\"\n", shell_escape_double_quoted(s_url)));
-                sh.push_str(&format!("  export all_proxy=\"{}\"\n", shell_escape_double_quoted(s_url)));
-            } else {
-                sh.push_str("  unset ALL_PROXY all_proxy\n");
-            }
-            sh.push_str(&format!("  export NO_PROXY=\"{}\"\n", shell_escape_double_quoted(&no_proxy)));
-            sh.push_str(&format!("  export no_proxy=\"{}\"\n", shell_escape_double_quoted(&no_proxy)));
-            sh.push_str(&format!("  export SSL_CERT_FILE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-            sh.push_str(&format!("  export REQUESTS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-            sh.push_str(&format!("  export CURL_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-            sh.push_str(&format!("  export NODE_EXTRA_CA_CERTS=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
-            sh.push_str("  export NODE_USE_ENV_PROXY=\"1\"\n");
-            sh.push_str("  if [ -z \"${_RUSTSUITE_HOOK_INSTALLED:-}\" ]; then\n");
-            sh.push_str("    case \"$-\" in\n");
-            sh.push_str("      *i*)\n");
-            sh.push_str("        _RUSTSUITE_HOOK_INSTALLED=\"1\"\n");
-            sh.push_str("        _rustsuite_sync_proxy_env() {\n");
-            sh.push_str("          if [ -f \"$HOME/.rustsuite/proxy-active.env\" ]; then\n");
-            sh.push_str("            . \"$HOME/.rustsuite/proxy-active.env\"\n");
-            sh.push_str("          elif [ -n \"${_RUSTSUITE_PROXY_MANAGED:-}\" ]; then\n");
-            sh.push_str("            unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY BASH_ENV _RUSTSUITE_PROXY_MANAGED\n");
-            sh.push_str("          fi\n");
-            sh.push_str("        }\n");
-            sh.push_str("        if [ -n \"${ZSH_VERSION:-}\" ]; then\n");
-            sh.push_str("          autoload -Uz add-zsh-hook 2>/dev/null && add-zsh-hook precmd _rustsuite_sync_proxy_env\n");
-            sh.push_str("        elif [ -n \"${BASH_VERSION:-}\" ]; then\n");
-            sh.push_str("          PROMPT_COMMAND=\"_rustsuite_sync_proxy_env${PROMPT_COMMAND:+; $PROMPT_COMMAND}\"\n");
-            sh.push_str("        fi\n");
-            sh.push_str("        ;;\n");
-            sh.push_str("    esac\n");
-            sh.push_str("  fi\n");
-            sh.push_str("elif [ -n \"${_RUSTSUITE_PROXY_MANAGED:-}\" ]; then\n");
-            sh.push_str("  unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY BASH_ENV _RUSTSUITE_PROXY_MANAGED\n");
-            sh.push_str("fi\n");
-            let _ = write_file_atomic(&env_path, sh.as_bytes(), false);
-
-            let bash_env = "# Auto-loaded via BASH_ENV while Rust Suite Live Agent Proxy is ON\n[ -f \"$HOME/.rustsuite/proxy-active.env\" ] && . \"$HOME/.rustsuite/proxy-active.env\"\n";
-            let _ = write_file_atomic(&bash_env_path, bash_env.as_bytes(), false);
-
-            let mut ps1 = String::new();
-            ps1.push_str("# Managed live by Rust Suite AI Proxy Bridge\n");
-            ps1.push_str(&format!("$env:HTTP_PROXY = \"{}\"\n", p_url));
-            ps1.push_str(&format!("$env:HTTPS_PROXY = \"{}\"\n", p_url));
-            if let Some(ref s_url) = socks5_url {
-                ps1.push_str(&format!("$env:ALL_PROXY = \"{}\"\n", s_url));
-            }
-            ps1.push_str(&format!("$env:NO_PROXY = \"{}\"\n", no_proxy));
-            ps1.push_str(&format!("$env:SSL_CERT_FILE = \"{}\"\n", ca_bundle_s));
-            ps1.push_str(&format!("$env:REQUESTS_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
-            ps1.push_str(&format!("$env:CURL_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
-            ps1.push_str(&format!("$env:NODE_EXTRA_CA_CERTS = \"{}\"\n", ca_pem_s));
-            ps1.push_str("$env:NODE_USE_ENV_PROXY = \"1\"\n");
-            let _ = write_file_atomic(&ps1_path, ps1.as_bytes(), false);
-
-            if let Some(home) = live_home_for_dotfiles(state) {
-                sync_shell_dotfiles_in_home(&home, true, Some(p_url), &no_proxy, &ca_bundle_path);
-            }
-        } else {
-            // Avoid leaving stale proxy files pointing to a stopped HTTP listener
-            let _ = fs::remove_file(&env_path);
-            let _ = fs::remove_file(&ps1_path);
-            let _ = fs::remove_file(&bash_env_path);
-            if let Some(home) = live_home_for_dotfiles(state) {
-                sync_shell_dotfiles_in_home(&home, false, None, &no_proxy, &ca_bundle_path);
-            }
-        }
-    } else {
-        let _ = fs::remove_file(&env_path);
-        let _ = fs::remove_file(&ps1_path);
-        let _ = fs::remove_file(&bash_env_path);
-        if let Some(home) = live_home_for_dotfiles(state) {
-            sync_shell_dotfiles_in_home(&home, false, None, &no_proxy, &ca_bundle_path);
-        }
-    }
-
-    let sys_proxy_on = state.mcp.system_proxy.lock().unwrap().enabled;
-    let runtime = serde_json::json!({
-        "pid": std::process::id(),
-        "version": MCP_SERVER_VERSION,
-        "mcpRunning": mcp_running,
-        "mcpUrl": format!("http://{}/mcp", bound_addr),
-        "sseUrl": format!("http://{}/sse", bound_addr),
-        "proxyUrl": proxy_url,
-        "socks5Url": socks5_url,
-        "agentProxyEnabled": cfg.agent_proxy_enabled,
-        "systemProxyEnabled": sys_proxy_on,
-        "bypassLlmApis": cfg.bypass_llm_apis,
-        "defaultProfile": cfg.default_profile,
-        "requireAuth": cfg.require_auth,
-        "readOnly": cfg.read_only,
-        "redactSecrets": cfg.redact_secrets,
-        "caPemPath": ca_pem_path.to_string_lossy(),
-        "caBundlePath": ca_bundle_path.to_string_lossy(),
-        "caSpki": ca_spki,
-        "proxyEnvPath": env_path.to_string_lossy(),
-        "tokenPath": token_path.to_string_lossy(),
-    });
-    if let Ok(bytes) = serde_json::to_vec_pretty(&runtime) {
-        let _ = write_file_atomic(&runtime_path, &bytes, true);
-    }
-}
-
-pub fn cleanup_on_exit(state: &Arc<AppState>) {
-    if state.mcp.cleanup_done.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let _ = apply_system_proxy(state, false);
-    let _ = stop_server(state);
-    let base = runtime_base_dir(state);
-    let _ = fs::remove_file(base.join("proxy-active.env"));
-    let _ = fs::remove_file(base.join("proxy-active.ps1"));
-    let _ = fs::remove_file(base.join("bash-env.sh"));
-    if let Some(home) = live_home_for_dotfiles(state) {
-        sync_shell_dotfiles_in_home(
-            &home,
-            false,
-            None,
-            "",
-            &state.proxy.ca().public_ca_bundle_path(),
-        );
-    }
-    let runtime_path = base.join("runtime.json");
-    let _ = fs::remove_file(&runtime_path);
-}
-
-fn system_proxy_supported() -> bool {
-    cfg!(any(target_os = "macos", target_os = "windows"))
-}
-
-fn os_ca_trust_supported() -> bool {
-    cfg!(any(target_os = "macos", target_os = "windows"))
-}
-
-fn system_proxy_backup_path(state: &AppState) -> PathBuf {
-    runtime_base_dir(state).join("system-proxy-backup.json")
-}
-
-fn save_persisted_system_proxy_backup(
-    path: &Path,
-    backup: &PersistedSystemProxyBackup,
-) -> io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(backup)
-        .map_err(|e| io::Error::other(format!("serialize system proxy backup: {}", e)))?;
-    write_file_atomic(path, &bytes, true)
-}
-
-fn load_persisted_system_proxy_backup(path: &Path) -> Option<PersistedSystemProxyBackup> {
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-fn known_proxy_listener_ports(state: &AppState) -> Vec<i32> {
-    let mut ports: Vec<i32> = state
-        .proxy
-        .listeners()
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|l| l.lock().unwrap().port)
-        .collect();
-    if !ports.contains(&8080) {
-        ports.push(8080);
-    }
-    ports
-}
-
-fn ca_sha1_uppercase_hex(der: &[u8]) -> String {
-    use sha1::{Digest as _, Sha1};
-    let digest = Sha1::digest(der);
-    let mut out = String::with_capacity(40);
-    for b in digest {
-        out.push_str(&format!("{:02X}", b));
-    }
-    out
-}
-
-#[cfg(target_os = "macos")]
-fn mac_login_keychain_path() -> PathBuf {
-    let db = user_home().join("Library/Keychains/login.keychain-db");
-    if db.exists() {
-        db
-    } else {
-        user_home().join("Library/Keychains/login.keychain")
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn detect_os_ca_trusted_impl(ca_pem_path: &Path, _ca_der: &[u8]) -> bool {
-    if !ca_pem_path.exists() {
-        return false;
-    }
-    Command::new("security")
-        .args(["verify-cert", "-c"])
-        .arg(ca_pem_path)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(target_os = "windows")]
-fn detect_os_ca_trusted_impl(_ca_pem_path: &Path, ca_der: &[u8]) -> bool {
-    let sha1 = ca_sha1_uppercase_hex(ca_der);
-    Command::new("certutil")
-        .args(["-user", "-verifystore", "Root", &sha1])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn detect_os_ca_trusted_impl(_ca_pem_path: &Path, _ca_der: &[u8]) -> bool {
-    false
+    crate::platform_proxy::sync_live_agent_files(state);
 }
 
 pub fn refresh_os_ca_trust(state: &AppState) -> bool {
-    if !os_ca_trust_supported() || live_home_for_dotfiles(state).is_none() {
-        state.mcp.ca_trusted_in_os.store(false, Ordering::SeqCst);
-        return false;
-    }
-    let ca_pem_path = state.proxy.ca().public_ca_pem_path();
-    let ca_der = state.proxy.ca().ca_certificate();
-    let trusted = detect_os_ca_trusted_impl(&ca_pem_path, &ca_der);
-    state.mcp.ca_trusted_in_os.store(trusted, Ordering::SeqCst);
-    trusted
+    crate::platform_proxy::refresh_os_ca_trust(state)
 }
 
-#[cfg(target_os = "macos")]
-fn set_os_ca_trust_impl(ca_pem_path: &Path, ca_der: &[u8], trusted: bool) -> Result<(), String> {
-    let kc = mac_login_keychain_path();
-    if trusted {
-        if !ca_pem_path.exists() {
-            return Err(format!("Public CA PEM not found at {}", ca_pem_path.display()));
-        }
-        let out = Command::new("security")
-            .args(["add-trusted-cert", "-r", "trustRoot", "-k"])
-            .arg(&kc)
-            .arg(ca_pem_path)
-            .output()
-            .map_err(|e| format!("Failed to invoke macOS security tool: {}", e))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let detail = if !stderr.is_empty() { stderr } else { stdout };
-            return Err(if detail.is_empty() {
-                "macOS Keychain trust was cancelled or denied.".to_string()
-            } else {
-                format!("macOS Keychain trust failed: {}", detail)
-            });
-        }
-        Ok(())
-    } else {
-        let _ = Command::new("security")
-            .arg("remove-trusted-cert")
-            .arg(ca_pem_path)
-            .output();
-        let sha1 = ca_sha1_uppercase_hex(ca_der);
-        let out = Command::new("security")
-            .args(["delete-certificate", "-Z", &sha1])
-            .arg(&kc)
-            .output()
-            .map_err(|e| format!("Failed to invoke macOS security tool: {}", e))?;
-        if !out.status.success() && detect_os_ca_trusted_impl(ca_pem_path, ca_der) {
-            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if stderr.is_empty() {
-                "Failed to remove Rust Suite CA from macOS login keychain.".to_string()
-            } else {
-                format!("Failed to remove Rust Suite CA: {}", stderr)
-            });
-        }
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn set_os_ca_trust_impl(ca_pem_path: &Path, ca_der: &[u8], trusted: bool) -> Result<(), String> {
-    if trusted {
-        if !ca_pem_path.exists() {
-            return Err(format!("Public CA PEM not found at {}", ca_pem_path.display()));
-        }
-        let out = Command::new("certutil")
-            .args(["-user", "-addstore", "Root"])
-            .arg(ca_pem_path)
-            .output()
-            .map_err(|e| format!("Failed to invoke certutil: {}", e))?;
-        if !out.status.success() {
-            let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if detail.is_empty() {
-                "Windows user Root CA trust was cancelled or failed.".to_string()
-            } else {
-                format!("certutil -addstore failed: {}", detail)
-            });
-        }
-        Ok(())
-    } else {
-        let sha1 = ca_sha1_uppercase_hex(ca_der);
-        let out = Command::new("certutil")
-            .args(["-user", "-delstore", "Root", &sha1])
-            .output()
-            .map_err(|e| format!("Failed to invoke certutil: {}", e))?;
-        if !out.status.success() && detect_os_ca_trusted_impl(ca_pem_path, ca_der) {
-            let detail = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            return Err(if detail.is_empty() {
-                "Failed to remove Rust Suite CA from Windows user Root store.".to_string()
-            } else {
-                format!("certutil -delstore failed: {}", detail)
-            });
-        }
-        Ok(())
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn set_os_ca_trust_impl(_ca_pem_path: &Path, _ca_der: &[u8], _trusted: bool) -> Result<(), String> {
-    Err("Automatic OS CA trust toggle is supported on macOS and Windows. On Linux, use Live agent proxy env (ca-bundle.pem) or update-ca-certificates.".to_string())
-}
-
-pub fn compute_auto_bypassed_hosts(state: &AppState) -> Vec<String> {
-    let mut expected: HashSet<String> = HashSet::new();
-    for r in state.tls_passthrough.read().unwrap().iter() {
-        if !r.enabled || r.host.trim().is_empty() {
-            continue;
-        }
-        let entry = if r.port.trim().is_empty() {
-            r.host.trim().to_string()
-        } else {
-            format!("{}:{}", r.host.trim(), r.port.trim())
-        };
-        expected.insert(entry.to_ascii_lowercase());
-    }
-    if state.browser_noise_enabled.load(Ordering::SeqCst) {
-        for h in state.browser_noise_hosts.read().unwrap().iter() {
-            let clean = h.trim();
-            if !clean.is_empty() {
-                expected.insert(clean.to_ascii_lowercase());
-            }
-        }
-    }
-    if state.mcp.config.read().unwrap().bypass_llm_apis {
-        for h in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
-            expected.insert(h.to_ascii_lowercase());
-        }
-    }
-    let current = TlsPassThrough::entries(&state.ctx.settings());
-    let mut out = Vec::new();
-    let mut seen = HashSet::new();
-    for entry in current {
-        let lower = entry.to_ascii_lowercase();
-        if !expected.contains(&lower) && seen.insert(lower) {
-            out.push(entry);
-        }
-    }
-    out
-}
-
-#[cfg(target_os = "macos")]
-fn parse_networksetup_kv(output: &str, key: &str) -> String {
-    for line in output.lines() {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case(key) {
-                return v.trim().to_string();
-            }
-        }
-    }
-    String::new()
-}
-
-#[cfg(target_os = "macos")]
-fn mac_list_active_services() -> Result<Vec<String>, String> {
-    let out = Command::new("networksetup")
-        .arg("-listallnetworkservices")
-        .output()
-        .map_err(|e| format!("Failed to invoke networksetup: {}", e))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut services = Vec::new();
-    for (idx, raw) in text.lines().enumerate() {
-        if idx == 0 {
-            continue;
-        }
-        let s = raw.trim();
-        if s.is_empty() || s.starts_with('*') {
-            continue;
-        }
-        // Only configure services that currently have an IP or valid webproxy entry
-        if let Ok(info) = Command::new("networksetup").args(["-getinfo", s]).output() {
-            let info_s = String::from_utf8_lossy(&info.stdout);
-            let ip = parse_networksetup_kv(&info_s, "IP address");
-            if !ip.is_empty() && !ip.eq_ignore_ascii_case("none") {
-                services.push(s.to_string());
-            }
-        }
-    }
-    if services.is_empty() {
-        // Fallback to common Wi-Fi / Ethernet services if none reported an IP
-        for raw in text.lines().skip(1) {
-            let s = raw.trim();
-            if !s.is_empty() && !s.starts_with('*') {
-                services.push(s.to_string());
-            }
-        }
-    }
-    Ok(services)
-}
-
-#[cfg(target_os = "macos")]
-fn mac_restore_backups(backups: &[MacProxyBackup]) {
-    for b in backups {
-        if b.web_enabled && !b.web_server.is_empty() && !b.web_port.is_empty() {
-            let _ = Command::new("networksetup")
-                .args(["-setwebproxy", &b.service, &b.web_server, &b.web_port])
-                .status();
-        } else {
-            let _ = Command::new("networksetup")
-                .args(["-setwebproxystate", &b.service, "off"])
-                .status();
-        }
-        if b.secure_enabled && !b.secure_server.is_empty() && !b.secure_port.is_empty() {
-            let _ = Command::new("networksetup")
-                .args(["-setsecurewebproxy", &b.service, &b.secure_server, &b.secure_port])
-                .status();
-        } else {
-            let _ = Command::new("networksetup")
-                .args(["-setsecurewebproxystate", &b.service, "off"])
-                .status();
-        }
-        if b.bypass_domains.is_empty() {
-            let _ = Command::new("networksetup")
-                .args(["-setproxybypassdomains", &b.service, "Empty"])
-                .status();
-        } else {
-            let mut args: Vec<&str> = vec!["-setproxybypassdomains", &b.service];
-            for d in &b.bypass_domains {
-                args.push(d.as_str());
-            }
-            let _ = Command::new("networksetup").args(&args).status();
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn mac_is_loopback_proxy_to_ports(enabled: bool, server: &str, port: &str, our_ports: &[i32]) -> bool {
-    if !enabled {
-        return false;
-    }
-    let s = server.trim();
-    if s != "127.0.0.1" && !s.eq_ignore_ascii_case("localhost") {
-        return false;
-    }
-    port.trim()
-        .parse::<i32>()
-        .map(|p| our_ports.contains(&p))
-        .unwrap_or(false)
-}
-
-#[cfg(target_os = "macos")]
-fn apply_system_proxy_os(
-    mgr: &mut SystemProxyState,
-    enabled: bool,
-    proxy_port: i32,
-    bypass_llm_apis: bool,
-    backup_path: &Path,
-    our_ports: &[i32],
-) -> Result<(), String> {
-    if enabled {
-        let services = mac_list_active_services()?;
-        if services.is_empty() {
-            return Err("No active macOS network services found.".to_string());
-        }
-        let mut backups = Vec::new();
-        let mut bypass_domains: Vec<String> = vec![
-            "localhost".to_string(),
-            "127.0.0.1".to_string(),
-            "::1".to_string(),
-            "*.local".to_string(),
-        ];
-        if bypass_llm_apis {
-            for h in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
-                bypass_domains.push((*h).to_string());
-            }
-        }
-        if mgr.mac_backups.is_empty() {
-            for svc in &services {
-                let web_out = Command::new("networksetup")
-                    .args(["-getwebproxy", svc])
-                    .output()
-                    .ok();
-                let sec_out = Command::new("networksetup")
-                    .args(["-getsecurewebproxy", svc])
-                    .output()
-                    .ok();
-                let byp_out = Command::new("networksetup")
-                    .args(["-getproxybypassdomains", svc])
-                    .output()
-                    .ok();
-                let web_s = web_out
-                    .as_ref()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                    .unwrap_or_default();
-                let sec_s = sec_out
-                    .as_ref()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                    .unwrap_or_default();
-                let byp_list: Vec<String> = byp_out
-                    .as_ref()
-                    .map(|o| {
-                        String::from_utf8_lossy(&o.stdout)
-                            .lines()
-                            .map(|l| l.trim().to_string())
-                            .filter(|l| !l.is_empty() && !l.starts_with("There aren't any"))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let raw_web_en = parse_networksetup_kv(&web_s, "Enabled").eq_ignore_ascii_case("yes");
-                let raw_web_srv = parse_networksetup_kv(&web_s, "Server");
-                let raw_web_port = parse_networksetup_kv(&web_s, "Port");
-                let raw_sec_en = parse_networksetup_kv(&sec_s, "Enabled").eq_ignore_ascii_case("yes");
-                let raw_sec_srv = parse_networksetup_kv(&sec_s, "Server");
-                let raw_sec_port = parse_networksetup_kv(&sec_s, "Port");
-                // Never record Rust Suite's own 127.0.0.1:<port> proxy as the pre-existing backup
-                let web_is_ours = mac_is_loopback_proxy_to_ports(raw_web_en, &raw_web_srv, &raw_web_port, our_ports);
-                let sec_is_ours = mac_is_loopback_proxy_to_ports(raw_sec_en, &raw_sec_srv, &raw_sec_port, our_ports);
-                let bypass_is_ours = byp_list.iter().any(|d| d == "api.deepseek.com" || d == "api.openai.com");
-                backups.push(MacProxyBackup {
-                    service: svc.clone(),
-                    web_enabled: if web_is_ours { false } else { raw_web_en },
-                    web_server: if web_is_ours { String::new() } else { raw_web_srv },
-                    web_port: if web_is_ours { String::new() } else { raw_web_port },
-                    secure_enabled: if sec_is_ours { false } else { raw_sec_en },
-                    secure_server: if sec_is_ours { String::new() } else { raw_sec_srv },
-                    secure_port: if sec_is_ours { String::new() } else { raw_sec_port },
-                    bypass_domains: if web_is_ours && bypass_is_ours { Vec::new() } else { byp_list },
-                });
-            }
-            let persisted = PersistedSystemProxyBackup {
-                pid: std::process::id(),
-                proxy_port,
-                mac_backups: backups.clone(),
-            };
-            let _ = save_persisted_system_proxy_backup(backup_path, &persisted);
-        }
-        let active_backups = if mgr.mac_backups.is_empty() {
-            &backups
-        } else {
-            &mgr.mac_backups
-        };
-        let port_s = proxy_port.to_string();
-        for svc in &services {
-            let st1 = Command::new("networksetup")
-                .args(["-setwebproxy", svc, "127.0.0.1", &port_s])
-                .status()
-                .map_err(|e| format!("networksetup -setwebproxy failed: {}", e))?;
-            if !st1.success() {
-                mac_restore_backups(active_backups);
-                let _ = fs::remove_file(backup_path);
-                return Err(format!("Failed to enable HTTP system proxy on '{}'.", svc));
-            }
-            let st2 = Command::new("networksetup")
-                .args(["-setsecurewebproxy", svc, "127.0.0.1", &port_s])
-                .status()
-                .map_err(|e| format!("networksetup -setsecurewebproxy failed: {}", e))?;
-            if !st2.success() {
-                mac_restore_backups(active_backups);
-                let _ = fs::remove_file(backup_path);
-                return Err(format!("Failed to enable HTTPS system proxy on '{}'.", svc));
-            }
-            let mut byp_args: Vec<&str> = vec!["-setproxybypassdomains", svc];
-            for d in &bypass_domains {
-                byp_args.push(d.as_str());
-            }
-            let _ = Command::new("networksetup").args(&byp_args).status();
-        }
-        if mgr.mac_backups.is_empty() {
-            mgr.mac_backups = backups;
-        }
-        mgr.enabled = true;
-        mgr.last_error = None;
-        Ok(())
-    } else {
-        let backups = if !mgr.mac_backups.is_empty() {
-            std::mem::take(&mut mgr.mac_backups)
-        } else if let Some(persisted) = load_persisted_system_proxy_backup(backup_path) {
-            persisted.mac_backups
-        } else if !mgr.enabled {
-            return Ok(());
-        } else {
-            Vec::new()
-        };
-        mac_restore_backups(&backups);
-        let _ = fs::remove_file(backup_path);
-        mgr.enabled = false;
-        mgr.last_error = None;
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn win_reg_query_value(name: &str) -> Option<String> {
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-    let out = Command::new("reg").args(["query", key, "/v", name]).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.to_ascii_lowercase().starts_with(&name.to_ascii_lowercase()) {
-            let parts: Vec<&str> = trimmed.split_whitespace().collect();
-            if parts.len() >= 3 {
-                return Some(parts[2..].join(" "));
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "windows")]
-fn win_restore_backup(backup: Option<&WinProxyBackup>) {
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-    if let Some(b) = backup {
-        let enable_val = if b.proxy_enable.as_deref() == Some("0x1") { "1" } else { "0" };
-        let _ = Command::new("reg")
-            .args(["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", enable_val, "/f"])
-            .status();
-        if let Some(ref srv) = b.proxy_server {
-            let _ = Command::new("reg")
-                .args(["add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", srv, "/f"])
-                .status();
-        }
-        if let Some(ref ovr) = b.proxy_override {
-            let _ = Command::new("reg")
-                .args(["add", key, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", ovr, "/f"])
-                .status();
-        }
-    } else {
-        let _ = Command::new("reg")
-            .args(["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"])
-            .status();
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn apply_system_proxy_os(
-    mgr: &mut SystemProxyState,
-    enabled: bool,
-    proxy_port: i32,
-    bypass_llm_apis: bool,
-    backup_path: &Path,
-    our_ports: &[i32],
-) -> Result<(), String> {
-    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
-    if enabled {
-        if mgr.win_backup.is_none() {
-            let raw_enable = win_reg_query_value("ProxyEnable");
-            let raw_server = win_reg_query_value("ProxyServer");
-            let raw_override = win_reg_query_value("ProxyOverride");
-            let is_ours = raw_server
-                .as_deref()
-                .map(|s| our_ports.iter().any(|p| s.trim() == format!("127.0.0.1:{}", p)))
-                .unwrap_or(false);
-            let backup = WinProxyBackup {
-                proxy_enable: if is_ours { Some("0x0".to_string()) } else { raw_enable },
-                proxy_server: if is_ours { None } else { raw_server },
-                proxy_override: if is_ours { None } else { raw_override },
-            };
-            let persisted = PersistedSystemProxyBackup {
-                pid: std::process::id(),
-                proxy_port,
-                win_backup: Some(backup.clone()),
-            };
-            let _ = save_persisted_system_proxy_backup(backup_path, &persisted);
-            mgr.win_backup = Some(backup);
-        }
-        let mut overrides: Vec<&str> = vec!["localhost", "127.0.0.1", "<local>"];
-        if bypass_llm_apis {
-            overrides.extend_from_slice(TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS);
-        }
-        let server = format!("127.0.0.1:{}", proxy_port);
-        let override_str = overrides.join(";");
-        let st1 = Command::new("reg")
-            .args(["add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &server, "/f"])
-            .status()
-            .map_err(|e| format!("reg add ProxyServer failed: {}", e))?;
-        let st2 = Command::new("reg")
-            .args(["add", key, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", &override_str, "/f"])
-            .status()
-            .map_err(|e| format!("reg add ProxyOverride failed: {}", e))?;
-        let st3 = Command::new("reg")
-            .args(["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"])
-            .status()
-            .map_err(|e| format!("reg add ProxyEnable failed: {}", e))?;
-        if !st1.success() || !st2.success() || !st3.success() {
-            win_restore_backup(mgr.win_backup.as_ref());
-            let _ = fs::remove_file(backup_path);
-            return Err("Failed to update Windows user proxy registry settings.".to_string());
-        }
-        mgr.enabled = true;
-        mgr.last_error = None;
-        Ok(())
-    } else {
-        let backup = mgr.win_backup.take().or_else(|| {
-            load_persisted_system_proxy_backup(backup_path).and_then(|p| p.win_backup)
-        });
-        if !mgr.enabled && backup.is_none() {
-            return Ok(());
-        }
-        win_restore_backup(backup.as_ref());
-        let _ = fs::remove_file(backup_path);
-        mgr.enabled = false;
-        mgr.last_error = None;
-        Ok(())
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn apply_system_proxy_os(
-    mgr: &mut SystemProxyState,
-    enabled: bool,
-    _proxy_port: i32,
-    _bypass_llm_apis: bool,
-    backup_path: &Path,
-    _our_ports: &[i32],
-) -> Result<(), String> {
-    if !enabled {
-        let _ = fs::remove_file(backup_path);
-        mgr.enabled = false;
-        mgr.last_error = None;
-        return Ok(());
-    }
-    Err("Automatic OS system proxy toggle is supported on macOS and Windows. On Linux, enable Live Agent Proxy Env and source ~/.rustsuite/proxy-active.env.".to_string())
-}
-
-/// Restores any OS system proxy settings left behind by a prior unexpected termination
-/// (SIGKILL, crash, or older build) and initializes OS CA trust status on startup.
 pub fn recover_stale_proxy_state_on_startup(state: &Arc<AppState>) {
-    if live_home_for_dotfiles(state).is_none() {
-        return;
-    }
-    let backup_path = system_proxy_backup_path(state);
-    let mut recovered = false;
-
-    if let Some(persisted) = load_persisted_system_proxy_backup(&backup_path) {
-        #[cfg(target_os = "macos")]
-        {
-            mac_restore_backups(&persisted.mac_backups);
-            recovered = true;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            win_restore_backup(persisted.win_backup.as_ref());
-            recovered = true;
-        }
-        let _ = fs::remove_file(&backup_path);
-    } else {
-        // Fallback detection: clear orphaned 127.0.0.1:<our_port> OS system proxy left from an unbacked crash
-        let our_ports = known_proxy_listener_ports(state);
-        #[cfg(target_os = "macos")]
-        if let Ok(services) = mac_list_active_services() {
-            for svc in services {
-                let web_s = Command::new("networksetup")
-                    .args(["-getwebproxy", &svc])
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                    .unwrap_or_default();
-                let sec_s = Command::new("networksetup")
-                    .args(["-getsecurewebproxy", &svc])
-                    .output()
-                    .ok()
-                    .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                    .unwrap_or_default();
-                let web_ours = mac_is_loopback_proxy_to_ports(
-                    parse_networksetup_kv(&web_s, "Enabled").eq_ignore_ascii_case("yes"),
-                    &parse_networksetup_kv(&web_s, "Server"),
-                    &parse_networksetup_kv(&web_s, "Port"),
-                    &our_ports,
-                );
-                let sec_ours = mac_is_loopback_proxy_to_ports(
-                    parse_networksetup_kv(&sec_s, "Enabled").eq_ignore_ascii_case("yes"),
-                    &parse_networksetup_kv(&sec_s, "Server"),
-                    &parse_networksetup_kv(&sec_s, "Port"),
-                    &our_ports,
-                );
-                if web_ours {
-                    let _ = Command::new("networksetup")
-                        .args(["-setwebproxystate", &svc, "off"])
-                        .status();
-                    recovered = true;
-                }
-                if sec_ours {
-                    let _ = Command::new("networksetup")
-                        .args(["-setsecurewebproxystate", &svc, "off"])
-                        .status();
-                    recovered = true;
-                }
-                if web_ours || sec_ours {
-                    let byp_s = Command::new("networksetup")
-                        .args(["-getproxybypassdomains", &svc])
-                        .output()
-                        .ok()
-                        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                        .unwrap_or_default();
-                    if byp_s.contains("api.deepseek.com") || byp_s.contains("api.openai.com") {
-                        let _ = Command::new("networksetup")
-                            .args(["-setproxybypassdomains", &svc, "Empty"])
-                            .status();
-                    }
-                }
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let en = win_reg_query_value("ProxyEnable");
-            let srv = win_reg_query_value("ProxyServer");
-            if en.as_deref() == Some("0x1")
-                && srv
-                    .as_deref()
-                    .map(|s| our_ports.iter().any(|p| s.trim() == format!("127.0.0.1:{}", p)))
-                    .unwrap_or(false)
-            {
-                win_restore_backup(None);
-                recovered = true;
-            }
-        }
-    }
-
-    if recovered {
-        state.ctx.alert(
-            Some("proxy"),
-            Some("Recovered OS system proxy settings left active by an earlier unexpected exit."),
-        );
-    }
-    let _ = refresh_os_ca_trust(state);
+    crate::platform_proxy::recover_stale_proxy_state_on_startup(state);
 }
 
 pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<McpStatusDto, String> {
-    let proxy_port = if enabled {
-        match active_proxy_listener_port(state) {
-            Some(p) => p,
-            None => {
-                let msg = "No HTTP proxy listener is currently running. Start a proxy listener in Proxy > Settings first.".to_string();
-                state.mcp.system_proxy.lock().unwrap().last_error = Some(msg.clone());
-                let st = current_status_dto(state);
-                state.mcp.emit_event("mcp-status-changed", st);
-                return Err(msg);
-            }
-        }
-    } else {
-        active_proxy_listener_port(state).unwrap_or(8080)
-    };
-    let bypass_llm = state.mcp.config.read().unwrap().bypass_llm_apis;
-    let backup_path = system_proxy_backup_path(state);
-    let our_ports = known_proxy_listener_ports(state);
-    let res = {
-        let mut sp = state.mcp.system_proxy.lock().unwrap();
-        let r = apply_system_proxy_os(&mut sp, enabled, proxy_port, bypass_llm, &backup_path, &our_ports);
-        if let Err(ref e) = r {
-            sp.last_error = Some(e.clone());
-        }
-        r
-    };
-    sync_effective_tls_passthrough(state);
-    sync_live_agent_files(state);
-    let st = current_status_dto(state);
-    state.mcp.emit_event("mcp-status-changed", st.clone());
-    res.map(|_| st)
+    crate::platform_proxy::apply_system_proxy(state, enabled)
+}
+
+pub fn cleanup_on_exit(state: &Arc<AppState>) {
+    crate::platform_proxy::cleanup_on_exit(state);
+    let _ = stop_server(state);
 }
 
 /// Keeps `proxy-active.env`, `runtime.json`, OS system proxy, and the AI tab UI synchronized
 /// whenever HTTP proxy or SOCKS5 TCP listeners are added, updated, toggled, or removed.
 pub fn notify_proxy_topology_changed(state: &Arc<AppState>) {
-    let sys_on = state.mcp.system_proxy.lock().unwrap().enabled;
+    let sys_on = state.mcp.capture.system_proxy_status().0;
     if sys_on {
         if active_proxy_listener_port(state).is_some() {
             let _ = apply_system_proxy(state, true);
@@ -2448,18 +1308,20 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
         })
         .collect();
     let active_sse = state.mcp.sse_sessions.lock().unwrap().len();
-    let base = runtime_base_dir(state);
+    let base = crate::platform_proxy::runtime_base_dir(state);
     let proxy_url = active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p));
-    let socks5_url = active_socks5_listener_url(state);
+    let socks5_url = crate::tcp_proxy::list_tcp_listeners(state)
+        .into_iter()
+        .find(|l| l.running && l.mode == "socks5")
+        .map(|l| format!("socks5h://{}:{}", l.bind_host, l.listen_port));
     let ca_pem_path = state.proxy.ca().public_ca_pem_path().to_string_lossy().to_string();
     let ca_bundle_path = state.proxy.ca().public_ca_bundle_path().to_string_lossy().to_string();
     let ca_spki = state.proxy.ca().spki_fingerprint().unwrap_or_default();
     let proxy_env_path = base.join("proxy-active.env").to_string_lossy().to_string();
     let runtime_json_path = base.join("runtime.json").to_string_lossy().to_string();
-    let (sys_proxy_enabled, sys_proxy_error) = {
-        let sp = state.mcp.system_proxy.lock().unwrap();
-        (sp.enabled, sp.last_error.clone())
-    };
+    let (sys_proxy_enabled, sys_proxy_error) = state.mcp.capture.system_proxy_status();
+    let capture_mode = crate::platform_proxy::current_capture_mode(state);
+    let watchdog_active = state.mcp.capture.watchdog_active();
     McpStatusDto {
         running: is_running,
         bound_address: bound_addr.clone(),
@@ -2481,11 +1343,13 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
         proxy_env_path,
         runtime_json_path,
         system_proxy_enabled: sys_proxy_enabled,
-        system_proxy_supported: system_proxy_supported(),
+        system_proxy_supported: crate::platform_proxy::system_proxy_supported(),
         system_proxy_error: sys_proxy_error,
-        ca_trusted_in_os: state.mcp.ca_trusted_in_os.load(Ordering::SeqCst),
-        os_ca_trust_supported: os_ca_trust_supported(),
-        auto_bypassed_hosts: compute_auto_bypassed_hosts(state),
+        capture_mode: capture_mode.as_str().to_string(),
+        watchdog_active,
+        ca_trusted_in_os: state.mcp.capture.ca_trusted_cached(),
+        os_ca_trust_supported: crate::platform_proxy::os_ca_trust_supported(),
+        auto_bypassed_hosts: crate::platform_proxy::compute_auto_bypassed_hosts(state),
         llm_bypass_hosts: TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS
             .iter()
             .map(|s| (*s).to_string())
@@ -2716,7 +1580,7 @@ fn collect_captured_requests_since(
     out
 }
 
-fn active_proxy_listener_port(state: &AppState) -> Option<i32> {
+pub(crate) fn active_proxy_listener_port(state: &AppState) -> Option<i32> {
     let listeners = state.proxy.listeners().lock().unwrap().clone();
     for l in listeners {
         let g = l.lock().unwrap();
@@ -2764,8 +1628,9 @@ pub(crate) fn execute_tool(
         "get_proxy_status" => {
             let proxy_st = current_proxy_status(&state.proxy);
             let session = project::current_session_dto(state);
-            let base = runtime_base_dir(state);
-            let sys_proxy_on = state.mcp.system_proxy.lock().unwrap().enabled;
+            let base = crate::platform_proxy::runtime_base_dir(state);
+            let sys_proxy_on = state.mcp.capture.system_proxy_status().0;
+            let capture_mode = crate::platform_proxy::current_capture_mode(state);
             let out = serde_json::json!({
                 "proxy": proxy_st,
                 "project": session,
@@ -2776,12 +1641,14 @@ pub(crate) fn execute_tool(
                     "redactSecrets": cfg.redact_secrets,
                     "enforceScopeForActive": cfg.enforce_scope_for_active,
                     "bypassLlmApis": cfg.bypass_llm_apis,
+                    "captureMode": capture_mode.as_str(),
                     "agentProxyEnabled": cfg.agent_proxy_enabled,
                     "systemProxyEnabled": sys_proxy_on,
+                    "watchdogActive": state.mcp.capture.watchdog_active(),
                 },
                 "attach": {
                     "proxyUrl": active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p)),
-                    "socks5Url": active_socks5_listener_url(state),
+                    "socks5Url": crate::platform_proxy::active_socks5_listener_url(state),
                     "caPemPath": state.proxy.ca().public_ca_pem_path().to_string_lossy(),
                     "caBundlePath": state.proxy.ca().public_ca_bundle_path().to_string_lossy(),
                     "caSpki": state.proxy.ca().spki_fingerprint().unwrap_or_default(),
@@ -6149,7 +5016,7 @@ pub fn mcp_config_save(
     *state.mcp.config.write().unwrap() = config.clone();
     persist_mcp_config(&state, &config);
     sync_effective_tls_passthrough(&state);
-    if bypass_changed && state.mcp.system_proxy.lock().unwrap().enabled {
+    if bypass_changed && state.mcp.capture.system_proxy_status().0 {
         let _ = apply_system_proxy(&state, true);
     }
     sync_live_agent_files(&state);
@@ -6178,10 +5045,7 @@ pub async fn mcp_set_os_ca_trust(
 ) -> Result<McpStatusDto, String> {
     let st = Arc::clone(&state);
     tauri::async_runtime::spawn_blocking(move || {
-        let ca_pem_path = st.proxy.ca().public_ca_pem_path();
-        let ca_der = st.proxy.ca().ca_certificate();
-        set_os_ca_trust_impl(&ca_pem_path, &ca_der, trusted)?;
-        let _ = refresh_os_ca_trust(&st);
+        crate::platform_proxy::set_os_ca_trust(&st, trusted)?;
         let dto = current_status_dto(&st);
         st.mcp.emit_event("mcp-status-changed", dto.clone());
         Ok(dto)
@@ -7292,7 +6156,7 @@ mod mcp_tests {
 
         state.mcp.config.write().unwrap().agent_proxy_enabled = true;
         sync_live_agent_files(&state);
-        let env_path = runtime_base_dir(&state).join("proxy-active.env");
+        let env_path = crate::platform_proxy::runtime_base_dir(&state).join("proxy-active.env");
         assert!(env_path.exists());
         let env_content = fs::read_to_string(&env_path).unwrap();
         assert!(env_content.contains("HTTP_PROXY="));
@@ -7305,16 +6169,17 @@ mod mcp_tests {
         assert!(!env_path.exists());
 
         // 10. Managed dotfiles (~/.curlrc, ~/.wgetrc, ~/.zshenv) preserve user content and clean up completely
-        let fake_home = runtime_base_dir(&state).join("fake_home");
+        let fake_home = crate::platform_proxy::runtime_base_dir(&state).join("fake_home");
         fs::create_dir_all(&fake_home).unwrap();
         let fake_curlrc = fake_home.join(if cfg!(target_os = "windows") { "_curlrc" } else { ".curlrc" });
         fs::write(&fake_curlrc, "silent\n").unwrap();
-        sync_shell_dotfiles_in_home(
+        crate::platform_proxy::dotfiles::sync_shell_dotfiles_in_home(
             &fake_home,
             true,
             Some("http://127.0.0.1:8080"),
             "localhost,127.0.0.1,api.deepseek.com",
             &ca_bundle_path,
+            crate::platform_proxy::dotfiles::CurlTlsBackend::OpenSslOrLibreSsl,
         );
         let curlrc_on = fs::read_to_string(&fake_curlrc).unwrap();
         assert!(curlrc_on.contains("silent"));
@@ -7326,7 +6191,14 @@ mod mcp_tests {
             assert!(zshenv_on.contains("proxy-active.env"));
             assert!(zshenv_on.contains("BASH_ENV"));
         }
-        sync_shell_dotfiles_in_home(&fake_home, false, None, "", &ca_bundle_path);
+        crate::platform_proxy::dotfiles::sync_shell_dotfiles_in_home(
+            &fake_home,
+            false,
+            None,
+            "",
+            &ca_bundle_path,
+            crate::platform_proxy::dotfiles::CurlTlsBackend::OpenSslOrLibreSsl,
+        );
         let curlrc_off = fs::read_to_string(&fake_curlrc).unwrap();
         assert_eq!(curlrc_off.trim(), "silent");
         assert!(!curlrc_off.contains("rust-suite-live-proxy"));
@@ -7337,52 +6209,39 @@ mod mcp_tests {
         }
 
         // 11. build_no_proxy_value normalizes *.subdomain wildcards into leading-dot entries
-        let np = build_no_proxy_value(true);
+        let np = crate::platform_proxy::dotfiles::build_no_proxy_value(true);
         assert!(np.contains(".cloudcode-pa.googleapis.com"), "np={}", np);
         assert!(!np.contains("*."), "NO_PROXY must not contain raw *. wildcards: {}", np);
 
-        // 12. Persistent system proxy backup round-trip + auto-bypassed host detection and clear
-        let backup_path = system_proxy_backup_path(&state);
-        let sample_backup = PersistedSystemProxyBackup {
-            pid: 4242,
-            proxy_port: 8080,
-            #[cfg(target_os = "macos")]
-            mac_backups: vec![MacProxyBackup {
-                service: "Wi-Fi".to_string(),
-                web_enabled: false,
-                web_server: String::new(),
-                web_port: String::new(),
-                secure_enabled: false,
-                secure_server: String::new(),
-                secure_port: String::new(),
-                bypass_domains: vec!["*.local".to_string()],
-            }],
-            #[cfg(target_os = "windows")]
-            win_backup: Some(WinProxyBackup {
-                proxy_enable: Some("0x0".to_string()),
-                proxy_server: None,
-                proxy_override: None,
-            }),
-        };
-        save_persisted_system_proxy_backup(&backup_path, &sample_backup).unwrap();
-        let loaded_backup = load_persisted_system_proxy_backup(&backup_path).expect("load backup");
-        assert_eq!(loaded_backup.pid, 4242);
-        assert_eq!(loaded_backup.proxy_port, 8080);
-        #[cfg(target_os = "macos")]
-        assert_eq!(loaded_backup.mac_backups, sample_backup.mac_backups);
-        #[cfg(target_os = "windows")]
-        assert_eq!(loaded_backup.win_backup, sample_backup.win_backup);
-        let _ = fs::remove_file(&backup_path);
+        // 12. Unified CaptureMode transitions + auto-bypassed host detection and clear + diagnostics
+        let cli_st = crate::platform_proxy::set_capture_mode(&state, crate::platform_proxy::CaptureMode::Cli).unwrap();
+        assert_eq!(cli_st.capture_mode, "cli");
+        assert!(cli_st.config.agent_proxy_enabled);
+        assert!(!cli_st.system_proxy_enabled);
+
+        let sys_st = crate::platform_proxy::set_capture_mode(&state, crate::platform_proxy::CaptureMode::System).unwrap();
+        assert_eq!(sys_st.capture_mode, "system");
+        assert!(sys_st.config.agent_proxy_enabled);
+        assert!(sys_st.system_proxy_enabled);
+
+        let diag = crate::platform_proxy::diagnose_capture(&state);
+        assert_eq!(diag.capture_mode, "system");
+        assert!(diag.ca_pem_exists && diag.ca_bundle_exists);
+
+        let off_st = crate::platform_proxy::set_capture_mode(&state, crate::platform_proxy::CaptureMode::Off).unwrap();
+        assert_eq!(off_st.capture_mode, "off");
+        assert!(!off_st.config.agent_proxy_enabled);
+        assert!(!off_st.system_proxy_enabled);
 
         sync_effective_tls_passthrough(&state);
-        assert!(compute_auto_bypassed_hosts(&state).is_empty());
+        assert!(crate::platform_proxy::compute_auto_bypassed_hosts(&state).is_empty());
         assert!(TlsPassThrough::add(&state.ctx.settings(), "auto.naver.test"));
         assert_eq!(
-            compute_auto_bypassed_hosts(&state),
+            crate::platform_proxy::compute_auto_bypassed_hosts(&state),
             vec!["auto.naver.test".to_string()]
         );
         sync_effective_tls_passthrough(&state);
-        assert!(compute_auto_bypassed_hosts(&state).is_empty());
+        assert!(crate::platform_proxy::compute_auto_bypassed_hosts(&state).is_empty());
 
         cleanup_on_exit(&state);
         // Second call must be an idempotent no-op
