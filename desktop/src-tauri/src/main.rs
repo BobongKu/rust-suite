@@ -3060,7 +3060,7 @@ fn normalize_noise_hosts(hosts: Vec<String>) -> Vec<String> {
     out
 }
 
-fn is_noise_host_match(patterns: &[String], host: &str, port: i32) -> bool {
+pub(crate) fn is_noise_host_match(patterns: &[String], host: &str, port: i32) -> bool {
     let clean = host.trim();
     if clean.is_empty() {
         return false;

@@ -747,19 +747,33 @@ fn push_tcp_packet(
     edited: bool,
 ) -> TcpPacketDto {
     let packet_seq = next_packet_seq(state, connection_id);
-    let sticky_proto = state
-        .tcp
-        .conn_protocols
-        .lock()
-        .unwrap()
-        .get(&connection_id)
-        .cloned();
-    let parsed = protocols::inspect_payload_with_context(
+    let is_tls_passthrough = protocol_hint.eq_ignore_ascii_case("tls_passthrough");
+    let sticky_proto = if is_tls_passthrough {
+        Some("tls".to_string())
+    } else {
+        state
+            .tcp
+            .conn_protocols
+            .lock()
+            .unwrap()
+            .get(&connection_id)
+            .cloned()
+    };
+    let mut parsed = protocols::inspect_payload_with_context(
         bytes,
-        protocol_hint,
+        if is_tls_passthrough { "auto" } else { protocol_hint },
         sticky_proto.as_deref(),
     );
-    if is_sticky_protocol(&parsed.detected_protocol) {
+    if is_tls_passthrough {
+        parsed.detected_protocol = "tls_passthrough".to_string();
+        if !parsed.summary.starts_with("TlsPassThrough") {
+            parsed.summary = format!("TlsPassThrough · {}", parsed.summary);
+        }
+        if let Some(ref mut meta) = parsed.meta {
+            meta.protocol_id = "tls_passthrough".to_string();
+            meta.display_name = "TlsPassThrough".to_string();
+        }
+    } else if is_sticky_protocol(&parsed.detected_protocol) {
         state
             .tcp
             .conn_protocols
@@ -770,7 +784,7 @@ fn push_tcp_packet(
     let codec_cfg = resolve_codec_for_listener(state, listener_id);
 
     let (decrypted_base64, decrypted_parsed, decrypt_error, decrypted_algorithm) =
-        if codec_cfg.enabled {
+        if !is_tls_passthrough && codec_cfg.enabled {
             let meta = PacketMeta {
                 connection_id,
                 packet_seq,
@@ -2497,6 +2511,7 @@ pub fn handle_unified_tunnel(
         .to_string();
     let target_label = format!("{}:{}", display_host, tunnel.target_port);
     let capture_enabled = state.mcp.config.read().unwrap().tcp_capture_enabled;
+    let is_tls_passthrough = tunnel.tls_passthrough;
 
     let result: io::Result<()> = (|| {
         let mut client_ep = match tunnel.client {
@@ -2521,7 +2536,7 @@ pub fn handle_unified_tunnel(
         };
         let want_h2_alpn = tunnel.negotiated_alpn.as_deref() == Some("h2")
             || tunnel.initial_client_bytes.starts_with(b"PRI * HTTP/2.0");
-        let mut upstream_ep = if tunnel.is_tls {
+        let mut upstream_ep = if tunnel.is_tls && !is_tls_passthrough {
             upgrade_upstream_tls_with_alpn(
                 upstream_raw,
                 &tunnel.target_host,
@@ -2535,6 +2550,189 @@ pub fn handle_unified_tunnel(
 
         client_ep.set_nonblocking(true)?;
         upstream_ep.set_nonblocking(true)?;
+
+        // For TLS Pass-Through connections, forward raw TLS bytes untouched (zero MITM, zero intercept)
+        // while logging initial handshake/exchange packets into the TCP tab labeled `TlsPassThrough`
+        // (skipping browser-noise & bypassed LLM hosts so TCP history stays clean and high-signal).
+        if is_tls_passthrough {
+            const MAX_PASSTHROUGH_LOG_PACKETS_PER_DIR: usize = 3;
+            let suppress_log = !capture_enabled
+                || (state.browser_noise_enabled.load(Ordering::SeqCst)
+                    && crate::is_noise_host_match(
+                        &state.browser_noise_hosts.read().unwrap(),
+                        &display_host,
+                        i32::from(tunnel.target_port),
+                    ))
+                || (state.mcp.config.read().unwrap().bypass_llm_apis
+                    && rustsuite_core::proxy::tls_pass_through::TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS
+                        .iter()
+                        .any(|pat| {
+                            rustsuite_core::proxy::tls_pass_through::TlsPassThrough::matches(
+                                &[(*pat).to_string()],
+                                &display_host,
+                                i32::from(tunnel.target_port),
+                            )
+                        }));
+
+            let mut c2s_logged = 0usize;
+            let mut s2c_logged = 0usize;
+            let mut c2s_out = OutboundQueue::new();
+            let mut s2c_out = OutboundQueue::new();
+            if !tunnel.initial_client_bytes.is_empty() {
+                if !suppress_log && c2s_logged < MAX_PASSTHROUGH_LOG_PACKETS_PER_DIR {
+                    c2s_logged += 1;
+                    push_tcp_packet(
+                        &state,
+                        0,
+                        conn_id,
+                        &listener_name,
+                        "C->S",
+                        &target_label,
+                        true,
+                        "tls_passthrough",
+                        &tunnel.initial_client_bytes,
+                        false,
+                    );
+                }
+                c2s_out.push(&tunnel.initial_client_bytes);
+            }
+            let mut tmp = [0u8; 16 * 1024];
+            let mut client_eof = false;
+            let mut upstream_eof = false;
+            let mut last_activity = std::time::Instant::now();
+            let mut last_running_check = std::time::Instant::now();
+            loop {
+                let mut progressed = false;
+                match c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+                match s2c_out.flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+                if !client_eof && !c2s_out.is_full() {
+                    match client_ep.try_read(&mut tmp) {
+                        Ok(0) => {
+                            client_eof = true;
+                            c2s_out.mark_eof();
+                            if c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                            progressed = true;
+                        }
+                        Ok(n) => {
+                            progressed = true;
+                            if !suppress_log && c2s_logged < MAX_PASSTHROUGH_LOG_PACKETS_PER_DIR {
+                                c2s_logged += 1;
+                                push_tcp_packet(
+                                    &state,
+                                    0,
+                                    conn_id,
+                                    &listener_name,
+                                    "C->S",
+                                    &target_label,
+                                    true,
+                                    "tls_passthrough",
+                                    &tmp[..n],
+                                    false,
+                                );
+                            }
+                            c2s_out.push(&tmp[..n]);
+                            if c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(_) => {
+                            client_eof = true;
+                            c2s_out.mark_eof();
+                            let _ = c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
+                        }
+                    }
+                }
+                if !upstream_eof && !s2c_out.is_full() {
+                    match upstream_ep.try_read(&mut tmp) {
+                        Ok(0) => {
+                            upstream_eof = true;
+                            s2c_out.mark_eof();
+                            if s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                            progressed = true;
+                        }
+                        Ok(n) => {
+                            progressed = true;
+                            if !suppress_log && s2c_logged < MAX_PASSTHROUGH_LOG_PACKETS_PER_DIR {
+                                s2c_logged += 1;
+                                push_tcp_packet(
+                                    &state,
+                                    0,
+                                    conn_id,
+                                    &listener_name,
+                                    "S->C",
+                                    &target_label,
+                                    true,
+                                    "tls_passthrough",
+                                    &tmp[..n],
+                                    false,
+                                );
+                            }
+                            s2c_out.push(&tmp[..n]);
+                            if s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
+                        Err(_) => {
+                            upstream_eof = true;
+                            s2c_out.mark_eof();
+                            let _ = s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
+                        }
+                    }
+                }
+                if client_eof
+                    && upstream_eof
+                    && c2s_out.is_finished(&upstream_ep)
+                    && s2c_out.is_finished(&client_ep)
+                {
+                    break;
+                }
+                if last_running_check.elapsed() >= Duration::from_millis(50) {
+                    if !state.proxy.any_running() {
+                        break;
+                    }
+                    last_running_check = std::time::Instant::now();
+                }
+                if progressed {
+                    last_activity = std::time::Instant::now();
+                } else {
+                    if last_activity.elapsed() >= RELAY_IDLE_TIMEOUT {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+            client_ep.shutdown();
+            upstream_ep.shutdown();
+            return Ok(());
+        }
 
         // When TCP capture logging is explicitly turned off, still relay transparently so no app breaks
         if !capture_enabled {
@@ -5564,5 +5762,121 @@ mod tcp_proxy_tests {
         );
 
         stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn tls_passthrough_logs_as_tls_passthrough_in_tcp_history_without_mitm_or_intercept() {
+        let state = make_tcp_test_state();
+
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let unified_port = probe.local_addr().unwrap().port();
+        drop(probe);
+        {
+            let mut ls = state.proxy.listeners().lock().unwrap();
+            ls.clear();
+            ls.push(Arc::new(Mutex::new(ProxyListener::new_with_port(
+                unified_port as i32,
+            ))));
+        }
+        state.proxy.start_all();
+        let token = "tun-pt-token-777";
+        state.proxy.set_tun_handoff_token(Some(token.to_string()));
+
+        // Turn TCP intercept ON to verify pass-through NEVER hangs on intercept!
+        state.tcp.intercept_enabled.store(true, Ordering::SeqCst);
+        let prev_pt = state.ctx.settings().get(TlsPassThrough::LIST_KEY, "");
+        TlsPassThrough::add(&state.ctx.settings(), "pinned.game.test");
+
+        // Build a minimal valid TLS 1.2 ClientHello containing SNI `pinned.game.test`
+        let host = b"pinned.game.test";
+        let mut sni_ext = Vec::new();
+        sni_ext.extend_from_slice(&[0x00, 0x00]); // ext type = server_name
+        sni_ext.extend_from_slice(&((5 + host.len()) as u16).to_be_bytes());
+        sni_ext.extend_from_slice(&((3 + host.len()) as u16).to_be_bytes());
+        sni_ext.push(0x00); // host_name
+        sni_ext.extend_from_slice(&(host.len() as u16).to_be_bytes());
+        sni_ext.extend_from_slice(host);
+
+        let mut ch_body = Vec::new();
+        ch_body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2
+        ch_body.extend_from_slice(&[0x42u8; 32]); // random
+        ch_body.push(0x00); // session_id len
+        ch_body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // cipher suites
+        ch_body.extend_from_slice(&[0x01, 0x00]); // compression
+        ch_body.extend_from_slice(&(sni_ext.len() as u16).to_be_bytes());
+        ch_body.extend_from_slice(&sni_ext);
+
+        let mut hs = vec![0x01]; // ClientHello
+        let ch_len = ch_body.len();
+        hs.push(((ch_len >> 16) & 0xff) as u8);
+        hs.push(((ch_len >> 8) & 0xff) as u8);
+        hs.push((ch_len & 0xff) as u8);
+        hs.extend_from_slice(&ch_body);
+
+        let mut client_hello = vec![0x16, 0x03, 0x01];
+        client_hello.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+        client_hello.extend_from_slice(&hs);
+
+        // Minimal mock raw TLS ServerHello record returned by upstream
+        let server_hello = vec![0x16, 0x03, 0x03, 0x00, 0x06, 0x02, 0x00, 0x00, 0x02, 0x03, 0x03];
+
+        let up_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = up_srv.local_addr().unwrap().port();
+        let expected_ch = client_hello.clone();
+        let reply_sh = server_hello.clone();
+        let up_thread = thread::spawn(move || {
+            let (mut s, _) = up_srv.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut got = vec![0u8; expected_ch.len()];
+            s.read_exact(&mut got).unwrap();
+            assert_eq!(got, expected_ch, "raw TLS ClientHello must pass untouched");
+            s.write_all(&reply_sh).unwrap();
+            s.flush().unwrap();
+        });
+
+        let proc_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b"RiotClient");
+        {
+            let mut c = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
+            let _ = c.set_read_timeout(Some(Duration::from_secs(3)));
+            let header = format!(
+                "RS-TUN/1 {} 127.0.0.1 {} 4242 {}\r\n",
+                token, up_port, proc_b64
+            );
+            c.write_all(header.as_bytes()).unwrap();
+            c.write_all(&client_hello).unwrap();
+            c.flush().unwrap();
+
+            let mut got_sh = vec![0u8; server_hello.len()];
+            c.read_exact(&mut got_sh).unwrap();
+            assert_eq!(got_sh, server_hello, "raw TLS ServerHello must pass untouched");
+        }
+
+        up_thread.join().unwrap();
+        thread::sleep(Duration::from_millis(60));
+        state.ctx.settings().set(TlsPassThrough::LIST_KEY, &prev_pt);
+        state.tcp.intercept_enabled.store(false, Ordering::SeqCst);
+
+        let hist = list_tcp_history(&state);
+        let c2s = hist
+            .iter()
+            .find(|p| p.direction == "C->S" && p.protocol == "tls_passthrough")
+            .expect("C->S TlsPassThrough packet must be recorded in TCP history");
+        assert_eq!(c2s.target, format!("pinned.game.test:{}", up_port));
+        assert!(c2s.tls);
+        assert!(
+            c2s.summary.starts_with("TlsPassThrough"),
+            "unexpected summary: {}",
+            c2s.summary
+        );
+        assert_eq!(c2s.client_pid, Some(4242));
+        assert_eq!(c2s.client_process.as_deref(), Some("RiotClient"));
+
+        let s2c = hist
+            .iter()
+            .find(|p| p.direction == "S->C" && p.protocol == "tls_passthrough")
+            .expect("S->C TlsPassThrough packet must be recorded in TCP history");
+        assert!(s2c.summary.starts_with("TlsPassThrough"));
+
+        state.proxy.stop_all();
     }
 }

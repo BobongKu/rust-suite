@@ -93,6 +93,7 @@ type MqttTemplateKind = "publish" | "connect" | "subscribe";
 
 const PROTOCOL_DISPLAY_LABELS: Record<string, string> = {
   tls: "TLS",
+  tls_passthrough: "TlsPassThrough",
   http: "HTTP",
   http2: "HTTP/2",
   websocket: "WS",
@@ -217,8 +218,16 @@ function fieldsToEdits(fields: ProtobufFieldDto[]): ProtobufFieldEditDto[] {
 
 function ProtocolBadge({ protocol }: { protocol: string }) {
   const label = formatProtocolLabel(protocol);
+  const isPassThrough = protocol.trim().toLowerCase() === "tls_passthrough";
   return (
-    <span className="inline-flex items-center rounded-sm border border-border bg-secondary/75 px-1.5 py-0.5 font-mono text-xs font-medium leading-none text-foreground whitespace-nowrap">
+    <span
+      className={cn(
+        "inline-flex items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs font-medium leading-none whitespace-nowrap",
+        isPassThrough
+          ? "border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]"
+          : "border-border bg-secondary/75 text-foreground",
+      )}
+    >
       {label}
     </span>
   );

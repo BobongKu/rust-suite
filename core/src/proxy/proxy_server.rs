@@ -63,6 +63,7 @@ pub struct NonHttpTunnel {
     pub target_port: u16,
     pub sni: Option<String>,
     pub is_tls: bool,
+    pub tls_passthrough: bool,
     pub client: TunnelClient,
     pub upstream: Option<TcpStream>,
     pub initial_client_bytes: Vec<u8>,
@@ -2482,6 +2483,41 @@ impl Connection {
             host,
             port,
         ) {
+            let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
+            if !has_upstream_proxy && self.server.non_http_handler.read().unwrap().is_some() {
+                match dial_tcp_multi_addr(host, port_u16, 15_000) {
+                    Ok(up) => {
+                        client_out.write_all(&latin1_bytes(Some(
+                            "HTTP/1.1 200 Connection established\r\n\r\n",
+                        )))?;
+                        client_out.flush()?;
+                        let client_sock = self.client.try_clone()?;
+                        let (client_pid, client_process) = self.client_pid_and_name();
+                        return self.dispatch_non_http(NonHttpTunnel {
+                            listener_port: self.listener_port(),
+                            target_host: host.to_string(),
+                            target_port: port_u16,
+                            sni: Some(host.to_string()),
+                            is_tls: true,
+                            tls_passthrough: true,
+                            client: TunnelClient::Plain(client_sock),
+                            upstream: Some(up),
+                            initial_client_bytes: Vec::new(),
+                            negotiated_alpn: None,
+                            ingress: "http-connect",
+                            client_pid,
+                            client_process,
+                        });
+                    }
+                    Err(_) => {
+                        client_out.write_all(&latin1_bytes(Some(
+                            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
+                        )))?;
+                        client_out.flush()?;
+                        return Ok(());
+                    }
+                }
+            }
             self.pass_through(host, port, client_in, client_out)?;
             return Ok(());
         }
@@ -2523,6 +2559,7 @@ impl Connection {
                     target_port,
                     sni: None,
                     is_tls: false,
+                    tls_passthrough: false,
                     client: TunnelClient::Plain(client_sock),
                     upstream: pre_dialed,
                     initial_client_bytes: Vec::new(),
@@ -2572,6 +2609,7 @@ impl Connection {
                     target_port,
                     sni: None,
                     is_tls: false,
+                    tls_passthrough: false,
                     client: TunnelClient::Plain(client_sock),
                     upstream: pre_dialed,
                     initial_client_bytes: initial,
@@ -2594,6 +2632,25 @@ impl Connection {
                     || (effective_host != target_host
                         && TlsPassThrough::matches(&pt_entries, &effective_host, i32::from(target_port)))
                 {
+                    if self.server.non_http_handler.read().unwrap().is_some() {
+                        let client_sock = self.client.try_clone()?;
+                        let (client_pid, client_process) = self.client_pid_and_name();
+                        return self.dispatch_non_http(NonHttpTunnel {
+                            listener_port: self.listener_port(),
+                            target_host: target_host.to_string(),
+                            target_port,
+                            sni: Some(effective_host),
+                            is_tls: true,
+                            tls_passthrough: true,
+                            client: TunnelClient::Plain(client_sock),
+                            upstream: pre_dialed,
+                            initial_client_bytes: Vec::new(),
+                            negotiated_alpn: None,
+                            ingress,
+                            client_pid,
+                            client_process,
+                        });
+                    }
                     return self.splice_raw_passthrough(target_host, target_port, pre_dialed);
                 }
 
@@ -2694,6 +2751,7 @@ impl Connection {
                         target_port,
                         sni: Some(effective_host),
                         is_tls: true,
+                        tls_passthrough: false,
                         client: TunnelClient::Tls(tls_sock, server_conn),
                         upstream: pre_dialed,
                         initial_client_bytes: Vec::new(),
@@ -2749,6 +2807,7 @@ impl Connection {
                     target_port,
                     sni: Some(effective_host),
                     is_tls: true,
+                    tls_passthrough: false,
                     client: TunnelClient::Tls(tls_sock, server_conn),
                     upstream: pre_dialed,
                     initial_client_bytes: initial,
@@ -2837,7 +2896,7 @@ impl Connection {
             return Ok(());
         }
         // Fallback transparent relay when running core without a registered TCP inspector
-        if !tunnel.is_tls {
+        if !tunnel.is_tls || tunnel.tls_passthrough {
             let mut up = match tunnel.upstream {
                 Some(s) => s,
                 None => dial_tcp_multi_addr(&tunnel.target_host, tunnel.target_port, 6000)?,
