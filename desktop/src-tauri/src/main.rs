@@ -3262,6 +3262,15 @@ pub(crate) fn sync_effective_tls_passthrough(state: &AppState) {
     }
 
     let settings = state.ctx.settings();
+    if settings
+        .get("proxy.tls.passthrough.rules.json", "")
+        .trim()
+        .is_empty()
+    {
+        if let Ok(serialized) = serde_json::to_string(&*state.tls_passthrough.read().unwrap()) {
+            settings.set("proxy.tls.passthrough.rules.json", &serialized);
+        }
+    }
     TlsPassThrough::set_entries(&settings, &effective);
     tun_capture::sync_live_tun_bypass(state);
 }
@@ -12028,18 +12037,95 @@ fn user_home() -> PathBuf {
     }
 }
 
+fn builtin_default_passthrough_hosts() -> HashSet<String> {
+    default_browser_noise_hosts()
+        .into_iter()
+        .chain(
+            TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS
+                .iter()
+                .map(|s| (*s).to_string()),
+        )
+        .map(|s| s.to_ascii_lowercase())
+        .collect()
+}
+
+/// Heals rule lists poisoned by older builds where `load_initial_tls_passthrough` imported the
+/// merged runtime `proxy.tls.passthrough` list (browser noise + LLM bypass defaults) into
+/// permanent user rules (and subsequently saved them into `.rsuite` projects).
+/// Only triggers when a rule list unmistakably contains bulk uncommented built-in noise AND
+/// LLM default entries, preserving explicit user-authored rules.
+pub(crate) fn strip_poisoned_builtin_passthrough_rules(
+    rules: Vec<TlsPassthroughRuleDto>,
+) -> (Vec<TlsPassthroughRuleDto>, bool) {
+    let noise_set: HashSet<String> = default_browser_noise_hosts()
+        .into_iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let llm_set: HashSet<String> = TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let mut noise_hits = 0usize;
+    let mut llm_hits = 0usize;
+    for r in &rules {
+        if !r.comment.trim().is_empty() || !r.port.trim().is_empty() {
+            continue;
+        }
+        let h = r.host.trim().to_ascii_lowercase();
+        if noise_set.contains(&h) {
+            noise_hits += 1;
+        }
+        if llm_set.contains(&h) {
+            llm_hits += 1;
+        }
+    }
+    if noise_hits < 5 || llm_hits < 5 {
+        return (rules, false);
+    }
+    let orig_len = rules.len();
+    let cleaned: Vec<TlsPassthroughRuleDto> = rules
+        .into_iter()
+        .filter(|r| {
+            if !r.comment.trim().is_empty() || !r.port.trim().is_empty() {
+                return true;
+            }
+            let h = r.host.trim().to_ascii_lowercase();
+            !noise_set.contains(&h) && !llm_set.contains(&h)
+        })
+        .collect();
+    let changed = cleaned.len() != orig_len;
+    (cleaned, changed)
+}
+
 fn load_initial_tls_passthrough(ctx: &SuiteContext) -> (Vec<TlsPassthroughRuleDto>, bool) {
     let settings = ctx.settings();
     let auto_add = TlsPassThrough::auto_add(&settings);
     let json = settings.get("proxy.tls.passthrough.rules.json", "");
     if !json.trim().is_empty() {
         if let Ok(rules) = serde_json::from_str::<Vec<TlsPassthroughRuleDto>>(&json) {
-            return (rules, auto_add);
+            let (cleaned, changed) = strip_poisoned_builtin_passthrough_rules(rules);
+            if changed {
+                if let Ok(serialized) = serde_json::to_string(&cleaned) {
+                    settings.set("proxy.tls.passthrough.rules.json", &serialized);
+                }
+            }
+            return (cleaned, auto_add);
         }
     }
+    // `proxy.tls.passthrough` stores the merged runtime list (browser noise + LLM bypass +
+    // auto-added pinned hosts). If desktop settings already exist while `rules.json` was never
+    // explicitly saved, never promote those merged runtime hosts into permanent user rules.
+    let has_desktop_merged_config = !settings.get("mcp.config.json", "").trim().is_empty()
+        || !settings.get(BROWSER_NOISE_HOSTS_KEY, "").trim().is_empty();
+    if has_desktop_merged_config {
+        settings.set("proxy.tls.passthrough.rules.json", "[]");
+        return (Vec::new(), auto_add);
+    }
+    let builtin_defaults = builtin_default_passthrough_hosts();
     let entries = TlsPassThrough::entries(&settings);
-    let rules = entries
+    let rules: Vec<TlsPassthroughRuleDto> = entries
         .into_iter()
+        .filter(|raw| !builtin_defaults.contains(&raw.trim().to_ascii_lowercase()))
         .enumerate()
         .map(|(i, raw)| {
             let (host, port) = if let Some((h, p)) = raw.rsplit_once(':') {
@@ -12060,6 +12146,9 @@ fn load_initial_tls_passthrough(ctx: &SuiteContext) -> (Vec<TlsPassthroughRuleDt
             }
         })
         .collect();
+    if let Ok(serialized) = serde_json::to_string(&rules) {
+        settings.set("proxy.tls.passthrough.rules.json", &serialized);
+    }
     (rules, auto_add)
 }
 
@@ -13367,5 +13456,77 @@ mod tests {
             "25.3MB preview slice + decode took too long: {:?}",
             elapsed
         );
+    }
+
+    #[test]
+    fn load_initial_tls_passthrough_does_not_promote_merged_runtime_hosts_into_user_rules() {
+        rustsuite_core::core::settings::Settings::enable_test_store();
+        let ctx = SuiteContext::new();
+        let settings = ctx.settings();
+        settings.remove("proxy.tls.passthrough.rules.json");
+        settings.set("mcp.config.json", r#"{"bypassLlmApis":false}"#);
+        settings.set(BROWSER_NOISE_HOSTS_KEY, "update.googleapis.com");
+        TlsPassThrough::set_entries(
+            &settings,
+            &[
+                "update.googleapis.com".to_string(),
+                "daily-cloudcode-pa.googleapis.com".to_string(),
+                "kr1.chat.si.riotgames.com".to_string(),
+            ],
+        );
+
+        let (rules, _) = load_initial_tls_passthrough(&ctx);
+        assert!(
+            rules.is_empty(),
+            "merged runtime proxy.tls.passthrough hosts must never be promoted into permanent user rules, got {:?}",
+            rules
+        );
+        assert_eq!(settings.get("proxy.tls.passthrough.rules.json", ""), "[]");
+    }
+
+    #[test]
+    fn strip_poisoned_builtin_passthrough_rules_heals_bulk_dump_but_preserves_manual_rules() {
+        // Explicit user-authored rule for an LLM host must stay untouched when not a bulk dump.
+        let manual = vec![TlsPassthroughRuleDto {
+            id: "u1".to_string(),
+            enabled: true,
+            host: "api.openai.com".to_string(),
+            port: String::new(),
+            comment: String::new(),
+        }];
+        let (kept, changed) = strip_poisoned_builtin_passthrough_rules(manual.clone());
+        assert!(!changed);
+        assert_eq!(kept.len(), 1);
+
+        // Bulk dump containing >=5 noise + >=5 LLM built-ins is healed while preserving custom hosts.
+        let mut poisoned: Vec<TlsPassthroughRuleDto> = default_browser_noise_hosts()
+            .into_iter()
+            .take(8)
+            .chain(
+                TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS
+                    .iter()
+                    .take(8)
+                    .map(|s| (*s).to_string()),
+            )
+            .enumerate()
+            .map(|(i, h)| TlsPassthroughRuleDto {
+                id: format!("tls-pt-{}", i + 1),
+                enabled: true,
+                host: h,
+                port: String::new(),
+                comment: String::new(),
+            })
+            .collect();
+        poisoned.push(TlsPassthroughRuleDto {
+            id: "custom-1".to_string(),
+            enabled: true,
+            host: "corp-pinned.internal".to_string(),
+            port: String::new(),
+            comment: String::new(),
+        });
+        let (healed, healed_changed) = strip_poisoned_builtin_passthrough_rules(poisoned);
+        assert!(healed_changed);
+        assert_eq!(healed.len(), 1);
+        assert_eq!(healed[0].host, "corp-pinned.internal");
     }
 }

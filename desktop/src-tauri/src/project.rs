@@ -1239,7 +1239,9 @@ fn load_project_v2_from_path(
         state.proxy.intercept_queue().release_all();
     }
 
-    *state.tls_passthrough.write().unwrap() = st.tls_passthrough.rules.clone();
+    let (cleaned_pt_rules, _) =
+        crate::strip_poisoned_builtin_passthrough_rules(st.tls_passthrough.rules.clone());
+    *state.tls_passthrough.write().unwrap() = cleaned_pt_rules;
     state
         .tls_passthrough_auto_add
         .store(st.tls_passthrough.auto_add, Ordering::SeqCst);
@@ -1414,7 +1416,9 @@ fn load_project_v1_from_path(
         state.proxy.intercept_queue().release_all();
     }
 
-    *state.tls_passthrough.write().unwrap() = parsed.tls_passthrough.rules.clone();
+    let (cleaned_pt_rules, _) =
+        crate::strip_poisoned_builtin_passthrough_rules(parsed.tls_passthrough.rules.clone());
+    *state.tls_passthrough.write().unwrap() = cleaned_pt_rules;
     state
         .tls_passthrough_auto_add
         .store(parsed.tls_passthrough.auto_add, Ordering::SeqCst);
@@ -1863,10 +1867,10 @@ pub fn project_pick_file(
 }
 
 #[cfg(test)]
-mod project_tests {
+pub(crate) mod project_tests {
     use super::*;
 
-    fn make_test_state() -> Arc<AppState> {
+    pub(crate) fn make_test_state() -> Arc<AppState> {
         rustsuite_core::core::settings::Settings::enable_test_store();
         let ctx = SuiteContext::new();
         let tmp_ca = std::env::temp_dir().join(format!(

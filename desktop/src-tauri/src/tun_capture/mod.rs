@@ -248,19 +248,6 @@ pub fn uninstall_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
     Ok(st)
 }
 
-fn format_bypass_host_rule(host: &str, port: &str) -> Option<String> {
-    let h = host.trim();
-    if h.is_empty() {
-        return None;
-    }
-    let p = port.trim();
-    if p.is_empty() {
-        Some(h.to_string())
-    } else {
-        Some(format!("{}:{}", h, p))
-    }
-}
-
 fn build_tun_bypass_config(state: &AppState) -> (bool, Vec<String>) {
     let bypass_llm_apis = state.mcp.config.read().unwrap().bypass_llm_apis;
     let mut bypass_hosts: Vec<String> = Vec::new();
@@ -269,13 +256,9 @@ fn build_tun_bypass_config(state: &AppState) -> (bool, Vec<String>) {
             bypass_hosts.push((*h).to_string());
         }
     }
-    for r in state.tls_passthrough.read().unwrap().iter() {
-        if r.enabled {
-            if let Some(entry) = format_bypass_host_rule(&r.host, &r.port) {
-                bypass_hosts.push(entry);
-            }
-        }
-    }
+    // User-configured TLS pass-through rules and auto-added pinned hosts stay routed to `:8080`
+    // so `proxy_server.rs` + `tcp_proxy.rs` relay them untouched (zero MITM) while still showing
+    // them in TCP History with the `TlsPassThrough` badge.
     (bypass_llm_apis, bypass_hosts)
 }
 
@@ -1224,16 +1207,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tun_bypass_hosts_preserves_port_qualifiers() {
-        assert_eq!(
-            format_bypass_host_rule("api.example.com", "8443").as_deref(),
-            Some("api.example.com:8443")
+    fn tun_bypass_config_only_bypasses_llm_hosts_when_enabled() {
+        let state = crate::project::project_tests::make_test_state();
+        state.tls_passthrough.write().unwrap().push(crate::TlsPassthroughRuleDto {
+            id: "r1".to_string(),
+            enabled: true,
+            host: "pinned.game.example".to_string(),
+            port: "443".to_string(),
+            comment: String::new(),
+        });
+        state.mcp.config.write().unwrap().bypass_llm_apis = true;
+        let (on, hosts_on) = build_tun_bypass_config(&state);
+        assert!(on);
+        assert!(hosts_on.iter().any(|h| h == "daily-cloudcode-pa.googleapis.com"));
+        assert!(
+            !hosts_on.iter().any(|h| h.contains("pinned.game.example")),
+            "user TLS pass-through rules must reach :8080 so they still appear as TlsPassThrough in TCP history"
         );
-        assert_eq!(
-            format_bypass_host_rule(" api.example.com ", " ").as_deref(),
-            Some("api.example.com")
-        );
-        assert_eq!(format_bypass_host_rule("   ", "443"), None);
+
+        state.mcp.config.write().unwrap().bypass_llm_apis = false;
+        let (off, hosts_off) = build_tun_bypass_config(&state);
+        assert!(!off);
+        assert!(hosts_off.is_empty());
     }
 
     #[test]
