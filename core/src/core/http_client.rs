@@ -1453,7 +1453,7 @@ fn connect_tcp(
     timeout: Duration,
     svc: &HttpService,
 ) -> std::result::Result<TcpStream, ConnectError> {
-    TcpStream::connect_timeout(&addr, timeout).map_err(|e| match e.kind() {
+    crate::core::outbound_bind::connect_tcp_timeout(&addr, timeout).map_err(|e| match e.kind() {
         io::ErrorKind::ConnectionRefused => ConnectError::Refused(svc.host().to_string(), svc.port()),
         io::ErrorKind::TimedOut => ConnectError::Timeout,
         _ => ConnectError::Other(e.to_string()),

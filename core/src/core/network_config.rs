@@ -456,7 +456,7 @@ fn probe_http2_handshake(svc: &HttpService) -> io::Result<bool> {
     let mut conn = rustls::ClientConnection::new(cfg, server_name)
         .map_err(|e| io::Error::other(e.to_string()))?;
     let resolved = resolve(svc.host())?;
-    let mut sock = std::net::TcpStream::connect_timeout(
+    let mut sock = crate::core::outbound_bind::connect_tcp_timeout(
         &SocketAddr::new(resolved.addr, svc.port() as u16),
         Duration::from_millis(5000),
     )?;

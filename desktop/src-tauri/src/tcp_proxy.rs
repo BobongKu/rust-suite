@@ -104,6 +104,10 @@ pub struct TcpPacketDto {
     pub target: String,
     pub tls: bool,
     pub protocol: String, // "mqtt" | "grpc" | "protobuf" | "text" | "binary"
+    #[serde(default)]
+    pub client_pid: Option<u32>,
+    #[serde(default)]
+    pub client_process: Option<String>,
     pub summary: String,
     pub length: usize,
     pub edited: bool,
@@ -229,6 +233,7 @@ pub struct TcpProxyManager {
     runtime: Mutex<CodecRuntimeState>,
     conn_seq: Mutex<HashMap<u64, u64>>,
     conn_protocols: Mutex<HashMap<u64, String>>,
+    conn_processes: Mutex<HashMap<u64, (Option<u32>, Option<String>)>>,
     app_handle: RwLock<Option<AppHandle>>,
 }
 
@@ -260,6 +265,7 @@ impl TcpProxyManager {
             runtime: Mutex::new(CodecRuntimeState::default()),
             conn_seq: Mutex::new(HashMap::new()),
             conn_protocols: Mutex::new(HashMap::new()),
+            conn_processes: Mutex::new(HashMap::new()),
             app_handle: RwLock::new(None),
         }
     }
@@ -735,6 +741,14 @@ fn push_tcp_packet(
     let id = state.tcp.next_packet_id.fetch_add(1, Ordering::SeqCst);
     let raw_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     let text_preview = parsed.text_utf8.chars().take(160).collect::<String>();
+    let (client_pid, client_process) = state
+        .tcp
+        .conn_processes
+        .lock()
+        .unwrap()
+        .get(&connection_id)
+        .cloned()
+        .unwrap_or((None, None));
     let dto = TcpPacketDto {
         id,
         listener_id,
@@ -746,6 +760,8 @@ fn push_tcp_packet(
         target: target.to_string(),
         tls,
         protocol: parsed.detected_protocol.clone(),
+        client_pid,
+        client_process,
         summary: parsed.summary.clone(),
         length: bytes.len(),
         edited,
@@ -1216,7 +1232,10 @@ fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<Tcp
     };
     let mut last_err = None;
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, Duration::from_millis(per_addr_ms)) {
+        match rustsuite_core::core::outbound_bind::connect_tcp_timeout(
+            &addr,
+            Duration::from_millis(per_addr_ms),
+        ) {
             Ok(sock) => {
                 let _ = sock.set_nodelay(true);
                 return Ok(sock);
@@ -1471,6 +1490,18 @@ fn handle_tcp_connection(
     active_counter.fetch_add(1, Ordering::SeqCst);
     let _ = client_raw.set_nonblocking(false);
     let _ = client_raw.set_nodelay(true);
+    if let (Ok(peer), Ok(local)) = (client_raw.peer_addr(), client_raw.local_addr()) {
+        if peer.ip().is_loopback() {
+            if let Some(p) = rustsuite_core::core::process_lookup::lookup_tcp_client(peer, local.port()) {
+                state
+                    .tcp
+                    .conn_processes
+                    .lock()
+                    .unwrap()
+                    .insert(conn_id, (Some(p.pid), Some(p.name)));
+            }
+        }
+    }
 
     let result: io::Result<()> = (|| {
         let mut passthrough_bypass = false;
@@ -1806,6 +1837,7 @@ fn handle_tcp_connection(
     })();
 
     state.tcp.conn_protocols.lock().unwrap().remove(&conn_id);
+    state.tcp.conn_processes.lock().unwrap().remove(&conn_id);
     if let Err(err) = result {
         state.ctx.alert(
             Some("tcp-proxy"),
@@ -1825,6 +1857,12 @@ pub fn handle_unified_tunnel(
     use rustsuite_core::proxy::proxy_server::TunnelClient;
 
     let conn_id = state.tcp.next_conn_id.fetch_add(1, Ordering::SeqCst);
+    if tunnel.client_pid.is_some() || tunnel.client_process.is_some() {
+        state.tcp.conn_processes.lock().unwrap().insert(
+            conn_id,
+            (tunnel.client_pid, tunnel.client_process.clone()),
+        );
+    }
     let listener_name = format!("Unified :{}", tunnel.listener_port);
     let display_host = tunnel
         .sni
@@ -2149,6 +2187,7 @@ pub fn handle_unified_tunnel(
     })();
 
     state.tcp.conn_protocols.lock().unwrap().remove(&conn_id);
+    state.tcp.conn_processes.lock().unwrap().remove(&conn_id);
     if let Err(err) = result {
         state.ctx.alert(
             Some("tcp-proxy"),
@@ -2336,6 +2375,7 @@ pub fn clear_tcp_session(state: &AppState) {
     state.tcp.connection_overrides.write().unwrap().clear();
     state.tcp.conn_seq.lock().unwrap().clear();
     state.tcp.conn_protocols.lock().unwrap().clear();
+    state.tcp.conn_processes.lock().unwrap().clear();
     {
         let mut rt = state.tcp.runtime.lock().unwrap();
         rt.clear_all_streams();
@@ -3350,6 +3390,7 @@ mod tcp_proxy_tests {
             mcp: Arc::new(mcp::McpManager::new(mcp::McpConfigDto::default())),
             tcp: Arc::new(TcpProxyManager::new()),
             attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
+            tun: Arc::new(crate::tun_capture::TunManager::new(false)),
         });
         crate::bind_unified_non_http_handler(&state);
         state
@@ -4198,6 +4239,187 @@ mod tcp_proxy_tests {
             Some(format!("socks5h://127.0.0.1:{}", unified_port).as_str())
         );
 
+        state.proxy.stop_all();
+        stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn tun_handoff_and_direct_pid_attribution_work_across_http_and_tcp() {
+        let state = make_tcp_test_state();
+
+        // Bind unified listener on a free ephemeral port
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let unified_port = probe.local_addr().unwrap().port();
+        drop(probe);
+        {
+            let mut ls = state.proxy.listeners().lock().unwrap();
+            ls.clear();
+            ls.push(Arc::new(Mutex::new(ProxyListener::new_with_port(
+                unified_port as i32,
+            ))));
+        }
+        state.proxy.start_all();
+
+        // Configure authenticated RS-TUN/1 handoff token on ProxyServer
+        let token = "tun-secret-token-e2e-9911";
+        state.proxy.set_tun_handoff_token(Some(token.to_string()));
+
+        // 1. Mock upstream HTTP echo server
+        let http_up = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http_up_port = http_up.local_addr().unwrap().port();
+        let http_thread = thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = http_up.accept() {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                    let mut buf = [0u8; 2048];
+                    let _ = s.read(&mut buf);
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPONG",
+                    );
+                }
+            }
+        });
+
+        // 2. Mock upstream Redis/binary TCP echo server
+        let tcp_up = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp_up_port = tcp_up.local_addr().unwrap().port();
+        let tcp_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = tcp_up.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buf = [0u8; 512];
+                if let Ok(n) = s.read(&mut buf) {
+                    if n > 0 {
+                        let _ = s.write_all(b"+PONG\r\n");
+                    }
+                }
+            }
+        });
+
+        // 3. Direct HTTP request over `:unified_port` -> resolves live test process PID!
+        {
+            let mut direct = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
+            let req = format!(
+                "GET http://127.0.0.1:{}/direct-pid HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                http_up_port, http_up_port
+            );
+            direct.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = direct.read_to_string(&mut resp);
+            assert!(resp.contains("PONG"), "direct HTTP response: {}", resp);
+        }
+
+        // 4. Authenticated RS-TUN/1 HTTP handoff with synthetic PID + base64 process name ("Google Chrome")
+        let proc_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("Google Chrome");
+        {
+            let mut tun_http = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
+            let header = format!(
+                "RS-TUN/1 {} 127.0.0.1 {} 42424 {}\r\n",
+                token, http_up_port, proc_b64
+            );
+            tun_http.write_all(header.as_bytes()).unwrap();
+            let req = format!(
+                "GET /via-tun HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                http_up_port
+            );
+            tun_http.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = tun_http.read_to_string(&mut resp);
+            assert!(resp.contains("PONG"), "RS-TUN/1 HTTP response: {}", resp);
+        }
+
+        // 5. Authenticated RS-TUN/1 non-HTTP TCP handoff (Redis RESP) -> preserves PID & process in TCP History!
+        let cli_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("redis-cli");
+        {
+            let mut tun_tcp = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
+            let header = format!(
+                "RS-TUN/1 {} 127.0.0.1 {} 51515 {}\r\n",
+                token, tcp_up_port, cli_b64
+            );
+            tun_tcp.write_all(header.as_bytes()).unwrap();
+            tun_tcp.write_all(b"*1\r\n$4\r\nPING\r\n").unwrap();
+            let mut resp = [0u8; 64];
+            let n = tun_tcp.read(&mut resp).unwrap();
+            assert_eq!(&resp[..n], b"+PONG\r\n");
+        }
+
+        // 6. Forged RS-TUN/1 token MUST be rejected immediately (EOF, never proxied)
+        {
+            let mut bad = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
+            let _ = bad.set_read_timeout(Some(Duration::from_secs(2)));
+            let header = format!("RS-TUN/1 wrong-token 127.0.0.1 {} 999 -\r\n", http_up_port);
+            bad.write_all(header.as_bytes()).unwrap();
+            let mut buf = [0u8; 32];
+            let n = bad.read(&mut buf).unwrap_or(0);
+            assert_eq!(n, 0, "forged RS-TUN/1 token must be dropped cleanly");
+        }
+
+        let _ = http_thread.join();
+        let _ = tcp_thread.join();
+        thread::sleep(Duration::from_millis(100));
+
+        // Verify HTTP History PID/process attribution
+        let http_entries = state.ctx.store().all();
+        let direct_entry = http_entries
+            .iter()
+            .find(|e| e.request().is_some_and(|r| r.path() == "/direct-pid"))
+            .expect("direct HTTP entry logged");
+        assert_eq!(
+            direct_entry.client_pid(),
+            Some(std::process::id()),
+            "direct loopback HTTP must resolve real process PID"
+        );
+        assert!(
+            !direct_entry.client_process().is_empty(),
+            "direct loopback HTTP must resolve process name"
+        );
+
+        let tun_entry = http_entries
+            .iter()
+            .find(|e| e.request().is_some_and(|r| r.path() == "/via-tun"))
+            .expect("RS-TUN/1 HTTP entry logged");
+        assert_eq!(tun_entry.client_pid(), Some(42424));
+        assert_eq!(tun_entry.client_process(), "Google Chrome");
+
+        // Verify TCP History PID/process attribution
+        let tcp_hist = list_tcp_history(&state);
+        assert!(
+            tcp_hist
+                .iter()
+                .any(|p| p.client_pid == Some(51515) && p.client_process.as_deref() == Some("redis-cli")),
+            "RS-TUN/1 non-HTTP TCP packet must preserve clientPid=51515 and clientProcess=redis-cli: {:?}",
+            tcp_hist
+                .iter()
+                .map(|p| (p.protocol.as_str(), p.client_pid, p.client_process.as_deref()))
+                .collect::<Vec<_>>()
+        );
+
+        // 7. Verify Opt-in TUN install -> start -> stop -> uninstall state machine (isolated test env)
+        let st0 = crate::tun_capture::current_tun_status(&state);
+        assert!(!st0.installed);
+        assert!(!st0.running);
+        // Starting before install must error cleanly
+        assert!(crate::tun_capture::start_tun(&state).is_err());
+
+        let st1 = crate::tun_capture::install_tun(&state).expect("install_tun");
+        assert!(st1.installed);
+        assert!(!st1.running);
+        assert!(crate::tun_capture::load_initial_tun_installed(&state.ctx));
+
+        let st2 = crate::tun_capture::start_tun(&state).expect("start_tun");
+        assert!(st2.installed);
+        assert!(st2.running);
+        assert!(st2.interface_name.is_some());
+
+        let st3 = crate::tun_capture::stop_tun(&state);
+        assert!(st3.installed);
+        assert!(!st3.running);
+
+        let st4 = crate::tun_capture::uninstall_tun(&state).expect("uninstall_tun");
+        assert!(!st4.installed);
+        assert!(!st4.running);
+        assert!(!crate::tun_capture::load_initial_tun_installed(&state.ctx));
+
+        state.proxy.set_tun_handoff_token(None);
         state.proxy.stop_all();
         stop_all_tcp_listeners(&state);
     }

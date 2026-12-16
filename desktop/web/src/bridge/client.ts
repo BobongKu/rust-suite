@@ -76,6 +76,7 @@ import type {
   TcpStatusDto,
   TlsPassthroughConfigDto,
   TlsPassthroughRuleDto,
+  TunStatusDto,
   WsFrameItem,
 } from "./types";
 import {
@@ -160,6 +161,8 @@ const DEMO_ENTRIES: HttpEntry[] = [
     responseTimeMs: 42,
     protocol: "HTTP/2",
     inScope: true,
+    clientPid: 18420,
+    clientProcess: "Google Chrome",
     requestRaw:
       "POST /api/v2/transfer HTTP/2\r\nHost: api.openbank.test\r\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyXzQyIiwicm9sZSI6ImFuYWx5c3QifQ.sig\r\nContent-Type: application/json\r\nCookie: session=s9f2k18x; theme=light\r\nOrigin: https://app.openbank.test\r\nUser-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/135.0.0.0\r\n\r\n{\"from\":\"acct_102\",\"to\":\"acct_998\",\"amount\":250.00}",
     responseRaw:
@@ -191,6 +194,8 @@ const DEMO_ENTRIES: HttpEntry[] = [
     responseTimeMs: 28,
     protocol: "HTTP/2",
     inScope: true,
+    clientPid: 18420,
+    clientProcess: "Google Chrome",
     requestRaw:
       "GET /api/v2/accounts/me?expand=limits HTTP/2\r\nHost: api.openbank.test\r\nAccept: application/json\r\nCookie: session=s9f2k18x\r\n\r\n",
     responseRaw:
@@ -222,6 +227,8 @@ const DEMO_ENTRIES: HttpEntry[] = [
     responseTimeMs: 18,
     protocol: "HTTP/2",
     inScope: true,
+    clientPid: 44102,
+    clientProcess: "curl",
     requestRaw:
       "DELETE /api/v2/sessions/old_88 HTTP/2\r\nHost: api.openbank.test\r\nCookie: session=s9f2k18x\r\n\r\n",
     responseRaw:
@@ -253,6 +260,8 @@ const DEMO_ENTRIES: HttpEntry[] = [
     responseTimeMs: 64,
     protocol: "HTTP/2",
     inScope: true,
+    clientPid: 39210,
+    clientProcess: "python3",
     requestRaw:
       "POST /api/v2/auth/login HTTP/2\r\nHost: api.openbank.test\r\nContent-Type: application/json\r\n\r\n{\"email\":\"analyst@openbank.test\",\"mfaCode\":\"482910\"}",
     responseRaw:
@@ -284,6 +293,8 @@ const DEMO_ENTRIES: HttpEntry[] = [
     responseTimeMs: 112,
     protocol: "HTTP/1.1",
     inScope: true,
+    clientPid: 44102,
+    clientProcess: "curl",
     requestRaw:
       "GET /api/v2/reports/export?id=19 HTTP/1.1\r\nHost: api.openbank.test\r\nCookie: session=s9f2k18x\r\n\r\n",
     responseRaw:
@@ -315,6 +326,8 @@ const DEMO_ENTRIES: HttpEntry[] = [
     responseTimeMs: 9,
     protocol: "HTTP/2",
     inScope: false,
+    clientPid: 18420,
+    clientProcess: "Google Chrome",
     requestRaw:
       "GET /assets/app.bundle.js HTTP/2\r\nHost: cdn.static-assets.example\r\nIf-None-Match: \"v912\"\r\n\r\n",
     responseRaw: "HTTP/2 304 Not Modified\r\netag: \"v912\"\r\n\r\n",
@@ -4531,6 +4544,74 @@ export const backend = {
     };
   },
 
+  async tunStatus(): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("tun_status");
+    return { ...previewTunStatus };
+  },
+
+  async tunInstall(): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("tun_install");
+    previewTunStatus = {
+      ...previewTunStatus,
+      installed: true,
+      lastError: null,
+    };
+    const next = { ...previewTunStatus };
+    emitLocal("tun-status-changed", next);
+    return next;
+  },
+
+  async tunUninstall(): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("tun_uninstall");
+    previewTunStatus = {
+      ...previewTunStatus,
+      installed: false,
+      running: false,
+      interfaceName: null,
+      activeFlows: 0,
+      lastError: null,
+    };
+    const next = { ...previewTunStatus };
+    emitLocal("tun-status-changed", next);
+    return next;
+  },
+
+  async tunStart(): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("tun_start");
+    if (!previewTunStatus.installed) {
+      throw new Error("Transparent TUN capture is not installed yet.");
+    }
+    previewTunStatus = {
+      ...previewTunStatus,
+      running: true,
+      interfaceName: "utun9",
+      outboundInterface: "en0",
+      activeFlows: 4,
+      totalTcpFlows: previewTunStatus.totalTcpFlows + 12,
+      droppedQuicPackets: previewTunStatus.droppedQuicPackets + 19,
+      dnsCachedHosts: 28,
+      bypassedLlmFlows: previewTunStatus.bypassedLlmFlows + 3,
+      lastError: null,
+    };
+    const next = { ...previewTunStatus };
+    emitLocal("tun-status-changed", next);
+    return next;
+  },
+
+  async tunStop(): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("tun_stop");
+    previewTunStatus = {
+      ...previewTunStatus,
+      running: false,
+      interfaceName: null,
+      activeFlows: 0,
+      lastError: null,
+    };
+    const next = { ...previewTunStatus };
+    emitLocal("tun-status-changed", next);
+    return next;
+  },
+
   async aiClientsList(): Promise<AiClientDto[]> {
     if (isTauri()) return tauriInvoke("ai_clients_list");
     return previewAiClients.map((c) => ({ ...c }));
@@ -6662,6 +6743,22 @@ let previewMcpLogs: McpLogEntryDto[] = [
 let previewSystemProxyEnabled = false;
 let previewCaTrustedInOs = false;
 let previewAutoBypassedHosts: string[] = [];
+let previewTunStatus: TunStatusDto = {
+  supported: true,
+  platform: "macos",
+  installSummary:
+    "macOS built-in utun kernel interface (no external driver needed). Starting TUN asks for administrator approval via Touch ID / password.",
+  installed: false,
+  running: false,
+  interfaceName: null,
+  outboundInterface: "en0",
+  activeFlows: 0,
+  totalTcpFlows: 0,
+  droppedQuicPackets: 0,
+  dnsCachedHosts: 0,
+  bypassedLlmFlows: 0,
+  lastError: null,
+};
 let previewAiClients: AiClientDto[] = [
   { id: "antigravity", name: "Antigravity", detected: true, connected: false, configPath: "~/.gemini/config/mcp_config.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
   { id: "opencode", name: "OpenCode", detected: true, connected: false, configPath: "~/.config/opencode/opencode.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
@@ -7397,6 +7494,8 @@ let previewTcpPackets: TcpPacketDto[] = [
     textPreview: "MQTT gateway-edge-04 iot_svc",
     notes: "Plaintext MQTT credentials captured inside MQTTS MITM",
     highlight: "orange",
+    clientPid: 46210,
+    clientProcess: "mosquitto_pub",
     parsed: {
       detectedProtocol: "mqtt",
       summary: 'MQTT CONNECT client="gateway-edge-04" user=iot_svc',
@@ -7446,6 +7545,8 @@ let previewTcpPackets: TcpPacketDto[] = [
     textPreview: 'devices/smartlock-04/cmd {"action":"unlock","user":"admin","ttl":30}',
     notes: "",
     highlight: null,
+    clientPid: 46210,
+    clientProcess: "mosquitto_pub",
     parsed: {
       detectedProtocol: "mqtt",
       summary: 'MQTT PUBLISH qos=1 topic="devices/smartlock-04/cmd" (43 B)',

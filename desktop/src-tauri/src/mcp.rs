@@ -290,7 +290,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
                     "method": { "type": "string", "description": "Filter by HTTP method (e.g. GET, POST)." },
                     "status_min": { "type": "integer", "description": "Minimum HTTP status code." },
                     "status_max": { "type": "integer", "description": "Maximum HTTP status code." },
-                    "search": { "type": "string", "description": "Substring to match in URL, request, response, or notes." },
+                    "search": { "type": "string", "description": "Substring to match in URL, request, response, process name, PID, or notes." },
                     "in_scope_only": { "type": "boolean", "description": "Only return entries matching Target scope." },
                     "after_id": { "type": "integer", "description": "Only return entries with id > after_id (delta cursor for low-token polling)." },
                     "limit": { "type": "integer", "description": "Max entries to return (default 50, max 200)." },
@@ -1881,8 +1881,14 @@ pub(crate) fn execute_tool(
                 }
                 if let Some(ref sq) = search_q {
                     let hay = format!(
-                        "{} {} {} {} {}",
-                        dto.host, dto.url, dto.notes, dto.request_raw, dto.response_raw
+                        "{} {} {} {} {} {} {}",
+                        dto.host,
+                        dto.url,
+                        dto.notes,
+                        dto.client_process.as_deref().unwrap_or(""),
+                        dto.client_pid.map(|p| p.to_string()).unwrap_or_default(),
+                        dto.request_raw,
+                        dto.response_raw
                     )
                     .to_lowercase();
                     if !hay.contains(sq) {
@@ -1902,6 +1908,8 @@ pub(crate) fn execute_tool(
                     "hasParams": dto.has_params,
                     "responseTimeMs": dto.response_time_ms,
                     "time": dto.time,
+                    "clientPid": dto.client_pid,
+                    "clientProcess": dto.client_process,
                     "highlight": dto.highlight,
                     "notes": dto.notes,
                 }));
@@ -2754,7 +2762,16 @@ pub(crate) fn execute_tool(
                         return false;
                     }
                     if !search_q.is_empty() {
-                        let hay = format!("{} {} {} {}", p.summary, p.text_preview, p.notes, p.target).to_lowercase();
+                        let hay = format!(
+                            "{} {} {} {} {} {}",
+                            p.summary,
+                            p.text_preview,
+                            p.notes,
+                            p.target,
+                            p.client_process.as_deref().unwrap_or(""),
+                            p.client_pid.map(|v| v.to_string()).unwrap_or_default()
+                        )
+                        .to_lowercase();
                         if !hay.contains(&search_q) {
                             return false;
                         }
@@ -2770,6 +2787,8 @@ pub(crate) fn execute_tool(
                         "target": p.target,
                         "tls": p.tls,
                         "protocol": p.protocol,
+                        "clientPid": p.client_pid,
+                        "clientProcess": p.client_process,
                         "summary": sanitize_untrusted_text(&p.summary),
                         "length": p.length,
                         "edited": p.edited,
@@ -5457,6 +5476,7 @@ mod mcp_tests {
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),
             attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
             browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
+            tun: Arc::new(crate::tun_capture::TunManager::new(false)),
         })
     }
 

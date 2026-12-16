@@ -1214,6 +1214,7 @@ mod project_tests {
             )),
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),
             attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
+            tun: Arc::new(crate::tun_capture::TunManager::new(false)),
         })
     }
 

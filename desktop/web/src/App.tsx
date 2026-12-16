@@ -27,6 +27,7 @@ import type {
   TcpPacketDto,
   TcpStatusDto,
   ToolId,
+  TunStatusDto,
   WsFrameItem,
 } from "@/bridge/types";
 import { createDefaultTcpCodec } from "@/lib/tcpCodecHelpers";
@@ -252,6 +253,21 @@ export default function App() {
     llmBypassHosts: [],
   });
   const [mcpLogs, setMcpLogs] = React.useState<McpLogEntryDto[]>([]);
+  const [tunStatus, setTunStatus] = React.useState<TunStatusDto>({
+    supported: true,
+    platform: "macos",
+    installSummary: "",
+    installed: false,
+    running: false,
+    interfaceName: null,
+    outboundInterface: null,
+    activeFlows: 0,
+    totalTcpFlows: 0,
+    droppedQuicPackets: 0,
+    dnsCachedHosts: 0,
+    bypassedLlmFlows: 0,
+    lastError: null,
+  });
   const [tcpStatus, setTcpStatus] = React.useState<TcpStatusDto>({
     runningListeners: 0,
     totalListeners: 0,
@@ -631,6 +647,7 @@ export default function App() {
       tcpQ,
       tcpC,
       tcpP,
+      tunSt,
     ] = await Promise.all([
       backend.proxyStatus(),
       backend.listHistory(),
@@ -650,6 +667,7 @@ export default function App() {
       backend.tcpInterceptList(),
       backend.tcpCodecGet(),
       backend.tcpCodecProfilesList(),
+      backend.tunStatus(),
     ]);
     setProxyStatus(st);
     setEntries(hist);
@@ -669,6 +687,7 @@ export default function App() {
     setTcpInterceptQueue(tcpQ);
     setTcpCodec(tcpC);
     setTcpCodecProfiles(tcpP);
+    setTunStatus(tunSt);
   }, []);
 
   const entriesRef = React.useRef<HttpEntry[]>(entries);
@@ -813,6 +832,12 @@ export default function App() {
     register(
       listenEvent<McpStatusDto>("mcp-status-changed", (st) => {
         if (!disposed) setMcpStatus(st);
+      }),
+    );
+
+    register(
+      listenEvent<TunStatusDto>("tun-status-changed", (st) => {
+        if (!disposed) setTunStatus(st);
       }),
     );
 
@@ -1305,6 +1330,8 @@ export default function App() {
         proxyStatus={proxyStatus}
         captureStatus={mcpStatus}
         onCaptureStatusChange={setMcpStatus}
+        tunStatus={tunStatus}
+        onTunStatusChange={setTunStatus}
         onCaptureNotifyError={(msg) => pushAlert("proxy", msg)}
         tcpRunning={tcpStatus.runningListeners > 0}
         tcpInterceptActive={tcpStatus.interceptEnabled || tcpInterceptQueue.length > 0}

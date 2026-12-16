@@ -40,7 +40,7 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { THEME_PRESETS } from "@/lib/themes";
 import { formatShortcut } from "@/lib/platform";
 import { BrandMark } from "@/components/workbench/BrandMark";
-import { CaptureControl } from "@/components/workbench/CaptureControl";
+import { CaptureControl, TunStatusPill } from "@/components/workbench/CaptureControl";
 import {
   WindowControls,
   isFramelessDesktopWindow,
@@ -66,6 +66,7 @@ import type {
   ProxyStatusDto,
   RecentProjectDto,
   ToolId,
+  TunStatusDto,
 } from "@/bridge/types";
 
 interface NavItem {
@@ -181,6 +182,8 @@ interface WorkbenchShellProps {
   proxyStatus: ProxyStatusDto;
   captureStatus?: McpStatusDto;
   onCaptureStatusChange?: (next: McpStatusDto) => void;
+  tunStatus?: TunStatusDto;
+  onTunStatusChange?: (next: TunStatusDto) => void;
   onCaptureNotifyError?: (message: string) => void;
   tcpRunning?: boolean;
   tcpInterceptActive?: boolean;
@@ -223,6 +226,8 @@ export function WorkbenchShell({
   proxyStatus,
   captureStatus,
   onCaptureStatusChange,
+  tunStatus,
+  onTunStatusChange,
   onCaptureNotifyError,
   tcpRunning = false,
   tcpInterceptActive = false,
@@ -1239,8 +1244,18 @@ export function WorkbenchShell({
                 variant="statusBar"
                 status={captureStatus}
                 onStatusChange={onCaptureStatusChange}
+                tunStatus={tunStatus}
+                onTunStatusChange={onTunStatusChange}
                 onLaunchBrowser={handleTriggerLaunchBrowser}
                 onOpenCaptureTab={() => onSelectTool("mcp")}
+                onNotifyError={onCaptureNotifyError}
+              />
+            )}
+
+            {tunStatus?.installed && onTunStatusChange && (
+              <TunStatusPill
+                tunStatus={tunStatus}
+                onTunStatusChange={onTunStatusChange}
                 onNotifyError={onCaptureNotifyError}
               />
             )}

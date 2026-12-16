@@ -53,6 +53,8 @@ struct State {
     highlight: String,
     duration_millis: i64,
     listener_port: i32,
+    client_pid: Option<u32>,
+    client_process: String,
     error: String,
     // Set on an entry written to a project with its response body left out or
     // cut short: the headers are kept, the full length is remembered, and the
@@ -122,6 +124,10 @@ struct Index {
     highlight: String,
     duration_millis: i64,
     listener_port: i32,
+    #[serde(default)]
+    client_pid: Option<u32>,
+    #[serde(default)]
+    client_process: String,
     error: String,
     body_dropped: bool,
     body_truncated: bool,
@@ -170,6 +176,8 @@ impl LogEntry {
                 highlight: String::new(),
                 duration_millis: -1,
                 listener_port: 0,
+                client_pid: None,
+                client_process: String::new(),
                 error: String::new(),
                 body_dropped: false,
                 body_truncated: false,
@@ -234,6 +242,8 @@ impl LogEntry {
                 highlight: st.highlight.clone(),
                 duration_millis: st.duration_millis,
                 listener_port: st.listener_port,
+                client_pid: st.client_pid,
+                client_process: st.client_process.clone(),
                 error: st.error.clone(),
                 body_dropped: st.body_dropped,
                 body_truncated: st.body_truncated,
@@ -407,6 +417,8 @@ impl LogEntry {
             highlight: st.highlight.clone(),
             duration_millis: st.duration_millis,
             listener_port: st.listener_port,
+            client_pid: st.client_pid,
+            client_process: st.client_process.clone(),
             error: st.error.clone(),
             body_dropped: st.body_dropped,
             body_truncated: st.body_truncated,
@@ -465,6 +477,8 @@ impl LogEntry {
                 highlight: rec.highlight,
                 duration_millis: rec.duration_millis,
                 listener_port: rec.listener_port,
+                client_pid: rec.client_pid,
+                client_process: rec.client_process,
                 error: rec.error,
                 body_dropped: rec.body_dropped,
                 body_truncated: rec.body_truncated,
@@ -981,6 +995,29 @@ impl LogEntry {
             Some(r) => r.status_code(),
             None => st.m_status,
         }
+    }
+
+    pub fn client_pid(&self) -> Option<u32> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).client_pid
+    }
+
+    pub fn set_client_pid(&self, pid: Option<u32>) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).client_pid = pid;
+    }
+
+    pub fn client_process(&self) -> String {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .client_process
+            .clone()
+    }
+
+    pub fn set_client_process(&self, name: Option<String>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .client_process = name.unwrap_or_default();
     }
 
     /// The response's length as received, even when the project holds less of it.

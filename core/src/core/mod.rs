@@ -32,6 +32,8 @@ pub mod upstream_proxy_manager;
 pub mod message_store;
 pub mod web_socket_store;
 pub mod network_config;
+pub mod outbound_bind;
+pub mod process_lookup;
 pub mod http_client;
 pub mod http2_client;
 pub mod platform_auth;

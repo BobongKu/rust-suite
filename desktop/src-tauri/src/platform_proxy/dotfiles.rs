@@ -35,12 +35,13 @@ pub fn shell_escape_double_quoted(s: &str) -> String {
 }
 
 pub fn build_no_proxy_value(bypass_llm_apis: bool) -> String {
+    // Only bypass Rust Suite's own control/proxy loopback ports (not all of localhost/127.0.0.1)
+    // so local pentest targets like http://localhost:3000 (Juice Shop, DVWA, local APIs) are captured!
     let mut items: Vec<String> = vec![
-        "localhost".to_string(),
-        "127.0.0.1".to_string(),
-        "::1".to_string(),
-        "host.docker.internal".to_string(),
-        "gateway.docker.internal".to_string(),
+        "127.0.0.1:8080".to_string(),
+        "localhost:8080".to_string(),
+        "127.0.0.1:9877".to_string(),
+        "localhost:9877".to_string(),
     ];
     let mut seen: HashSet<String> = items.iter().map(|s| s.to_ascii_lowercase()).collect();
     if bypass_llm_apis {
@@ -297,18 +298,10 @@ pub fn render_posix_proxy_env(
         "  export https_proxy=\"{}\"\n",
         shell_escape_double_quoted(proxy_url)
     ));
-    if let Some(s_url) = socks5_url {
-        sh.push_str(&format!(
-            "  export ALL_PROXY=\"{}\"\n",
-            shell_escape_double_quoted(s_url)
-        ));
-        sh.push_str(&format!(
-            "  export all_proxy=\"{}\"\n",
-            shell_escape_double_quoted(s_url)
-        ));
-    } else {
-        sh.push_str("  unset ALL_PROXY all_proxy\n");
-    }
+    // Never export global ALL_PROXY=socks5h:// here: Python httpx/uv/pip crash with
+    // `ImportError: socksio is not installed` when ALL_PROXY uses a socks5 scheme.
+    // Raw TCP tools use `rustsuite-tcp <cmd>` or `nc -X 5 -x 127.0.0.1:8080` directly.
+    let _ = socks5_url;
     sh.push_str(&format!(
         "  export NO_PROXY=\"{}\"\n",
         shell_escape_double_quoted(no_proxy)
@@ -328,6 +321,22 @@ pub fn render_posix_proxy_env(
     sh.push_str(&format!(
         "  export CURL_CA_BUNDLE=\"{}\"\n",
         shell_escape_double_quoted(&ca_bundle_s)
+    ));
+    sh.push_str(&format!(
+        "  export GIT_SSL_CAINFO=\"{}\"\n",
+        shell_escape_double_quoted(&ca_bundle_s)
+    ));
+    sh.push_str(&format!(
+        "  export AWS_CA_BUNDLE=\"{}\"\n",
+        shell_escape_double_quoted(&ca_bundle_s)
+    ));
+    sh.push_str(&format!(
+        "  export PIP_CERT=\"{}\"\n",
+        shell_escape_double_quoted(&ca_bundle_s)
+    ));
+    sh.push_str(&format!(
+        "  export DENO_CERT=\"{}\"\n",
+        shell_escape_double_quoted(&ca_pem_s)
     ));
     sh.push_str(&format!(
         "  export NODE_EXTRA_CA_CERTS=\"{}\"\n",
@@ -375,15 +384,15 @@ pub fn render_powershell_proxy_env(
     ps1.push_str("# Managed live by Rust Suite Proxy Bridge\n");
     ps1.push_str(&format!("$env:HTTP_PROXY = \"{}\"\n", proxy_url));
     ps1.push_str(&format!("$env:HTTPS_PROXY = \"{}\"\n", proxy_url));
-    if let Some(s_url) = socks5_url {
-        ps1.push_str(&format!("$env:ALL_PROXY = \"{}\"\n", s_url));
-    } else {
-        ps1.push_str("Remove-Item Env:ALL_PROXY -ErrorAction SilentlyContinue\n");
-    }
+    let _ = socks5_url;
     ps1.push_str(&format!("$env:NO_PROXY = \"{}\"\n", no_proxy));
     ps1.push_str(&format!("$env:SSL_CERT_FILE = \"{}\"\n", ca_bundle_s));
     ps1.push_str(&format!("$env:REQUESTS_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
     ps1.push_str(&format!("$env:CURL_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
+    ps1.push_str(&format!("$env:GIT_SSL_CAINFO = \"{}\"\n", ca_bundle_s));
+    ps1.push_str(&format!("$env:AWS_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
+    ps1.push_str(&format!("$env:PIP_CERT = \"{}\"\n", ca_bundle_s));
+    ps1.push_str(&format!("$env:DENO_CERT = \"{}\"\n", ca_pem_s));
     ps1.push_str(&format!("$env:NODE_EXTRA_CA_CERTS = \"{}\"\n", ca_pem_s));
     ps1.push_str("$env:NODE_USE_ENV_PROXY = \"1\"\n");
     ps1
@@ -402,13 +411,15 @@ pub fn render_cmd_proxy_env(
     cmd.push_str("@echo off\r\n");
     cmd.push_str(&format!("set \"HTTP_PROXY={}\"\r\n", proxy_url));
     cmd.push_str(&format!("set \"HTTPS_PROXY={}\"\r\n", proxy_url));
-    if let Some(s_url) = socks5_url {
-        cmd.push_str(&format!("set \"ALL_PROXY={}\"\r\n", s_url));
-    }
+    let _ = socks5_url;
     cmd.push_str(&format!("set \"NO_PROXY={}\"\r\n", no_proxy));
     cmd.push_str(&format!("set \"SSL_CERT_FILE={}\"\r\n", ca_bundle_s));
     cmd.push_str(&format!("set \"REQUESTS_CA_BUNDLE={}\"\r\n", ca_bundle_s));
     cmd.push_str(&format!("set \"CURL_CA_BUNDLE={}\"\r\n", ca_bundle_s));
+    cmd.push_str(&format!("set \"GIT_SSL_CAINFO={}\"\r\n", ca_bundle_s));
+    cmd.push_str(&format!("set \"AWS_CA_BUNDLE={}\"\r\n", ca_bundle_s));
+    cmd.push_str(&format!("set \"PIP_CERT={}\"\r\n", ca_bundle_s));
+    cmd.push_str(&format!("set \"DENO_CERT={}\"\r\n", ca_pem_s));
     cmd.push_str(&format!("set \"NODE_EXTRA_CA_CERTS={}\"\r\n", ca_pem_s));
     cmd.push_str("set \"NODE_USE_ENV_PROXY=1\"\r\n");
     cmd
@@ -532,23 +543,25 @@ pub fn sync_cli_bridge_files(
     // Always keep proxychains.conf + bin/rustsuite-tcp synced with active SOCKS5 listener
     sync_tcp_helper_files(runtime_dir, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
 
+    // Always clean any legacy managed dotfile blocks (~/.zshenv, ~/.curlrc, ~/.wgetrc, ~/.bashrc)
+    // so Rust Suite NEVER pollutes or silently mutates the user's home shell dotfiles.
+    // Users capture via: (1) Transparent TUN, (2) System Proxy, or (3) Proxy Terminal / explicit env file.
+    let _ = curl_backend;
+    if let Some(h) = home {
+        let _ = sync_shell_dotfiles_in_home(h, false, None, no_proxy, ca_bundle_path, curl_backend);
+    }
+
     if enabled {
         if let Some(p_url) = proxy_url {
             let sh = render_posix_proxy_env(pid, p_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
             let _ = write_file_atomic(&env_path, sh.as_bytes(), false);
-
-            let bash_env = "# Auto-loaded via BASH_ENV while Rust Suite Live Capture is ON\n[ -f \"$HOME/.rustsuite/proxy-active.env\" ] && . \"$HOME/.rustsuite/proxy-active.env\"\n";
-            let _ = write_file_atomic(&bash_env_path, bash_env.as_bytes(), false);
 
             let ps1 = render_powershell_proxy_env(p_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
             let _ = write_file_atomic(&ps1_path, ps1.as_bytes(), false);
 
             let cmd = render_cmd_proxy_env(p_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
             let _ = write_file_atomic(&cmd_path, cmd.as_bytes(), false);
-
-            if let Some(h) = home {
-                return sync_shell_dotfiles_in_home(h, true, Some(p_url), no_proxy, ca_bundle_path, curl_backend);
-            }
+            let _ = fs::remove_file(&bash_env_path);
             return Vec::new();
         }
     }
@@ -557,9 +570,6 @@ pub fn sync_cli_bridge_files(
     let _ = fs::remove_file(&ps1_path);
     let _ = fs::remove_file(&cmd_path);
     let _ = fs::remove_file(&bash_env_path);
-    if let Some(h) = home {
-        let _ = sync_shell_dotfiles_in_home(h, false, None, no_proxy, ca_bundle_path, curl_backend);
-    }
     Vec::new()
 }
 

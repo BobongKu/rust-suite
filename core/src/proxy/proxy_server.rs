@@ -29,6 +29,8 @@ use crate::core::http_client::{self, BodyFull, CappedBody, HttpClient, Options};
 use crate::core::http_message::HttpMessage;
 use crate::core::http_service::HttpService;
 use crate::core::log_entry::LogEntry;
+use crate::core::outbound_bind;
+use crate::core::process_lookup::{self, ClientProcess};
 use crate::core::session_hook::SessionHook;
 use crate::core::settings::Settings;
 use crate::core::suite_context::SuiteContext;
@@ -66,6 +68,8 @@ pub struct NonHttpTunnel {
     pub initial_client_bytes: Vec<u8>,
     pub negotiated_alpn: Option<String>,
     pub ingress: &'static str,
+    pub client_pid: Option<u32>,
+    pub client_process: Option<String>,
 }
 
 /// Handler registered by the desktop/TCP engine to inspect, intercept, and relay non-HTTP
@@ -244,6 +248,7 @@ pub struct ProxyServer {
 
     observer: RwLock<Option<Arc<dyn Observer>>>,
     non_http_handler: RwLock<Option<Arc<dyn NonHttpTunnelHandler>>>,
+    tun_handoff_token: RwLock<Option<String>>,
     show_by_token: Mutex<StagedMap>,
     pending_show_by_url: Mutex<HashMap<String, Vec<u8>>>,
     listener_hooks: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
@@ -399,6 +404,7 @@ impl ProxyServer {
             strip_security_headers: AtomicBool::new(false),
             observer: RwLock::new(None),
             non_http_handler: RwLock::new(None),
+            tun_handoff_token: RwLock::new(None),
             show_by_token: Mutex::new(StagedMap::new()),
             pending_show_by_url: Mutex::new(HashMap::new()),
             listener_hooks: Mutex::new(Vec::new()),
@@ -442,6 +448,12 @@ impl ProxyServer {
     /// or direct TLS.
     pub fn set_non_http_handler(&self, h: Option<Arc<dyn NonHttpTunnelHandler>>) {
         *self.non_http_handler.write().unwrap() = h;
+    }
+
+    /// Sets the per-session loopback authentication token required for internal `RS-TUN/1`
+    /// transparent TUN handoff connections.
+    pub fn set_tun_handoff_token(&self, token: Option<String>) {
+        *self.tun_handoff_token.write().unwrap() = token;
     }
 
     #[allow(dead_code)]
@@ -985,6 +997,8 @@ impl ProxyServer {
         svc: &HttpService,
         listener_port: i32,
         client_raw: Arc<TcpStream>,
+        client_pid: Option<u32>,
+        client_process: Option<String>,
     ) {
         let up_res = HttpClient::open_socket(svc, 15000, 0);
         let up = match up_res {
@@ -1025,6 +1039,8 @@ impl ProxyServer {
 
             let entry = LogEntry::new("proxy".to_string(), svc.clone(), Some(request.copy()));
             entry.set_listener_port(listener_port);
+            entry.set_client_pid(client_pid);
+            entry.set_client_process(client_process);
             entry.set_response(Some(resp.copy()));
             self.log_entry(entry, svc, request);
 
@@ -1591,7 +1607,7 @@ fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<Tcp
     };
     let mut last_err = None;
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, Duration::from_millis(per_addr_ms)) {
+        match outbound_bind::connect_tcp_timeout(&addr, Duration::from_millis(per_addr_ms)) {
             Ok(sock) => {
                 let _ = sock.set_nodelay(true);
                 return Ok(sock);
@@ -1960,6 +1976,7 @@ struct Connection {
     server: Arc<ProxyServer>,
     cfg: ProxyListener,
     client: Arc<TcpStream>,
+    client_proc: RwLock<Option<ClientProcess>>,
 }
 
 impl Connection {
@@ -1968,6 +1985,25 @@ impl Connection {
             server,
             cfg,
             client: Arc::new(client),
+            client_proc: RwLock::new(None),
+        }
+    }
+
+    fn client_pid_and_name(&self) -> (Option<u32>, Option<String>) {
+        let g = self.client_proc.read().unwrap();
+        match g.as_ref() {
+            Some(p) => (Some(p.pid), Some(p.name.clone())),
+            None => (None, None),
+        }
+    }
+
+    fn resolve_direct_client_process(&self) {
+        if let (Ok(peer), Ok(local)) = (self.client.peer_addr(), self.client.local_addr()) {
+            if peer.ip().is_loopback() {
+                if let Some(proc_info) = process_lookup::lookup_tcp_client(peer, local.port()) {
+                    *self.client_proc.write().unwrap() = Some(proc_info);
+                }
+            }
         }
     }
 
@@ -1985,19 +2021,34 @@ impl Connection {
                 .set_read_timeout(Some(Duration::from_millis(120_000)))?;
 
             // Zero-latency first-byte ingress multiplexing on ONE unified port:
+            //   "RS-TUN/1 " (loopback + token) -> Transparent TUN handoff with original PID/process
             //   0x05 -> SOCKS5 (RFC 1928)
             //   0x04 -> SOCKS4 / 4a
             //   0x16 -> Direct transparent TLS (SNI)
             //   ASCII -> HTTP Proxy / HTTP CONNECT
-            let mut first_byte = [0u8; 1];
-            match self.client.peek(&mut first_byte) {
+            let mut first_buf = [0u8; 9];
+            match self.client.peek(&mut first_buf) {
                 Ok(0) => return Ok(()),
-                Ok(_) => match first_byte[0] {
-                    0x05 => return self.handle_socks5(),
-                    0x04 => return self.handle_socks4(),
-                    0x16 => return self.handle_direct_tls(),
-                    _ => {}
-                },
+                Ok(n) => {
+                    if n >= 9
+                        && &first_buf[..9] == b"RS-TUN/1 "
+                        && self
+                            .client
+                            .peer_addr()
+                            .map(|p| p.ip().is_loopback())
+                            .unwrap_or(false)
+                    {
+                        return self.handle_tun_handoff();
+                    }
+                    // Resolve owning local PID/process ONCE per direct connection
+                    self.resolve_direct_client_process();
+                    match first_buf[0] {
+                        0x05 => return self.handle_socks5(),
+                        0x04 => return self.handle_socks4(),
+                        0x16 => return self.handle_direct_tls(),
+                        _ => {}
+                    }
+                }
                 Err(e) => return Err(e),
             }
 
@@ -2032,6 +2083,60 @@ impl Connection {
             debug::log(&format!("proxy exchange failed: {}", e));
         }
         let _ = self.client.shutdown(Shutdown::Both);
+    }
+
+    /// Handles an authenticated internal transparent-TUN handoff line:
+    /// `RS-TUN/1 <token> <target_host> <target_port> <pid_or_0> <proc_name_b64_or_->\r\n`
+    fn handle_tun_handoff(&self) -> io::Result<()> {
+        let mut sock = self.client.try_clone()?;
+        let mut line = Vec::with_capacity(256);
+        let mut b = [0u8; 1];
+        while line.len() < 1024 {
+            let n = sock.read(&mut b)?;
+            if n == 0 {
+                return Ok(());
+            }
+            if b[0] == b'\n' {
+                break;
+            }
+            if b[0] != b'\r' {
+                line.push(b[0]);
+            }
+        }
+        let text = String::from_utf8_lossy(&line);
+        let parts: Vec<&str> = text.split_whitespace().collect();
+        if parts.len() < 6 || parts[0] != "RS-TUN/1" {
+            return Ok(());
+        }
+        let expected = self.server.tun_handoff_token.read().unwrap().clone();
+        if expected.as_deref() != Some(parts[1]) || parts[1].is_empty() {
+            return Ok(());
+        }
+        let target_host = parts[2].to_string();
+        let Ok(target_port) = parts[3].parse::<u16>() else {
+            return Ok(());
+        };
+        let pid = parts[4].parse::<u32>().ok().filter(|&p| p > 0);
+        let proc_name = if parts[5] != "-" {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(parts[5].as_bytes())
+                .ok()
+                .and_then(|v| String::from_utf8(v).ok())
+                .filter(|s| !s.trim().is_empty())
+        } else {
+            None
+        };
+        if let Some(pid_val) = pid {
+            *self.client_proc.write().unwrap() = Some(ClientProcess {
+                pid: pid_val,
+                name: proc_name.unwrap_or_else(|| format!("pid-{}", pid_val)),
+            });
+        }
+        if is_self_loop_target(&target_host, target_port, self.listener_port()) {
+            return Ok(());
+        }
+        self.handle_established_tunnel(&target_host, target_port, None, "tun")
     }
 
     fn handle_socks5(&self) -> io::Result<()> {
@@ -2180,6 +2285,7 @@ impl Connection {
             TunnelPeek::ServerFirst | TunnelPeek::SilentTimeout => {
                 // Server spoke first (SSH/MySQL/SMTP/FTP/IMAP/POP3) or silent interactive TCP -> TCP engine!
                 let client_sock = self.client.try_clone()?;
+                let (client_pid, client_process) = self.client_pid_and_name();
                 return self.dispatch_non_http(NonHttpTunnel {
                     listener_port: self.listener_port(),
                     target_host: target_host.to_string(),
@@ -2191,6 +2297,8 @@ impl Connection {
                     initial_client_bytes: Vec::new(),
                     negotiated_alpn: None,
                     ingress,
+                    client_pid,
+                    client_process,
                 });
             }
             TunnelPeek::ClientPlain => {
@@ -2218,6 +2326,7 @@ impl Connection {
                         SharedWriter::new(Box::new(TcpHandle(Arc::clone(&self.client))));
                     return self.serve_http_stream(&mut pin, client_out, false, &plain_service);
                 }
+                let (client_pid, client_process) = self.client_pid_and_name();
                 return self.dispatch_non_http(NonHttpTunnel {
                     listener_port: self.listener_port(),
                     target_host: target_host.to_string(),
@@ -2229,6 +2338,8 @@ impl Connection {
                     initial_client_bytes: initial,
                     negotiated_alpn: None,
                     ingress,
+                    client_pid,
+                    client_process,
                 });
             }
             TunnelPeek::ClientTls(hello_bytes) => {
@@ -2336,6 +2447,7 @@ impl Connection {
 
                 // Pure h2/gRPC or server-speaks-first TLS ports (SMTPS/IMAPS/POP3S/IRCS) go straight to TCP engine!
                 if pure_h2 || is_server_speaks_first_tls_port(target_port) {
+                    let (client_pid, client_process) = self.client_pid_and_name();
                     return self.dispatch_non_http(NonHttpTunnel {
                         listener_port: self.listener_port(),
                         target_host: target_host.to_string(),
@@ -2347,6 +2459,8 @@ impl Connection {
                         initial_client_bytes: Vec::new(),
                         negotiated_alpn,
                         ingress,
+                        client_pid,
+                        client_process,
                     });
                 }
 
@@ -2388,6 +2502,7 @@ impl Connection {
                     return Ok(());
                 }
 
+                let (client_pid, client_process) = self.client_pid_and_name();
                 return self.dispatch_non_http(NonHttpTunnel {
                     listener_port: self.listener_port(),
                     target_host: target_host.to_string(),
@@ -2399,6 +2514,8 @@ impl Connection {
                     initial_client_bytes: initial,
                     negotiated_alpn,
                     ingress,
+                    client_pid,
+                    client_process,
                 });
             }
         }
@@ -2762,6 +2879,7 @@ impl Connection {
             .map(|a| i32::from(a.port()))
             .unwrap_or(self.cfg.port);
 
+        let (client_pid, client_process) = self.client_pid_and_name();
         if ProxyServer::is_web_socket_upgrade(&request) {
             self.server.handle_web_socket(
                 &request,
@@ -2770,12 +2888,16 @@ impl Connection {
                 &svc,
                 listener_port,
                 Arc::clone(&self.client),
+                client_pid,
+                client_process,
             );
             return Ok(false);
         }
 
         let entry = LogEntry::new("proxy".to_string(), svc.clone(), Some(request.copy()));
         entry.set_listener_port(listener_port);
+        entry.set_client_pid(client_pid);
+        entry.set_client_process(client_process);
         if was_modified {
             entry.set_original_request(Some(original));
         }

@@ -369,15 +369,15 @@ pub fn launch_proxy_terminal(
     script.push_str(&format!("export http_proxy=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
     script.push_str(&format!("export HTTPS_PROXY=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
     script.push_str(&format!("export https_proxy=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
-    if let Some(s) = socks5_url {
-        script.push_str(&format!("export ALL_PROXY=\"{}\"\n", shell_escape_double_quoted(s)));
-        script.push_str(&format!("export all_proxy=\"{}\"\n", shell_escape_double_quoted(s)));
-    }
     script.push_str(&format!("export NO_PROXY=\"{}\"\n", shell_escape_double_quoted(no_proxy)));
     script.push_str(&format!("export no_proxy=\"{}\"\n", shell_escape_double_quoted(no_proxy)));
     script.push_str(&format!("export SSL_CERT_FILE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
     script.push_str(&format!("export REQUESTS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
     script.push_str(&format!("export CURL_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export GIT_SSL_CAINFO=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export AWS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export PIP_CERT=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export DENO_CERT=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
     script.push_str(&format!("export NODE_EXTRA_CA_CERTS=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
     script.push_str("export NODE_USE_ENV_PROXY=\"1\"\n");
     let bin_dir = runtime_dir.join("bin");

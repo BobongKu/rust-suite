@@ -1148,7 +1148,12 @@ mod platform_proxy_tests {
         fs::create_dir_all(&home_dir).unwrap();
 
         let curlrc = home_dir.join(if cfg!(target_os = "windows") { "_curlrc" } else { ".curlrc" });
-        fs::write(&curlrc, "silent\n").unwrap();
+        // Pre-seed a legacy managed block to verify Phase 1 actively cleans it up instead of injecting!
+        fs::write(
+            &curlrc,
+            "silent\n# >>> rust-suite-live-proxy >>>\nproxy = \"http://127.0.0.1:8080\"\n# <<< rust-suite-live-proxy <<<\n",
+        )
+        .unwrap();
         let fake_pem = runtime_dir.join("ca.pem");
         let fake_bundle = runtime_dir.join("ca-bundle.pem");
         fs::write(&fake_pem, "CERT").unwrap();
@@ -1159,24 +1164,39 @@ mod platform_proxy_tests {
             Some(&home_dir),
             true,
             Some("http://127.0.0.1:8080"),
-            None,
-            "localhost,127.0.0.1",
+            Some("socks5h://127.0.0.1:8080"),
+            "127.0.0.1:8080,localhost:8080",
             &fake_pem,
             &fake_bundle,
             std::process::id(),
             CurlTlsBackend::OpenSslOrLibreSsl,
         );
         assert!(runtime_dir.join("proxy-active.env").exists());
+        let env_txt = fs::read_to_string(runtime_dir.join("proxy-active.env")).unwrap();
+        assert!(!env_txt.contains("ALL_PROXY=socks5h://"), "global ALL_PROXY=socks5h:// must be omitted: {}", env_txt);
+        assert!(env_txt.contains("GIT_SSL_CAINFO="), "Proxy Terminal env must include GIT_SSL_CAINFO");
+        assert!(managed.is_empty(), "home dotfiles must not be mutated");
+        assert!(!fs::read_to_string(&curlrc).unwrap().contains("rust-suite-live-proxy"));
+
+        // Re-inject a legacy managed block to verify watchdog crash recovery still cleans up legacy blocks
+        let legacy_managed = dotfiles::sync_shell_dotfiles_in_home(
+            &home_dir,
+            true,
+            Some("http://127.0.0.1:8080"),
+            "127.0.0.1:8080,localhost:8080",
+            &fake_bundle,
+            CurlTlsBackend::OpenSslOrLibreSsl,
+        );
         assert!(fs::read_to_string(&curlrc).unwrap().contains("rust-suite-live-proxy"));
 
         let state_file = runtime_dir.join(CAPTURE_STATE_FILE);
         let persisted = PersistedCaptureState {
             pid: std::process::id(),
             proxy_port: 8080,
-            socks_port: Some(1080),
+            socks_port: Some(8080),
             runtime_dir: runtime_dir.clone(),
             home_dir: Some(home_dir.clone()),
-            managed_dotfiles: managed,
+            managed_dotfiles: legacy_managed,
             system_proxy_active: false,
             #[cfg(target_os = "macos")]
             mac_backups: Vec::new(),

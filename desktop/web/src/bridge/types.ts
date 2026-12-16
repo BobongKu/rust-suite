@@ -60,6 +60,8 @@ export interface HttpEntry {
   responseTruncated?: boolean;
   requestTotalBytes?: number;
   responseTotalBytes?: number;
+  clientPid?: number | null;
+  clientProcess?: string | null;
 }
 
 export interface InterceptItem {
@@ -1126,6 +1128,8 @@ export interface TcpPacketDto {
   decryptedParsed?: ProtocolInspectionDto | null;
   decryptError?: string | null;
   decryptedAlgorithm?: string | null;
+  clientPid?: number | null;
+  clientProcess?: string | null;
 }
 
 export interface TcpInterceptItemDto {
@@ -1147,6 +1151,8 @@ export interface TcpInterceptItemDto {
   decryptedParsed?: ProtocolInspectionDto | null;
   decryptError?: string | null;
   decryptedAlgorithm?: string | null;
+  clientPid?: number | null;
+  clientProcess?: string | null;
 }
 
 export interface TcpStatusDto {
@@ -1415,4 +1421,20 @@ export interface SurfaceAnnotationPatchDto {
   };
   removeHypothesisId?: string;
   author?: "human" | "ai";
+}
+
+export interface TunStatusDto {
+  supported: boolean;
+  platform: string;
+  installSummary: string;
+  installed: boolean;
+  running: boolean;
+  interfaceName?: string | null;
+  outboundInterface?: string | null;
+  activeFlows: number;
+  totalTcpFlows: number;
+  droppedQuicPackets: number;
+  dnsCachedHosts: number;
+  bypassedLlmFlows: number;
+  lastError?: string | null;
 }

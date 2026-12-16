@@ -58,6 +58,7 @@ mod project;
 mod protocols;
 mod tcp_codec;
 mod tcp_proxy;
+mod tun_capture;
 
 type HmacSha224 = Hmac<Sha224>;
 type HmacSha256 = Hmac<Sha256>;
@@ -96,6 +97,7 @@ struct AppState {
     mcp: Arc<mcp::McpManager>,
     tcp: Arc<tcp_proxy::TcpProxyManager>,
     attack_surface: Arc<attack_surface::AttackSurfaceManager>,
+    tun: Arc<tun_capture::TunManager>,
 }
 
 fn default_true() -> bool {
@@ -191,6 +193,8 @@ struct HttpEntryDto {
     ip: String,
     time: String,
     listener_port: u16,
+    client_pid: Option<u32>,
+    client_process: Option<String>,
     response_time_ms: i64,
     start_response_ms: u64,
     protocol: String,
@@ -1659,6 +1663,11 @@ fn entry_to_dto(id: u64, state: &AppState, e: &LogEntry) -> HttpEntryDto {
         ip: e.remote_ip(),
         time: format_system_time(e.time()),
         listener_port,
+        client_pid: e.client_pid(),
+        client_process: {
+            let p = e.client_process();
+            if p.is_empty() { None } else { Some(p) }
+        },
         response_time_ms: duration_ms,
         start_response_ms,
         protocol: proto,
@@ -11791,6 +11800,7 @@ mod signal_guard {
 }
 
 fn run_clean_shutdown(state: &Arc<AppState>) {
+    tun_capture::stop_tun(state);
     tcp_proxy::stop_all_tcp_listeners(state);
     mcp::cleanup_on_exit(state);
     project::auto_save_on_exit(state);
@@ -11803,6 +11813,11 @@ fn main() {
     // Watchdog child fast-path: blocks on stdin pipe (~2MB RAM, 0% CPU) and restores
     // OS proxy + dotfiles within milliseconds if the main app dies via SIGKILL / crash.
     platform_proxy::watchdog::maybe_run_watchdog_from_args();
+    // Privileged transparent TUN helper fast-path (`--tun-helper <session.json>`):
+    // creates OS utun/tun/wintun + split routes and forwards TCP to loopback `:8080`.
+    if tun_capture::maybe_run_tun_helper_from_args() {
+        return;
+    }
 
     let ctx = SuiteContext::new();
     network_config::bind(Some(ctx.settings()));
@@ -11832,6 +11847,7 @@ fn main() {
     let mcp_auto_start = init_mcp_cfg.auto_start;
     let init_tcp_codec = tcp_proxy::load_initial_tcp_codec(&ctx);
     let init_tcp_profiles = tcp_proxy::load_initial_tcp_codec_profiles(&ctx);
+    let init_tun_installed = tun_capture::load_initial_tun_installed(&ctx);
     let init_listener_count = proxy.listeners().lock().unwrap().len();
     let init_listener_ids: Vec<u64> = (0..init_listener_count).map(|i| i as u64).collect();
 
@@ -11868,6 +11884,7 @@ fn main() {
             init_tcp_profiles,
         )),
         attack_surface: Arc::new(attack_surface::AttackSurfaceManager::new()),
+        tun: Arc::new(tun_capture::TunManager::new(init_tun_installed)),
     });
     bind_unified_non_http_handler(&state);
     sync_effective_tls_passthrough(&state);
@@ -11923,6 +11940,7 @@ fn main() {
                 .add_listener(Arc::new(TauriOastListener { app: handle.clone() }));
             state.mcp.bind_app(handle.clone());
             state.tcp.bind_app(handle.clone());
+            state.tun.bind_app(handle.clone());
             state.attack_surface.bind_app(handle);
             if let Some(win) = app.get_webview_window("main") {
                 #[cfg(not(target_os = "macos"))]
@@ -12035,6 +12053,11 @@ fn main() {
             platform_proxy::proxy_capture_set_tcp,
             platform_proxy::proxy_launch_terminal,
             platform_proxy::proxy_capture_diagnose,
+            tun_capture::tun_status,
+            tun_capture::tun_install,
+            tun_capture::tun_uninstall,
+            tun_capture::tun_start,
+            tun_capture::tun_stop,
             ai_clients::ai_clients_list,
             ai_clients::ai_clients_sync_all,
             ai_clients::ai_client_toggle,

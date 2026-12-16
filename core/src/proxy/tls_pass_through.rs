@@ -55,6 +55,7 @@ impl TlsPassThrough {
         "api.enterprise.githubcopilot.com",
         "copilot-proxy.githubusercontent.com",
         "bedrock-runtime.*.amazonaws.com",
+        "*.openai.azure.com",
     ];
 
     pub fn entries(s: &Settings) -> Vec<String> {

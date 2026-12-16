@@ -133,6 +133,7 @@ interface ProxyViewProps {
 
 type HistoryColumnKey =
   | "id"
+  | "clientProcess"
   | "host"
   | "method"
   | "params"
@@ -158,6 +159,7 @@ const HISTORY_COLUMNS: readonly {
   defaultVisible: boolean;
 }[] = [
   { key: "id", label: "#", defaultVisible: true },
+  { key: "clientProcess", label: "Process", labelKey: "proxy.process", defaultVisible: true },
   { key: "host", label: "Host", labelKey: "target.host", defaultVisible: true },
   { key: "method", label: "Method", labelKey: "target.method", defaultVisible: true },
   { key: "params", label: "Params", labelKey: "target.params", defaultVisible: true },
@@ -401,6 +403,7 @@ export function ProxyView({
   );
   const [sortCol, setSortCol] = React.useState<
     | "id"
+    | "clientProcess"
     | "host"
     | "method"
     | "url"
@@ -504,6 +507,7 @@ export function ProxyView({
   >(
     () => [
       { id: "id", defaultWidth: 58, minWidth: 44 },
+      { id: "clientProcess", defaultWidth: 172, minWidth: 92 },
       { id: "host", defaultWidth: 196, minWidth: 80 },
       { id: "method", defaultWidth: 78, minWidth: 54 },
       { id: "params", defaultWidth: 68, minWidth: 48, align: "center" },
@@ -780,7 +784,7 @@ export function ProxyView({
     const q = quickSearch.trim().toLowerCase();
     const list = q
       ? base.filter((e) =>
-          `${e.id} ${e.host} ${e.method} ${e.url} ${e.title} ${e.notes} ${e.statusCode} ${e.mimeType}`
+          `${e.id} ${e.clientProcess ?? ""} ${e.clientPid ?? ""} ${e.host} ${e.method} ${e.url} ${e.title} ${e.notes} ${e.statusCode} ${e.mimeType}`
             .toLowerCase()
             .includes(q),
         )
@@ -793,7 +797,7 @@ export function ProxyView({
       if (typeof av === "number" && typeof bv === "number") {
         return (av - bv) * dir;
       }
-      return String(av).localeCompare(String(bv)) * dir;
+      return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
     });
   }, [activeEntries, filterOn, httpFilter, quickSearch, sortCol, sortDesc]);
 
@@ -953,6 +957,7 @@ export function ProxyView({
   ): "ascending" | "descending" | "none" | undefined => {
     if (
       colId === "id" ||
+      colId === "clientProcess" ||
       colId === "host" ||
       colId === "method" ||
       colId === "url" ||
@@ -1668,6 +1673,19 @@ export function ProxyView({
                                     #{renderSortIndicator("id")}
                                   </Button>
                                 );
+                              case "clientProcess":
+                                return (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="xs"
+                                    onClick={() => handleSort("clientProcess")}
+                                    className={sortButtonClass("clientProcess")}
+                                  >
+                                    {t("proxy.process")}
+                                    {renderSortIndicator("clientProcess")}
+                                  </Button>
+                                );
                               case "host":
                                 return (
                                   <Button
@@ -1896,6 +1914,37 @@ export function ProxyView({
                                             {e.id}
                                           </td>
                                         );
+                                      case "clientProcess": {
+                                        const procLabel = e.clientProcess
+                                          ? e.clientPid
+                                            ? `${e.clientProcess} (${e.clientPid})`
+                                            : e.clientProcess
+                                          : e.clientPid
+                                            ? `PID ${e.clientPid}`
+                                            : "";
+                                        return (
+                                          <td
+                                            key={col.id}
+                                            className="px-2.5 font-mono text-xs truncate text-muted-foreground"
+                                            title={procLabel || undefined}
+                                          >
+                                            {procLabel ? (
+                                              <span className="inline-flex items-center gap-1 max-w-full truncate">
+                                                <span className="truncate text-foreground/90">
+                                                  {e.clientProcess || `PID ${e.clientPid}`}
+                                                </span>
+                                                {e.clientProcess && e.clientPid ? (
+                                                  <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+                                                    {e.clientPid}
+                                                  </span>
+                                                ) : null}
+                                              </span>
+                                            ) : (
+                                              <span className="opacity-45">—</span>
+                                            )}
+                                          </td>
+                                        );
+                                      }
                                       case "host":
                                         return (
                                           <td

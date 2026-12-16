@@ -953,6 +953,7 @@ export function TcpView({
       | "time"
       | "conn"
       | "direction"
+      | "process"
       | "target"
       | "protocol"
       | "summary"
@@ -964,9 +965,10 @@ export function TcpView({
       { id: "time", defaultWidth: 84, minWidth: 64 },
       { id: "conn", defaultWidth: 66, minWidth: 52, align: "right" },
       { id: "direction", defaultWidth: 78, minWidth: 64 },
-      { id: "target", defaultWidth: 204, minWidth: 100 },
+      { id: "process", defaultWidth: 172, minWidth: 92 },
+      { id: "target", defaultWidth: 192, minWidth: 100 },
       { id: "protocol", defaultWidth: 148, minWidth: 96 },
-      { id: "summary", defaultWidth: 376, minWidth: 120 },
+      { id: "summary", defaultWidth: 340, minWidth: 120 },
       { id: "length", defaultWidth: 84, minWidth: 60, align: "right" },
     ],
     [],
@@ -1053,7 +1055,7 @@ export function TcpView({
       if (protoFilter !== "all" && p.protocol !== protoFilter) return false;
       if (dirFilter !== "all" && p.direction !== dirFilter) return false;
       if (!q) return true;
-      return `${p.target} ${p.listenerName} ${p.protocol} ${p.parsed.meta?.displayName ?? ""} ${p.parsed.meta?.signature ?? ""} ${p.summary} ${p.textPreview} ${p.decryptedParsed?.textUtf8 ?? ""} ${p.notes}`
+      return `${p.clientProcess ?? ""} ${p.clientPid ?? ""} ${p.target} ${p.listenerName} ${p.protocol} ${p.parsed.meta?.displayName ?? ""} ${p.parsed.meta?.signature ?? ""} ${p.summary} ${p.textPreview} ${p.decryptedParsed?.textUtf8 ?? ""} ${p.notes}`
         .toLowerCase()
         .includes(q);
     });
@@ -2035,13 +2037,15 @@ export function TcpView({
                                     ? t("tcp.colConn")
                                     : col.id === "direction"
                                       ? t("tcp.colDirection")
-                                      : col.id === "target"
-                                        ? t("tcp.colTarget")
-                                        : col.id === "protocol"
-                                          ? t("tcp.colProtocol")
-                                          : col.id === "summary"
-                                            ? t("tcp.colSummary")
-                                            : t("tcp.colLength");
+                                      : col.id === "process"
+                                        ? t("tcp.colProcess")
+                                        : col.id === "target"
+                                          ? t("tcp.colTarget")
+                                          : col.id === "protocol"
+                                            ? t("tcp.colProtocol")
+                                            : col.id === "summary"
+                                              ? t("tcp.colSummary")
+                                              : t("tcp.colLength");
                             return (
                               <DataGridTh
                                 key={col.id}
@@ -2131,6 +2135,37 @@ export function TcpView({
                                         />
                                       </td>
                                     );
+                                  case "process": {
+                                    const procLabel = pkt.clientProcess
+                                      ? pkt.clientPid
+                                        ? `${pkt.clientProcess} (${pkt.clientPid})`
+                                        : pkt.clientProcess
+                                      : pkt.clientPid
+                                        ? `PID ${pkt.clientPid}`
+                                        : "";
+                                    return (
+                                      <td
+                                        key={col.id}
+                                        className="px-2.5 font-mono text-xs truncate text-muted-foreground"
+                                        title={procLabel || undefined}
+                                      >
+                                        {procLabel ? (
+                                          <span className="inline-flex items-center gap-1 max-w-full truncate">
+                                            <span className="truncate text-foreground/90">
+                                              {pkt.clientProcess || `PID ${pkt.clientPid}`}
+                                            </span>
+                                            {pkt.clientProcess && pkt.clientPid ? (
+                                              <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
+                                                {pkt.clientPid}
+                                              </span>
+                                            ) : null}
+                                          </span>
+                                        ) : (
+                                          <span className="opacity-45">—</span>
+                                        )}
+                                      </td>
+                                    );
+                                  }
                                   case "target":
                                     return (
                                       <td

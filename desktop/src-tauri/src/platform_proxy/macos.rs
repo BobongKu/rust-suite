@@ -458,15 +458,16 @@ pub fn launch_proxy_terminal(
     script.push_str(&format!("export http_proxy=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
     script.push_str(&format!("export HTTPS_PROXY=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
     script.push_str(&format!("export https_proxy=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
-    if let Some(s) = socks5_url {
-        script.push_str(&format!("export ALL_PROXY=\"{}\"\n", shell_escape_double_quoted(s)));
-        script.push_str(&format!("export all_proxy=\"{}\"\n", shell_escape_double_quoted(s)));
-    }
+    // Do NOT export global ALL_PROXY=socks5h:// (breaks Python httpx/uv without socksio)
     script.push_str(&format!("export NO_PROXY=\"{}\"\n", shell_escape_double_quoted(no_proxy)));
     script.push_str(&format!("export no_proxy=\"{}\"\n", shell_escape_double_quoted(no_proxy)));
     script.push_str(&format!("export SSL_CERT_FILE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
     script.push_str(&format!("export REQUESTS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
     script.push_str(&format!("export CURL_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export GIT_SSL_CAINFO=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export AWS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export PIP_CERT=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+    script.push_str(&format!("export DENO_CERT=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
     script.push_str(&format!("export NODE_EXTRA_CA_CERTS=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
     script.push_str("export NODE_USE_ENV_PROXY=\"1\"\n");
     let bin_dir = runtime_dir.join("bin");
@@ -477,13 +478,13 @@ pub fn launch_proxy_terminal(
     ));
     script.push_str("clear\n");
     script.push_str("echo \"============================================================\"\n");
-    script.push_str(&format!("echo \" Rust Suite Proxy Terminal  |  HTTP {}\"\n", proxy_url));
+    script.push_str(&format!("echo \" Rust Suite Proxy Terminal  |  Unified {}\"\n", proxy_url));
     if let Some(s) = socks5_url {
-        script.push_str(&format!("echo \" TCP / SOCKS5 Capture       |  {}\"\n", s));
+        script.push_str(&format!("echo \" Raw TCP / SOCKS5 (same port) |  {}\"\n", s));
         script.push_str("echo \" Raw TCP helper: rustsuite-tcp <command>\"\n");
     }
-    script.push_str("echo \" curl, python, node, go, and AI agents route automatically.\"\n");
-    script.push_str("echo \" Close this window to return to direct networking.\"\n");
+    script.push_str("echo \" Claude, OpenCode, DSH, Codex, curl, python, node, git\"\n");
+    script.push_str("echo \" inherit proxy & CA cleanly. Close window when done.\"\n");
     script.push_str("echo \"============================================================\"\n");
     script.push_str("exec \"${SHELL:-/bin/zsh}\" -i\n");
 
