@@ -6,7 +6,7 @@ Attach **Rust Suite** (HTTP/2 & WebSocket MITM proxy, Attack Surface Intelligenc
 
 ## What Gets Installed
 
-When you click **Install plugin** in **Rust Suite > AI > Plugins**, Rust Suite automatically installs and keeps in sync:
+When you click **Connect** in **Rust Suite > AI > MCP & Skills**, Rust Suite automatically installs and keeps in sync:
 
 1. **Live MCP Endpoint (`Streamable HTTP`, `?profile=core`)** — auto-synced immediately whenever you change host, port, profile, or Bearer token in **Advanced**.
 2. **3 Bundled Agent Skills (`agentskills.io`)** — installed into your agent's native `skills/` directory so the model knows the token-efficient triage, TCP/SOCKS5/codec, and proxied browser workflows:
@@ -36,12 +36,12 @@ plugin/
 
 ## Quick Setup (Zero Manual JSON)
 
-1. Open **Rust Suite** and go to **AI > Plugins**.
-2. Click **Install plugin** next to your detected tool (**Claude Code**, **DSH**, **Gemini / Antigravity**, **Cursor**, **Codex CLI**, or **Windsurf**).
+1. Open **Rust Suite** and go to **AI > MCP & Skills**.
+2. Click **Connect** next to your detected tool (**Antigravity**, **OpenCode**, **DSH (DeepSeek)**, **Claude Code**, **Gemini CLI**, **Cursor**, **Codex CLI**, or **Windsurf**).
    - Rust Suite starts the local MCP server automatically, merges the MCP entry safely, and installs all 3 Agent Skills.
-3. Go to **AI > Agent Capture** (or use the top bar capture pill):
-   - Choose **Terminal · AI** *(recommended — routes `curl`, Python, Node, Go, and running AI agents without restarting them, with LLM API bypass and crash-safe auto-restore)* or **System + Terminal** *(captures browsers and OS apps too)*.
-   - For non-HTTP TCP/MQTT/gRPC/Protobuf/DB traffic, enable **TCP (SOCKS5) capture** (`127.0.0.1:1080`) or open the **TCP** tab for 1-click SOCKS5 / 1-line port forwarding.
+3. Use the bottom status bar **Capture** popover (Clean Home — never mutates `~/.zshenv` or `~/.curlrc`):
+   - Toggle **System Proxy** *(zero-sudo OS HTTP/HTTPS/SOCKS5 capture on unified `:8080`)*, launch a pre-configured **Proxy Terminal** / **Proxied Browser**, or opt in to **Transparent TUN** *(captures every OS app, DB client, and non-HTTP TCP protocol transparently with PID attribution and LLM API bypass)*.
+   - Non-HTTP TCP/MQTT/Redis/Postgres/gRPC/Protobuf traffic on unified `127.0.0.1:8080` (SOCKS5 or TUN) or port-forward listeners is classified automatically in the **TCP** tab.
 
 ## Profiles (`?profile=...`)
 

@@ -131,15 +131,30 @@ pub struct Resolved {
     pub addr: IpAddr,
 }
 
+/// Strips optional RFC 3986 brackets around an IPv6 literal (e.g. `"[::1]"` -> `"::1"`).
+fn strip_ipv6_brackets(host: &str) -> &str {
+    let trimmed = host.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        if inner.contains(':') {
+            return inner;
+        }
+    }
+    trimmed
+}
+
 /// The address a hostname is connected at: an override if there is one, else DNS with the preferred family first.
 pub fn resolve(host: &str) -> io::Result<Resolved> {
+    let clean_host = strip_ipv6_brackets(host);
     let s = bound_settings();
     let Some(s) = s else {
-        return lookup(host, 0).and_then(|all| {
+        return lookup(clean_host, 0).and_then(|all| {
             all.into_iter()
                 .next()
                 .map(|addr| Resolved {
-                    host: host.to_string(),
+                    host: clean_host.to_string(),
                     addr,
                 })
                 // Note: Java's InetAddress.getByName throws UnknownHostException when a name
@@ -147,18 +162,19 @@ pub fn resolve(host: &str) -> io::Result<Resolved> {
                 .ok_or_else(|| unknown_host(host))
         });
     };
-    let fixed = override_rows(&s.get(DNS_OVERRIDES, ""), host);
+    let fixed = override_rows(&s.get(DNS_OVERRIDES, ""), clean_host)
+        .or_else(|| override_rows(&s.get(DNS_OVERRIDES, ""), host));
     if let Some(fixed) = fixed {
         // The name is kept with the address, so TLS still names the host asked for.
-        let addr = fixed
+        let addr = strip_ipv6_brackets(&fixed)
             .parse::<IpAddr>()
             .map_err(|_| unknown_host(host))?;
         return Ok(Resolved {
-            host: host.to_string(),
+            host: clean_host.to_string(),
             addr,
         });
     }
-    let all = lookup(host, s.get_int(DNS_TIMEOUT, 300))?;
+    let all = lookup(clean_host, s.get_int(DNS_TIMEOUT, 300))?;
     let mut mode = s.get(DNS_MODE, "system");
     if mode == "system" && crate::core::outbound_bind::outbound_interface().is_some() {
         // When IPv4 TUN mode is active, prefer IPv4 on the bound physical NIC so IPv4-only
@@ -167,7 +183,7 @@ pub fn resolve(host: &str) -> io::Result<Resolved> {
     }
     prefer(&all, &mode)
         .map(|addr| Resolved {
-            host: host.to_string(),
+            host: clean_host.to_string(),
             addr,
         })
         .ok_or_else(|| unknown_host(host))
@@ -256,7 +272,11 @@ fn lookup(host: &str, timeout_seconds: i32) -> io::Result<Vec<IpAddr>> {
 }
 
 fn lookup_now(host: &str) -> io::Result<Vec<IpAddr>> {
-    let addrs = (host, 0u16)
+    let bare = strip_ipv6_brackets(host);
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return Ok(vec![ip]);
+    }
+    let addrs = (bare, 0u16)
         .to_socket_addrs()
         .map_err(|_| unknown_host(host))?;
     let mut out: Vec<IpAddr> = Vec::new();
@@ -457,25 +477,25 @@ fn probe_http2(svc: &HttpService) -> bool {
 }
 
 fn probe_http2_handshake(svc: &HttpService) -> io::Result<bool> {
+    let port = u16::try_from(svc.port())
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("invalid port: {}", svc.port())))?;
     let cfg = context(svc.host(), &["h2", "http/1.1"])?;
     let server_name = server_name(svc.host())?;
     let mut conn = rustls::ClientConnection::new(cfg, server_name)
         .map_err(|e| io::Error::other(e.to_string()))?;
     let resolved = resolve(svc.host())?;
     let mut sock = crate::core::outbound_bind::connect_tcp_timeout(
-        &SocketAddr::new(resolved.addr, svc.port() as u16),
+        &SocketAddr::new(resolved.addr, port),
         Duration::from_millis(5000),
     )?;
     sock.set_read_timeout(Some(Duration::from_millis(5000)))?;
     sock.set_write_timeout(Some(Duration::from_millis(5000)))?;
     while conn.is_handshaking() {
-        if conn.wants_write() {
-            conn.write_tls(&mut sock)?;
-        }
-        if conn.wants_read() {
-            conn.read_tls(&mut sock)?;
-            conn.process_new_packets()
-                .map_err(|e| io::Error::other(e.to_string()))?;
+        let (rd, wr) = conn.complete_io(&mut sock)?;
+        if rd == 0 && wr == 0 && conn.is_handshaking() {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         }
     }
     Ok(conn.alpn_protocol() == Some(b"h2".as_slice()))
@@ -812,7 +832,8 @@ pub fn context(host: &str, alpn: &[&str]) -> io::Result<Arc<ClientConfig>> {
 
 // Note: helper of this port; Java had it inline or in a nested member.
 fn server_name(host: &str) -> io::Result<ServerName<'static>> {
-    ServerName::try_from(host.to_string()).map_err(|_| unknown_host(host))
+    let bare = strip_ipv6_brackets(host);
+    ServerName::try_from(bare.to_string()).map_err(|_| unknown_host(host))
 }
 
 /// The protocols and cipher suites the settings leave enabled.
@@ -1205,5 +1226,52 @@ fn public_key_algorithm(cert: &CertificateDer<'_>) -> String {
         "1.3.101.112" => "EdDSA".to_string(),
         "1.2.840.113549.1.1.10" => "RSASSA-PSS".to_string(),
         _ => oid,
+    }
+}
+
+#[cfg(test)]
+mod ipv6_resolve_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_accepts_bracketed_and_bare_ipv6_literals() {
+        let r1 = resolve("[::1]").expect("bracketed ::1");
+        assert_eq!(r1.addr, IpAddr::V6(std::net::Ipv6Addr::LOCALHOST));
+        let r2 = resolve("[2001:67c:4e8:f004::a]").expect("bracketed public IPv6");
+        assert_eq!(r2.addr, "2001:67c:4e8:f004::a".parse::<IpAddr>().unwrap());
+        let r3 = resolve("127.0.0.1").expect("IPv4 literal");
+        assert_eq!(r3.addr, IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+    }
+
+    #[test]
+    fn server_name_strips_ipv6_brackets() {
+        let sn_bracketed = server_name("[::1]").expect("bracketed IPv6 ServerName");
+        let sn_bare = server_name("::1").expect("bare IPv6 ServerName");
+        assert_eq!(sn_bracketed, sn_bare);
+        assert!(matches!(sn_bracketed, ServerName::IpAddress(_)));
+    }
+
+    #[test]
+    fn probe_http2_handshake_terminates_on_peer_eof_without_spinning() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let accept_thread = std::thread::spawn(move || {
+            if let Ok((sock, _)) = listener.accept() {
+                drop(sock);
+            }
+        });
+
+        let svc = HttpService::new("127.0.0.1".to_string(), i32::from(port), true);
+        let started = std::time::Instant::now();
+        let res = probe_http2_handshake(&svc);
+        let elapsed = started.elapsed();
+        let _ = accept_thread.join();
+
+        assert!(res.is_err(), "peer EOF during TLS handshake must return Err");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "probe_http2_handshake must fail immediately on EOF, took {:?}",
+            elapsed
+        );
     }
 }

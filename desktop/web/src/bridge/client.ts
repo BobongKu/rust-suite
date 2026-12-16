@@ -4070,27 +4070,6 @@ export const backend = {
     return { output: input, format: "None" };
   },
 
-  async decoderHmac(key: string, message: string): Promise<string> {
-    if (isTauri()) return tauriInvoke("decoder_hmac", { key, message });
-    const enc = new TextEncoder();
-    const cryptoKey = await crypto.subtle.importKey(
-      "raw",
-      enc.encode(key),
-      { name: "HMAC", hash: "SHA-256" },
-      false,
-      ["sign"],
-    );
-    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", cryptoKey, enc.encode(message)));
-    const hex = Array.from(sig)
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-    const b64u = btoa(String.fromCharCode(...sig))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    return `hex: ${hex}\nbase64url: ${b64u}`;
-  },
-
   async comparerDiff(left: string, right: string, words: boolean): Promise<DiffBlockDto[]> {
     if (isTauri()) return tauriInvoke("comparer_diff", { left, right, words });
     const a = words ? left.split(/(\s+)/) : left.split("");
@@ -4435,16 +4414,6 @@ export const backend = {
     return st;
   },
 
-  async mcpSetSystemProxy(enabled: boolean): Promise<McpStatusDto> {
-    if (isTauri()) return tauriInvoke("mcp_set_system_proxy", { enabled });
-    previewSystemProxyEnabled = enabled;
-    const st = buildPreviewMcpStatus();
-    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
-    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
-    emitLocal("mcp-status-changed", st);
-    return st;
-  },
-
   async mcpSetOsCaTrust(trusted: boolean): Promise<McpStatusDto> {
     if (isTauri()) return tauriInvoke("mcp_set_os_ca_trust", { trusted });
     previewCaTrustedInOs = trusted;
@@ -4472,19 +4441,6 @@ export const backend = {
       agentProxyEnabled: mode === "cli" || mode === "system",
     };
     previewSystemProxyEnabled = mode === "system";
-    const st = buildPreviewMcpStatus();
-    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
-    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
-    emitLocal("mcp-status-changed", st);
-    return st;
-  },
-
-  async proxyCaptureSetTcp(enabled: boolean): Promise<McpStatusDto> {
-    if (isTauri()) return tauriInvoke("proxy_capture_set_tcp", { enabled });
-    previewMcpConfig = {
-      ...previewMcpConfig,
-      tcpCaptureEnabled: enabled,
-    };
     const st = buildPreviewMcpStatus();
     emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
     emitLocal("tcp-status-changed", buildPreviewTcpStatus());
@@ -4747,7 +4703,12 @@ export const backend = {
 
   async tcpSendDemoPacket(): Promise<TcpPacketDto[]> {
     if (isTauri()) return tauriInvoke("tcp_send_demo_packet");
-    await this.proxyCaptureSetTcp(true);
+    previewMcpConfig = {
+      ...previewMcpConfig,
+      tcpCaptureEnabled: true,
+    };
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("mcp-status-changed", buildPreviewMcpStatus());
     const socks = previewTcpListeners.find((l) => l.running && l.mode === "socks5");
     const lid = socks?.id ?? 1;
     const now = new Date().toTimeString().slice(0, 8);
@@ -4868,31 +4829,6 @@ export const backend = {
     emitLocal("tcp-status-changed", buildPreviewTcpStatus());
   },
 
-  async tcpUpdateNote(
-    id: number,
-    notes?: string,
-    highlight?: string,
-  ): Promise<TcpPacketDto | null> {
-    if (isTauri()) {
-      return tauriInvoke("tcp_update_note", {
-        id,
-        notes: notes ?? null,
-        highlight: highlight ?? null,
-      });
-    }
-    let updated: TcpPacketDto | null = null;
-    previewTcpPackets = previewTcpPackets.map((p) => {
-      if (p.id !== id) return p;
-      updated = {
-        ...p,
-        notes: notes ?? p.notes,
-        highlight: highlight === "" ? null : ((highlight as HighlightColor) ?? p.highlight),
-      };
-      return updated;
-    });
-    return updated;
-  },
-
   async tcpInterceptList(): Promise<TcpInterceptItemDto[]> {
     if (isTauri()) return tauriInvoke("tcp_intercept_list");
     return [...previewTcpPending];
@@ -4925,14 +4861,6 @@ export const backend = {
   async tcpRepeaterSend(request: TcpRepeaterRequestDto): Promise<TcpRepeaterResponseDto> {
     if (isTauri()) return tauriInvoke("tcp_repeater_send", { request });
     return runPreviewTcpRepeater(request);
-  },
-
-  async protocolInspect(
-    rawBase64: string,
-    protocolHint = "auto",
-  ): Promise<ProtocolInspectionDto> {
-    if (isTauri()) return tauriInvoke("protocol_inspect", { rawBase64, protocolHint });
-    return previewInspectBase64(rawBase64, protocolHint);
   },
 
   async protocolBuildMqttPublish(args: {
@@ -5094,12 +5022,6 @@ export const backend = {
     } else {
       previewTcpCodecProfiles = [...previewTcpCodecProfiles, structuredClone(next)];
     }
-    return structuredClone(previewTcpCodecProfiles);
-  },
-
-  async tcpCodecProfileDelete(id: string): Promise<TcpCodecProfileDto[]> {
-    if (isTauri()) return tauriInvoke("tcp_codec_profile_delete", { id });
-    previewTcpCodecProfiles = previewTcpCodecProfiles.filter((p) => p.id !== id);
     return structuredClone(previewTcpCodecProfiles);
   },
 
@@ -6773,7 +6695,7 @@ let previewMcpConfig: McpConfigDto = {
   host: "127.0.0.1",
   port: 9877,
   autoStart: false,
-  requireAuth: false,
+  requireAuth: true,
   authToken: "rsmcp_8b4e2f7a1c9043d6e10b5f2a9c4d7e310a",
   readOnly: false,
   maxBodyBytes: 16384,

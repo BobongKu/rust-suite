@@ -6,8 +6,9 @@
 //! XNU destroys `utunX` and deletes every interface-scoped route in 0ms automatically.
 
 use std::io::{self, ErrorKind};
+use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 
 use rustsuite_core::core::outbound_bind::{interface_index_by_name, OutboundInterface};
 
@@ -35,12 +36,73 @@ pub fn detect_default_route_info() -> Option<(String, Option<String>)> {
             }
         } else if let Some(rest) = trimmed.strip_prefix("gateway:") {
             let gw = rest.trim().to_string();
-            if gw.parse::<std::net::Ipv4Addr>().is_ok() {
+            if gw.parse::<Ipv4Addr>().is_ok() {
                 gateway = Some(gw);
             }
         }
     }
     iface.map(|name| (name, gateway))
+}
+
+/// Queries the IPv4 next-hop gateway specifically for a given physical interface (`en0`, etc.),
+/// even when a VPN `utun` currently holds the global `default` route.
+pub fn detect_gateway_for_interface(iface: &str) -> Option<String> {
+    let iface = iface.trim();
+    if iface.is_empty() || iface.starts_with("utun") || iface == "lo0" {
+        return None;
+    }
+
+    // 1. Primary: query the interface-scoped default route for this specific NIC
+    if let Ok(out) = Command::new("/sbin/route")
+        .args(["-n", "get", "-ifscope", iface, "default"])
+        .output()
+    {
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut matched_iface: Option<String> = None;
+            let mut gw: Option<String> = None;
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("interface:") {
+                    matched_iface = Some(rest.trim().to_string());
+                } else if let Some(rest) = trimmed.strip_prefix("gateway:") {
+                    let cand = rest.trim();
+                    if cand.parse::<Ipv4Addr>().is_ok() {
+                        gw = Some(cand.to_string());
+                    }
+                }
+            }
+            if let Some(gateway) = gw {
+                if matched_iface.as_deref().map_or(true, |m| m == iface) {
+                    return Some(gateway);
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: ask DHCP/configd for the router assigned to this interface
+    for bin in ["/usr/sbin/ipconfig", "ipconfig"] {
+        if let Ok(out) = Command::new(bin).args(["getoption", iface, "router"]).output() {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for tok in text.split(|c: char| c.is_ascii_whitespace() || c == ',') {
+                    let cand = tok.trim();
+                    if cand.parse::<Ipv4Addr>().is_ok() {
+                        return Some(cand.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Final fallback: global default route if it points out of the exact same physical interface
+    if let Some((def_iface, Some(gw))) = detect_default_route_info() {
+        if def_iface == iface {
+            return Some(gw);
+        }
+    }
+
+    None
 }
 
 pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
@@ -49,10 +111,14 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
             return Some(OutboundInterface { name, index });
         }
     }
-    // Fallback if a utun currently holds default: scan active physical interfaces (en0..en9)
+    // Fallback if a utun currently holds default: scan active physical interfaces (en0..en5)
     for cand in ["en0", "en1", "en2", "en3", "en4", "en5"] {
         if let Some(index) = interface_index_by_name(cand) {
-            if let Ok(ip_out) = Command::new("ipconfig").args(["getifaddr", cand]).output() {
+            let ip_out = Command::new("/usr/sbin/ipconfig")
+                .args(["getifaddr", cand])
+                .output()
+                .or_else(|_| Command::new("ipconfig").args(["getifaddr", cand]).output());
+            if let Ok(ip_out) = ip_out {
                 if ip_out.status.success()
                     && !String::from_utf8_lossy(&ip_out.stdout).trim().is_empty()
                 {
@@ -87,25 +153,24 @@ pub fn uninstall_tun_prerequisites(runtime_dir: &Path) -> Result<(), String> {
 
 /// Spawns `<exe> --tun-helper <session_json>` with macOS administrator privileges via the
 /// native OS authentication dialog (Touch ID / password).
-pub fn spawn_elevated_helper(exe_path: &Path, session_path: &Path) -> Result<(), String> {
-    let exe_s = exe_path
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    let sess_s = session_path
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
-    let shell_cmd = format!(
-        "\\\"{}\\\" --tun-helper \\\"{}\\\" </dev/null >/dev/null 2>&1 &",
-        exe_s, sess_s
-    );
-    let apple_script = format!(
-        "do shell script \"{}\" with administrator privileges",
-        shell_cmd
-    );
-    let out = Command::new("osascript")
-        .args(["-e", &apple_script])
+/// Passes both paths out-of-band as `osascript` `on run argv` parameters and quotes them with
+/// AppleScript's `quoted form of` so there is zero AppleScript or shell string interpolation.
+pub fn spawn_elevated_helper(
+    exe_path: &Path,
+    session_path: &Path,
+) -> Result<Option<Child>, String> {
+    let out = Command::new("/usr/bin/osascript")
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "do shell script (quoted form of (item 1 of argv)) & \" --tun-helper \" & (quoted form of (item 2 of argv)) & \" </dev/null >/dev/null 2>&1 &\" with administrator privileges",
+            "-e",
+            "end run",
+            "--",
+        ])
+        .arg(exe_path)
+        .arg(session_path)
         .output()
         .map_err(|e| format!("Failed to launch macOS privilege dialog: {}", e))?;
     if !out.status.success() {
@@ -119,7 +184,7 @@ pub fn spawn_elevated_helper(exe_path: &Path, session_path: &Path) -> Result<(),
             format!("macOS TUN 헬퍼 실행 실패: {}", stderr)
         });
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Native macOS kernel `utun` driver via `PF_SYSTEM` + `SYSPROTO_CONTROL` (`com.apple.net.utun_control`).
@@ -128,12 +193,36 @@ pub struct MacUtunDriver {
     fd: libc::c_int,
     name: String,
     routes_added: bool,
-    scoped_routes: Vec<(String, String, Option<String>)>,
+    scoped_routes: Vec<(String, String, String)>,
 }
 
 #[cfg(target_os = "macos")]
 impl MacUtunDriver {
     pub fn open_and_configure(outbound_iface_hint: Option<&str>) -> io::Result<Self> {
+        // Resolve physical outbound interface + IPv4 gateway BEFORE opening utun or adding routes.
+        // CRITICAL (macOS XNU BSD radix tree): when global `0.0.0.0/1` & `128.0.0.0/1` point to
+        // `utunX`, sockets bound via `IP_BOUND_IF(en0)` fail with EHOSTUNREACH/ENETUNREACH unless
+        // `-ifscope en0` sibling routes exist at the same `/1` prefixes pointing to the real gateway.
+        // Fail fast if either the physical interface or its gateway cannot be resolved rather than
+        // installing bogus on-link routes or skipping `-ifscope` routes.
+        let phys_iface = outbound_iface_hint
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.starts_with("utun") && *s != "lo0")
+            .map(|s| s.to_string())
+            .or_else(|| detect_default_route_info().map(|(i, _)| i))
+            .or_else(|| detect_default_outbound_interface().map(|o| o.name))
+            .ok_or_else(|| {
+                io::Error::other(
+                    "Could not determine active physical network interface for macOS -ifscope split routes",
+                )
+            })?;
+        let phys_gw = detect_gateway_for_interface(&phys_iface).ok_or_else(|| {
+            io::Error::other(format!(
+                "Could not determine IPv4 gateway for physical interface '{}' (needed for -ifscope IP_BOUND_IF routes)",
+                phys_iface
+            ))
+        })?;
+
         const PF_SYSTEM: libc::c_int = 32;
         const SYSPROTO_CONTROL: libc::c_int = 2;
         const AF_SYS_CONTROL: u16 = 2;
@@ -237,19 +326,6 @@ impl MacUtunDriver {
             return Err(io::Error::other(format!("ifconfig failed on {}", name)));
         }
 
-        // Detect physical outbound interface + gateway BEFORE adding utun split routes.
-        // CRITICAL (macOS XNU BSD radix tree): when global `0.0.0.0/1` & `128.0.0.0/1` point to
-        // `utunX`, sockets bound via `IP_BOUND_IF(en0)` fail with EHOSTUNREACH/ENETUNREACH unless
-        // `-ifscope en0` sibling routes exist at the same `/1` prefixes pointing to the real gateway!
-        // Even if the helper crashes or receives SIGKILL, `-ifscope en0 -> <real_gateway>` points
-        // to the user's real router and never breaks connectivity.
-        let route_info = detect_default_route_info();
-        let phys_iface = outbound_iface_hint
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.to_string())
-            .or_else(|| route_info.as_ref().map(|(i, _)| i.clone()));
-        let phys_gw = route_info.and_then(|(_, gw)| gw);
-
         let mut driver = Self {
             fd,
             name,
@@ -257,31 +333,103 @@ impl MacUtunDriver {
             scoped_routes: Vec::new(),
         };
 
-        if let Some(ref iface) = phys_iface {
-            for net in ["0.0.0.0/1", "128.0.0.0/1", "default"] {
-                let mut args: Vec<&str> = vec!["-n", "add"];
-                if net != "default" {
-                    args.push("-net");
-                }
-                args.push("-ifscope");
-                args.push(iface.as_str());
-                args.push(net);
-                if let Some(ref gw) = phys_gw {
-                    args.push(gw.as_str());
-                } else {
-                    args.push("-interface");
-                    args.push(iface.as_str());
-                }
-                if let Ok(st) = Command::new("/sbin/route").args(&args).status() {
-                    if st.success() {
+        // Install/refresh `-ifscope <phys_iface>` sibling split routes pointing to `phys_gw`,
+        // always recording both `/1` routes so `teardown()` cleans them up even if they pre-existed
+        // from an earlier crash or gateway change.
+        let mut split_scoped_ok = 0usize;
+        for net in ["0.0.0.0/1", "128.0.0.0/1"] {
+            let add_out = Command::new("/sbin/route")
+                .args([
+                    "-n",
+                    "add",
+                    "-net",
+                    "-ifscope",
+                    phys_iface.as_str(),
+                    net,
+                    phys_gw.as_str(),
+                ])
+                .output();
+            if let Ok(out) = add_out {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                if out.status.success() {
+                    driver.scoped_routes.push((
+                        phys_iface.clone(),
+                        net.to_string(),
+                        phys_gw.clone(),
+                    ));
+                    split_scoped_ok += 1;
+                } else if stderr.contains("File exists") {
+                    let changed = Command::new("/sbin/route")
+                        .args([
+                            "-n",
+                            "change",
+                            "-net",
+                            "-ifscope",
+                            phys_iface.as_str(),
+                            net,
+                            phys_gw.as_str(),
+                        ])
+                        .status()
+                        .map(|s| s.success())
+                        .unwrap_or(false);
+                    let updated = if changed {
+                        true
+                    } else {
+                        let _ = Command::new("/sbin/route")
+                            .args(["-n", "delete", "-net", "-ifscope", phys_iface.as_str(), net])
+                            .status();
+                        Command::new("/sbin/route")
+                            .args([
+                                "-n",
+                                "add",
+                                "-net",
+                                "-ifscope",
+                                phys_iface.as_str(),
+                                net,
+                                phys_gw.as_str(),
+                            ])
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false)
+                    };
+                    if updated {
                         driver.scoped_routes.push((
-                            iface.clone(),
+                            phys_iface.clone(),
                             net.to_string(),
                             phys_gw.clone(),
                         ));
+                        split_scoped_ok += 1;
                     }
                 }
             }
+        }
+        // Only record `-ifscope <phys_iface> default` if we actually created it (never delete an
+        // OS-owned scoped default route on teardown).
+        if let Ok(out) = Command::new("/sbin/route")
+            .args([
+                "-n",
+                "add",
+                "-ifscope",
+                phys_iface.as_str(),
+                "default",
+                phys_gw.as_str(),
+            ])
+            .output()
+        {
+            if out.status.success() {
+                driver.scoped_routes.push((
+                    phys_iface.clone(),
+                    "default".to_string(),
+                    phys_gw.clone(),
+                ));
+            }
+        }
+        if split_scoped_ok < 2 {
+            driver.teardown();
+            return Err(io::Error::other(format!(
+                "Failed to install -ifscope {} sibling split routes via {} (needed for IP_BOUND_IF under utun)",
+                phys_iface, phys_gw
+            )));
         }
 
         // Add Split Routes (0.0.0.0/1 + 128.0.0.0/1) bound strictly to `-interface utunX`
@@ -376,20 +524,29 @@ impl TunDriver for MacUtunDriver {
             self.routes_added = false;
         }
         for (iface, net, gw) in self.scoped_routes.drain(..) {
-            let mut args: Vec<&str> = vec!["-n", "delete"];
+            let mut args_with_gw: Vec<&str> = vec!["-n", "delete"];
+            let mut args_no_gw: Vec<&str> = vec!["-n", "delete"];
             if net != "default" {
-                args.push("-net");
+                args_with_gw.push("-net");
+                args_no_gw.push("-net");
             }
-            args.push("-ifscope");
-            args.push(iface.as_str());
-            args.push(net.as_str());
-            if let Some(ref g) = gw {
-                args.push(g.as_str());
-            } else {
-                args.push("-interface");
-                args.push(iface.as_str());
+            args_with_gw.push("-ifscope");
+            args_with_gw.push(iface.as_str());
+            args_with_gw.push(net.as_str());
+            args_with_gw.push(gw.as_str());
+
+            args_no_gw.push("-ifscope");
+            args_no_gw.push(iface.as_str());
+            args_no_gw.push(net.as_str());
+
+            let removed = Command::new("/sbin/route")
+                .args(&args_with_gw)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !removed {
+                let _ = Command::new("/sbin/route").args(&args_no_gw).status();
             }
-            let _ = Command::new("/sbin/route").args(&args).status();
         }
         if self.fd >= 0 {
             unsafe { libc::close(self.fd) };

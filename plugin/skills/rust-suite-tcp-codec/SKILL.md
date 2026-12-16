@@ -7,19 +7,20 @@ description: Capture, inspect, decrypt, decode, and replay non-HTTP TCP, TLS, SO
 
 Use this workflow when analyzing protocols beyond HTTP/1.1 and HTTP/2.
 
-## 1. Prepare TCP Capture (No Manual Guesswork)
+## 1. Prepare TCP Capture (Unified `:8080` + Port-Forward / TUN)
 
-1. Call `get_proxy_status` or `list_tcp_listeners` to see if the managed SOCKS5 capture listener (`127.0.0.1:1080`) or a port-forward listener is already running.
-2. If none is running (and Write tools are permitted), call `manage_tcp_listener`:
-   - `action: "enable_socks5"` — starts the managed `127.0.0.1:1080` SOCKS5 listener (with automatic TLS ClientHello SNI peeking, Auto-TLS MITM, and LLM API passthrough).
+1. Call `get_proxy_status` or `list_tcp_listeners` to verify Rust Suite's unified proxy port (`127.0.0.1:8080`, serving HTTP/HTTPS/WS and SOCKS5 on the same port with content-driven routing) and any active port-forward listeners.
+2. When Write tools are permitted, call `manage_tcp_listener`:
+   - `action: "enable_socks5"` — enables unified non-HTTP TCP/SOCKS5 capture on `127.0.0.1:8080` (with automatic TLS ClientHello SNI peeking, Auto-TLS MITM, and LLM API passthrough).
    - `action: "add_forward", target_host: "<host>", target_port: <port>` — opens a local port-forward (`127.0.0.1:<local_port> -> <host>:<port>`) for proxy-unaware apps, mobile devices, or fixed-IP clients.
+   - `action: "remove_forward", listener_id: <id>` — stops and removes a port-forward listener cleanly when finished.
 3. Route CLI / test clients cleanly:
-   - Proxy-aware tools: `ALL_PROXY=socks5h://127.0.0.1:1080` or `nc -X 5 -x 127.0.0.1:1080 <host> <port>`.
-   - Proxy-unaware binaries: `~/.rustsuite/bin/rustsuite-tcp <command> [args...]` (uses `proxychains4` + `~/.rustsuite/proxychains.conf` when installed).
+   - Proxy-aware tools: `ALL_PROXY=socks5h://127.0.0.1:8080` or `nc -X 5 -x 127.0.0.1:8080 <host> <port>`.
+   - Proxy-unaware binaries: enable **Transparent TUN** in Rust Suite's bottom bar, use a port-forward listener, or run `~/.rustsuite/bin/rustsuite-tcp <command> [args...]` (requires `proxychains4` for proxy-unaware binaries).
 
 ## 2. Inspect Captured Streams Token-Efficiently
 
-1. Call `list_tcp_history` with optional filters (`target`, `protocol`, `direction`, `after_id`, `limit`). Always prefer `after_id=<maxId>` for incremental checks.
+1. Call `list_tcp_history` with optional filters (`target`, `protocol` across 22+ DPI protocols such as `redis`, `mqtt`, `postgres`, `mysql`, `mongodb`, `ssh`, `smtp`, `amqp`, `dns`, `grpc`, `protobuf`, `tls`, `direction`, `after_id`, `limit`). Always prefer `after_id=<maxId>` for incremental checks.
 2. Check `get_tcp_codec` to inspect configured multi-stage decryption/re-encryption pipelines (AES-GCM/CBC/ECB/CTR/CFB, XOR, RC4, Zlib/Gzip/Brotli, Base64/Hex, length prefix, CRC32/HMAC trailers, or Rhai hooks).
 3. Notice `decrypted` and `decryptedSummary`: when a listener codec is configured, Rust Suite automatically unwraps framing and decrypts packets.
 4. Call `get_tcp_packet(id=...)` on a specific packet to view parsed MQTT/gRPC/Protobuf fields, UTF-8/EUC-KR previews, and Hex/Base64 views.

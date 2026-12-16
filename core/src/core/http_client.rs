@@ -731,22 +731,12 @@ impl HttpClient {
         // A kept connection is tried first; if it has gone stale the request is sent again on a new one.
         let key = Self::idle_key(svc, opt);
         let idle = if opt.keep_alive {
-            idle_map().lock().unwrap().remove(&key)
+            take_idle_socket(&key)
         } else {
             None
         };
-        // Note: Java drops the idle connection when isClosed() or it is older than the limit.
-        // isClosed() is only true once close() was called on that socket, which cannot happen while
-        // it is in the map, so only the age check can discard it — as here.
-        let idle = match idle {
-            Some(idle) if idle.since.elapsed().as_millis() as u64 > IDLE_MILLIS => {
-                idle.socket.shutdown();
-                None
-            }
-            other => other,
-        };
-        if let Some(idle) = idle {
-            let reused = self.exchange(svc, request, opt, Some(idle.socket), &key);
+        if let Some(socket) = idle {
+            let reused = self.exchange(svc, request, opt, Some(socket), &key);
             if reused.ok() {
                 return reused;
             }
@@ -880,13 +870,7 @@ impl HttpClient {
         }
         if let Some(socket) = sock {
             if keep {
-                let old = idle_map()
-                    .lock()
-                    .unwrap()
-                    .insert(key.to_string(), Idle { socket, since: Instant::now() });
-                if let Some(old) = old {
-                    old.socket.shutdown();
-                }
+                store_idle_socket(key.to_string(), socket);
             } else {
                 socket.shutdown();
             }
@@ -930,6 +914,77 @@ struct Idle {
 }
 
 const IDLE_MILLIS: u64 = 30_000;
+const MAX_IDLE_SOCKETS: usize = 128;
+
+fn prune_idle_map(map: &mut std::collections::HashMap<String, Idle>) -> Vec<Socket> {
+    let mut to_close = Vec::new();
+    let expired_keys: Vec<String> = map
+        .iter()
+        .filter_map(|(k, v)| {
+            if v.since.elapsed().as_millis() as u64 > IDLE_MILLIS {
+                Some(k.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    for k in expired_keys {
+        if let Some(idle) = map.remove(&k) {
+            to_close.push(idle.socket);
+        }
+    }
+    to_close
+}
+
+fn take_idle_socket(key: &str) -> Option<Socket> {
+    let (found, to_close) = {
+        let mut map = idle_map().lock().unwrap();
+        let mut to_close = prune_idle_map(&mut map);
+        let found = match map.remove(key) {
+            Some(idle) if idle.since.elapsed().as_millis() as u64 <= IDLE_MILLIS => {
+                Some(idle.socket)
+            }
+            Some(idle) => {
+                to_close.push(idle.socket);
+                None
+            }
+            None => None,
+        };
+        (found, to_close)
+    };
+    for sock in to_close {
+        sock.shutdown();
+    }
+    found
+}
+
+fn store_idle_socket(key: String, socket: Socket) {
+    let to_close = {
+        let mut map = idle_map().lock().unwrap();
+        let mut to_close = prune_idle_map(&mut map);
+        if let Some(old) = map.insert(key, Idle { socket, since: Instant::now() }) {
+            to_close.push(old.socket);
+        }
+        while map.len() > MAX_IDLE_SOCKETS {
+            let oldest_key = map
+                .iter()
+                .min_by_key(|(_, v)| v.since)
+                .map(|(k, _)| k.clone());
+            match oldest_key {
+                Some(k) => {
+                    if let Some(evicted) = map.remove(&k) {
+                        to_close.push(evicted.socket);
+                    }
+                }
+                None => break,
+            }
+        }
+        to_close
+    };
+    for sock in to_close {
+        sock.shutdown();
+    }
+}
 
 /// The headers that carry a request's credentials: none of them follows a redirect to another origin.
 pub const CREDENTIAL_HEADERS: [&str; 3] =
@@ -1146,12 +1201,12 @@ impl Read for SplitClientTlsReader {
                 }
             };
             if need_more {
+                // Keep both locks released across the blocking network read.
                 let n = self.read_sock.read(&mut raw)?;
                 if n == 0 {
                     return Ok(0);
                 }
-                let mut pending_out = Vec::new();
-                {
+                let wants_write = {
                     let mut conn = self.conn.lock().unwrap();
                     let mut slice = &raw[..n];
                     while !slice.is_empty() {
@@ -1159,17 +1214,41 @@ impl Read for SplitClientTlsReader {
                         if taken == 0 {
                             break;
                         }
-                        conn.process_new_packets()
-                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                        if let Err(e) = conn.process_new_packets() {
+                            drop(conn);
+                            // Strict lock order: write_sock -> conn when draining TLS alerts.
+                            let mut ws = self.write_sock.lock().unwrap();
+                            let mut out = Vec::new();
+                            {
+                                let mut conn = self.conn.lock().unwrap();
+                                while conn.wants_write() {
+                                    let _ = conn.write_tls(&mut out);
+                                }
+                            }
+                            if !out.is_empty() {
+                                let _ = ws.write_all(&out);
+                                let _ = ws.flush();
+                            }
+                            return Err(io::Error::new(io::ErrorKind::InvalidData, e));
+                        }
                     }
-                    while conn.wants_write() {
-                        conn.write_tls(&mut pending_out)?;
-                    }
-                }
-                if !pending_out.is_empty() {
+                    conn.wants_write()
+                };
+                if wants_write {
+                    // Strict lock order: write_sock -> conn guarantees ciphertext records
+                    // are written to the TCP socket in exact TLS sequence-number order.
                     let mut ws = self.write_sock.lock().unwrap();
-                    ws.write_all(&pending_out)?;
-                    ws.flush()?;
+                    let mut pending_out = Vec::new();
+                    {
+                        let mut conn = self.conn.lock().unwrap();
+                        while conn.wants_write() {
+                            conn.write_tls(&mut pending_out)?;
+                        }
+                    }
+                    if !pending_out.is_empty() {
+                        ws.write_all(&pending_out)?;
+                        ws.flush()?;
+                    }
                 }
             }
         }
@@ -1184,6 +1263,9 @@ struct SplitClientTlsWriter {
 
 impl Write for SplitClientTlsWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Strict lock order: write_sock -> conn keeps write_tls and TCP write atomic
+        // with respect to TLS record ordering while releasing conn before socket I/O.
+        let mut ws = self.write_sock.lock().unwrap();
         let mut out = Vec::new();
         let written = {
             let mut conn = self.conn.lock().unwrap();
@@ -1194,13 +1276,13 @@ impl Write for SplitClientTlsWriter {
             n
         };
         if !out.is_empty() {
-            let mut ws = self.write_sock.lock().unwrap();
             ws.write_all(&out)?;
         }
         Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        let mut ws = self.write_sock.lock().unwrap();
         let mut out = Vec::new();
         {
             let mut conn = self.conn.lock().unwrap();
@@ -1209,7 +1291,6 @@ impl Write for SplitClientTlsWriter {
                 conn.write_tls(&mut out)?;
             }
         }
-        let mut ws = self.write_sock.lock().unwrap();
         if !out.is_empty() {
             ws.write_all(&out)?;
         }
@@ -1264,6 +1345,7 @@ impl TimeoutHandle {
 }
 
 /// A failure while connecting, named the way the suite reports it.
+#[derive(Debug)]
 enum ConnectError {
     UnknownHost(String),
     Timeout,
@@ -1341,6 +1423,23 @@ fn connect(
     connect_via(svc, connect_timeout_ms, read_timeout_ms, per_host.as_ref(), alpn)
 }
 
+fn strip_ipv6_brackets(host: &str) -> &str {
+    let trimmed = host.trim();
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if inner.contains(':') {
+            return inner;
+        }
+    }
+    trimmed
+}
+
+fn validate_port(port: i32, label: &str) -> std::result::Result<u16, ConnectError> {
+    u16::try_from(port)
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| ConnectError::Other(format!("invalid {label}: {port}")))
+}
+
 fn connect_via(
     svc: &HttpService,
     connect_timeout_ms: i32,
@@ -1348,6 +1447,7 @@ fn connect_via(
     up: Option<&UpstreamProxy>,
     alpn: &[&str],
 ) -> std::result::Result<Socket, ConnectError> {
+    let target_port = validate_port(svc.port(), "port")?;
     // Settings > Network > Connections: with no upstream proxy for the host, the SOCKS proxy if one is on.
     let mut via_settings = false;
     let mut up = up.cloned();
@@ -1362,19 +1462,20 @@ fn connect_via(
             let resolved = net::resolve(svc.host())
                 .map_err(|_| ConnectError::UnknownHost(svc.host().to_string()))?;
             connect_tcp(
-                SocketAddr::new(resolved.addr, svc.port() as u16),
+                SocketAddr::new(resolved.addr, target_port),
                 timeout,
                 svc,
             )?
         }
         Some(up) if up.r#type == Some(ProxyType::SOCKS) => {
+            let proxy_port = validate_port(up.port, "proxy port")?;
             let proxy_host = up.host.clone().unwrap_or_default();
             let mut tcp = connect_tcp(
                 SocketAddr::new(
                     net::resolve(&proxy_host)
                         .map_err(|_| ConnectError::UnknownHost(proxy_host.clone()))?
                         .addr,
-                    up.port as u16,
+                    proxy_port,
                 ),
                 timeout,
                 svc,
@@ -1382,7 +1483,7 @@ fn connect_via(
             let remote_dns = !via_settings || net::socks_resolves();
             // A name left to the proxy is sent as it was asked for; otherwise it is resolved here first.
             let target = if remote_dns {
-                svc.host().to_string()
+                strip_ipv6_brackets(svc.host()).to_string()
             } else {
                 net::resolve(svc.host())
                     .map_err(|_| ConnectError::UnknownHost(svc.host().to_string()))?
@@ -1392,20 +1493,21 @@ fn connect_via(
             socks_connect(
                 &mut tcp,
                 &target,
-                svc.port(),
+                i32::from(target_port),
                 remote_dns,
                 net::socks_login(up.host.as_deref()),
             )?;
             tcp
         }
         Some(up) => {
+            let proxy_port = validate_port(up.port, "proxy port")?;
             let proxy_host = up.host.clone().unwrap_or_default();
             let mut tcp = connect_tcp(
                 SocketAddr::new(
                     net::resolve(&proxy_host)
                         .map_err(|_| ConnectError::UnknownHost(proxy_host.clone()))?
                         .addr,
-                    up.port as u16,
+                    proxy_port,
                 ),
                 timeout,
                 svc,
@@ -1414,17 +1516,20 @@ fn connect_via(
             tcp
         }
     };
-    tcp.set_read_timeout(read_timeout(read_timeout_ms))
-        .map_err(ConnectError::from_io)?;
     if !svc.secure() {
+        tcp.set_read_timeout(read_timeout(read_timeout_ms))
+            .map_err(ConnectError::from_io)?;
+        tcp.set_write_timeout(None)
+            .map_err(ConnectError::from_io)?;
         return Ok(Socket {
             inner: Inner::Plain(tcp),
             alpn: None,
         });
     }
     // Settings > Network > TLS: trust, client certificate, protocols and ciphers.
-    let cfg = net::context(svc.host(), alpn).map_err(|e| ConnectError::Tls(e.to_string()))?;
-    let name = rustls::pki_types::ServerName::try_from(svc.host().to_string())
+    let bare_host = strip_ipv6_brackets(svc.host());
+    let cfg = net::context(bare_host, alpn).map_err(|e| ConnectError::Tls(e.to_string()))?;
+    let name = rustls::pki_types::ServerName::try_from(bare_host.to_string())
         .map_err(|_| ConnectError::Tls("the host cannot be named in TLS".to_string()))?;
     let conn = rustls::ClientConnection::new(cfg, name)
         .map_err(|e| ConnectError::Tls(e.to_string()))?;
@@ -1435,13 +1540,21 @@ fn connect_via(
             return Err(ConnectError::Tls(e.to_string()));
         }
     }
+    stream
+        .sock
+        .set_read_timeout(read_timeout(read_timeout_ms))
+        .map_err(ConnectError::from_io)?;
+    stream
+        .sock
+        .set_write_timeout(None)
+        .map_err(ConnectError::from_io)?;
     let alpn = stream.conn.alpn_protocol().map(|p| p.to_vec());
     let peer: Vec<rustls::pki_types::CertificateDer<'static>> = stream
         .conn
         .peer_certificates()
         .map(|c| c.iter().cloned().collect())
         .unwrap_or_default();
-    net::handshaken(&peer, svc.host());
+    net::handshaken(&peer, bare_host);
     Ok(Socket {
         inner: Inner::Tls(Box::new(stream)),
         alpn,
@@ -1453,11 +1566,22 @@ fn connect_tcp(
     timeout: Duration,
     svc: &HttpService,
 ) -> std::result::Result<TcpStream, ConnectError> {
-    crate::core::outbound_bind::connect_tcp_timeout(&addr, timeout).map_err(|e| match e.kind() {
-        io::ErrorKind::ConnectionRefused => ConnectError::Refused(svc.host().to_string(), svc.port()),
-        io::ErrorKind::TimedOut => ConnectError::Timeout,
-        _ => ConnectError::Other(e.to_string()),
-    })
+    let tcp = crate::core::outbound_bind::connect_tcp_timeout(&addr, timeout).map_err(|e| {
+        match e.kind() {
+            io::ErrorKind::ConnectionRefused => {
+                ConnectError::Refused(svc.host().to_string(), svc.port())
+            }
+            io::ErrorKind::TimedOut => ConnectError::Timeout,
+            _ => ConnectError::Other(e.to_string()),
+        }
+    })?;
+    // Apply handshake read/write timeouts immediately so SOCKS5, HTTP CONNECT, and TLS
+    // handshakes cannot hang indefinitely (including when read_timeout_ms == 0 for WebSockets).
+    tcp.set_read_timeout(Some(timeout))
+        .map_err(ConnectError::from_io)?;
+    tcp.set_write_timeout(Some(timeout))
+        .map_err(ConnectError::from_io)?;
+    Ok(tcp)
 }
 
 /// Establish an HTTP CONNECT tunnel through the upstream proxy to the target.
@@ -1466,7 +1590,13 @@ fn http_connect_tunnel(
     target: &HttpService,
     up: &UpstreamProxy,
 ) -> std::result::Result<(), ConnectError> {
-    let hp = format!("{}:{}", target.host(), target.port());
+    let target_port = validate_port(target.port(), "port")?;
+    let bare = strip_ipv6_brackets(target.host());
+    let hp = if bare.contains(':') {
+        format!("[{bare}]:{target_port}")
+    } else {
+        format!("{bare}:{target_port}")
+    };
     let mut sb = format!("CONNECT {hp} HTTP/1.1\r\nHost: {hp}\r\n");
     let user = up.user.clone().unwrap_or_default();
     if !user.is_empty() {
@@ -1523,7 +1653,29 @@ fn socks_connect(
     remote_dns: bool,
     login: Option<(String, String)>,
 ) -> std::result::Result<(), ConnectError> {
+    let target_port = validate_port(port, "port")?;
     let auth = login.filter(|(u, _)| !u.is_empty());
+    if let Some((ref user, ref pass)) = auth {
+        if user.len() > 255 || pass.len() > 255 {
+            return Err(ConnectError::Other(
+                "SOCKS5 username or password exceeds 255 bytes".to_string(),
+            ));
+        }
+    }
+    let bare = strip_ipv6_brackets(host);
+    let parsed_ip = bare.parse::<IpAddr>().ok();
+    if parsed_ip.is_none() {
+        if !remote_dns {
+            return Err(ConnectError::Other(format!(
+                "the SOCKS proxy was given a name it cannot resolve: {host}"
+            )));
+        }
+        if bare.is_empty() || bare.len() > 255 {
+            return Err(ConnectError::Other(
+                "SOCKS5 target hostname must be 1..=255 bytes".to_string(),
+            ));
+        }
+    }
     let mut greeting = vec![0x05u8];
     if auth.is_some() {
         greeting.push(2);
@@ -1549,6 +1701,11 @@ fn socks_connect(
                     "the SOCKS proxy asked for a name and password".to_string(),
                 ));
             };
+            if user.len() > 255 || pass.len() > 255 {
+                return Err(ConnectError::Other(
+                    "SOCKS5 username or password exceeds 255 bytes".to_string(),
+                ));
+            }
             let mut msg = vec![0x01u8, user.len() as u8];
             msg.extend_from_slice(user.as_bytes());
             msg.push(pass.len() as u8);
@@ -1569,29 +1726,29 @@ fn socks_connect(
         }
     }
     let mut request = vec![0x05u8, 0x01, 0x00];
-    if remote_dns {
-        let name = host.as_bytes();
-        request.push(0x03);
-        request.push(name.len() as u8);
-        request.extend_from_slice(name);
-    } else {
-        match host.parse::<IpAddr>() {
-            Ok(IpAddr::V4(v4)) => {
+    if let Some(ip) = parsed_ip {
+        match ip {
+            IpAddr::V4(v4) => {
                 request.push(0x01);
                 request.extend_from_slice(&v4.octets());
             }
-            Ok(IpAddr::V6(v6)) => {
+            IpAddr::V6(v6) => {
                 request.push(0x04);
                 request.extend_from_slice(&v6.octets());
             }
-            Err(_) => {
-                return Err(ConnectError::Other(format!(
-                    "the SOCKS proxy was given a name it cannot resolve: {host}"
-                )))
-            }
         }
+    } else {
+        let name = bare.as_bytes();
+        if name.len() > 255 {
+            return Err(ConnectError::Other(
+                "SOCKS5 target hostname exceeds 255 bytes".to_string(),
+            ));
+        }
+        request.push(0x03);
+        request.push(name.len() as u8);
+        request.extend_from_slice(name);
     }
-    request.extend_from_slice(&(port as u16).to_be_bytes());
+    request.extend_from_slice(&target_port.to_be_bytes());
     s.write_all(&request).map_err(ConnectError::from_io)?;
     let mut head = [0u8; 4];
     s.read_exact(&mut head).map_err(ConnectError::from_io)?;
@@ -2271,5 +2428,170 @@ pub fn unpack(m: &mut HttpMessage) {
             ce.trim().to_ascii_lowercase(),
             e
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn connect_via_rejects_out_of_range_ports() {
+        for bad_port in [0, -1, 65536, 73616] {
+            let svc = HttpService::new("127.0.0.1".to_string(), bad_port, false);
+            let res = connect_via(&svc, 500, 500, None, &[]);
+            assert!(
+                res.is_err(),
+                "port {bad_port} must be rejected instead of wrapping"
+            );
+        }
+    }
+
+    #[test]
+    fn http_connect_tunnel_brackets_bare_and_bracketed_ipv6() {
+        for host in ["::1", "[::1]"] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = std::thread::spawn(move || {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 512];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                s.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                    .unwrap();
+                req
+            });
+
+            let mut client = TcpStream::connect(addr).unwrap();
+            let target = HttpService::new(host.to_string(), 443, true);
+            let up = UpstreamProxy::new();
+            http_connect_tunnel(&mut client, &target, &up).unwrap();
+            let received = server.join().unwrap();
+            assert!(
+                received.starts_with("CONNECT [::1]:443 HTTP/1.1\r\nHost: [::1]:443\r\n"),
+                "unexpected CONNECT request for {host}: {received:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn socks_connect_rejects_lengths_over_255_and_uses_ip_atyp_for_ipv6() {
+        // 1. Overlong hostname, username, and password must fail before writing framing bytes.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).unwrap();
+        let (_accepted, _) = listener.accept().unwrap();
+
+        let long_host = format!("{}.example.com", "a".repeat(250));
+        assert!(socks_connect(&mut client, &long_host, 443, true, None).is_err());
+
+        let long_user = "u".repeat(256);
+        assert!(
+            socks_connect(&mut client, "example.com", 443, true, Some((long_user, "ok".into())))
+                .is_err()
+        );
+
+        let long_pass = "p".repeat(256);
+        assert!(
+            socks_connect(&mut client, "example.com", 443, true, Some(("ok".into(), long_pass)))
+                .is_err()
+        );
+
+        // 2. Bracketed IPv6 with remote_dns=true must emit ATYP=0x04 (not ATYP=0x03).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut greet = [0u8; 3];
+            s.read_exact(&mut greet).unwrap();
+            s.write_all(&[0x05, 0x00]).unwrap();
+            let mut req = [0u8; 22];
+            s.read_exact(&mut req).unwrap();
+            s.write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .unwrap();
+            req
+        });
+
+        let mut client = TcpStream::connect(addr).unwrap();
+        socks_connect(&mut client, "[::1]", 443, true, None).unwrap();
+        let req = server.join().unwrap();
+        assert_eq!(req[0..4], [0x05, 0x01, 0x00, 0x04], "expected ATYP=0x04 for IPv6");
+        assert_eq!(&req[4..20], &std::net::Ipv6Addr::LOCALHOST.octets());
+        assert_eq!(&req[20..22], &443u16.to_be_bytes());
+    }
+
+    #[test]
+    fn connect_via_enforces_handshake_timeout_when_read_timeout_is_zero() {
+        // Stalled upstream TLS server accepts TCP and never responds; connect_timeout_ms=150
+        // must terminate handshake even with read_timeout_ms=0 (WebSocket caller path).
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hold = std::thread::spawn(move || {
+            if let Ok((sock, _)) = listener.accept() {
+                std::thread::sleep(Duration::from_secs(2));
+                drop(sock);
+            }
+        });
+
+        let svc = HttpService::new("127.0.0.1".to_string(), i32::from(port), true);
+        let started = Instant::now();
+        let res = HttpClient::open_socket(&svc, 150, 0);
+        let elapsed = started.elapsed();
+        assert!(res.is_err(), "stalled TLS handshake must time out");
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "handshake timeout took too long: {:?}",
+            elapsed
+        );
+        let _ = hold.join();
+    }
+
+    #[test]
+    fn idle_map_bounds_capacity_and_prunes_expired_entries() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept_count = MAX_IDLE_SOCKETS + 8;
+        let acceptor = std::thread::spawn(move || {
+            let mut held = Vec::with_capacity(accept_count);
+            for _ in 0..accept_count {
+                if let Ok((s, _)) = listener.accept() {
+                    held.push(s);
+                }
+            }
+            held
+        });
+
+        let prefix = format!("test-idle-bound-{}-", std::process::id());
+        for i in 0..accept_count {
+            let tcp = TcpStream::connect(addr).unwrap();
+            let sock = Socket {
+                inner: Inner::Plain(tcp),
+                alpn: None,
+            };
+            store_idle_socket(format!("{prefix}{i}"), sock);
+        }
+        let map_len = idle_map().lock().unwrap().len();
+        assert!(
+            map_len <= MAX_IDLE_SOCKETS,
+            "idle_map grew to {map_len}, exceeding cap {MAX_IDLE_SOCKETS}"
+        );
+
+        // Clean up our test keys
+        let to_close: Vec<Socket> = {
+            let mut map = idle_map().lock().unwrap();
+            let keys: Vec<String> = map
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| map.remove(&k).map(|i| i.socket))
+                .collect()
+        };
+        for s in to_close {
+            s.shutdown();
+        }
+        let _ = acceptor.join();
     }
 }

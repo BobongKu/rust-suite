@@ -90,6 +90,7 @@ struct Index {
     op: Op,
     time: i64,
     edited: bool,
+    #[serde(default, with = "crate::core::log_entry::opt_bytes_b64")]
     payload: Option<Vec<u8>>,
     off: i64,
     len: i32,

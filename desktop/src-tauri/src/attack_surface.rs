@@ -817,7 +817,7 @@ fn shannon_entropy(bytes: &[u8]) -> f64 {
     entropy
 }
 
-fn is_opaque_token(seg: &str) -> bool {
+pub(crate) fn is_opaque_token(seg: &str) -> bool {
     if seg.len() < 22 || seg.contains('.') {
         return false;
     }
@@ -1047,6 +1047,9 @@ fn canonicalize_path_with_names(raw_path: &str, pinned: bool) -> (String, Vec<(S
         } else if is_email_segment(seg) {
             out_segs.push("{email}".to_string());
             extracted.push((make_param_name("email"), seg.to_string()));
+        } else if looks_like_jwt(seg) {
+            out_segs.push("{token}".to_string());
+            extracted.push((make_param_name("token"), seg.to_string()));
         } else if is_opaque_token(seg) {
             out_segs.push("{token}".to_string());
             extracted.push((make_param_name("token"), seg.to_string()));
@@ -1109,7 +1112,7 @@ fn canonicalize_mqtt_topic(topic: &str) -> (String, Vec<String>) {
     (format!("topic:{}", out.join("/")), extracted)
 }
 
-fn looks_like_jwt(val: &str) -> bool {
+pub(crate) fn looks_like_jwt(val: &str) -> bool {
     let mut parts = val.trim().split('.');
     let (Some(h), Some(p), Some(s), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -2081,7 +2084,7 @@ impl EndpointAccum {
         if !self.params.contains_key(&key) && self.params.len() >= MAX_PARAMS_PER_ENDPOINT {
             return;
         }
-        let sensitive = param_name_sensitive(name_clean);
+        let sensitive = param_name_sensitive(name_clean) || inferred_type == "jwt";
         let display_sample = if sensitive && !sample.trim().is_empty() {
             redact_secret(sample)
         } else {
@@ -2382,7 +2385,11 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
     }
 
     // Single-flight rebuild guard prevents concurrent UI + MCP rebuild stampedes.
-    let _rebuild_guard = state.attack_surface.rebuild_lock.lock().unwrap();
+    let _rebuild_guard = state
+        .attack_surface
+        .rebuild_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
 
     // Double-check cache after acquiring rebuild_lock.
     let (pre_key, deleted) = current_cache_key(state);
@@ -2651,7 +2658,11 @@ pub fn build_attack_surface_snapshot_cached(state: &AppState) -> Arc<AttackSurfa
         }
         if let Some(auth_val) = req_hdrs.first("Authorization") {
             let trimmed = auth_val.trim();
-            let token = if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("bearer ") {
+            let token = if trimmed
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"bearer "))
+            {
                 trimmed[7..].trim()
             } else {
                 trimmed
@@ -4942,5 +4953,70 @@ mod tests {
         );
         assert!(err.is_err());
         assert!(state.attack_surface.annotations.read().unwrap().get(&del_ep.id).is_none());
+    }
+
+    #[test]
+    fn non_ascii_authorization_header_does_not_panic_or_poison_rebuild_lock() {
+        let state = make_surface_test_state();
+        // Byte index 7 falls inside the 3-byte UTF-8 character '한' (bytes 6..9).
+        push_http(
+            &state,
+            401,
+            "utf8.test",
+            true,
+            "GET /api/profile HTTP/1.1\r\nHost: utf8.test\r\nAuthorization: 한한한한\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}",
+        );
+        let snap = build_attack_surface_snapshot(&state);
+        assert!(snap.endpoints.iter().any(|e| e.canonical_path == "/api/profile"));
+        // Subsequent cached/rebuilt calls must continue to succeed cleanly.
+        let snap2 = build_attack_surface_snapshot_cached(&state);
+        assert!(snap2.endpoints.iter().any(|e| e.canonical_path == "/api/profile"));
+    }
+
+    #[test]
+    fn jwt_path_segments_canonicalize_to_token_and_collapse_endpoints() {
+        let jwt1 = make_jwt(r#"{"sub":"alice","role":"user"}"#);
+        let jwt2 = make_jwt(r#"{"sub":"bob","role":"admin"}"#);
+        let (canon1, vals1) = canonicalize_path(&format!("/api/v1/verify/{}/confirm", jwt1), false);
+        let (canon2, vals2) = canonicalize_path(&format!("/api/v1/verify/{}/confirm", jwt2), false);
+        assert_eq!(canon1, "/api/v1/verify/{token}/confirm");
+        assert_eq!(canon2, "/api/v1/verify/{token}/confirm");
+        assert_eq!(vals1, vec![jwt1.clone()]);
+        assert_eq!(vals2, vec![jwt2.clone()]);
+
+        let state = make_surface_test_state();
+        push_http(
+            &state,
+            410,
+            "auth.test",
+            true,
+            &format!("GET /api/v1/verify/{}/confirm HTTP/1.1\r\nHost: auth.test\r\n\r\n", jwt1),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"verified\":true}",
+        );
+        push_http(
+            &state,
+            411,
+            "auth.test",
+            true,
+            &format!("GET /api/v1/verify/{}/confirm HTTP/1.1\r\nHost: auth.test\r\n\r\n", jwt2),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"verified\":true}",
+        );
+        let snap = build_attack_surface_snapshot(&state);
+        let matches: Vec<_> = snap
+            .endpoints
+            .iter()
+            .filter(|e| e.host == "auth.test" && e.method == "GET")
+            .collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].canonical_path, "/api/v1/verify/{token}/confirm");
+        assert_eq!(matches[0].request_count, 2);
+        let tok_param = matches[0]
+            .params
+            .iter()
+            .find(|p| p.location == "path" && p.inferred_type == "jwt")
+            .expect("jwt path param");
+        assert!(tok_param.sensitive);
+        assert!(!tok_param.samples.iter().any(|s| s == &jwt1 || s == &jwt2));
     }
 }

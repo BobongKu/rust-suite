@@ -1,7 +1,7 @@
 use super::*;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 
 const MCP_CONFIG_KEY: &str = "mcp.config.json";
@@ -10,6 +10,9 @@ pub(crate) const MCP_SERVER_VERSION: &str = "0.2.1";
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_MCP_LOGS: usize = 500;
 const MAX_CONCURRENT_MCP_CONNS: usize = 64;
+const MAX_MCP_HTTP_BODY_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MCP_HTTP_LINE_BYTES: usize = 16 * 1024;
+const MAX_MCP_HTTP_HEADERS: usize = 128;
 
 fn default_profile_string() -> String {
     "full".to_string()
@@ -25,6 +28,7 @@ pub struct McpConfigDto {
     pub host: String,
     pub port: u16,
     pub auto_start: bool,
+    #[serde(default = "default_true")]
     pub require_auth: bool,
     pub auth_token: String,
     pub read_only: bool,
@@ -54,7 +58,7 @@ impl Default for McpConfigDto {
             host: "127.0.0.1".to_string(),
             port: 9877,
             auto_start: false,
-            require_auth: false,
+            require_auth: true,
             auth_token: generate_auth_token(),
             read_only: false,
             max_body_bytes: 16_384,
@@ -182,7 +186,7 @@ impl McpManager {
         let guard = self.running.lock().unwrap();
         match guard.as_ref() {
             Some(h) => (true, h.bound_addr.clone()),
-            None => (false, format!("{}:{}", cfg.host, cfg.port)),
+            None => (false, format_host_port(&cfg.host, cfg.port)),
         }
     }
 
@@ -579,14 +583,14 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "list_tcp_history",
             risk: "read",
-            description: "List captured non-HTTP TCP/TLS/SOCKS5 packets (Raw binary, MQTT, gRPC, Protobuf) with optional target, protocol, direction, after_id cursor, and search filters.",
+            description: "List captured non-HTTP TCP/TLS/SOCKS5 packets across 22+ DPI protocols (Redis, MQTT, PostgreSQL, MySQL, MongoDB, Memcached, SSH, SMTP, FTP, POP3, IMAP, AMQP, DNS, LDAP, SMB, STOMP, STUN, SOCKS, TLS, HTTP/2, WebSocket, gRPC, Protobuf, JSON, MessagePack, text, binary) with optional target, protocol, direction, after_id cursor, and search filters.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "target": { "type": "string", "description": "Filter by target host:port substring." },
-                    "protocol": { "type": "string", "description": "Filter by detected protocol: mqtt | grpc | protobuf | text | binary." },
+                    "protocol": { "type": "string", "description": "Filter by detected protocol id: redis | mqtt | postgres | mysql | mongodb | memcached | ssh | smtp | ftp | pop3 | imap | amqp | dns | ldap | smb | stomp | stun | socks | tls | http2 | websocket | grpc | protobuf | json | jsonrpc | msgpack | text | binary." },
                     "direction": { "type": "string", "description": "C->S or S->C." },
-                    "search": { "type": "string", "description": "Substring to match in summary, text preview, or notes." },
+                    "search": { "type": "string", "description": "Substring to match in summary, text preview, process name, PID, or notes." },
                     "after_id": { "type": "integer", "description": "Only return packets with id > after_id (delta cursor)." },
                     "limit": { "type": "integer", "description": "Max packets to return (default 50, max 200)." }
                 }
@@ -631,12 +635,13 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "manage_tcp_listener",
             risk: "write",
-            description: "Enable/disable non-HTTP TCP/SOCKS5 capture on Rust Suite's unified proxy port (:8080 with Auto-TLS SNI MITM and content-driven HTTP/WS vs TCP routing) or open a local TCP port-forward listener for a target host:port.",
+            description: "Enable/disable non-HTTP TCP/SOCKS5 capture on Rust Suite's unified proxy port (:8080 with Auto-TLS SNI MITM and content-driven HTTP/WS vs TCP routing), open a local TCP port-forward listener for a target host:port, or remove a port-forward listener by listener_id.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "required": ["action"],
                 "properties": {
-                    "action": { "type": "string", "description": "enable_socks5 | disable_socks5 | add_forward" },
+                    "action": { "type": "string", "description": "enable_socks5 | disable_socks5 | add_forward | remove_forward" },
+                    "listener_id": { "type": "integer", "description": "Required for remove_forward (listener id returned by add_forward or list_tcp_listeners)." },
                     "target_host": { "type": "string", "description": "Required for add_forward (e.g. mqtt.example.com or 127.0.0.1)." },
                     "target_port": { "type": "integer", "description": "Required for add_forward (1..65535)." },
                     "listen_port": { "type": "integer", "description": "Optional local listen port for add_forward (0 = auto free port)." },
@@ -681,6 +686,8 @@ fn tool_catalog() -> Vec<ToolSpec> {
                     "data": { "type": "string", "description": "Payload encoded per encoding parameter." },
                     "encoding": { "type": "string", "description": "base64 | hex | utf8 (default base64)." },
                     "protocol_hint": { "type": "string", "description": "auto | mqtt | grpc | protobuf | raw." },
+                    "auto_encrypt": { "type": "boolean", "description": "Re-encrypt/frame payload with configured TCP codec before sending." },
+                    "codec_listener_id": { "type": "integer", "description": "Optional TCP listener ID whose codec pipeline is used when auto_encrypt is true." },
                     "read_timeout_ms": { "type": "integer" }
                 }
             }),
@@ -1136,6 +1143,643 @@ fn sanitize_untrusted_text(input: &str) -> String {
         .collect()
 }
 
+fn sanitize_json_strings(val: serde_json::Value) -> serde_json::Value {
+    match val {
+        serde_json::Value::String(s) => serde_json::Value::String(sanitize_untrusted_text(&s)),
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.into_iter().map(sanitize_json_strings).collect())
+        }
+        serde_json::Value::Object(map) => serde_json::Value::Object(
+            map.into_iter()
+                .map(|(k, v)| (sanitize_untrusted_text(&k), sanitize_json_strings(v)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn sanitize_browser_storage_for_mcp(
+    storage: serde_json::Value,
+    redact_secrets: bool,
+) -> serde_json::Value {
+    let mut sanitized = sanitize_json_strings(storage);
+    if let Some(root) = sanitized.as_object_mut() {
+        if redact_secrets {
+            if let Some(cookies) = root.get_mut("cookies").and_then(|v| v.as_array_mut()) {
+                for cookie in cookies.iter_mut() {
+                    if let Some(cobj) = cookie.as_object_mut() {
+                        if cobj.contains_key("value") {
+                            cobj.insert(
+                                "value".to_string(),
+                                serde_json::Value::String("[REDACTED]".to_string()),
+                            );
+                        }
+                    }
+                }
+            }
+            for key in ["localStorage", "sessionStorage"] {
+                if let Some(st_obj) = root.get_mut(key).and_then(|v| v.as_object_mut()) {
+                    for (k, v) in st_obj.iter_mut() {
+                        if k != "_error" {
+                            *v = serde_json::Value::String("[REDACTED]".to_string());
+                        }
+                    }
+                }
+            }
+        }
+        root.insert(
+            "secretsRedacted".to_string(),
+            serde_json::Value::Bool(redact_secrets),
+        );
+    }
+    sanitized
+}
+
+fn is_sensitive_param_key(name: &str) -> bool {
+    let l = name.trim().to_ascii_lowercase();
+    matches!(
+        l.as_str(),
+        "authorization"
+            | "proxy-authorization"
+            | "cookie"
+            | "set-cookie"
+            | "x-api-key"
+            | "x-auth-token"
+            | "x-session-token"
+            | "x-access-token"
+            | "sig"
+            | "signature"
+            | "key"
+            | "auth"
+            | "jwt"
+            | "sid"
+            | "session"
+            | "sessionid"
+            | "session_id"
+            | "access_token"
+            | "refresh_token"
+            | "id_token"
+            | "csrf"
+            | "xsrf"
+            | "code"
+            | "otp"
+            | "pin"
+    ) || l.contains("password")
+        || l.contains("passwd")
+        || l.contains("pwd")
+        || l.contains("secret")
+        || l.contains("token")
+        || l.contains("apikey")
+        || l.contains("api_key")
+        || l.contains("credential")
+        || l.contains("private_key")
+}
+
+fn is_sensitive_path_value(val: &str) -> bool {
+    crate::attack_surface::looks_like_jwt(val) || crate::attack_surface::is_opaque_token(val)
+}
+
+fn redact_path_token_segments(path: &str) -> String {
+    if !path.contains('/') {
+        return if is_sensitive_path_value(path) {
+            "[REDACTED]".to_string()
+        } else {
+            path.to_string()
+        };
+    }
+    path.split('/')
+        .map(|seg| {
+            if !seg.is_empty() && is_sensitive_path_value(seg) {
+                "[REDACTED]"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn redact_query_string_secrets(target: &str) -> String {
+    let (path_and_query, frag_opt) = match target.split_once('#') {
+        Some((before, frag)) => (before, Some(frag)),
+        None => (target, None),
+    };
+    let (path_part, query_opt) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    let mut out = redact_path_token_segments(path_part);
+    if let Some(q) = query_opt {
+        out.push('?');
+        let redacted_pairs: Vec<String> = q
+            .split('&')
+            .map(|pair| {
+                if let Some((k, v)) = pair.split_once('=') {
+                    if is_sensitive_param_key(k) || is_sensitive_path_value(v) {
+                        format!("{}=[REDACTED]", k)
+                    } else {
+                        pair.to_string()
+                    }
+                } else if is_sensitive_path_value(pair) {
+                    "[REDACTED]".to_string()
+                } else {
+                    pair.to_string()
+                }
+            })
+            .collect();
+        out.push_str(&redacted_pairs.join("&"));
+    }
+    if let Some(frag) = frag_opt {
+        out.push('#');
+        if is_sensitive_path_value(frag) {
+            out.push_str("[REDACTED]");
+        } else {
+            out.push_str(frag);
+        }
+    }
+    out
+}
+
+fn redact_summary_target(summary: &str) -> String {
+    if let Some((method, target)) = summary.split_once(' ') {
+        format!("{} {}", method, redact_query_string_secrets(target))
+    } else {
+        redact_query_string_secrets(summary)
+    }
+}
+
+fn redact_http_request_line_secrets(raw: &str) -> String {
+    let mut lines = raw.split_inclusive('\n');
+    let Some(first) = lines.next() else {
+        return String::new();
+    };
+    let stripped = first.trim_end_matches(&['\r', '\n'][..]);
+    let ending = &first[stripped.len()..];
+    let parts: Vec<&str> = stripped.split(' ').collect();
+    if parts.len() >= 2 && (parts[1].starts_with('/') || parts[1].contains("://")) {
+        let mut rebuilt = String::with_capacity(raw.len());
+        rebuilt.push_str(parts[0]);
+        rebuilt.push(' ');
+        rebuilt.push_str(&redact_query_string_secrets(parts[1]));
+        for p in &parts[2..] {
+            rebuilt.push(' ');
+            rebuilt.push_str(p);
+        }
+        rebuilt.push_str(ending);
+        for rest in lines {
+            rebuilt.push_str(rest);
+        }
+        return rebuilt;
+    }
+    raw.to_string()
+}
+
+fn redact_inline_secrets(text: &str) -> (String, bool) {
+    static JWT_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static JSON_SECRET_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
+    let jwt_re = JWT_RE.get_or_init(|| {
+        Regex::new(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+\b").unwrap()
+    });
+    let json_secret_re = JSON_SECRET_RE.get_or_init(|| {
+        Regex::new(
+            r#"(?i)("(?:password|passwd|pwd|secret|token|access_token|refresh_token|id_token|api_?key|authorization|cookie|set-cookie|client_secret|private_key)"\s*:\s*")([^"]{1,512})(")"#,
+        )
+        .unwrap()
+    });
+
+    let mut cur = redact_http_secrets(text);
+    let mut changed = cur != text;
+
+    let mut cmd_out = String::with_capacity(cur.len());
+    let mut cmd_changed = false;
+    for segment in cur.split_inclusive('\n') {
+        let stripped = segment.trim_end_matches(&['\r', '\n'][..]);
+        let ending = &segment[stripped.len()..];
+        let trimmed = stripped.trim_start();
+        let leading_len = stripped.len() - trimmed.len();
+        let leading = &stripped[..leading_len];
+        let upper_prefix_pass = trimmed
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"pass "));
+        let upper_prefix_auth = trimmed
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"auth "));
+        if upper_prefix_pass && !trimmed[5..].trim().is_empty() && trimmed[5..].trim() != "[REDACTED]" {
+            cmd_out.push_str(leading);
+            cmd_out.push_str(&trimmed[..5]);
+            cmd_out.push_str("[REDACTED]");
+            cmd_out.push_str(ending);
+            cmd_changed = true;
+            continue;
+        }
+        if upper_prefix_auth && !trimmed[5..].trim().is_empty() && trimmed[5..].trim() != "[REDACTED]" {
+            cmd_out.push_str(leading);
+            cmd_out.push_str(&trimmed[..5]);
+            cmd_out.push_str("[REDACTED]");
+            cmd_out.push_str(ending);
+            cmd_changed = true;
+            continue;
+        }
+        // IMAP `<tag> LOGIN <user> <pass>`
+        let toks: Vec<&str> = trimmed.split_whitespace().collect();
+        if toks.len() >= 4 && toks[1].eq_ignore_ascii_case("login") && toks[3] != "[REDACTED]" {
+            cmd_out.push_str(leading);
+            cmd_out.push_str(&format!("{} {} {} [REDACTED]", toks[0], toks[1], toks[2]));
+            cmd_out.push_str(ending);
+            cmd_changed = true;
+            continue;
+        }
+        cmd_out.push_str(segment);
+    }
+    if cmd_changed {
+        cur = cmd_out;
+        changed = true;
+    }
+
+    if let std::borrow::Cow::Owned(owned) = json_secret_re.replace_all(&cur, "${1}[REDACTED]${3}") {
+        if owned != cur {
+            cur = owned;
+            changed = true;
+        }
+    }
+    if let std::borrow::Cow::Owned(owned) = jwt_re.replace_all(&cur, "[REDACTED]") {
+        if owned != cur {
+            cur = owned;
+            changed = true;
+        }
+    }
+
+    (cur, changed)
+}
+
+fn collect_protocol_secret_values(
+    p: &crate::protocols::ProtocolInspectionDto,
+    out: &mut Vec<String>,
+) {
+    if let Some(ref mq) = p.mqtt {
+        if let Some(ref pw) = mq.password {
+            let t = pw.trim();
+            if !t.is_empty() && t != "[REDACTED]" {
+                out.push(t.to_string());
+            }
+        }
+    }
+    if let Some(ref meta) = p.meta {
+        for f in &meta.fields {
+            if f.kind.as_deref() == Some("secret") {
+                let t = f.value.trim();
+                if !t.is_empty() && t != "[REDACTED]" {
+                    out.push(t.to_string());
+                }
+            }
+        }
+    }
+}
+
+fn redact_tcp_text_secrets(text: &str, secrets: &[String]) -> (String, bool) {
+    let mut cur = text.to_string();
+    let mut changed = false;
+    for sec in secrets {
+        if sec.len() >= 3 && cur.contains(sec.as_str()) {
+            cur = cur.replace(sec.as_str(), "[REDACTED]");
+            changed = true;
+        }
+    }
+    let (after_inline, inline_hit) = redact_inline_secrets(&cur);
+    (after_inline, changed || inline_hit)
+}
+
+fn sanitize_protobuf_fields_for_mcp(
+    fields: &mut [crate::protocols::ProtobufFieldDto],
+    redact_secrets: bool,
+    secrets: &[String],
+    max_body: usize,
+) -> bool {
+    let mut has_secret = false;
+    for f in fields.iter_mut() {
+        let mut field_secret = false;
+        if let Some(ref mut sv) = f.string_value {
+            let clean = sanitize_untrusted_text(sv);
+            let final_s = if redact_secrets {
+                let (red, hit) = redact_tcp_text_secrets(&clean, secrets);
+                if hit {
+                    field_secret = true;
+                    has_secret = true;
+                }
+                red
+            } else {
+                clean
+            };
+            *sv = truncate_utf8(&final_s, max_body).0;
+        }
+        if let Some(ref mut hv) = f.hex_value {
+            if redact_secrets && field_secret {
+                *hv = "[REDACTED]".to_string();
+            } else {
+                *hv = truncate_utf8(hv, max_body).0;
+            }
+        }
+        if let Some(ref mut nested) = f.nested {
+            if sanitize_protobuf_fields_for_mcp(nested, redact_secrets, secrets, max_body) {
+                has_secret = true;
+            }
+        }
+    }
+    has_secret
+}
+
+fn sanitize_protocol_inspection_for_mcp(
+    p: &mut crate::protocols::ProtocolInspectionDto,
+    redact_secrets: bool,
+    extra_secrets: &[String],
+    max_body: usize,
+) -> bool {
+    let mut secrets: Vec<String> = extra_secrets.to_vec();
+    collect_protocol_secret_values(p, &mut secrets);
+    let mut has_secret = !secrets.is_empty();
+
+    if let Some(ref mut mq) = p.mqtt {
+        if let Some(ref mut pw) = mq.password {
+            if !pw.is_empty() {
+                has_secret = true;
+            }
+            if redact_secrets {
+                *pw = "[REDACTED]".to_string();
+            } else {
+                *pw = sanitize_untrusted_text(pw);
+            }
+        }
+        if let Some(ref mut cid) = mq.client_id {
+            *cid = sanitize_untrusted_text(cid);
+        }
+        if let Some(ref mut u) = mq.username {
+            *u = sanitize_untrusted_text(u);
+        }
+        if let Some(ref mut t) = mq.topic {
+            *t = sanitize_untrusted_text(t);
+        }
+        for tf in &mut mq.topics {
+            tf.topic = sanitize_untrusted_text(&tf.topic);
+        }
+        if let Some(ref mut payload_utf8) = mq.payload_utf8 {
+            let clean = sanitize_untrusted_text(payload_utf8);
+            let final_s = if redact_secrets {
+                let (red, hit) = redact_tcp_text_secrets(&clean, &secrets);
+                if hit {
+                    has_secret = true;
+                }
+                red
+            } else {
+                clean
+            };
+            *payload_utf8 = truncate_utf8(&final_s, max_body).0;
+        }
+    }
+
+    if let Some(ref mut meta) = p.meta {
+        meta.signature = sanitize_untrusted_text(&meta.signature);
+        for f in &mut meta.fields {
+            f.label = sanitize_untrusted_text(&f.label);
+            let is_sec = f.kind.as_deref() == Some("secret");
+            if is_sec {
+                has_secret = true;
+                if redact_secrets {
+                    f.value = "[REDACTED]".to_string();
+                } else {
+                    f.value = truncate_utf8(&sanitize_untrusted_text(&f.value), max_body).0;
+                }
+            } else {
+                let clean = sanitize_untrusted_text(&f.value);
+                let final_s = if redact_secrets {
+                    let (red, hit) = redact_tcp_text_secrets(&clean, &secrets);
+                    if hit {
+                        has_secret = true;
+                    }
+                    red
+                } else {
+                    clean
+                };
+                f.value = truncate_utf8(&final_s, max_body).0;
+            }
+        }
+    }
+
+    if let Some(ref mut pb) = p.protobuf {
+        if sanitize_protobuf_fields_for_mcp(pb, redact_secrets, &secrets, max_body) {
+            has_secret = true;
+        }
+    }
+    if let Some(ref mut grpc) = p.grpc {
+        if sanitize_protobuf_fields_for_mcp(&mut grpc.fields, redact_secrets, &secrets, max_body) {
+            has_secret = true;
+        }
+    }
+
+    for text_field in [&mut p.summary, &mut p.text_utf8, &mut p.text_euckr] {
+        let clean = sanitize_untrusted_text(text_field);
+        let final_s = if redact_secrets {
+            let (red, hit) = redact_tcp_text_secrets(&clean, &secrets);
+            if hit {
+                has_secret = true;
+            }
+            red
+        } else {
+            clean
+        };
+        *text_field = truncate_utf8(&final_s, max_body).0;
+    }
+
+    if redact_secrets && has_secret {
+        p.hex_preview = "[REDACTED]".to_string();
+        if let Some(ref mut mq) = p.mqtt {
+            if mq.payload_hex.is_some() {
+                mq.payload_hex = Some("[REDACTED]".to_string());
+            }
+        }
+        if let Some(ref mut grpc) = p.grpc {
+            grpc.raw_payload_hex = "[REDACTED]".to_string();
+        }
+    } else {
+        p.hex_preview = truncate_utf8(&p.hex_preview, max_body).0;
+        if let Some(ref mut mq) = p.mqtt {
+            if let Some(ref mut ph) = mq.payload_hex {
+                *ph = truncate_utf8(ph, max_body).0;
+            }
+        }
+        if let Some(ref mut grpc) = p.grpc {
+            grpc.raw_payload_hex = truncate_utf8(&grpc.raw_payload_hex, max_body).0;
+        }
+    }
+
+    has_secret
+}
+
+fn sanitize_tcp_packet_for_mcp(
+    mut pkt: crate::tcp_proxy::TcpPacketDto,
+    redact_secrets: bool,
+    max_body: usize,
+) -> (crate::tcp_proxy::TcpPacketDto, bool) {
+    let mut secrets = Vec::new();
+    collect_protocol_secret_values(&pkt.parsed, &mut secrets);
+    if let Some(ref dp) = pkt.decrypted_parsed {
+        collect_protocol_secret_values(dp, &mut secrets);
+    }
+
+    let mut has_secret =
+        sanitize_protocol_inspection_for_mcp(&mut pkt.parsed, redact_secrets, &secrets, max_body);
+    if let Some(ref mut dp) = pkt.decrypted_parsed {
+        has_secret |= sanitize_protocol_inspection_for_mcp(dp, redact_secrets, &secrets, max_body);
+    }
+
+    pkt.target = sanitize_untrusted_text(&pkt.target);
+    pkt.listener_name = sanitize_untrusted_text(&pkt.listener_name);
+    for field in [&mut pkt.summary, &mut pkt.text_preview, &mut pkt.notes] {
+        let clean = sanitize_untrusted_text(field);
+        let final_s = if redact_secrets {
+            let (red, hit) = redact_tcp_text_secrets(&clean, &secrets);
+            if hit {
+                has_secret = true;
+            }
+            red
+        } else {
+            clean
+        };
+        *field = truncate_utf8(&final_s, max_body).0;
+    }
+
+    if redact_secrets && has_secret {
+        pkt.raw_base64 = "[REDACTED]".to_string();
+        pkt.hex_preview = "[REDACTED]".to_string();
+        if pkt.decrypted_base64.is_some() {
+            pkt.decrypted_base64 = Some("[REDACTED]".to_string());
+        }
+    } else {
+        pkt.raw_base64 = truncate_utf8(&pkt.raw_base64, max_body).0;
+        pkt.hex_preview = truncate_utf8(&pkt.hex_preview, max_body).0;
+        if let Some(ref mut db) = pkt.decrypted_base64 {
+            *db = truncate_utf8(db, max_body).0;
+        }
+    }
+    if let Some(ref mut de) = pkt.decrypt_error {
+        *de = sanitize_untrusted_text(de);
+    }
+
+    (pkt, has_secret)
+}
+
+fn sanitize_tcp_repeater_response_for_mcp(
+    mut resp: crate::tcp_proxy::TcpRepeaterResponseDto,
+    redact_secrets: bool,
+    max_body: usize,
+) -> (crate::tcp_proxy::TcpRepeaterResponseDto, bool) {
+    let mut secrets = Vec::new();
+    collect_protocol_secret_values(&resp.parsed, &mut secrets);
+    if let Some(ref dp) = resp.decrypted_parsed {
+        collect_protocol_secret_values(dp, &mut secrets);
+    }
+    let mut has_secret =
+        sanitize_protocol_inspection_for_mcp(&mut resp.parsed, redact_secrets, &secrets, max_body);
+    if let Some(ref mut dp) = resp.decrypted_parsed {
+        has_secret |= sanitize_protocol_inspection_for_mcp(dp, redact_secrets, &secrets, max_body);
+    }
+    if redact_secrets && has_secret {
+        resp.response_base64 = "[REDACTED]".to_string();
+        if resp.decrypted_base64.is_some() {
+            resp.decrypted_base64 = Some("[REDACTED]".to_string());
+        }
+    } else {
+        resp.response_base64 = truncate_utf8(&resp.response_base64, max_body).0;
+        if let Some(ref mut db) = resp.decrypted_base64 {
+            *db = truncate_utf8(db, max_body).0;
+        }
+    }
+    if let Some(ref mut err) = resp.error {
+        *err = sanitize_untrusted_text(err);
+    }
+    if let Some(ref mut derr) = resp.decrypt_error {
+        *derr = sanitize_untrusted_text(derr);
+    }
+    (resp, has_secret)
+}
+
+fn sanitize_tcp_decrypt_result_for_mcp(
+    mut res: crate::tcp_proxy::TcpCodecDecryptResultDto,
+    redact_secrets: bool,
+    max_body: usize,
+) -> (crate::tcp_proxy::TcpCodecDecryptResultDto, bool) {
+    let mut secrets = Vec::new();
+    collect_protocol_secret_values(&res.parsed, &mut secrets);
+    let has_secret =
+        sanitize_protocol_inspection_for_mcp(&mut res.parsed, redact_secrets, &secrets, max_body);
+    if redact_secrets && has_secret {
+        res.plaintext_base64 = "[REDACTED]".to_string();
+    } else {
+        res.plaintext_base64 = truncate_utf8(&res.plaintext_base64, max_body).0;
+    }
+    for tr in &mut res.stage_traces {
+        if let Some(ref mut e) = tr.error {
+            *e = sanitize_untrusted_text(e);
+        }
+    }
+    if let Some(ref mut note) = res.round_trip_note {
+        *note = sanitize_untrusted_text(note);
+    }
+    if let Some(ref mut err) = res.error {
+        *err = sanitize_untrusted_text(err);
+    }
+    if let Some(ref mut sr) = res.skip_reason {
+        *sr = sanitize_untrusted_text(sr);
+    }
+    (res, has_secret)
+}
+
+/// Compact MCP JSON summary of a TCP listener so disabled default codecs (including
+/// boilerplate Rhai sample scripts) never bloat token context; use `get_tcp_codec` for full config.
+fn compact_tcp_listener_json(l: &crate::tcp_proxy::TcpListenerDto) -> serde_json::Value {
+    serde_json::json!({
+        "id": l.id,
+        "name": l.name,
+        "mode": l.mode,
+        "bindHost": l.bind_host,
+        "listenPort": l.listen_port,
+        "targetHost": l.target_host,
+        "targetPort": l.target_port,
+        "clientTls": l.client_tls,
+        "upstreamTls": l.upstream_tls,
+        "protocol": l.protocol,
+        "framing": l.framing,
+        "running": l.running,
+        "activeConnections": l.active_connections,
+        "totalPackets": l.total_packets,
+        "lastError": l.last_error,
+        "codecEnabled": l.codec.enabled,
+        "codecSummary": l.codec_summary,
+    })
+}
+
+/// Applies MCP `redact_secrets`, untrusted-text sanitization, and `max_body_bytes` truncation
+/// to an `OrganizerItemDto` before returning it to an AI client.
+fn sanitize_organizer_dto_for_mcp(
+    mut dto: OrganizerItemDto,
+    redact_secrets: bool,
+    max_body: usize,
+) -> OrganizerItemDto {
+    let req_clean = {
+        let s = sanitize_untrusted_text(&dto.request_raw);
+        if redact_secrets { redact_http_secrets(&s) } else { s }
+    };
+    let resp_clean = {
+        let s = sanitize_untrusted_text(&dto.response_raw);
+        if redact_secrets { redact_http_secrets(&s) } else { s }
+    };
+    dto.request_raw = truncate_utf8(&req_clean, max_body).0;
+    dto.response_raw = truncate_utf8(&resp_clean, max_body).0;
+    dto
+}
+
 /// Redacts sensitive HTTP header values (`Authorization`, `Cookie`, `Set-Cookie`, API keys)
 /// while keeping header names and message structure intact when `redact_secrets` is enabled.
 fn redact_http_secrets(raw: &str) -> String {
@@ -1186,31 +1830,221 @@ fn redact_http_secrets(raw: &str) -> String {
     out
 }
 
+fn format_host_port(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    let host_part = if trimmed.is_empty() {
+        "127.0.0.1"
+    } else {
+        trimmed
+    };
+    if host_part.contains(':') && !host_part.starts_with('[') && !host_part.ends_with(']') {
+        format!("[{}]:{}", host_part, port)
+    } else {
+        format!("{}:{}", host_part, port)
+    }
+}
+
+fn parse_validated_port(
+    args: &serde_json::Value,
+    default_port: Option<u16>,
+) -> Result<u16, (String, bool)> {
+    match args.get("port") {
+        None | Some(serde_json::Value::Null) => default_port.ok_or_else(|| {
+            (
+                "Missing required integer parameter 'port' (1..=65535).".to_string(),
+                false,
+            )
+        }),
+        Some(v) => v
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .filter(|&p| p > 0)
+            .ok_or_else(|| {
+                (
+                    "Invalid 'port': must be an integer between 1 and 65535.".to_string(),
+                    false,
+                )
+            }),
+    }
+}
+
+fn parse_c_u32(part: &str) -> Option<u32> {
+    if part.is_empty() {
+        return None;
+    }
+    if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        if hex.is_empty() {
+            return None;
+        }
+        u32::from_str_radix(hex, 16).ok()
+    } else if part.len() > 1 && part.starts_with('0') {
+        u32::from_str_radix(&part[1..], 8).ok()
+    } else {
+        part.parse::<u32>().ok()
+    }
+}
+
+fn parse_alternate_ipv4(s: &str) -> Option<Ipv4Addr> {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut vals = Vec::with_capacity(parts.len());
+    for p in parts {
+        vals.push(parse_c_u32(p)?);
+    }
+    match vals.as_slice() {
+        [a] => Some(Ipv4Addr::from(*a)),
+        [a, b] if *a <= 0xff && *b <= 0x00ff_ffff => {
+            Some(Ipv4Addr::from((*a << 24) | *b))
+        }
+        [a, b, c] if *a <= 0xff && *b <= 0xff && *c <= 0xffff => {
+            Some(Ipv4Addr::from((*a << 24) | (*b << 16) | *c))
+        }
+        [a, b, c, d] if *a <= 0xff && *b <= 0xff && *c <= 0xff && *d <= 0xff => {
+            Some(Ipv4Addr::new(*a as u8, *b as u8, *c as u8, *d as u8))
+        }
+        _ => None,
+    }
+}
+
+fn is_cloud_metadata_ipv4(v4: Ipv4Addr) -> bool {
+    // 169.254.0.0/16 link-local (AWS/GCP/Azure/OpenStack IMDS) + Alibaba Cloud IMDS 100.100.100.200
+    v4.is_link_local() || v4.octets() == [100, 100, 100, 200]
+}
+
+fn is_cloud_metadata_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_cloud_metadata_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped().or_else(|| v6.to_ipv4()) {
+                if is_cloud_metadata_ipv4(v4) {
+                    return true;
+                }
+            }
+            // AWS EC2 IPv6 IMDS: fd00:0ec2::254
+            let aws_imds_v6 = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+            v6 == aws_imds_v6
+        }
+    }
+}
+
 fn is_cloud_metadata_host(host: &str) -> bool {
-    let clean = host
+    let trimmed = host
         .trim()
         .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_ascii_lowercase();
+        .trim_end_matches(']');
+    let without_zone = trimmed.split('%').next().unwrap_or(trimmed);
+    let clean = without_zone.trim_end_matches('.').to_ascii_lowercase();
+    if clean.is_empty() {
+        return false;
+    }
     if matches!(
         clean.as_str(),
         "169.254.169.254"
             | "169.254.170.2"
             | "100.100.100.200"
             | "fd00:ec2::254"
+            | "fd00:0ec2::254"
             | "metadata.google.internal"
             | "metadata.goog"
             | "metadata"
+            | "instance-data"
     ) {
         return true;
     }
-    if let Ok(IpAddr::V4(v4)) = clean.parse::<IpAddr>() {
-        let oct = v4.octets();
-        if oct[0] == 169 && oct[1] == 254 && (oct[2] == 169 || oct[2] == 170) {
+    if let Ok(ip) = clean.parse::<IpAddr>() {
+        return is_cloud_metadata_ip(ip);
+    }
+    if let Some(v4) = parse_alternate_ipv4(&clean) {
+        return is_cloud_metadata_ipv4(v4);
+    }
+    // Resolve hostnames and reject if any resolved address targets cloud metadata / link-local
+    if let Ok(mut addrs) = (clean.as_str(), 80u16).to_socket_addrs() {
+        if addrs.any(|sa| is_cloud_metadata_ip(sa.ip())) {
             return true;
         }
     }
     false
+}
+
+fn check_browser_url_guard(
+    state: &AppState,
+    cfg: &McpConfigDto,
+    raw_url: &str,
+    enforce_non_http_when_scoped: bool,
+) -> Result<(), (String, bool)> {
+    let trimmed = raw_url.trim();
+    if trimmed.eq_ignore_ascii_case("about:blank") {
+        if enforce_non_http_when_scoped && cfg.enforce_scope_for_active {
+            return Err((
+                "Blocked by Target Scope guard: active tab is 'about:blank' while enforce_scope_for_active is enabled."
+                    .to_string(),
+                true,
+            ));
+        }
+        return Ok(());
+    }
+    if trimmed.is_empty() {
+        if enforce_non_http_when_scoped && cfg.enforce_scope_for_active {
+            return Err((
+                "Blocked by Target Scope guard: active tab has no navigable URL while enforce_scope_for_active is enabled."
+                    .to_string(),
+                true,
+            ));
+        }
+        return Err(("URL cannot be empty.".to_string(), false));
+    }
+    let parsed_url = tauri::Url::parse(trimmed)
+        .map_err(|_| (format!("Invalid or unparseable URL '{}'.", trimmed), false))?;
+    let scheme = parsed_url.scheme().to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        if enforce_non_http_when_scoped && cfg.enforce_scope_for_active {
+            return Err((
+                format!(
+                    "Blocked by Target Scope guard: tab URL '{}' is outside configured HTTP/HTTPS Target Scope.",
+                    trimmed
+                ),
+                true,
+            ));
+        }
+        return Err((
+            format!(
+                "Unsupported URL scheme in '{}'. Only http://, https://, and about:blank are allowed via MCP.",
+                trimmed
+            ),
+            false,
+        ));
+    }
+    let Some(host) = parsed_url.host_str() else {
+        return Err((format!("URL '{}' is missing a valid host.", trimmed), false));
+    };
+    let secure = scheme == "https";
+    let port = parsed_url
+        .port_or_known_default()
+        .unwrap_or(if secure { 443 } else { 80 }) as i32;
+    check_active_target_guard(state, cfg, host, port, secure, Some(parsed_url.path()))
+}
+
+fn check_active_tab_guard(
+    state: &AppState,
+    cfg: &McpConfigDto,
+    tab_url: &str,
+) -> Result<(), (String, bool)> {
+    if cfg.enforce_scope_for_active {
+        return check_browser_url_guard(state, cfg, tab_url, true);
+    }
+    let trimmed = tab_url.trim();
+    if let Ok(parsed) = tauri::Url::parse(trimmed) {
+        if let Some(host) = parsed.host_str() {
+            let secure = parsed.scheme().eq_ignore_ascii_case("https");
+            let port = parsed
+                .port_or_known_default()
+                .unwrap_or(if secure { 443 } else { 80 }) as i32;
+            check_active_target_guard(state, cfg, host, port, secure, Some(parsed.path()))?;
+        }
+    }
+    Ok(())
 }
 
 fn check_active_target_guard(
@@ -1318,7 +2152,7 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
         let guard = state.mcp.running.lock().unwrap();
         match guard.as_ref() {
             Some(h) => (true, h.bound_addr.clone()),
-            None => (false, format!("{}:{}", cfg.host, cfg.port)),
+            None => (false, format_host_port(&cfg.host, cfg.port)),
         }
     };
     let counts = state.mcp.tool_counts.lock().unwrap().clone();
@@ -1838,23 +2672,24 @@ pub(crate) fn execute_tool(
             let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
             let deleted = state.deleted_ids.read().unwrap().clone();
-            let idx = state.entry_index.lock().unwrap();
-            let max_id = idx
-                .iter()
-                .filter(|(id, _)| !deleted.contains(id))
-                .map(|(id, _)| *id)
-                .max()
-                .unwrap_or(0);
+            let (entries_snap, max_id): (Vec<(u64, LogEntry)>, u64) = {
+                let idx = state.entry_index.lock().unwrap();
+                let max_id = idx
+                    .iter()
+                    .filter(|(id, _)| !deleted.contains(id))
+                    .map(|(id, _)| *id)
+                    .max()
+                    .unwrap_or(0);
+                let snap = idx
+                    .iter()
+                    .filter(|(id, _)| !deleted.contains(id))
+                    .filter(|(id, _)| after_id.map(|min_id| *id > min_id).unwrap_or(true))
+                    .cloned()
+                    .collect();
+                (snap, max_id)
+            };
             let mut matched = Vec::new();
-            for (id, e) in idx.iter().rev() {
-                if deleted.contains(id) {
-                    continue;
-                }
-                if let Some(min_id) = after_id {
-                    if *id <= min_id {
-                        continue;
-                    }
-                }
+            for (id, e) in entries_snap.iter().rev() {
                 let dto = entry_to_dto(*id, state, e);
                 if in_scope_only && !dto.in_scope {
                     continue;
@@ -1880,15 +2715,30 @@ pub(crate) fn execute_tool(
                     }
                 }
                 if let Some(ref sq) = search_q {
+                    let req_hay = if cfg.redact_secrets {
+                        redact_http_secrets(&dto.request_raw)
+                    } else {
+                        dto.request_raw.clone()
+                    };
+                    let resp_hay = if cfg.redact_secrets {
+                        redact_http_secrets(&dto.response_raw)
+                    } else {
+                        dto.response_raw.clone()
+                    };
+                    let url_hay = if cfg.redact_secrets {
+                        redact_query_string_secrets(&dto.url)
+                    } else {
+                        dto.url.clone()
+                    };
                     let hay = format!(
                         "{} {} {} {} {} {} {}",
                         dto.host,
-                        dto.url,
+                        url_hay,
                         dto.notes,
                         dto.client_process.as_deref().unwrap_or(""),
                         dto.client_pid.map(|p| p.to_string()).unwrap_or_default(),
-                        dto.request_raw,
-                        dto.response_raw
+                        req_hay,
+                        resp_hay
                     )
                     .to_lowercase();
                     if !hay.contains(sq) {
@@ -1938,12 +2788,14 @@ pub(crate) fn execute_tool(
             if deleted.contains(&target_id) {
                 return Err((format!("History entry {} was deleted", target_id), false));
             }
-            let idx = state.entry_index.lock().unwrap();
-            let (_, entry) = idx
-                .iter()
-                .find(|(id, _)| *id == target_id)
-                .ok_or_else(|| (format!("History entry {} not found", target_id), false))?;
-            let dto = entry_to_dto(target_id, state, entry);
+            let entry = {
+                let idx = state.entry_index.lock().unwrap();
+                idx.iter()
+                    .find(|(id, _)| *id == target_id)
+                    .map(|(_, e)| e.clone())
+                    .ok_or_else(|| (format!("History entry {} not found", target_id), false))?
+            };
+            let dto = entry_to_dto(target_id, state, &entry);
             let req_clean = {
                 let s = sanitize_untrusted_text(&dto.request_raw);
                 if cfg.redact_secrets { redact_http_secrets(&s) } else { s }
@@ -2006,12 +2858,15 @@ pub(crate) fn execute_tool(
             let needle_lower = query.to_lowercase();
 
             let deleted = state.deleted_ids.read().unwrap().clone();
-            let idx = state.entry_index.lock().unwrap();
+            let entries_snap: Vec<(u64, LogEntry)> = {
+                let idx = state.entry_index.lock().unwrap();
+                idx.iter()
+                    .filter(|(id, _)| !deleted.contains(id))
+                    .cloned()
+                    .collect()
+            };
             let mut hits = Vec::new();
-            for (id, e) in idx.iter().rev() {
-                if deleted.contains(id) {
-                    continue;
-                }
+            for (id, e) in entries_snap.iter().rev() {
                 let dto = entry_to_dto(*id, state, e);
                 let mut snippets = Vec::new();
                 let req_blob = if cfg.redact_secrets {
@@ -2070,13 +2925,16 @@ pub(crate) fn execute_tool(
         "get_site_map" => {
             let in_scope_only = args.get("in_scope_only").and_then(|v| v.as_bool()).unwrap_or(false);
             let deleted = state.deleted_ids.read().unwrap().clone();
-            let idx = state.entry_index.lock().unwrap();
+            let entries_snap: Vec<(u64, LogEntry)> = {
+                let idx = state.entry_index.lock().unwrap();
+                idx.iter()
+                    .filter(|(id, _)| !deleted.contains(id))
+                    .cloned()
+                    .collect()
+            };
             let mut by_host: HashMap<String, Vec<serde_json::Value>> = HashMap::new();
             let mut seen: HashSet<(String, String, String)> = HashSet::new();
-            for (id, e) in idx.iter().rev() {
-                if deleted.contains(id) {
-                    continue;
-                }
+            for (id, e) in entries_snap.iter().rev() {
                 let dto = entry_to_dto(*id, state, e);
                 if in_scope_only && !dto.in_scope {
                     continue;
@@ -2122,9 +2980,9 @@ pub(crate) fn execute_tool(
             let dir_q = args.get("direction").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
             let search_q = args.get("search").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50).min(200) as usize;
-            let idx = state.ws_index.lock().unwrap();
+            let ws_snap: Vec<(u64, WebSocketMessage)> = state.ws_index.lock().unwrap().clone();
             let mut out = Vec::new();
-            for (id, m) in idx.iter().rev() {
+            for (id, m) in ws_snap.iter().rev() {
                 let dto = ws_to_dto(*id, m);
                 if let Some(ref hq) = host_q {
                     if !dto.host.to_lowercase().contains(hq) {
@@ -2136,17 +2994,33 @@ pub(crate) fn execute_tool(
                         continue;
                     }
                 }
+                let clean_payload = {
+                    let s = sanitize_untrusted_text(&dto.payload);
+                    if cfg.redact_secrets {
+                        redact_inline_secrets(&s).0
+                    } else {
+                        s
+                    }
+                };
                 if let Some(ref sq) = search_q {
-                    if !dto.payload.to_lowercase().contains(sq) {
+                    if !clean_payload.to_lowercase().contains(sq) {
                         continue;
                     }
                 }
-                let (payload_txt, truncated) = truncate_utf8(&dto.payload, max_body);
+                let clean_url = {
+                    let s = sanitize_untrusted_text(&dto.url);
+                    if cfg.redact_secrets {
+                        redact_query_string_secrets(&s)
+                    } else {
+                        s
+                    }
+                };
+                let (payload_txt, truncated) = truncate_utf8(&clean_payload, max_body);
                 out.push(serde_json::json!({
                     "id": dto.id,
                     "connectionId": dto.connection_id,
-                    "host": dto.host,
-                    "url": dto.url,
+                    "host": sanitize_untrusted_text(&dto.host),
+                    "url": clean_url,
                     "direction": dto.direction,
                     "opcode": dto.opcode,
                     "length": dto.length,
@@ -2169,7 +3043,13 @@ pub(crate) fn execute_tool(
             let items: Vec<_> = idx
                 .iter()
                 .rev()
-                .map(|(id, it)| organizer_item_to_dto(*id, state, it))
+                .map(|(id, it)| {
+                    sanitize_organizer_dto_for_mcp(
+                        organizer_item_to_dto(*id, state, it),
+                        cfg.redact_secrets,
+                        max_body,
+                    )
+                })
                 .filter(|dto| match &col_filter {
                     Some(c) => dto.collection.to_lowercase() == *c,
                     None => true,
@@ -2177,7 +3057,12 @@ pub(crate) fn execute_tool(
                 .collect();
             let n = items.len();
             Ok((
-                serde_json::json!({ "collections": collections, "count": n, "items": items }),
+                serde_json::json!({
+                    "collections": collections,
+                    "count": n,
+                    "secretsRedacted": cfg.redact_secrets,
+                    "items": items
+                }),
                 format!("{} organizer items", n),
             ))
         }
@@ -2188,18 +3073,24 @@ pub(crate) fn execute_tool(
                 .issues()
                 .into_iter()
                 .enumerate()
-                .map(|(i, iss)| IssueItemDto {
-                    id: (i + 1) as u64,
-                    time: format_millis(iss.time()),
-                    severity: iss.severity_label().to_string(),
-                    confidence: iss
-                        .confidence()
-                        .map(|c| format!("{:?}", c))
-                        .unwrap_or_else(|| "Firm".to_string()),
-                    name: iss.detail().lines().next().unwrap_or("Issue").to_string(),
-                    host: iss.host().to_string(),
-                    path: iss.path().to_string(),
-                    detail: iss.detail().to_string(),
+                .map(|(i, iss)| {
+                    let clean_detail = sanitize_untrusted_text(iss.detail());
+                    let clean_name = sanitize_untrusted_text(
+                        iss.detail().lines().next().unwrap_or("Issue"),
+                    );
+                    IssueItemDto {
+                        id: (i + 1) as u64,
+                        time: format_millis(iss.time()),
+                        severity: iss.severity_label().to_string(),
+                        confidence: iss
+                            .confidence()
+                            .map(|c| format!("{:?}", c))
+                            .unwrap_or_else(|| "Firm".to_string()),
+                        name: clean_name,
+                        host: sanitize_untrusted_text(iss.host()),
+                        path: sanitize_untrusted_text(iss.path()),
+                        detail: clean_detail,
+                    }
                 })
                 .collect();
             let n = list.len();
@@ -2400,12 +3291,14 @@ pub(crate) fn execute_tool(
             let notes = args.get("notes").and_then(|v| v.as_str()).unwrap_or("").to_string();
 
             let (host, req_raw, resp_raw, tool) = if let Some(entry_id) = args.get("entry_id").and_then(|v| v.as_u64()) {
-                let idx = state.entry_index.lock().unwrap();
-                let (_, entry) = idx
-                    .iter()
-                    .find(|(id, _)| *id == entry_id)
-                    .ok_or_else(|| (format!("History entry {} not found", entry_id), false))?;
-                let dto = entry_to_dto(entry_id, state, entry);
+                let entry = {
+                    let idx = state.entry_index.lock().unwrap();
+                    idx.iter()
+                        .find(|(id, _)| *id == entry_id)
+                        .map(|(_, e)| e.clone())
+                        .ok_or_else(|| (format!("History entry {} not found", entry_id), false))?
+                };
+                let dto = entry_to_dto(entry_id, state, &entry);
                 (dto.host, dto.request_raw, dto.response_raw, "MCP".to_string())
             } else {
                 let host = args
@@ -2433,7 +3326,11 @@ pub(crate) fn execute_tool(
             let id = state.next_id.fetch_add(1, Ordering::SeqCst);
             state.organizer_item_collection.write().unwrap().insert(id, collection.clone());
             state.organizer_index.lock().unwrap().push((id, Arc::clone(&arc)));
-            let dto = organizer_item_to_dto(id, state, &arc);
+            let dto = sanitize_organizer_dto_for_mcp(
+                organizer_item_to_dto(id, state, &arc),
+                cfg.redact_secrets,
+                max_body,
+            );
             project::mark_project_dirty(state);
             state.mcp.emit_event("mcp-state-changed", serde_json::json!({ "scope": "organizer", "id": id }));
             Ok((
@@ -2532,16 +3429,24 @@ pub(crate) fn execute_tool(
         }
 
         "set_scope_rules" => {
+            if cfg.enforce_scope_for_active {
+                return Err((
+                    "Blocked by Target Scope guard: set_scope_rules cannot be modified via MCP while enforce_scope_for_active is enabled. Update Target Scope from the desktop UI instead."
+                        .to_string(),
+                    true,
+                ));
+            }
             let append = args.get("append").and_then(|v| v.as_bool()).unwrap_or(true);
             let arr = args
                 .get("rules")
                 .and_then(|v| v.as_array())
                 .ok_or_else(|| ("Missing required array 'rules'".to_string(), false))?;
-            let mut next = if append {
-                project::snapshot_scope_rules(state)
+            let existing_len = if append {
+                project::snapshot_scope_rules(state).len()
             } else {
-                Vec::new()
+                0
             };
+            let mut incoming = Vec::with_capacity(arr.len());
             for (i, item) in arr.iter().enumerate() {
                 let prefix = item
                     .get("prefix")
@@ -2553,15 +3458,19 @@ pub(crate) fn execute_tool(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
                 let enabled = item.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-                next.push(ScopeRuleDto {
-                    id: format!("mcp-sc-{}", next.len() + i),
+                incoming.push(ScopeRuleDto {
+                    id: format!("mcp-sc-{}", existing_len + i),
                     enabled,
                     kind: if kind == "exclude" { "exclude" } else { "include" }.to_string(),
                     prefix: prefix.to_string(),
                     include_subdomains,
                 });
             }
-            project::apply_scope_rules(state, &next);
+            if append {
+                project::append_scope_rules(state, &incoming);
+            } else {
+                project::apply_scope_rules(state, &incoming);
+            }
             project::mark_project_dirty(state);
             let final_rules = project::snapshot_scope_rules(state);
             state.mcp.emit_event("mcp-state-changed", serde_json::json!({ "scope": "scope" }));
@@ -2582,10 +3491,7 @@ pub(crate) fn execute_tool(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ("Missing required parameter 'raw_request'".to_string(), false))?;
             let secure = args.get("secure").and_then(|v| v.as_bool()).unwrap_or(true);
-            let port = args
-                .get("port")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(if secure { 443 } else { 80 }) as i32;
+            let port = parse_validated_port(args, Some(if secure { 443 } else { 80 }))? as i32;
             let http2 = args.get("http2").and_then(|v| v.as_bool()).unwrap_or(false);
             let title = args.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
             let payload = serde_json::json!({
@@ -2671,10 +3577,7 @@ pub(crate) fn execute_tool(
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ("Missing required parameter 'raw_request'".to_string(), false))?;
             let secure = args.get("secure").and_then(|v| v.as_bool()).unwrap_or(true);
-            let port = args
-                .get("port")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(if secure { 443 } else { 80 }) as i32;
+            let port = parse_validated_port(args, Some(if secure { 443 } else { 80 }))? as i32;
             let http2 = args.get("http2").and_then(|v| v.as_bool()).unwrap_or(false);
             let follow_redirects = args.get("follow_redirects").and_then(|v| v.as_bool()).unwrap_or(false);
 
@@ -2692,6 +3595,19 @@ pub(crate) fn execute_tool(
             opts.update_content_length = true;
             opts.unpack_gzip = true;
             opts.follow_redirects = follow_redirects;
+            let redirect_scope = state.ctx.scope();
+            let enforce_scope = cfg.enforce_scope_for_active;
+            opts.redirect_filter = Some(Arc::new(move |_from, to| {
+                if is_cloud_metadata_host(to.host()) {
+                    return false;
+                }
+                if enforce_scope
+                    && (redirect_scope.is_empty() || !redirect_scope.is_in_scope(Some(to), None))
+                {
+                    return false;
+                }
+                true
+            }));
 
             let client = HttpClient;
             let res = client.send(&svc, &msg, &opts);
@@ -2764,48 +3680,61 @@ pub(crate) fn execute_tool(
                     if !dir_q.is_empty() && !p.direction.eq_ignore_ascii_case(dir_q) {
                         return false;
                     }
+                    true
+                })
+                .filter_map(|p| {
+                    let (sp, _) = sanitize_tcp_packet_for_mcp(p, cfg.redact_secrets, max_body);
                     if !search_q.is_empty() {
+                        let dec_sum = sp
+                            .decrypted_parsed
+                            .as_ref()
+                            .map(|d| d.summary.as_str())
+                            .unwrap_or("");
                         let hay = format!(
-                            "{} {} {} {} {} {}",
-                            p.summary,
-                            p.text_preview,
-                            p.notes,
-                            p.target,
-                            p.client_process.as_deref().unwrap_or(""),
-                            p.client_pid.map(|v| v.to_string()).unwrap_or_default()
+                            "{} {} {} {} {} {} {}",
+                            sp.summary,
+                            sp.text_preview,
+                            dec_sum,
+                            sp.notes,
+                            sp.target,
+                            sp.client_process.as_deref().unwrap_or(""),
+                            sp.client_pid.map(|v| v.to_string()).unwrap_or_default()
                         )
                         .to_lowercase();
                         if !hay.contains(&search_q) {
-                            return false;
+                            return None;
                         }
                     }
-                    true
-                })
-                .map(|p| {
-                    serde_json::json!({
-                        "id": p.id,
-                        "connectionId": p.connection_id,
-                        "time": p.time,
-                        "direction": p.direction,
-                        "target": p.target,
-                        "tls": p.tls,
-                        "protocol": p.protocol,
-                        "clientPid": p.client_pid,
-                        "clientProcess": p.client_process,
-                        "summary": sanitize_untrusted_text(&p.summary),
-                        "length": p.length,
-                        "edited": p.edited,
-                        "decrypted": p.decrypted_base64.is_some(),
-                        "decryptedSummary": p.decrypted_parsed.as_ref().map(|d| sanitize_untrusted_text(&d.summary)),
-                        "notes": p.notes,
-                    })
+                    Some(serde_json::json!({
+                        "id": sp.id,
+                        "connectionId": sp.connection_id,
+                        "time": sp.time,
+                        "direction": sp.direction,
+                        "target": sp.target,
+                        "tls": sp.tls,
+                        "protocol": sp.protocol,
+                        "clientPid": sp.client_pid,
+                        "clientProcess": sp.client_process,
+                        "summary": sp.summary,
+                        "length": sp.length,
+                        "edited": sp.edited,
+                        "decrypted": sp.decrypted_base64.is_some(),
+                        "decryptedSummary": sp.decrypted_parsed.as_ref().map(|d| d.summary.clone()),
+                        "notes": sp.notes,
+                    }))
                 })
                 .collect();
             let total = matched.len();
             matched.truncate(limit);
             let n = matched.len();
             Ok((
-                serde_json::json!({ "total": total, "maxId": max_id, "returned": n, "packets": matched }),
+                serde_json::json!({
+                    "total": total,
+                    "maxId": max_id,
+                    "returned": n,
+                    "secretsRedacted": cfg.redact_secrets,
+                    "packets": matched
+                }),
                 format!("{} TCP packets", n),
             ))
         }
@@ -2815,12 +3744,22 @@ pub(crate) fn execute_tool(
                 .get("id")
                 .and_then(|v| v.as_u64())
                 .ok_or_else(|| ("Missing required integer parameter 'id'".to_string(), false))?;
-            let found = crate::tcp_proxy::list_tcp_history(state)
+            let mut wanted = HashSet::with_capacity(1);
+            wanted.insert(id);
+            let found = crate::tcp_proxy::get_tcp_packets_by_ids(state, &wanted)
                 .into_iter()
-                .find(|p| p.id == id)
+                .next()
                 .ok_or_else(|| (format!("TCP packet #{} not found", id), false))?;
-            let sum = format!("{} {}", found.direction, found.summary);
-            Ok((serde_json::to_value(&found).unwrap_or_default(), sum))
+            let (sanitized, _) = sanitize_tcp_packet_for_mcp(found, cfg.redact_secrets, max_body);
+            let sum = format!("{} {}", sanitized.direction, sanitized.summary);
+            let mut val = serde_json::to_value(&sanitized).unwrap_or_default();
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "secretsRedacted".to_string(),
+                    serde_json::Value::Bool(cfg.redact_secrets),
+                );
+            }
+            Ok((val, sum))
         }
 
         "inspect_binary_payload" => {
@@ -2846,8 +3785,9 @@ pub(crate) fn execute_tool(
             let list = crate::tcp_proxy::list_tcp_listeners(state);
             let running = list.iter().filter(|l| l.running).count();
             let total = list.len();
+            let compact: Vec<serde_json::Value> = list.iter().map(compact_tcp_listener_json).collect();
             Ok((
-                serde_json::json!({ "running": running, "total": total, "listeners": list }),
+                serde_json::json!({ "running": running, "total": total, "listeners": compact }),
                 format!("{}/{} TCP listeners running", running, total),
             ))
         }
@@ -2905,15 +3845,6 @@ pub(crate) fn execute_tool(
                             false,
                         ));
                     }
-                    if is_cloud_metadata_host(&target_host) {
-                        return Err((
-                            format!(
-                                "Blocked TCP forward target '{}': cloud metadata endpoints are not allowed.",
-                                target_host
-                            ),
-                            true,
-                        ));
-                    }
                     let req_listen = args
                         .get("listen_port")
                         .and_then(|v| v.as_u64())
@@ -2927,6 +3858,14 @@ pub(crate) fn execute_tool(
                         .get("upstream_tls")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(client_tls);
+                    check_active_target_guard(
+                        state,
+                        &cfg,
+                        &target_host,
+                        target_port as i32,
+                        upstream_tls,
+                        None,
+                    )?;
                     let name = args
                         .get("name")
                         .and_then(|v| v.as_str())
@@ -2957,8 +3896,8 @@ pub(crate) fn execute_tool(
                     Ok((
                         serde_json::json!({
                             "action": "add_forward",
-                            "listener": created,
-                            "localEndpoint": format!("{}:{}", created.bind_host, created.listen_port),
+                            "listener": compact_tcp_listener_json(&created),
+                            "localEndpoint": format_host_port(&created.bind_host, created.listen_port),
                         }),
                         format!(
                             "started TCP forward 127.0.0.1:{} -> {}:{}",
@@ -2966,8 +3905,35 @@ pub(crate) fn execute_tool(
                         ),
                     ))
                 }
+                "remove_forward" | "remove" | "delete_listener" => {
+                    let listener_id = args
+                        .get("listener_id")
+                        .or_else(|| args.get("id"))
+                        .and_then(|v| v.as_u64())
+                        .ok_or_else(|| {
+                            (
+                                "remove_forward requires integer 'listener_id'.".to_string(),
+                                false,
+                            )
+                        })?;
+                    let removed = crate::tcp_proxy::delete_listener(state, listener_id);
+                    if !removed {
+                        return Err((
+                            format!("TCP listener #{} not found.", listener_id),
+                            false,
+                        ));
+                    }
+                    Ok((
+                        serde_json::json!({
+                            "action": "remove_forward",
+                            "listenerId": listener_id,
+                            "removed": true,
+                        }),
+                        format!("removed TCP listener #{}", listener_id),
+                    ))
+                }
                 _ => Err((
-                    "Invalid 'action'. Expected 'enable_socks5', 'disable_socks5', or 'add_forward'."
+                    "Invalid 'action'. Expected 'enable_socks5', 'disable_socks5', 'add_forward', or 'remove_forward'."
                         .to_string(),
                     false,
                 )),
@@ -3054,11 +4020,7 @@ pub(crate) fn execute_tool(
                 .get("host")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| ("Missing required parameter 'host'".to_string(), false))?;
-            let port = args
-                .get("port")
-                .and_then(|v| v.as_u64())
-                .ok_or_else(|| ("Missing required parameter 'port'".to_string(), false))?
-                as u16;
+            let port = parse_validated_port(args, None)?;
             let data = args
                 .get("data")
                 .and_then(|v| v.as_str())
@@ -3095,18 +4057,27 @@ pub(crate) fn execute_tool(
                 read_timeout_ms: timeout_ms,
                 max_read_bytes: None,
             };
-            let resp = crate::tcp_proxy::execute_tcp_repeater(state, req);
+            let raw_resp = crate::tcp_proxy::execute_tcp_repeater(state, req);
+            let (resp, _) =
+                sanitize_tcp_repeater_response_for_mcp(raw_resp, cfg.redact_secrets, max_body);
             let sum = if let Some(ref err) = resp.error {
                 format!("error: {}", err)
             } else {
                 format!("sent {} B, recv {} B ({}ms)", resp.sent_bytes, resp.received_bytes, resp.elapsed_ms)
             };
-            Ok((serde_json::to_value(&resp).unwrap_or_default(), sum))
+            let mut val = serde_json::to_value(&resp).unwrap_or_default();
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "secretsRedacted".to_string(),
+                    serde_json::Value::Bool(cfg.redact_secrets),
+                );
+            }
+            Ok((val, sum))
         }
 
         "get_tcp_codec" => {
             let lid = args.get("listener_id").and_then(|v| v.as_u64());
-            let cfg = crate::tcp_proxy::current_tcp_codec(state, lid);
+            let codec_cfg = crate::tcp_proxy::current_tcp_codec(state, lid);
             let listeners: Vec<serde_json::Value> = crate::tcp_proxy::list_tcp_listeners(state)
                 .into_iter()
                 .map(|l| {
@@ -3120,8 +4091,8 @@ pub(crate) fn execute_tool(
                 })
                 .collect();
             let profiles = crate::tcp_proxy::list_tcp_codec_profiles(state);
-            let label = crate::tcp_proxy::codec_summary_label(&cfg);
-            let sum = if cfg.enabled && !label.is_empty() {
+            let label = crate::tcp_proxy::codec_summary_label(&codec_cfg);
+            let sum = if codec_cfg.enabled && !label.is_empty() {
                 format!("enabled ({})", label)
             } else {
                 format!("{} listener(s)", listeners.len())
@@ -3129,9 +4100,9 @@ pub(crate) fn execute_tool(
             Ok((
                 serde_json::json!({
                     "listenerId": lid,
-                    "enabled": cfg.enabled,
-                    "mode": cfg.mode,
-                    "splitDirections": cfg.split_directions,
+                    "enabled": codec_cfg.enabled,
+                    "mode": codec_cfg.mode,
+                    "splitDirections": codec_cfg.split_directions,
                     "summary": label,
                     "listeners": listeners,
                     "profileCount": profiles.len(),
@@ -3152,9 +4123,11 @@ pub(crate) fn execute_tool(
             let mut pkt_listener_id = args.get("listener_id").and_then(|v| v.as_u64());
 
             let raw_bytes: Vec<u8> = if let Some(pid) = args.get("packet_id").and_then(|v| v.as_u64()) {
-                let pkt = crate::tcp_proxy::list_tcp_history(state)
+                let mut wanted = HashSet::with_capacity(1);
+                wanted.insert(pid);
+                let pkt = crate::tcp_proxy::get_tcp_packets_by_ids(state, &wanted)
                     .into_iter()
-                    .find(|p| p.id == pid)
+                    .next()
                     .ok_or_else(|| (format!("TCP packet #{} not found", pid), false))?;
                 pkt_dir = pkt.direction.clone();
                 pkt_conn_id = pkt.connection_id;
@@ -3179,7 +4152,7 @@ pub(crate) fn execute_tool(
                 return Err(("Provide either 'packet_id' or 'data'".to_string(), false));
             };
 
-            let cfg = if let Some(algorithm) = args.get("algorithm").and_then(|v| v.as_str()) {
+            let codec_cfg = if let Some(algorithm) = args.get("algorithm").and_then(|v| v.as_str()) {
                 let mut stages = Vec::new();
                 if args
                     .get("base64_unwrap")
@@ -3282,17 +4255,26 @@ pub(crate) fn execute_tool(
                 direction: &pkt_dir,
                 target: &pkt_target,
             };
-            let res = crate::tcp_proxy::decrypt_packet_detailed(
+            let raw_res = crate::tcp_proxy::decrypt_packet_detailed(
                 &raw_bytes,
                 &orig_parsed,
                 &meta,
-                &cfg,
+                &codec_cfg,
                 &mut rt,
                 true,
             );
+            let (res, _) =
+                sanitize_tcp_decrypt_result_for_mcp(raw_res, cfg.redact_secrets, max_body);
             if res.ok {
                 let sum = format!("{} -> {}", res.algorithm, res.parsed.summary);
-                Ok((serde_json::to_value(&res).unwrap_or_default(), sum))
+                let mut val = serde_json::to_value(&res).unwrap_or_default();
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert(
+                        "secretsRedacted".to_string(),
+                        serde_json::Value::Bool(cfg.redact_secrets),
+                    );
+                }
+                Ok((val, sum))
             } else {
                 Err((
                     res.error
@@ -3408,9 +4390,14 @@ pub(crate) fn execute_tool(
                 .map_err(|e| map_cdp_error(state, port, e))?;
             let info = crate::browser_cdp::get_page_info(&tab, max_text)
                 .map_err(|e| map_cdp_error(state, port, e))?;
+            let info = sanitize_json_strings(info);
             state.browser_cdp.set_active_tab(Some(tab.id.clone()));
-            let url = info.get("url").and_then(|v| v.as_str()).unwrap_or(&tab.url);
-            Ok((info.clone(), format!("inspected {}", url)))
+            let url = info
+                .get("url")
+                .and_then(|v| v.as_str())
+                .map(sanitize_untrusted_text)
+                .unwrap_or_else(|| sanitize_untrusted_text(&tab.url));
+            Ok((info, format!("inspected {}", url)))
         }
 
         "browser_screenshot" => {
@@ -3472,8 +4459,9 @@ pub(crate) fn execute_tool(
             let active_id = state.browser_cdp.active_tab();
             let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
                 .map_err(|e| map_cdp_error(state, port, e))?;
-            let storage = crate::browser_cdp::get_storage(&tab, all_cookies)
+            let raw_storage = crate::browser_cdp::get_storage(&tab, all_cookies)
                 .map_err(|e| map_cdp_error(state, port, e))?;
+            let storage = sanitize_browser_storage_for_mcp(raw_storage, cfg.redact_secrets);
             state.browser_cdp.set_active_tab(Some(tab.id.clone()));
             let cookie_count = storage
                 .get("cookieCount")
@@ -3490,7 +4478,11 @@ pub(crate) fn execute_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
             let validated_url = match raw_url {
-                Some(u) => Some(crate::browser_cdp::validate_navigable_url(u).map_err(|e| (e, false))?),
+                Some(u) => {
+                    let v = crate::browser_cdp::validate_navigable_url(u).map_err(|e| (e, false))?;
+                    check_browser_url_guard(state, &cfg, &v, false)?;
+                    Some(v)
+                }
                 None => None,
             };
             let relax_security = args
@@ -3627,7 +4619,6 @@ pub(crate) fn execute_tool(
 
         "browser_manage_tabs" => {
             let _cdp_guard = state.browser_cdp.lock_op();
-            let port = ensure_browser_cdp_port(state)?;
             let action = args
                 .get("action")
                 .and_then(|v| v.as_str())
@@ -3637,10 +4628,29 @@ pub(crate) fn execute_tool(
                     ("Missing required parameter 'action' (new | activate | close | close_browser).".to_string(), false)
                 })?;
 
+            let validated_new_url = if action == "new" {
+                match args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(u) => {
+                        let v = crate::browser_cdp::validate_navigable_url(u)
+                            .map_err(|e| (e, false))?;
+                        check_browser_url_guard(state, &cfg, &v, false)?;
+                        Some(v)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let port = ensure_browser_cdp_port(state)?;
+
             match action.as_str() {
                 "new" => {
-                    let url = args.get("url").and_then(|v| v.as_str());
-                    let tab = crate::browser_cdp::open_new_tab(port, url)
+                    let tab = crate::browser_cdp::open_new_tab(port, validated_new_url.as_deref())
                         .map_err(|e| map_cdp_error(state, port, e))?;
                     state.browser_cdp.set_active_tab(Some(tab.id.clone()));
                     let sum = format!("opened tab {} ({})", tab.id, tab.url);
@@ -3746,23 +4756,30 @@ pub(crate) fn execute_tool(
 
         "browser_navigate" => {
             let _cdp_guard = state.browser_cdp.lock_op();
-            let port = ensure_browser_cdp_port(state)?;
             let action = args
                 .get("action")
                 .and_then(|v| v.as_str())
-                .unwrap_or("goto");
-            let url = args.get("url").and_then(|v| v.as_str());
-            if action == "goto" {
-                if let Some(u) = url {
-                    if let Ok(parsed_url) = tauri::Url::parse(u) {
-                        if let Some(h) = parsed_url.host_str() {
-                            let secure = parsed_url.scheme().eq_ignore_ascii_case("https");
-                            let p = parsed_url.port_or_known_default().unwrap_or(if secure { 443 } else { 80 }) as i32;
-                            check_active_target_guard(state, &cfg, h, p, secure, Some(parsed_url.path()))?;
-                        }
-                    }
-                }
-            }
+                .unwrap_or("goto")
+                .trim()
+                .to_ascii_lowercase();
+            let raw_url = args.get("url").and_then(|v| v.as_str());
+            let validated_url = if matches!(action.as_str(), "" | "goto") {
+                let u = raw_url
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        (
+                            "browser_navigate(goto) requires a non-empty 'url'.".to_string(),
+                            false,
+                        )
+                    })?;
+                let v = crate::browser_cdp::validate_navigable_url(u).map_err(|e| (e, false))?;
+                check_browser_url_guard(state, &cfg, &v, false)?;
+                Some(v)
+            } else {
+                None
+            };
+            let port = ensure_browser_cdp_port(state)?;
             let req_tab = args.get("tab_id").and_then(|v| v.as_str());
             let wait_until = args
                 .get("wait_until")
@@ -3778,12 +4795,15 @@ pub(crate) fn execute_tool(
             let active_id = state.browser_cdp.active_tab();
             let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
                 .map_err(|e| map_cdp_error(state, port, e))?;
+            if !matches!(action.as_str(), "" | "goto") {
+                check_active_tab_guard(state, &cfg, &tab.url)?;
+            }
 
             let before_id = current_max_history_id(state);
             let mut nav = crate::browser_cdp::navigate_tab(
                 &tab,
-                action,
-                url,
+                &action,
+                validated_url.as_deref(),
                 effective_wait_ms,
                 wait_until,
             )
@@ -3826,6 +4846,7 @@ pub(crate) fn execute_tool(
             let before_tab_ids: HashSet<String> = before_tabs.iter().map(|t| t.id.clone()).collect();
             let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
                 .map_err(|e| map_cdp_error(state, port, e))?;
+            check_active_tab_guard(state, &cfg, &tab.url)?;
 
             let interact_args = crate::browser_cdp::InteractArgs {
                 action,
@@ -3895,6 +4916,7 @@ pub(crate) fn execute_tool(
             let active_id = state.browser_cdp.active_tab();
             let tab = crate::browser_cdp::resolve_target_tab(port, req_tab, active_id.as_deref())
                 .map_err(|e| map_cdp_error(state, port, e))?;
+            check_active_tab_guard(state, &cfg, &tab.url)?;
             let res = crate::browser_cdp::eval_js(&tab, expression, await_promise)
                 .map_err(|e| map_cdp_error(state, port, e))?;
             state.browser_cdp.set_active_tab(Some(tab.id.clone()));
@@ -3927,7 +4949,46 @@ pub(crate) fn execute_tool(
         }
 
         "query_attack_surface" => {
-            let (out, count) = crate::attack_surface::query_attack_surface_json(state, args);
+            let (raw_out, count) = crate::attack_surface::query_attack_surface_json(state, args);
+            let mut out = sanitize_json_strings(raw_out);
+            if cfg.redact_secrets {
+                if let Some(eps) = out.get_mut("endpoints").and_then(|v| v.as_array_mut()) {
+                    for ep in eps.iter_mut() {
+                        if let Some(obj) = ep.as_object_mut() {
+                            let has_token = obj
+                                .get("canonicalPath")
+                                .and_then(|v| v.as_str())
+                                .map(|p| p.contains("{token}"))
+                                .unwrap_or(false);
+                            if let Some(cp) = obj
+                                .get("canonicalPath")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                            {
+                                obj.insert(
+                                    "canonicalPath".to_string(),
+                                    serde_json::Value::String(redact_path_token_segments(&cp)),
+                                );
+                            }
+                            if let Some(samples) =
+                                obj.get_mut("pathParamSamples").and_then(|v| v.as_array_mut())
+                            {
+                                for s in samples.iter_mut() {
+                                    if let Some(raw_s) = s.as_str() {
+                                        if is_sensitive_path_value(raw_s)
+                                            || (has_token && raw_s.len() >= 16)
+                                        {
+                                            *s = serde_json::Value::String(
+                                                "[REDACTED]".to_string(),
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let total = out["total"].as_u64().unwrap_or(count as u64);
             Ok((out, format!("{} of {} canonical endpoints", count, total)))
         }
@@ -3939,8 +5000,91 @@ pub(crate) fn execute_tool(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| ("Missing required parameter 'endpoint_id'.".to_string(), false))?;
-            let dossier = crate::attack_surface::build_endpoint_dossier(state, endpoint_id)
+            let mut dossier = crate::attack_surface::build_endpoint_dossier(state, endpoint_id)
                 .map_err(|e| (e, false))?;
+
+            // Unconditionally strip IPI invisible tag/bidi chars across all samples and endpoint metadata
+            dossier.endpoint.canonical_path = sanitize_untrusted_text(&dossier.endpoint.canonical_path);
+            dossier.endpoint.host = sanitize_untrusted_text(&dossier.endpoint.host);
+            dossier.endpoint.annotation.notes = sanitize_untrusted_text(&dossier.endpoint.annotation.notes);
+            for rp in &mut dossier.endpoint.raw_paths_sample {
+                *rp = sanitize_untrusted_text(rp);
+            }
+            for ps in &mut dossier.endpoint.path_param_samples {
+                *ps = sanitize_untrusted_text(ps);
+            }
+            for tr in &mut dossier.endpoint.traits {
+                tr.detail = sanitize_untrusted_text(&tr.detail);
+            }
+            for param in &mut dossier.endpoint.params {
+                param.name = sanitize_untrusted_text(&param.name);
+                for s in &mut param.samples {
+                    *s = sanitize_untrusted_text(s);
+                }
+            }
+            for sample in &mut dossier.sample_previews {
+                sample.summary = sanitize_untrusted_text(&sample.summary);
+                sample.request_excerpt = sanitize_untrusted_text(&sample.request_excerpt);
+                sample.response_excerpt = sanitize_untrusted_text(&sample.response_excerpt);
+                if let Some(ref mut pl) = sample.principal_label {
+                    *pl = sanitize_untrusted_text(pl);
+                }
+            }
+
+            if cfg.redact_secrets {
+                let has_token_placeholder = dossier.endpoint.canonical_path.contains("{token}");
+                dossier.endpoint.canonical_path =
+                    redact_path_token_segments(&dossier.endpoint.canonical_path);
+                for rp in &mut dossier.endpoint.raw_paths_sample {
+                    *rp = redact_query_string_secrets(rp);
+                }
+                for ps in &mut dossier.endpoint.path_param_samples {
+                    if is_sensitive_path_value(ps) || (has_token_placeholder && ps.len() >= 16) {
+                        *ps = "[REDACTED]".to_string();
+                    }
+                }
+                for tr in &mut dossier.endpoint.traits {
+                    if tr.key == "path_param" {
+                        if !dossier.endpoint.path_param_samples.is_empty() {
+                            tr.detail = format!(
+                                "samples: {}",
+                                dossier
+                                    .endpoint
+                                    .path_param_samples
+                                    .iter()
+                                    .take(4)
+                                    .cloned()
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            );
+                        } else {
+                            tr.detail = redact_path_token_segments(&tr.detail);
+                        }
+                    }
+                }
+                for sample in &mut dossier.sample_previews {
+                    if sample.kind == "http" {
+                        sample.summary = redact_summary_target(&sample.summary);
+                        sample.request_excerpt = redact_http_request_line_secrets(
+                            &redact_http_secrets(&sample.request_excerpt),
+                        );
+                        sample.response_excerpt = redact_http_secrets(&sample.response_excerpt);
+                    } else {
+                        sample.summary = redact_inline_secrets(&sample.summary).0;
+                        sample.request_excerpt = redact_inline_secrets(&sample.request_excerpt).0;
+                        sample.response_excerpt = redact_inline_secrets(&sample.response_excerpt).0;
+                    }
+                }
+                for param in &mut dossier.endpoint.params {
+                    let is_secret_param = param.sensitive
+                        || param.inferred_type == "jwt"
+                        || param.location == "cookie"
+                        || is_sensitive_param_key(&param.name);
+                    if is_secret_param && !param.samples.is_empty() {
+                        param.samples = vec!["[REDACTED]".to_string()];
+                    }
+                }
+            }
             let sum = format!(
                 "{} {}{} ({} params, {} traits)",
                 dossier.endpoint.method,
@@ -4401,7 +5545,7 @@ fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Val
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn dispatch_jsonrpc(
     state: &Arc<AppState>,
     transport: &str,
@@ -4674,12 +5818,19 @@ struct ParsedHttpRequest {
     body: Vec<u8>,
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let mut reader = BufReader::new(stream.try_clone().ok()?);
-    let mut start_line = String::new();
-    let n = reader.read_line(&mut start_line).ok()?;
-    if n == 0 {
+fn read_http_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> Option<String> {
+    let mut buf = Vec::new();
+    let cap = (max_bytes as u64).saturating_add(1);
+    let n = reader.by_ref().take(cap).read_until(b'\n', &mut buf).ok()?;
+    if n > max_bytes {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn read_http_request_from_reader<R: BufRead>(reader: &mut R) -> Option<ParsedHttpRequest> {
+    let start_line = read_http_line_bounded(reader, MAX_MCP_HTTP_LINE_BYTES)?;
+    if start_line.is_empty() {
         return None;
     }
     let parts: Vec<&str> = start_line.trim().split_whitespace().collect();
@@ -4692,17 +5843,25 @@ fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
     let mut headers = HashMap::new();
     let mut content_length: usize = 0;
     let mut chunked = false;
+    let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        let read = reader.read_line(&mut line).ok()?;
-        if read == 0 || line == "\r\n" || line == "\n" {
+        let line = read_http_line_bounded(reader, MAX_MCP_HTTP_LINE_BYTES)?;
+        if line.is_empty() || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_MCP_HTTP_HEADERS {
+            return None;
         }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key == "content-length" {
-                content_length = val.parse::<usize>().unwrap_or(0).min(8 * 1024 * 1024);
+                let parsed_len = val.parse::<usize>().ok()?;
+                if parsed_len > MAX_MCP_HTTP_BODY_BYTES {
+                    return None;
+                }
+                content_length = parsed_len;
             } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
                 chunked = true;
             }
@@ -4711,29 +5870,52 @@ fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
     }
 
     let mut body = Vec::new();
+    let mut scratch = [0u8; 8192];
     if chunked {
         loop {
-            let mut size_line = String::new();
-            if reader.read_line(&mut size_line).ok()? == 0 {
-                break;
+            let size_line = read_http_line_bounded(reader, MAX_MCP_HTTP_LINE_BYTES)?;
+            if size_line.is_empty() {
+                return None;
             }
-            let hex_part = size_line.trim().split(';').next().unwrap_or("0");
-            let sz = usize::from_str_radix(hex_part, 16).unwrap_or(0);
+            let hex_part = size_line.trim().split(';').next().unwrap_or("").trim();
+            if hex_part.is_empty() {
+                return None;
+            }
+            let sz = usize::from_str_radix(hex_part, 16).ok()?;
             if sz == 0 {
+                for _ in 0..MAX_MCP_HTTP_HEADERS {
+                    let trailer = read_http_line_bounded(reader, MAX_MCP_HTTP_LINE_BYTES)?;
+                    if trailer.is_empty() || trailer == "\r\n" || trailer == "\n" {
+                        break;
+                    }
+                }
                 break;
             }
-            let mut chunk = vec![0u8; sz];
-            reader.read_exact(&mut chunk).ok()?;
-            body.extend_from_slice(&chunk);
-            let mut crlf = String::new();
-            let _ = reader.read_line(&mut crlf);
-            if body.len() > 8 * 1024 * 1024 {
-                break;
+            if sz > MAX_MCP_HTTP_BODY_BYTES
+                || body.len().saturating_add(sz) > MAX_MCP_HTTP_BODY_BYTES
+            {
+                return None;
+            }
+            let mut remaining = sz;
+            while remaining > 0 {
+                let to_read = remaining.min(scratch.len());
+                reader.read_exact(&mut scratch[..to_read]).ok()?;
+                body.extend_from_slice(&scratch[..to_read]);
+                remaining -= to_read;
+            }
+            let crlf = read_http_line_bounded(reader, 64)?;
+            if crlf != "\r\n" && crlf != "\n" {
+                return None;
             }
         }
     } else if content_length > 0 {
-        body.resize(content_length, 0);
-        reader.read_exact(&mut body).ok()?;
+        let mut remaining = content_length;
+        while remaining > 0 {
+            let to_read = remaining.min(scratch.len());
+            reader.read_exact(&mut scratch[..to_read]).ok()?;
+            body.extend_from_slice(&scratch[..to_read]);
+            remaining -= to_read;
+        }
     }
 
     Some(ParsedHttpRequest {
@@ -4742,6 +5924,12 @@ fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
         headers,
         body,
     })
+}
+
+fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    read_http_request_from_reader(&mut reader)
 }
 
 fn is_loopback_bind_host(host: &str) -> bool {
@@ -4778,16 +5966,35 @@ fn is_allowed_mcp_origin(origin: &str) -> bool {
     let Ok(url) = tauri::Url::parse(trimmed) else {
         return false;
     };
-    if !matches!(url.scheme(), "http" | "https" | "tauri") {
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || (!url.path().is_empty() && url.path() != "/")
+    {
         return false;
     }
     let Some(host) = url.host_str() else {
         return false;
     };
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "localhost" | "127.0.0.1" | "::1" | "[::1]" | "tauri.localhost"
-    )
+    let scheme = url.scheme().to_ascii_lowercase();
+    let host_low = host.to_ascii_lowercase();
+    let port = url.port();
+
+    if scheme == "tauri" && host_low == "localhost" && port.is_none() {
+        return true;
+    }
+    if scheme == "https" && host_low == "tauri.localhost" && (port.is_none() || port == Some(443)) {
+        return true;
+    }
+    if cfg!(debug_assertions)
+        && scheme == "http"
+        && (host_low == "localhost" || host_low == "127.0.0.1")
+        && port == Some(1420)
+    {
+        return true;
+    }
+    false
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -4837,18 +6044,28 @@ fn write_http_response(
 
 fn check_bearer_auth(state: &AppState, headers: &HashMap<String, String>) -> bool {
     let cfg = state.mcp.config.read().unwrap();
-    if !cfg.require_auth {
+    let has_origin = headers
+        .get("origin")
+        .is_some_and(|o| !o.trim().is_empty());
+    let must_auth = cfg.require_auth || !is_loopback_bind_host(&cfg.host) || has_origin;
+    if !must_auth {
         return true;
+    }
+    if cfg.auth_token.is_empty() {
+        return false;
     }
     let Some(raw) = headers.get("authorization") else {
         return false;
     };
     let trimmed = raw.trim();
-    if trimmed.len() <= 7 || !trimmed[..7].eq_ignore_ascii_case("bearer ") {
+    let Some(prefix) = trimmed.as_bytes().get(..7) else {
+        return false;
+    };
+    if !prefix.eq_ignore_ascii_case(b"bearer ") {
         return false;
     }
     let token = trimmed[7..].trim();
-    constant_time_eq(token.as_bytes(), cfg.auth_token.as_bytes())
+    !token.is_empty() && constant_time_eq(token.as_bytes(), cfg.auth_token.as_bytes())
 }
 
 fn parse_query_param(target: &str, name: &str) -> Option<String> {
@@ -4955,13 +6172,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
         return;
     }
 
-    // Block cross-site browser requests even when Origin is stripped
+    // Block cross-site and same-site browser requests (only allow "none" or "same-origin")
     if let Some(fetch_site) = req.headers.get("sec-fetch-site") {
-        if fetch_site.trim().eq_ignore_ascii_case("cross-site") {
+        let fs_clean = fetch_site.trim();
+        if !fs_clean.eq_ignore_ascii_case("none") && !fs_clean.eq_ignore_ascii_case("same-origin") {
             let err = serde_json::json!({
                 "jsonrpc": "2.0",
                 "id": null,
-                "error": { "code": -32003, "message": "Forbidden: cross-site requests are blocked." }
+                "error": { "code": -32003, "message": "Forbidden: browser cross-site and same-site MCP requests are blocked." }
             })
             .to_string();
             write_http_response(
@@ -5237,7 +6455,7 @@ pub fn start_server(state: &Arc<AppState>) -> Result<McpStatusDto, String> {
         }
     }
     let cfg = state.mcp.config.read().unwrap().clone();
-    let bind_str = format!("{}:{}", cfg.host.trim(), cfg.port);
+    let bind_str = format_host_port(&cfg.host, cfg.port);
     let listener = TcpListener::bind(&bind_str).map_err(|e| {
         let msg = format!("Failed to bind MCP server on {}: {}", bind_str, e);
         *state.mcp.last_error.write().unwrap() = Some(msg.clone());
@@ -5521,14 +6739,25 @@ mod mcp_tests {
 
         let status = start_server(&state).expect("start mcp");
         assert!(status.running);
+        assert!(status.config.require_auth, "MCP must default to require_auth=true");
         let addr = status.bound_address.clone();
+        let token = status.config.auth_token.clone();
+
+        // 0. Unauthenticated request rejected by default (require_auth=true)
+        let (code, _) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":0,"method":"ping","params":{}}"#,
+            None,
+        );
+        assert_eq!(code, 401);
 
         // 1. initialize
         let (code, body) = http_post_json(
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"test-agent","version":"1.0"}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -5539,7 +6768,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -5553,7 +6782,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":201,"method":"prompts/list","params":{}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let pv: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -5563,7 +6792,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":202,"method":"prompts/get","params":{"name":"hunt_auth_idor","arguments":{"host":"api.example.com"}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let pg: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -5590,7 +6819,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"browser_eval_js","arguments":{"expression":"1+1"}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -5602,7 +6831,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"browser_status","arguments":{}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -5614,7 +6843,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":23,"method":"resources/read","params":{"uri":"rustsuite://browser/tabs"}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         assert!(body.contains("rustsuite://browser/tabs"));
@@ -5624,7 +6853,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_proxy_history","arguments":{"host":"target"}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -5635,7 +6864,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"decoder_transform","arguments":{"input":"aGVsbG8=","op":"from_base64"}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         assert!(body.contains("hello"));
@@ -5644,7 +6873,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"decoder_smart_decode","arguments":{"input":"eyJzdWIiOiJydXN0LXN1aXRlIn0="}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         assert!(body.contains("rust-suite"));
@@ -5653,7 +6882,7 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"build_protocol_packet","arguments":{"protocol":"mqtt_publish","topic":"iot/cmd","payload":"open","qos":1}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         assert!(body.contains("mqtt_publish"));
@@ -5664,23 +6893,18 @@ mod mcp_tests {
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"set_intercept","arguments":{"enabled":true}}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["isError"], true);
 
-        // 5. Enable Bearer auth -> rejected without token, accepted with token
-        let token = {
-            let mut c = state.mcp.config.write().unwrap();
-            c.require_auth = true;
-            c.auth_token.clone()
-        };
+        // 5. Bearer auth rejects wrong/missing token and accepts valid token
         let (code, _) = http_post_json(
             &addr,
             "/mcp",
             r#"{"jsonrpc":"2.0","id":6,"method":"ping","params":{}}"#,
-            None,
+            Some("wrong_token"),
         );
         assert_eq!(code, 401);
         let (code, _) = http_post_json(
@@ -5861,6 +7085,7 @@ mod mcp_tests {
 
         let mcp_status = start_server(&state).expect("start mcp");
         let mcp_addr = mcp_status.bound_address.clone();
+        let mcp_token = mcp_status.config.auth_token.clone();
 
         // 3. Launch real Chromium headlessly routed through Rust Suite Proxy + loopback CDP
         let cdp_port = crate::browser_cdp::pick_ephemeral_loopback_port().unwrap();
@@ -5919,7 +7144,7 @@ mod mcp_tests {
                 "params": { "name": tool, "arguments": arguments }
             })
             .to_string();
-            let (code, resp) = http_post_json(&mcp_addr, "/mcp", &body, None);
+            let (code, resp) = http_post_json(&mcp_addr, "/mcp", &body, Some(&mcp_token));
             assert_eq!(code, 200, "MCP HTTP failed for {}", tool);
             serde_json::from_str(&resp).expect("valid json-rpc response")
         };
@@ -5996,7 +7221,23 @@ mod mcp_tests {
             click_caps
         );
 
-        // E. browser_get_storage -> reads HttpOnly cookie AND localStorage!
+        // E. browser_get_storage -> redacts HttpOnly cookie AND localStorage when redactSecrets=true, exposes when disabled
+        let stor_red_resp = call_mcp(160, "browser_get_storage", serde_json::json!({}));
+        assert_eq!(stor_red_resp["result"]["isError"], false, "stor_red_resp={}", stor_red_resp);
+        let stor_red_json: serde_json::Value =
+            serde_json::from_str(stor_red_resp["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(stor_red_json["secretsRedacted"], true);
+        let red_cookies = stor_red_json["cookies"].as_array().unwrap();
+        assert!(
+            red_cookies.iter().any(|c| c["name"] == "rs_session"
+                && c["value"] == "[REDACTED]"
+                && c["httpOnly"] == true),
+            "Expected redacted HttpOnly cookie rs_session via CDP, got {:?}",
+            red_cookies
+        );
+        assert_eq!(stor_red_json["localStorage"]["rs_demo_token"], "[REDACTED]");
+
+        state.mcp.config.write().unwrap().redact_secrets = false;
         let stor_resp = call_mcp(16, "browser_get_storage", serde_json::json!({}));
         assert_eq!(stor_resp["result"]["isError"], false, "stor_resp={}", stor_resp);
         let stor_json: serde_json::Value =
@@ -6010,6 +7251,7 @@ mod mcp_tests {
             cookies
         );
         assert_eq!(stor_json["localStorage"]["rs_demo_token"], "tok_local_777");
+        state.mcp.config.write().unwrap().redact_secrets = true;
 
         // F. browser_screenshot -> native MCP image content block with real PNG header!
         let shot_resp = call_mcp(17, "browser_screenshot", serde_json::json!({ "format": "png" }));
@@ -6359,10 +7601,16 @@ mod mcp_tests {
             assert_eq!(latest_log.status, "blocked");
         }
 
-        // 4. Origin validation restricts cross-origin browser requests to loopback
-        assert!(is_allowed_mcp_origin("http://127.0.0.1:1420"));
-        assert!(is_allowed_mcp_origin("http://localhost:5173"));
+        // 4. Origin validation restricts cross-origin browser requests strictly to Tauri origins (+ dev :1420 in debug builds)
         assert!(is_allowed_mcp_origin("tauri://localhost"));
+        assert!(is_allowed_mcp_origin("https://tauri.localhost"));
+        if cfg!(debug_assertions) {
+            assert!(is_allowed_mcp_origin("http://127.0.0.1:1420"));
+            assert!(is_allowed_mcp_origin("http://localhost:1420"));
+        }
+        assert!(!is_allowed_mcp_origin("http://localhost:3000"));
+        assert!(!is_allowed_mcp_origin("http://localhost:5173"));
+        assert!(!is_allowed_mcp_origin("http://127.0.0.1:8080"));
         assert!(!is_allowed_mcp_origin("https://evil.example.com"));
         assert!(!is_allowed_mcp_origin("http://127.0.0.1.evil.com"));
     }
@@ -6395,6 +7643,7 @@ mod mcp_tests {
 
         let status = start_server(&state).expect("start mcp");
         let addr = status.bound_address.clone();
+        let token = status.config.auth_token.clone();
 
         // 1. Strict Host header rejects DNS rebinding / spoofed Host
         {
@@ -6444,7 +7693,7 @@ mod mcp_tests {
             &addr,
             "/mcp?profile=core",
             r#"{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{}}"#,
-            None,
+            Some(&token),
         );
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -6622,5 +7871,506 @@ mod mcp_tests {
         // Second call must be an idempotent no-op
         cleanup_on_exit(&state);
         state.proxy.stop_all();
+    }
+
+    #[test]
+    fn mcp_redacts_secrets_in_dossier_and_organizer_and_supports_remove_forward() {
+        let state = make_mcp_test_state();
+        {
+            let mut cfg = state.mcp.config.write().unwrap();
+            cfg.redact_secrets = true;
+            cfg.read_only = false;
+        }
+
+        // Seed an HTTP entry containing sensitive Bearer + Cookie headers
+        let svc = HttpService::new("api.secret.test".to_string(), 443, true);
+        let req = HttpMessage::new(
+            b"GET /v1/profile HTTP/1.1\r\nHost: api.secret.test\r\nAuthorization: Bearer super_secret_token_xyz\r\nCookie: sid=top_secret_cookie_123\r\n\r\n".to_vec(),
+        );
+        let resp = HttpMessage::new(
+            b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=new_secret_cookie_456\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}".to_vec(),
+        );
+        let entry = LogEntry::new("proxy".to_string(), svc, Some(req));
+        entry.set_response(Some(resp));
+        state.entry_index.lock().unwrap().push((501, entry.clone()));
+        state.ctx.store().add(entry);
+        state.attack_surface.bump_and_emit("test_seed");
+
+        // 1. get_endpoint_dossier must NEVER leak raw Bearer or Cookie when redact_secrets=true
+        let (ov, _) = execute_tool(&state, "get_attack_surface_overview", &serde_json::json!({})).unwrap();
+        let ep_id = ov["endpoints"][0]["id"].as_str().expect("endpoint id").to_string();
+        let (dos, _) = execute_tool(
+            &state,
+            "get_endpoint_dossier",
+            &serde_json::json!({ "endpoint_id": ep_id }),
+        )
+        .unwrap();
+        let dos_s = dos.to_string();
+        assert!(!dos_s.contains("super_secret_token_xyz"), "dossier leaked bearer: {}", dos_s);
+        assert!(!dos_s.contains("top_secret_cookie_123"), "dossier leaked cookie: {}", dos_s);
+        assert!(!dos_s.contains("new_secret_cookie_456"), "dossier leaked set-cookie: {}", dos_s);
+        assert!(dos_s.contains("[REDACTED]"), "expected redaction marker in dossier: {}", dos_s);
+
+        // 2. add_organizer_item and list_organizer_items must redact secrets in MCP responses
+        let (added, _) = execute_tool(
+            &state,
+            "add_organizer_item",
+            &serde_json::json!({ "entry_id": 501, "collection": "Audit" }),
+        )
+        .unwrap();
+        let added_s = added.to_string();
+        assert!(!added_s.contains("super_secret_token_xyz"), "add_organizer_item leaked bearer");
+        assert!(!added_s.contains("top_secret_cookie_123"), "add_organizer_item leaked cookie");
+
+        let (listed, _) = execute_tool(&state, "list_organizer_items", &serde_json::json!({})).unwrap();
+        let listed_s = listed.to_string();
+        assert!(!listed_s.contains("super_secret_token_xyz"), "list_organizer_items leaked bearer");
+        assert!(!listed_s.contains("new_secret_cookie_456"), "list_organizer_items leaked set-cookie");
+
+        // 3. manage_tcp_listener add_forward returns compact JSON (no rhaiScript bloat) & remove_forward deletes it
+        let (fwd, _) = execute_tool(
+            &state,
+            "manage_tcp_listener",
+            &serde_json::json!({
+                "action": "add_forward",
+                "target_host": "127.0.0.1",
+                "target_port": 6379,
+                "name": "TempFwd"
+            }),
+        )
+        .unwrap();
+        assert!(!fwd.to_string().contains("rhaiScript"), "listener MCP response should be compact");
+        let lid = fwd["listener"]["id"].as_u64().expect("listener id");
+        let (rm, _) = execute_tool(
+            &state,
+            "manage_tcp_listener",
+            &serde_json::json!({ "action": "remove_forward", "listener_id": lid }),
+        )
+        .unwrap();
+        assert_eq!(rm["removed"], true);
+        let (after_list, _) = execute_tool(&state, "list_tcp_listeners", &serde_json::json!({})).unwrap();
+        assert_eq!(after_list["total"], 0);
+    }
+
+    #[test]
+    fn mcp_http_reader_caps_chunk_size_headers_and_line_lengths() {
+        // Oversized chunk size must be rejected immediately before allocation
+        let bomb = b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9877\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n";
+        let mut cursor = std::io::Cursor::new(&bomb[..]);
+        assert!(read_http_request_from_reader(&mut cursor).is_none());
+
+        // Chunk exceeding MAX_MCP_HTTP_BODY_BYTES (8 MiB = 0x800000) must be rejected
+        let over_cap = b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9877\r\nTransfer-Encoding: chunked\r\n\r\n800001\r\n";
+        let mut cursor = std::io::Cursor::new(&over_cap[..]);
+        assert!(read_http_request_from_reader(&mut cursor).is_none());
+
+        // Overlong header line (> 16 KiB) rejected
+        let long_hdr = format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9877\r\nX-Pad: {}\r\n\r\n",
+            "A".repeat(MAX_MCP_HTTP_LINE_BYTES + 32)
+        );
+        let mut cursor = std::io::Cursor::new(long_hdr.as_bytes());
+        assert!(read_http_request_from_reader(&mut cursor).is_none());
+
+        // Too many headers (> 128) rejected
+        let mut many_hdrs = String::from("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9877\r\n");
+        for i in 0..=MAX_MCP_HTTP_HEADERS {
+            many_hdrs.push_str(&format!("X-H{}: 1\r\n", i));
+        }
+        many_hdrs.push_str("\r\n");
+        let mut cursor = std::io::Cursor::new(many_hdrs.as_bytes());
+        assert!(read_http_request_from_reader(&mut cursor).is_none());
+
+        // Valid bounded chunked request succeeds
+        let ok_chunked = b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9877\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n";
+        let mut cursor = std::io::Cursor::new(&ok_chunked[..]);
+        let parsed = read_http_request_from_reader(&mut cursor).expect("valid chunked req");
+        assert_eq!(parsed.body, b"{}");
+    }
+
+    #[test]
+    fn mcp_transport_cors_sec_fetch_site_utf8_bearer_and_ipv6_host_port() {
+        let state = make_mcp_test_state();
+        let status = start_server(&state).expect("start mcp");
+        let addr = status.bound_address.clone();
+        let token = status.config.auth_token.clone();
+
+        // P1-30: Non-ASCII UTF-8 Authorization header where byte 7 falls mid-character must NOT panic
+        let mut hdrs = HashMap::new();
+        hdrs.insert("authorization".to_string(), "한한한한".to_string());
+        assert!(!check_bearer_auth(&state, &hdrs));
+
+        {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let raw = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {}\r\nAuthorization: 한한한한\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                addr
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 401 "), "non-ASCII auth must be 401: {}", resp);
+        }
+
+        // P0-22: Sec-Fetch-Site: same-site is blocked with 403
+        {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let raw = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {}\r\nSec-Fetch-Site: same-site\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                addr, token
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403 "), "same-site must be 403: {}", resp);
+        }
+
+        // P0-22: Local target Origin (http://localhost:3000) is rejected with 403
+        {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let raw = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {}\r\nOrigin: http://localhost:3000\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                addr, token
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403 "), "localhost:3000 Origin must be 403: {}", resp);
+        }
+
+        // P0-22: Even if require_auth is manually turned off, browser Origin header STILL enforces Bearer auth
+        state.mcp.config.write().unwrap().require_auth = false;
+        {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let raw = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {}\r\nOrigin: tauri://localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                addr
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 401 "), "Origin request without Bearer must be 401: {}", resp);
+        }
+
+        // P2-10: IPv6 host bracketing
+        assert_eq!(format_host_port("::1", 9877), "[::1]:9877");
+        assert_eq!(format_host_port("[::1]", 9877), "[::1]:9877");
+        assert_eq!(format_host_port("127.0.0.1", 9877), "127.0.0.1:9877");
+
+        // P1-55: tcp_send_packet schema advertises auto_encrypt and codec_listener_id
+        let tcp_send_spec = tool_catalog()
+            .into_iter()
+            .find(|t| t.name == "tcp_send_packet")
+            .expect("tcp_send_packet spec");
+        assert_eq!(tcp_send_spec.input_schema["properties"]["auto_encrypt"]["type"], "boolean");
+        assert_eq!(tcp_send_spec.input_schema["properties"]["codec_listener_id"]["type"], "integer");
+
+        let _ = stop_server(&state);
+    }
+
+    #[test]
+    fn ssrf_cloud_metadata_blocks_ipv6_mapped_alt_ipv4_redirects_and_browser_scope_bypasses() {
+        // P0-16: IPv6-mapped IPv4, IPv6 EC2 IMDS, trailing dot, link-local, Alibaba IMDS, alternate IPv4 notations
+        for blocked in [
+            "::ffff:169.254.169.254",
+            "[::ffff:169.254.169.254]",
+            "::ffff:a9fe:a9fe",
+            "fd00:0ec2::254",
+            "[fd00:ec2::254]",
+            "metadata.google.internal.",
+            "100.100.100.200",
+            "169.254.0.1",
+            "2852039166",
+            "0xa9fea9fe",
+            "0251.0376.0251.0376",
+        ] {
+            assert!(is_cloud_metadata_host(blocked), "expected IMDS block for {}", blocked);
+        }
+        assert!(!is_cloud_metadata_host("127.0.0.1"));
+        assert!(!is_cloud_metadata_host("::1"));
+
+        let state = make_mcp_test_state();
+
+        // P0-16: HTTP 302 redirect to cloud metadata is stopped by redirect_filter
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let redirect_port = redirect_listener.local_addr().unwrap().port();
+        let srv = thread::spawn(move || {
+            if let Ok((mut stream, _)) = redirect_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = "HTTP/1.1 302 Found\r\nLocation: http://[::ffff:169.254.169.254]/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        let (redir_out, _) = execute_tool(
+            &state,
+            "send_http_request",
+            &serde_json::json!({
+                "host": "127.0.0.1",
+                "port": redirect_port,
+                "secure": false,
+                "follow_redirects": true,
+                "raw_request": format!("GET /redir HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", redirect_port)
+            }),
+        )
+        .expect("redirect to IMDS must stop at 302 instead of following");
+        assert_eq!(redir_out["statusCode"], 302);
+        let _ = srv.join();
+
+        // P0-17: Case-insensitive/whitespace/empty action in browser_navigate, plus browser_launch & browser_manage_tabs(new)
+        for nav_action in ["GOTO", " goto ", ""] {
+            let err = execute_tool(
+                &state,
+                "browser_navigate",
+                &serde_json::json!({
+                    "action": nav_action,
+                    "url": "http://[::ffff:169.254.169.254]/latest/meta-data/"
+                }),
+            )
+            .unwrap_err();
+            assert!(err.1, "browser_navigate(action={:?}) must block IMDS", nav_action);
+        }
+        let launch_err = execute_tool(
+            &state,
+            "browser_launch",
+            &serde_json::json!({ "url": "http://169.254.169.254/latest/meta-data/" }),
+        )
+        .unwrap_err();
+        assert!(launch_err.1, "browser_launch must block IMDS");
+
+        let new_tab_err = execute_tool(
+            &state,
+            "browser_manage_tabs",
+            &serde_json::json!({ "action": "new", "url": "http://169.254.169.254/latest/meta-data/" }),
+        )
+        .unwrap_err();
+        assert!(new_tab_err.1, "browser_manage_tabs(new) must block IMDS");
+
+        // P0-18: set_scope_rules and manage_tcp_listener(add_forward) blocked under enforce_scope_for_active
+        state.mcp.config.write().unwrap().enforce_scope_for_active = true;
+        let scope_mut_err = execute_tool(
+            &state,
+            "set_scope_rules",
+            &serde_json::json!({ "append": true, "rules": [{ "prefix": "https://evil.test" }] }),
+        )
+        .unwrap_err();
+        assert!(scope_mut_err.1, "set_scope_rules must be blocked when enforce_scope_for_active=true");
+
+        let fwd_err = execute_tool(
+            &state,
+            "manage_tcp_listener",
+            &serde_json::json!({ "action": "add_forward", "target_host": "outside.example.test", "target_port": 6379 }),
+        )
+        .unwrap_err();
+        assert!(fwd_err.1 && fwd_err.0.contains("Scope"), "add_forward must enforce scope");
+
+        // P1-33: Invalid ports (0 and > 65535) rejected in send_http_request, tcp_send_packet, send_to_repeater
+        for bad_port in [0u64, 65616u64] {
+            assert!(execute_tool(
+                &state,
+                "send_http_request",
+                &serde_json::json!({ "host": "example.test", "port": bad_port, "raw_request": "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n" })
+            ).is_err());
+            assert!(execute_tool(
+                &state,
+                "tcp_send_packet",
+                &serde_json::json!({ "host": "example.test", "port": bad_port, "data": "aGVsbG8=" })
+            ).is_err());
+            assert!(execute_tool(
+                &state,
+                "send_to_repeater",
+                &serde_json::json!({ "host": "example.test", "port": bad_port, "raw_request": "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n" })
+            ).is_err());
+        }
+    }
+
+    #[test]
+    fn mcp_redaction_search_oracle_tcp_browser_storage_and_dossier_ipi_hardening() {
+        let state = make_mcp_test_state();
+        state.mcp.config.write().unwrap().redact_secrets = true;
+
+        // P0-21: list_proxy_history search oracle blocked on redacted headers
+        let svc = HttpService::new("oracle.example.test".to_string(), 443, true);
+        let jwt_path_seg = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsInJvbGUiOiJhZG1pbiJ9.sig_abc123456789";
+        let req_raw = format!(
+            "GET /api/reset/{}?token=query_secret_999&tab=main HTTP/1.1\r\nHost: oracle.example.test\r\nAuthorization: Bearer hidden_oracle_bearer_777\r\nCookie: sid=hidden_cookie_888\r\n\r\n",
+            jwt_path_seg
+        );
+        let ipi_resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"note\":\"\u{E0049}\u{202E}visible\"}";
+        let entry = LogEntry::new("Proxy".to_string(), svc, Some(HttpMessage::new(req_raw.into_bytes())));
+        entry.set_response(Some(HttpMessage::new(ipi_resp.as_bytes().to_vec())));
+        state.entry_index.lock().unwrap().push((901, entry.clone()));
+        state.ctx.store().add(entry);
+        state.attack_surface.bump_and_emit("test_seed");
+
+        let (oracle_res, _) = execute_tool(
+            &state,
+            "list_proxy_history",
+            &serde_json::json!({ "search": "hidden_oracle_bearer_777" }),
+        )
+        .unwrap();
+        assert_eq!(oracle_res["total"], 0, "list_proxy_history must not match redacted Authorization secrets");
+        let (cookie_oracle, _) = execute_tool(
+            &state,
+            "list_proxy_history",
+            &serde_json::json!({ "search": "hidden_cookie_888" }),
+        )
+        .unwrap();
+        assert_eq!(cookie_oracle["total"], 0, "list_proxy_history must not match redacted Cookie secrets");
+
+        // P0-19: browser_get_storage sanitizer redacts cookie & web storage values while keeping metadata + strips IPI
+        let raw_storage = serde_json::json!({
+            "tabId": "T1",
+            "url": "https://app.test/\u{E0049}",
+            "origin": "https://app.test",
+            "cookieCount": 1,
+            "cookies": [{
+                "name": "session_id",
+                "value": "super_httponly_secret",
+                "domain": "app.test",
+                "httpOnly": true,
+                "secure": true
+            }],
+            "localStorage": { "accessToken": "tok_ls_123" },
+            "sessionStorage": { "csrf": "csrf_ss_456" }
+        });
+        let safe_storage = sanitize_browser_storage_for_mcp(raw_storage, true);
+        assert_eq!(safe_storage["secretsRedacted"], true);
+        assert_eq!(safe_storage["cookies"][0]["name"], "session_id");
+        assert_eq!(safe_storage["cookies"][0]["httpOnly"], true);
+        assert_eq!(safe_storage["cookies"][0]["value"], "[REDACTED]");
+        assert_eq!(safe_storage["localStorage"]["accessToken"], "[REDACTED]");
+        assert_eq!(safe_storage["sessionStorage"]["csrf"], "[REDACTED]");
+        assert!(!safe_storage["url"].as_str().unwrap().contains('\u{E0049}'));
+
+        // P0-20: TCP MCP tools redact MQTT passwords, secret fields, raw/hex/base64 blobs, and block list_tcp_history search oracle
+        let mqtt_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mqtt_port = mqtt_listener.local_addr().unwrap().port();
+        let mqtt_srv = thread::spawn(move || {
+            if let Ok((mut s, _)) = mqtt_listener.accept() {
+                let mut b = [0u8; 512];
+                let _ = s.read(&mut b);
+                // Reply with CONNACK + IPI invisible tag in plain payload
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: tcp_sess=secret_tcp_cookie\r\n\r\nok\xF3\xA0\x81\x89");
+                let _ = s.flush();
+            }
+        });
+        let mqtt_wire = crate::protocols::build_mqtt_connect(
+            "iot-client-1",
+            Some("iot_admin"),
+            Some("mqtt_secret_pw_555"),
+            60,
+            true,
+        );
+        let (send_out, _) = execute_tool(
+            &state,
+            "tcp_send_packet",
+            &serde_json::json!({
+                "host": "127.0.0.1",
+                "port": mqtt_port,
+                "tls": false,
+                "data": base64::engine::general_purpose::STANDARD.encode(&mqtt_wire),
+                "encoding": "base64",
+                "protocol_hint": "mqtt",
+                "read_timeout_ms": 1000
+            }),
+        )
+        .expect("tcp_send_packet");
+        let _ = mqtt_srv.join();
+        assert_eq!(send_out["secretsRedacted"], true);
+        assert!(!send_out.to_string().contains("secret_tcp_cookie"));
+        assert!(!send_out.to_string().contains('\u{E0049}'));
+
+        let sent_pkt_id = send_out["sentPacketId"].as_u64().expect("sentPacketId");
+        let (tcp_hist_oracle, _) = execute_tool(
+            &state,
+            "list_tcp_history",
+            &serde_json::json!({ "search": "mqtt_secret_pw_555" }),
+        )
+        .unwrap();
+        assert_eq!(tcp_hist_oracle["total"], 0, "list_tcp_history must not leak redacted TCP secrets via search");
+
+        let (pkt_out, _) = execute_tool(
+            &state,
+            "get_tcp_packet",
+            &serde_json::json!({ "id": sent_pkt_id }),
+        )
+        .unwrap();
+        let pkt_str = pkt_out.to_string();
+        assert_eq!(pkt_out["secretsRedacted"], true);
+        assert!(!pkt_str.contains("mqtt_secret_pw_555"), "get_tcp_packet leaked MQTT password: {}", pkt_str);
+        assert_eq!(pkt_out["rawBase64"], "[REDACTED]");
+        assert_eq!(pkt_out["hexPreview"], "[REDACTED]");
+        assert_eq!(pkt_out["parsed"]["mqtt"]["password"], "[REDACTED]");
+
+        // decrypt_tcp_payload must also redact decrypted MQTT secrets and plaintextBase64
+        let xor_key = b"k";
+        let mqtt_enc: Vec<u8> = mqtt_wire.iter().map(|b| b ^ xor_key[0]).collect();
+        let (dec_out, _) = execute_tool(
+            &state,
+            "decrypt_tcp_payload",
+            &serde_json::json!({
+                "data": base64::engine::general_purpose::STANDARD.encode(&mqtt_enc),
+                "encoding": "base64",
+                "algorithm": "xor",
+                "key": "k",
+                "key_encoding": "utf8"
+            }),
+        )
+        .expect("decrypt_tcp_payload");
+        let dec_str = dec_out.to_string();
+        assert_eq!(dec_out["secretsRedacted"], true);
+        assert!(!dec_str.contains("mqtt_secret_pw_555"), "decrypt_tcp_payload leaked MQTT password: {}", dec_str);
+        assert_eq!(dec_out["plaintextBase64"], "[REDACTED]");
+
+        // P1-32: query_attack_surface & get_endpoint_dossier redact JWT path/query secrets and ALWAYS strip IPI even when redact_secrets=false
+        let (q_out, _) = execute_tool(
+            &state,
+            "query_attack_surface",
+            &serde_json::json!({ "host": "oracle.example.test" }),
+        )
+        .unwrap();
+        let q_str = q_out.to_string();
+        assert!(!q_str.contains(jwt_path_seg), "query_attack_surface leaked JWT path sample: {}", q_str);
+
+        let ep_id = q_out["endpoints"][0]["id"].as_str().unwrap().to_string();
+        let (dos_red, _) = execute_tool(
+            &state,
+            "get_endpoint_dossier",
+            &serde_json::json!({ "endpoint_id": ep_id }),
+        )
+        .unwrap();
+        let dos_red_str = dos_red.to_string();
+        assert!(!dos_red_str.contains("query_secret_999"), "dossier leaked query secret: {}", dos_red_str);
+        assert!(!dos_red_str.contains(jwt_path_seg), "dossier leaked JWT path token: {}", dos_red_str);
+        assert!(!dos_red_str.contains('\u{E0049}'));
+
+        state.mcp.config.write().unwrap().redact_secrets = false;
+        let (dos_unred, _) = execute_tool(
+            &state,
+            "get_endpoint_dossier",
+            &serde_json::json!({ "endpoint_id": ep_id }),
+        )
+        .unwrap();
+        let dos_unred_str = dos_unred.to_string();
+        assert!(!dos_unred_str.contains('\u{E0049}'), "IPI tag char must be stripped even when redact_secrets=false");
+        assert!(!dos_unred_str.contains('\u{202E}'), "IPI bidi char must be stripped even when redact_secrets=false");
+
+        // P2-13: list_ws_history strips IPI chars from payload & url
+        let ws_msg = WebSocketMessage::new(
+            9,
+            Some("ws.example.test".to_string()),
+            WsDirection::S2c,
+            WsOp::Text,
+            Some("hello\u{E0049}\u{202E}ws".as_bytes().to_vec()),
+            false,
+        )
+        .from(Some("wss://ws.example.test/chat\u{E0049}".to_string()), true, 8080);
+        state.ws_index.lock().unwrap().push((950, ws_msg));
+        let (ws_out, _) = execute_tool(&state, "list_ws_history", &serde_json::json!({})).unwrap();
+        let ws_str = ws_out.to_string();
+        assert!(!ws_str.contains('\u{E0049}'));
+        assert!(!ws_str.contains('\u{202E}'));
     }
 }

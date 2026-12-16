@@ -73,10 +73,10 @@ interface TcpViewProps {
   codec: TcpCodecConfigDto;
   profiles: TcpCodecProfileDto[];
   onStatusChange: (next: TcpStatusDto) => void;
-  onListenersChange: (next: TcpListenerDto[]) => void;
+  onListenersChange: React.Dispatch<React.SetStateAction<TcpListenerDto[]>>;
   onPacketsChange: (next: TcpPacketDto[]) => void;
   onPacketsCleared: () => void;
-  onInterceptQueueChange: (next: TcpInterceptItemDto[]) => void;
+  onInterceptQueueChange: React.Dispatch<React.SetStateAction<TcpInterceptItemDto[]>>;
   onCodecChange: (next: TcpCodecConfigDto) => void;
   onProfilesChange: (next: TcpCodecProfileDto[]) => void;
   tunStatus?: TunStatusDto;
@@ -443,7 +443,9 @@ function PacketInspectionPane({
       .map(
         (p) =>
           `[${p.time} ${p.direction} ${p.length}B ${formatProtocolLabel(p.protocol)}]\n${
-            streamAsHex ? formatHexDump(p.rawBase64) : p.parsed.textUtf8 || formatHexDump(p.rawBase64)
+            streamAsHex
+              ? formatHexDump(p.rawBase64)
+              : p.decryptedParsed?.textUtf8 || p.parsed.textUtf8 || formatHexDump(p.rawBase64)
           }`,
       )
       .join("\n\n");
@@ -877,24 +879,48 @@ export function TcpView({
   const [interceptPbFields, setInterceptPbFields] = React.useState<ProtobufFieldEditDto[]>([]);
 
   React.useEffect(() => {
-    if (!currentHeld) return;
+    if (!currentHeld) {
+      setInterceptHex("");
+      setInterceptUtf8("");
+      setInterceptDecryptedText("");
+      setInterceptMqttTopic("");
+      setInterceptMqttQos("0");
+      setInterceptMqttRetain(false);
+      setInterceptMqttPayload("");
+      setInterceptPbFields([]);
+      setInterceptEditMode("hex");
+      return;
+    }
     setInterceptHex(formatPlainHex(currentHeld.rawBase64));
     setInterceptUtf8(currentHeld.parsed.textUtf8);
     setInterceptDecryptedText(currentHeld.decryptedParsed?.textUtf8 ?? "");
-    if (currentHeld.decryptedBase64 && currentHeld.decryptedParsed) {
-      setInterceptEditMode("decrypted");
-    } else if (currentHeld.parsed.mqtt && currentHeld.parsed.mqtt.packetType === "PUBLISH") {
-      setInterceptEditMode("mqtt");
+    if (currentHeld.parsed.mqtt && currentHeld.parsed.mqtt.packetType === "PUBLISH") {
       setInterceptMqttTopic(currentHeld.parsed.mqtt.topic ?? "");
       setInterceptMqttQos(String(currentHeld.parsed.mqtt.qos));
       setInterceptMqttRetain(currentHeld.parsed.mqtt.retain);
       setInterceptMqttPayload(currentHeld.parsed.mqtt.payloadUtf8 ?? "");
-    } else if (currentHeld.parsed.grpc && currentHeld.parsed.grpc.fields.length > 0) {
-      setInterceptEditMode("protobuf");
+    } else {
+      setInterceptMqttTopic("");
+      setInterceptMqttQos("0");
+      setInterceptMqttRetain(false);
+      setInterceptMqttPayload("");
+    }
+    if (currentHeld.parsed.grpc && currentHeld.parsed.grpc.fields.length > 0) {
       setInterceptPbFields(fieldsToEdits(currentHeld.parsed.grpc.fields));
     } else if (currentHeld.parsed.protobuf && currentHeld.parsed.protobuf.length > 0) {
-      setInterceptEditMode("protobuf");
       setInterceptPbFields(fieldsToEdits(currentHeld.parsed.protobuf));
+    } else {
+      setInterceptPbFields([]);
+    }
+    if (currentHeld.decryptedBase64 && currentHeld.decryptedParsed) {
+      setInterceptEditMode("decrypted");
+    } else if (currentHeld.parsed.mqtt && currentHeld.parsed.mqtt.packetType === "PUBLISH") {
+      setInterceptEditMode("mqtt");
+    } else if (
+      (currentHeld.parsed.grpc && currentHeld.parsed.grpc.fields.length > 0) ||
+      (currentHeld.parsed.protobuf && currentHeld.parsed.protobuf.length > 0)
+    ) {
+      setInterceptEditMode("protobuf");
     } else {
       setInterceptEditMode("hex");
     }
@@ -1082,8 +1108,9 @@ export function TcpView({
       try {
         const res = await backend.tcpCodecSave(nextCodec, listenerId, redecryptHistory);
         if (res.listener) {
-          onListenersChange(
-            listeners.map((l) => (l.id === res.listener!.id ? res.listener! : l)),
+          const updatedListener = res.listener;
+          onListenersChange((prev) =>
+            prev.map((l) => (l.id === updatedListener.id ? updatedListener : l)),
           );
         } else {
           onCodecChange(res.config);
@@ -1093,7 +1120,7 @@ export function TcpView({
         reportError(err);
       }
     },
-    [codecModal?.mode, listeners, onListenersChange, onCodecChange, onPacketsChange, reportError],
+    [codecModal?.mode, onListenersChange, onCodecChange, onPacketsChange, reportError],
   );
 
   const handleToggleIntercept = React.useCallback(
@@ -1153,8 +1180,9 @@ export function TcpView({
             editedBase64 = bytesToBase64(parsedHex);
           }
         }
-        await backend.tcpInterceptResolve(currentHeld.id, action, editedBase64);
-        onInterceptQueueChange(interceptQueue.filter((item) => item.id !== currentHeld.id));
+        const heldId = currentHeld.id;
+        await backend.tcpInterceptResolve(heldId, action, editedBase64);
+        onInterceptQueueChange((prev) => prev.filter((item) => item.id !== heldId));
       } catch (err) {
         reportError(err);
       }
@@ -1172,7 +1200,6 @@ export function TcpView({
       interceptPbFields,
       interceptUtf8,
       interceptHex,
-      interceptQueue,
       onInterceptQueueChange,
       reportError,
       t,
@@ -1181,7 +1208,17 @@ export function TcpView({
 
   const handleSendToRepeater = React.useCallback(
     (pkt: TcpPacketDto) => {
-      const [hostPart, portPart] = pkt.target.split(":");
+      const rawTarget = pkt.target.trim();
+      const lastColon = rawTarget.lastIndexOf(":");
+      let hostPart = rawTarget;
+      let portPart = "";
+      if (lastColon > 0 && /^\d+$/.test(rawTarget.slice(lastColon + 1))) {
+        hostPart = rawTarget.slice(0, lastColon);
+        portPart = rawTarget.slice(lastColon + 1);
+      }
+      if (hostPart.startsWith("[") && hostPart.endsWith("]")) {
+        hostPart = hostPart.slice(1, -1);
+      }
       if (hostPart) setRepHost(hostPart);
       if (portPart) setRepPort(portPart);
       setRepTls(pkt.tls);
@@ -1295,6 +1332,8 @@ export function TcpView({
       setRepResponse(res);
       if (res.decryptedBase64) {
         setRepRespView("decrypted");
+      } else {
+        setRepRespView((prev) => (prev === "decrypted" ? "parsed" : prev));
       }
     } catch (err) {
       reportError(err);
@@ -1405,7 +1444,11 @@ export function TcpView({
         },
         true,
       );
-      onListenersChange([...listeners, created]);
+      onListenersChange((prev) =>
+        prev.some((l) => l.id === created.id)
+          ? prev.map((l) => (l.id === created.id ? created : l))
+          : [...prev, created],
+      );
       const st = await backend.tcpStatus();
       onStatusChange(st);
       setLCodec(createDefaultTcpCodec());
@@ -1427,7 +1470,6 @@ export function TcpView({
     lProtocol,
     lFraming,
     lCodec,
-    listeners,
     onListenersChange,
     onStatusChange,
     reportError,
@@ -1438,14 +1480,14 @@ export function TcpView({
       setLocalError(null);
       try {
         const updated = await backend.tcpListenerToggle(id, running);
-        onListenersChange(listeners.map((l) => (l.id === id ? updated : l)));
+        onListenersChange((prev) => prev.map((l) => (l.id === id ? updated : l)));
         const st = await backend.tcpStatus();
         onStatusChange(st);
       } catch (err) {
         reportError(err);
       }
     },
-    [listeners, onListenersChange, onStatusChange, reportError],
+    [onListenersChange, onStatusChange, reportError],
   );
 
   const handleDeleteListener = React.useCallback(
@@ -1462,6 +1504,15 @@ export function TcpView({
     },
     [onListenersChange, onStatusChange, reportError],
   );
+
+  const repActiveCodec = React.useMemo(() => {
+    if (repCodecSource.startsWith("listener:")) {
+      const listenerId = Number.parseInt(repCodecSource.slice(9), 10);
+      const matched = listeners.find((l) => l.id === listenerId);
+      if (matched?.codec.enabled) return matched.codec;
+    }
+    return codec;
+  }, [repCodecSource, listeners, codec]);
 
   const subTabs = React.useMemo(
     () => [
@@ -1495,7 +1546,7 @@ export function TcpView({
         onSelect={(id) => setSubTab(id as TcpSubTab)}
         rightSlot={
           <div className="flex items-center gap-2">
-            {tunStatus && (
+            {tunStatus && (tunStatus.supported || tunInstalled) && (
               <Button
                 type="button"
                 size="xs"
@@ -1589,8 +1640,8 @@ export function TcpView({
         </div>
       )}
 
-      {/* Compact TUN activation notice when TUN is off and viewing captured history / intercept */}
-      {tunStatus && !tunRunning && (packets.length > 0 || subTab === "intercept") && (
+      {/* Compact TUN activation notice when TUN is supported, off, no listeners are running, and viewing captured history / intercept */}
+      {tunStatus && tunStatus.supported && !tunRunning && status.runningListeners === 0 && (packets.length > 0 || subTab === "intercept") && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-1.5 text-xs text-[var(--warn-fg)]">
           <div className="flex min-w-0 items-center gap-2">
             <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -1711,44 +1762,95 @@ export function TcpView({
               <div className="flex h-full items-center justify-center overflow-y-auto px-6 py-8">
                 <div className="w-full max-w-lg space-y-5 rounded-lg border border-border bg-card p-6">
                   {!tunRunning ? (
-                    <>
-                      <div className="space-y-2">
-                        <div className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-[var(--chrome)] text-foreground">
-                          <Network className="h-4 w-4" aria-hidden="true" />
+                    tunStatus && !tunStatus.supported ? (
+                      <>
+                        <div className="space-y-2">
+                          <div className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-[var(--chrome)] text-foreground">
+                            <Network className="h-4 w-4" aria-hidden="true" />
+                          </div>
+                          <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                            {t("tun.unsupportedHint")}
+                          </h2>
+                          <p className="break-keep text-xs leading-relaxed text-muted-foreground">
+                            {status.runningListeners > 0
+                              ? t("tcp.listenersRunning", {
+                                  running: status.runningListeners,
+                                  total: listeners.length,
+                                })
+                              : t("tcp.noListeners")}
+                          </p>
                         </div>
-                        <h2 className="text-sm font-semibold tracking-tight text-foreground">
-                          {tunInstalled ? t("tcp.tunRequiredTitle") : t("tcp.tunInstallTitle")}
-                        </h2>
-                        <p className="break-keep text-xs leading-relaxed text-muted-foreground">
-                          {t("tcp.tunRequiredDesc")}
-                        </p>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={tunBusy || (Boolean(tunStatus) && !tunInstalled && !tunStatus?.supported)}
-                          onClick={() => void handleTunPrimaryAction()}
-                          className="gap-1.5"
-                        >
-                          {tunBusy ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                          ) : tunInstalled ? (
-                            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                          )}
-                          <span>
-                            {tunInstalled
-                              ? tunBusy
-                                ? t("tcp.tunEnablingBtn")
-                                : t("tcp.tunEnableBtn")
-                              : t("tcp.tunInstallBtn")}
-                          </span>
-                        </Button>
-                      </div>
-                    </>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                              setLMode("forward");
+                              setListenerFormOpen(true);
+                              setSubTab("listeners");
+                            }}
+                            className="gap-1.5"
+                          >
+                            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t("tcp.modeForward")}</span>
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              setLMode("socks5");
+                              setListenerFormOpen(true);
+                              setSubTab("listeners");
+                            }}
+                            className="gap-1.5"
+                          >
+                            <Network className="h-3.5 w-3.5" aria-hidden="true" />
+                            <span>{t("tcp.modeSocks5")}</span>
+                          </Button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="space-y-2">
+                          <div className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-[var(--chrome)] text-foreground">
+                            <Network className="h-4 w-4" aria-hidden="true" />
+                          </div>
+                          <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                            {tunInstalled ? t("tcp.tunRequiredTitle") : t("tcp.tunInstallTitle")}
+                          </h2>
+                          <p className="break-keep text-xs leading-relaxed text-muted-foreground">
+                            {t("tcp.tunRequiredDesc")}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={tunBusy}
+                            onClick={() => void handleTunPrimaryAction()}
+                            className="gap-1.5"
+                          >
+                            {tunBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : tunInstalled ? (
+                              <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {tunInstalled
+                                ? tunBusy
+                                  ? t("tcp.tunEnablingBtn")
+                                  : t("tcp.tunEnableBtn")
+                                : t("tcp.tunInstallBtn")}
+                            </span>
+                          </Button>
+                        </div>
+                      </>
+                    )
                   ) : (
                     <div className="space-y-2">
                       <div className="inline-flex items-center gap-2 rounded-full border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2.5 py-1 text-xs font-medium text-[var(--ok-fg)]">
@@ -2934,7 +3036,7 @@ export function TcpView({
                         mode={repRespView}
                         decryptedBase64={repResponse.decryptedBase64}
                         decryptedParsed={repResponse.decryptedParsed}
-                        decryptedAlgorithm={summarizeTcpCodec(codec) || "decrypted"}
+                        decryptedAlgorithm={summarizeTcpCodec(repActiveCodec) || "decrypted"}
                         decryptError={repResponse.decryptError}
                       />
                     )}

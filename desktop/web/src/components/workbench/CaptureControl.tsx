@@ -40,7 +40,6 @@ interface CaptureControlProps {
   onTunStatusChange?: (next: TunStatusDto) => void;
   onLaunchBrowser: () => void;
   onNotifyError?: (message: string) => void;
-  variant?: "topbar" | "statusBar";
 }
 
 export interface TunInstallFlowDialogsProps {
@@ -248,7 +247,6 @@ export function CaptureControl({
   onTunStatusChange,
   onLaunchBrowser,
   onNotifyError,
-  variant = "statusBar",
 }: CaptureControlProps) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
@@ -266,7 +264,8 @@ export function CaptureControl({
   const [tunBusy, setTunBusy] = React.useState(false);
 
   const systemProxyOn = Boolean(status.systemProxyEnabled || status.captureMode === "system");
-  const isActive = systemProxyOn || Boolean(tunStatus?.running);
+  const cliModeOn = !systemProxyOn && status.captureMode === "cli";
+  const isActive = systemProxyOn || cliModeOn || Boolean(tunStatus?.running);
   const needsAttention =
     status.autoBypassedHosts.length > 0 ||
     (isActive && status.osCaTrustSupported && !status.caTrustedInOs);
@@ -398,9 +397,12 @@ export function CaptureControl({
     [tunBusy, onTunStatusChange, reportError],
   );
 
-  const pillLabel = systemProxyOn ? t("capture.pillSystem") : t("capture.pillOff");
+  const pillLabel = systemProxyOn
+    ? t("capture.pillSystem")
+    : cliModeOn
+      ? t("capture.pillCli")
+      : t("capture.pillOff");
   const activeError = localError || status.systemProxyError;
-  const isStatusBar = variant === "statusBar";
 
   return (
     <>
@@ -408,41 +410,34 @@ export function CaptureControl({
         <PopoverTrigger asChild>
           <Button
             type="button"
-            variant={isStatusBar ? "ghost" : "outline"}
+            variant="ghost"
             size="xs"
             aria-label={t("capture.ariaLabel")}
             title={`${t("capture.title")} — ${t("capture.subtitle")}`}
             className={cn(
-              isStatusBar
-                ? "h-6 gap-1.5 rounded-sm px-2 text-xs font-medium text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
-                : "h-7 gap-1.5 rounded-full border-border/80 bg-background/90 px-2.5 text-xs font-medium text-foreground shadow-2xs hover:bg-background",
-              !isStatusBar && isActive && "border-foreground/25",
-              isStatusBar && open && "bg-sidebar-accent text-foreground",
+              "h-6 gap-1.5 rounded-sm px-2 text-xs font-medium text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground",
+              open && "bg-sidebar-accent text-foreground",
             )}
           >
             <span
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                systemProxyOn
-                  ? needsAttention
-                    ? "bg-[var(--warn-fg)]"
-                    : "bg-[var(--ok-fg)]"
-                  : "bg-muted-foreground/60",
+                needsAttention
+                  ? "bg-[var(--warn-fg)]"
+                  : systemProxyOn || cliModeOn
+                    ? "bg-[var(--ok-fg)]"
+                    : "bg-muted-foreground/60",
               )}
               aria-hidden="true"
             />
             <span className="max-w-[144px] truncate">{pillLabel}</span>
-            {isStatusBar ? (
-              <ChevronUp className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            ) : (
-              <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-            )}
+            <ChevronUp className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
 
         <PopoverContent
-          side={isStatusBar ? "top" : "bottom"}
-          align={isStatusBar ? "center" : "end"}
+          side="top"
+          align="center"
           sideOffset={6}
           className="w-[336px] p-0"
         >
@@ -496,6 +491,23 @@ export function CaptureControl({
                 <p className="text-[11px] leading-snug text-muted-foreground">
                   {t("capture.systemExistingTabsHint")}
                 </p>
+              )}
+              {cliModeOn && (
+                <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-secondary/40 px-2.5 py-1.5 text-[11px]">
+                  <span className="min-w-0 leading-snug text-muted-foreground">
+                    {t("capture.cliModeActive")}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={sysBusy}
+                    onClick={() => void handleToggleSystemProxy(false)}
+                    className="h-5 shrink-0 px-2 text-[11px]"
+                  >
+                    {t("capture.cliModeDisable")}
+                  </Button>
+                </div>
               )}
             </div>
 
@@ -873,6 +885,7 @@ export function CaptureControl({
 interface TunStatusPillProps {
   tunStatus: TunStatusDto;
   onTunStatusChange: (next: TunStatusDto) => void;
+  caUntrusted?: boolean;
   onNotifyError?: (message: string) => void;
 }
 
@@ -883,6 +896,7 @@ interface TunStatusPillProps {
 export function TunStatusPill({
   tunStatus,
   onTunStatusChange,
+  caUntrusted = false,
   onNotifyError,
 }: TunStatusPillProps) {
   const { t } = useI18n();
@@ -962,7 +976,11 @@ export function TunStatusPill({
             <span
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                tunStatus.running ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
+                tunStatus.running
+                  ? caUntrusted
+                    ? "bg-[var(--warn-fg)]"
+                    : "bg-[var(--ok-fg)]"
+                  : "bg-muted-foreground/60",
               )}
               aria-hidden="true"
             />
@@ -1041,6 +1059,16 @@ export function TunStatusPill({
               </div>
             )}
 
+            {tunStatus.running && caUntrusted && (
+              <div
+                role="status"
+                className="flex items-start gap-1.5 bg-[var(--warn-bg)] px-3 py-2 text-[11px] text-[var(--warn-fg)]"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("capture.caMissingShort")}</span>
+              </div>
+            )}
+
             {activeError && (
               <div
                 role="alert"
@@ -1054,7 +1082,7 @@ export function TunStatusPill({
             <div className="flex items-center justify-between bg-[var(--chrome)]/40 px-3 py-1.5">
               <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                 <ShieldCheck className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
-                <span>Split Route</span>
+                <span>{t("tun.splitRouteBadge")}</span>
               </span>
               <Button
                 type="button"

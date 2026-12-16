@@ -653,11 +653,61 @@ impl CertificateAuthority {
             None => return format!("per-host\u{0}{}", host),
             Some(cfg) => cfg,
         };
-        match cfg.cert {
+        let base = match cfg.cert {
             Cert::PerHost => format!("per-host\u{0}{}", host),
             Cert::SelfSigned => format!("self\u{0}{}", host),
-            Cert::SpecificHostname => format!("named\u{0}{}", cfg.cert_hostname),
+            Cert::SpecificHostname => {
+                let trimmed = cfg.cert_hostname.trim();
+                if trimmed.is_empty() {
+                    format!("per-host\u{0}{}", host)
+                } else {
+                    format!("named\u{0}{}", trimmed)
+                }
+            }
             Cert::Custom => format!("custom\u{0}{}", cfg.cert_file),
+        };
+        let proto = Self::protocol_cache_tag(Some(cfg));
+        if proto.is_empty() {
+            base
+        } else {
+            format!("{}\u{0}tls:{}", base, proto)
+        }
+    }
+
+    fn resolve_protocol_versions(
+        cfg: Option<&ProxyListener>,
+    ) -> Vec<&'static rustls::SupportedProtocolVersion> {
+        const SUPPORTED: [&str; 2] = ["TLSv1.3", "TLSv1.2"];
+        let mut enabled: Vec<String> = SUPPORTED.iter().map(|s| (*s).to_string()).collect();
+        crate::proxy::proxy_server::ProxyServer::apply_protocols(&mut enabled, &SUPPORTED, cfg);
+        let mut versions: Vec<&'static rustls::SupportedProtocolVersion> = Vec::new();
+        for name in &enabled {
+            match name.as_str() {
+                "TLSv1.3" => versions.push(&rustls::version::TLS13),
+                "TLSv1.2" => versions.push(&rustls::version::TLS12),
+                _ => {}
+            }
+        }
+        if versions.is_empty() {
+            versions.push(&rustls::version::TLS13);
+            versions.push(&rustls::version::TLS12);
+        }
+        versions
+    }
+
+    fn protocol_cache_tag(cfg: Option<&ProxyListener>) -> String {
+        let versions = Self::resolve_protocol_versions(cfg);
+        let has_13 = versions
+            .iter()
+            .any(|v| v.version == rustls::ProtocolVersion::TLSv1_3);
+        let has_12 = versions
+            .iter()
+            .any(|v| v.version == rustls::ProtocolVersion::TLSv1_2);
+        match (has_13, has_12) {
+            (true, true) => String::new(),
+            (true, false) => "TLSv1.3".to_string(),
+            (false, true) => "TLSv1.2".to_string(),
+            (false, false) => String::new(),
         }
     }
 
@@ -715,7 +765,7 @@ impl CertificateAuthority {
                 chain,
             )),
         );
-        Self::context_of_with_alpn(&ks, PASSWORD, alpn)
+        Self::context_of_with_alpn(&ks, PASSWORD, alpn, cfg)
     }
 
     /// A PKCS#12 the tester supplied, presented as it is.
@@ -735,7 +785,7 @@ impl CertificateAuthority {
         let data = fs::read(Path::new(&cfg.cert_file))?;
         let ks = P12KeyStore::from_pkcs12(&data, &password, Pkcs12ImportPolicy::Strict)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        Self::context_of_with_alpn(&ks, &password, alpn)
+        Self::context_of_with_alpn(&ks, &password, alpn, Some(cfg))
     }
 
     // Note: KeyManagerFactory.getInstance(getDefaultAlgorithm()).init(ks, password) is the
@@ -745,6 +795,7 @@ impl CertificateAuthority {
         ks: &P12KeyStore,
         password: &str,
         alpn: &[&[u8]],
+        cfg: Option<&ProxyListener>,
     ) -> io::Result<Arc<ServerConfig>> {
         let _ = password;
         let chain = match ks.private_key_chain() {
@@ -768,10 +819,11 @@ impl CertificateAuthority {
         // trust managers, which a server does not need. SecureRandom is rustls's own randomness.
         // Note: ureq enables rustls's ring feature, so two CryptoProviders are compiled in
         // and rustls's process default is ambiguous; the provider this crate asks for is named.
+        let versions = Self::resolve_protocol_versions(cfg);
         let mut config = ServerConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(&versions)
         .map_err(|e| io::Error::other(e.to_string()))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
@@ -786,22 +838,25 @@ impl CertificateAuthority {
     /// this installation's CA still will not trust this: that is the point of
     /// the choice, and it is how a server with its own certificate behaves.
     fn mint_self_signed(&self, host: &str) -> io::Result<Vec<u8>> {
+        let bare_host = Self::strip_ipv6_brackets(host);
         let now = chrono::Utc::now().timestamp_millis();
         let mut params = CertificateParams::default();
         params.alg = &rcgen::PKCS_RSA_SHA256;
         // Java: BigInteger.valueOf(now + host.hashCode()), String.hashCode over UTF-16 units.
         let mut hash: i32 = 0;
-        for unit in host.encode_utf16() {
+        for unit in bare_host.encode_utf16() {
             hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
         }
         params.serial_number = Some(SerialNumber::from_slice(&(now + hash as i64).to_be_bytes()));
         let from = chrono::DateTime::from_timestamp_millis(now - 24 * 3600 * 1000).unwrap();
-        let to = chrono::DateTime::from_timestamp_millis(now + 825 * 24 * 3600 * 1000).unwrap();
+        // 396 days upper bound + 1 day backdate = 397 days total span, safely under both
+        // Apple's 825-day SecTrust local-CA limit and the 398-day browser validity limit.
+        let to = chrono::DateTime::from_timestamp_millis(now + 396 * 24 * 3600 * 1000).unwrap();
         params.not_before = rcgen::date_time_ymd(from.year(), from.month() as u8, from.day() as u8);
         params.not_after = rcgen::date_time_ymd(to.year(), to.month() as u8, to.day() as u8);
         // X500Name("CN=" + host.replace(",", "") + ", O=Open Suite")
         let mut subject = rcgen::DistinguishedName::new();
-        subject.push(DnType::CommonName, host.replace(',', ""));
+        subject.push(DnType::CommonName, bare_host.replace(',', ""));
         subject.push(DnType::OrganizationName, "Open Suite");
         params.distinguished_name = subject;
         params.is_ca = IsCa::NoCa;
@@ -821,15 +876,16 @@ impl CertificateAuthority {
         ];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         // Java: new GeneralName(isIpAddress(host) ? iPAddress : dNSName, host)
-        params.subject_alt_names = vec![if Self::is_ip_address(host) {
+        params.subject_alt_names = vec![if Self::is_ip_address(bare_host) {
             // Note: BouncyCastle refuses an invalid iPAddress GeneralName with
             // IllegalArgumentException("IP Address is invalid"); Rust reports it as an Err.
             SanType::IpAddress(
-                host.parse()
+                bare_host
+                    .parse()
                     .map_err(|_| io::Error::other("IP Address is invalid"))?,
             )
         } else {
-            SanType::DnsName(host.to_string())
+            SanType::DnsName(bare_host.to_string())
         }];
         params.key_pair = Some(
             KeyPair::from_der_and_sign_algo(&self.leaf_key_pair, &rcgen::PKCS_RSA_SHA256)
@@ -844,23 +900,26 @@ impl CertificateAuthority {
     }
 
     fn mint(&self, host: &str, state: &State) -> io::Result<Vec<u8>> {
+        let bare_host = Self::strip_ipv6_brackets(host);
         let now = chrono::Utc::now().timestamp_millis();
         let mut params = CertificateParams::default();
         params.alg = &rcgen::PKCS_RSA_SHA256;
         // Java: BigInteger.valueOf(now + host.hashCode()), String.hashCode over UTF-16 units.
         let mut hash: i32 = 0;
-        for unit in host.encode_utf16() {
+        for unit in bare_host.encode_utf16() {
             hash = hash.wrapping_mul(31).wrapping_add(unit as i32);
         }
         params.serial_number = Some(SerialNumber::from_slice(&(now + hash as i64).to_be_bytes()));
         let from = chrono::DateTime::from_timestamp_millis(now - 24 * 3600 * 1000).unwrap();
-        let to = chrono::DateTime::from_timestamp_millis(now + 825 * 24 * 3600 * 1000).unwrap();
+        // 396 days upper bound + 1 day backdate = 397 days total span, safely under both
+        // Apple's 825-day SecTrust local-CA limit and the 398-day browser validity limit.
+        let to = chrono::DateTime::from_timestamp_millis(now + 396 * 24 * 3600 * 1000).unwrap();
         params.not_before = rcgen::date_time_ymd(from.year(), from.month() as u8, from.day() as u8);
         params.not_after = rcgen::date_time_ymd(to.year(), to.month() as u8, to.day() as u8);
 
         // X500Name("CN=" + host.replace(",", "") + ", O=Open Suite")
         let mut subject = rcgen::DistinguishedName::new();
-        subject.push(DnType::CommonName, host.replace(',', ""));
+        subject.push(DnType::CommonName, bare_host.replace(',', ""));
         subject.push(DnType::OrganizationName, "Open Suite");
         params.distinguished_name = subject;
         params.is_ca = IsCa::NoCa;
@@ -875,13 +934,14 @@ impl CertificateAuthority {
             KeyUsagePurpose::KeyEncipherment,
         ];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-        params.subject_alt_names = vec![if Self::is_ip_address(host) {
+        params.subject_alt_names = vec![if Self::is_ip_address(bare_host) {
             SanType::IpAddress(
-                host.parse()
+                bare_host
+                    .parse()
                     .map_err(|_| io::Error::other("IP Address is invalid"))?,
             )
         } else {
-            SanType::DnsName(host.to_string())
+            SanType::DnsName(bare_host.to_string())
         }];
         params.key_pair = Some(
             KeyPair::from_der_and_sign_algo(&self.leaf_key_pair, &rcgen::PKCS_RSA_SHA256)
@@ -951,7 +1011,18 @@ impl CertificateAuthority {
             .map_err(|e| io::Error::other(e.to_string()))
     }
 
+    fn strip_ipv6_brackets(host: &str) -> &str {
+        let trimmed = host.trim();
+        if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if inner.contains(':') {
+                return inner;
+            }
+        }
+        trimmed
+    }
+
     fn is_ip_address(s: &str) -> bool {
+        let s = Self::strip_ipv6_brackets(s);
         // Note: Java String.matches requires the whole string to match, so the pattern is
         // anchored; [0-9] keeps Java's ASCII \d, which Rust's \d (Unicode) would widen.
         let re = Regex::new(r"\A[0-9]{1,3}(\.[0-9]{1,3}){3}\z").unwrap();
@@ -965,4 +1036,199 @@ impl CertificateAuthority {
 pub struct Pair {
     pub cert: Vec<u8>,
     pub key: Vec<u8>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static CA_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_ca() -> (CertificateAuthority, std::path::PathBuf) {
+        let seq = CA_TEST_SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "opensuite-ca-unit-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ca = CertificateAuthority::new(&dir).unwrap();
+        (ca, dir)
+    }
+
+    #[test]
+    fn leaf_certs_stay_within_398_day_browser_and_apple_limits() {
+        let (ca, dir) = temp_ca();
+        let state = ca.state.lock().unwrap();
+        let signed_der = ca.mint("example.com", &state).unwrap();
+        let self_der = ca.mint_self_signed("example.com").unwrap();
+        drop(state);
+
+        for (label, der) in [("ca-signed", signed_der), ("self-signed", self_der)] {
+            let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+            let nb = cert.validity().not_before.timestamp();
+            let na = cert.validity().not_after.timestamp();
+            let span_secs = na - nb;
+            assert!(
+                span_secs > 0 && span_secs <= 397 * 24 * 3600,
+                "{label} cert span {span_secs}s exceeds 397 days"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn leaf_certs_accept_bracketed_and_bare_ipv6_literals() {
+        let (ca, dir) = temp_ca();
+        let state = ca.state.lock().unwrap();
+        let der_bracketed = ca.mint("[::1]", &state).unwrap();
+        let der_bare = ca.mint("::1", &state).unwrap();
+        let self_bracketed = ca.mint_self_signed("[2001:db8::1]").unwrap();
+        drop(state);
+
+        for der in [der_bracketed, der_bare, self_bracketed] {
+            let (_, cert) = x509_parser::parse_x509_certificate(&der).unwrap();
+            let san = cert
+                .subject_alternative_name()
+                .unwrap()
+                .expect("SAN extension must exist");
+            assert!(
+                san.value.general_names.iter().any(|gn| matches!(
+                    gn,
+                    x509_parser::extensions::GeneralName::IPAddress(bytes) if bytes.len() == 16
+                )),
+                "expected IPv6 IPAddress SAN"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_key_does_not_collide_for_blank_specific_hostname_and_tracks_tls_protocols() {
+        let mut blank_named = ProxyListener::new_with_port(8080);
+        blank_named.cert = Cert::SpecificHostname;
+        blank_named.cert_hostname = "   ".to_string();
+        assert_ne!(
+            CertificateAuthority::cache_key("a.example.com", Some(&blank_named)),
+            CertificateAuthority::cache_key("b.example.com", Some(&blank_named)),
+            "blank cert_hostname must fall back to per-host keying"
+        );
+
+        let mut padded_named = ProxyListener::new_with_port(8080);
+        padded_named.cert = Cert::SpecificHostname;
+        padded_named.cert_hostname = "  pinned.example.com  ".to_string();
+        let mut exact_named = ProxyListener::new_with_port(8080);
+        exact_named.cert = Cert::SpecificHostname;
+        exact_named.cert_hostname = "pinned.example.com".to_string();
+        assert_eq!(
+            CertificateAuthority::cache_key("a.example.com", Some(&padded_named)),
+            CertificateAuthority::cache_key("b.example.com", Some(&exact_named)),
+        );
+
+        let mut tls12 = ProxyListener::new_with_port(8080);
+        tls12.tls_protocols = "TLSv1.2".to_string();
+        let mut tls13 = ProxyListener::new_with_port(8080);
+        tls13.tls_protocols = "TLSv1.3".to_string();
+        let default_l = ProxyListener::new_with_port(8080);
+        assert_ne!(
+            CertificateAuthority::cache_key("example.com", Some(&tls12)),
+            CertificateAuthority::cache_key("example.com", Some(&default_l)),
+        );
+        assert_ne!(
+            CertificateAuthority::cache_key("example.com", Some(&tls12)),
+            CertificateAuthority::cache_key("example.com", Some(&tls13)),
+        );
+    }
+
+    #[test]
+    fn tls_protocols_setting_restricts_server_config_negotiation() {
+        let (ca, dir) = temp_ca();
+        let mut only_12 = ProxyListener::new_with_port(8080);
+        only_12.tls_protocols = "TLSv1.2".to_string();
+        let srv_cfg = ca.context_for("localhost", Some(&only_12)).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_cfg_clone = Arc::clone(&srv_cfg);
+        let server_thread = std::thread::spawn(move || {
+            for _ in 0..2 {
+                if let Ok((mut sock, _)) = listener.accept() {
+                    let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                    let _ = sock.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+                    let mut conn = rustls::ServerConnection::new(Arc::clone(&srv_cfg_clone)).unwrap();
+                    let mut handshake_ok = true;
+                    while conn.is_handshaking() {
+                        if conn.complete_io(&mut sock).is_err() {
+                            handshake_ok = false;
+                            break;
+                        }
+                    }
+                    if handshake_ok {
+                        let mut tmp = [0u8; 4];
+                        let _ = rustls::Stream::new(&mut conn, &mut sock).read(&mut tmp);
+                    }
+                }
+            }
+        });
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(ca.ca_certificate_der().unwrap()))
+            .unwrap();
+
+        // 1. A TLS 1.3-only client must fail against a TLSv1.2-only listener
+        {
+            let cfg_13 = Arc::new(
+                rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+                    .with_protocol_versions(&[&rustls::version::TLS13])
+                    .unwrap()
+                    .with_root_certificates(roots.clone())
+                    .with_no_client_auth(),
+            );
+            let mut c13 = TcpStream::connect(addr).unwrap();
+            let _ = c13.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut conn13 = rustls::ClientConnection::new(
+                cfg_13,
+                rustls::pki_types::ServerName::try_from("localhost".to_string()).unwrap(),
+            )
+            .unwrap();
+            let res13 = (|| -> io::Result<()> {
+                while conn13.is_handshaking() {
+                    conn13.complete_io(&mut c13)?;
+                }
+                Ok(())
+            })();
+            assert!(res13.is_err(), "TLS 1.3-only client must be rejected by TLSv1.2-only server");
+        }
+
+        // 2. A TLS 1.2 client succeeds and negotiates TLSv1.2
+        {
+            let cfg_12 = Arc::new(
+                rustls::ClientConfig::builder_with_provider(provider)
+                    .with_protocol_versions(&[&rustls::version::TLS12])
+                    .unwrap()
+                    .with_root_certificates(roots)
+                    .with_no_client_auth(),
+            );
+            let mut c12 = TcpStream::connect(addr).unwrap();
+            let _ = c12.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut conn12 = rustls::ClientConnection::new(
+                cfg_12,
+                rustls::pki_types::ServerName::try_from("localhost".to_string()).unwrap(),
+            )
+            .unwrap();
+            while conn12.is_handshaking() {
+                conn12.complete_io(&mut c12).unwrap();
+            }
+            assert_eq!(conn12.protocol_version(), Some(rustls::ProtocolVersion::TLSv1_2));
+            let _ = rustls::Stream::new(&mut conn12, &mut c12).write_all(b"hi");
+        }
+        let _ = server_thread.join();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

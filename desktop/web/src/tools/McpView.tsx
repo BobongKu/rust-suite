@@ -230,6 +230,7 @@ const SYSTEM_METHODS = new Set([
   "ping",
   "tools/list",
   "resources/list",
+  "prompts/list",
 ]);
 
 function isLoopbackHost(host: string): boolean {
@@ -562,7 +563,7 @@ function getRowCategory(row: McpLogEntryDto): McpRiskLevel | "system" {
   if (row.toolName && TOOL_RISK_MAP[row.toolName]) {
     return TOOL_RISK_MAP[row.toolName];
   }
-  if (row.method === "resources/read") return "read";
+  if (row.method === "resources/read" || row.method === "prompts/get") return "read";
   return "system";
 }
 
@@ -615,20 +616,20 @@ function buildClientSnippet(
   if (tab === "dsh") {
     const authLines =
       config.requireAuth && config.authToken
-        ? `      headers:\n        Authorization: !!js "'Bearer ' + (process.env.RUST_SUITE_MCP_TOKEN || '')"\n`
+        ? `        headers:\n          Authorization: !!js "'Bearer ' + (process.env.RUST_SUITE_MCP_TOKEN || '')"\n`
         : "";
     const tokenHint = config.requireAuth
       ? `# Export once before launching DSH:\n# export RUST_SUITE_MCP_TOKEN="$(cat ~/.rustsuite/mcp.token)"\n`
       : "";
-    return `${tokenHint}# Add to $DSH_HOME/profiles/web/cordis.patch.yml (or: dsh plugin add ./plugin/dsh)
+    return `${tokenHint}# Add to $DSH_HOME/cordis.patch.yml (or: dsh plugin add ./plugin/dsh)
 - insert:
-    id: rust-suite-mcp
-    name: "@deepseek-ai/dsh-mcp-client"
-    config:
-      serverName: rustsuite
-      transport: streamable-http
-      url: "${profiledUrl}"
-      toolLoading: on-demand
+    - id: rust-suite-mcp
+      name: "@deepseek-ai/dsh-mcp-client"
+      config:
+        serverName: rustsuite
+        transport: streamable-http
+        url: "${profiledUrl}"
+        toolLoading: on-demand
 ${authLines}`;
   }
   const sseDef: Record<string, unknown> = {
@@ -879,7 +880,7 @@ export function McpView({
   }, [status.running, onStatusChange, reportError]);
 
   const saveConfigPatch = React.useCallback(
-    async (patch: Partial<McpConfigDto>) => {
+    async (patch: Partial<McpConfigDto>): Promise<McpStatusDto | null> => {
       setLocalError(null);
       try {
         const nextCfg: McpConfigDto = {
@@ -888,8 +889,10 @@ export function McpView({
         };
         const next = await backend.mcpSaveConfig(nextCfg);
         onStatusChange(next);
+        return next;
       } catch (err) {
         reportError(err);
+        return null;
       }
     },
     [status.config, onStatusChange, reportError],
@@ -902,16 +905,18 @@ export function McpView({
     const maxBodyBytes = Number.isFinite(parsedMax)
       ? Math.max(1024, Math.min(2 * 1024 * 1024, parsedMax))
       : 16384;
-    await saveConfigPatch({
+    setClientNotice(null);
+    const saved = await saveConfigPatch({
       host: hostDraft.trim() || "127.0.0.1",
       port,
       maxBodyBytes,
     });
+    if (!saved) return;
     void backend.aiClientsList().then(setAiClients).catch(() => {});
     if (aiClients.some((c) => c.connected)) {
       setClientNotice({
         kind: "synced",
-        name: `http://${hostDraft.trim() || "127.0.0.1"}:${port}/mcp`,
+        name: saved.endpointUrl,
       });
     }
   }, [hostDraft, portDraft, maxBodyDraft, saveConfigPatch, aiClients]);
@@ -1011,6 +1016,8 @@ export function McpView({
         return t(TOOL_ACTION_KEYS[row.toolName]);
       }
       if (row.method === "resources/read") return t("mcp.action.resources_read");
+      if (row.method === "prompts/list") return t("mcp.action.prompts_list");
+      if (row.method === "prompts/get") return t("mcp.action.prompts_get");
       if (row.method === "initialize") return t("mcp.action.initialize");
       if (row.method === "tools/list") return t("mcp.action.tools_list");
       if (row.method === "resources/list") return t("mcp.action.resources_list");
@@ -2254,7 +2261,7 @@ export function McpView({
                             <SelectItem value="core">core (12)</SelectItem>
                             <SelectItem value="surface">surface (9)</SelectItem>
                             <SelectItem value="web">web (18)</SelectItem>
-                            <SelectItem value="tcp">tcp (13)</SelectItem>
+                            <SelectItem value="tcp">tcp (14)</SelectItem>
                             <SelectItem value="browser">browser (13)</SelectItem>
                             <SelectItem value="full">full (all)</SelectItem>
                           </SelectContent>

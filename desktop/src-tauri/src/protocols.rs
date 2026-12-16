@@ -1179,7 +1179,21 @@ fn h2_frame_type_name(code: u8) -> &'static str {
 }
 
 fn detect_http1(bytes: &[u8]) -> Option<(String, ProtocolMetaDto)> {
-    let text = std::str::from_utf8(&bytes[..bytes.len().min(8192)]).ok()?;
+    let head_window = &bytes[..bytes.len().min(8192)];
+    // Inspect ONLY the HTTP header section so binary bodies (gzip/PNG/protobuf) or coalesced
+    // post-101 WebSocket binary frames never cause `from_utf8` to reject valid HTTP/1.x headers.
+    let header_slice = head_window
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| &head_window[..i])
+        .or_else(|| {
+            head_window
+                .windows(2)
+                .position(|w| w == b"\n\n")
+                .map(|i| &head_window[..i])
+        })
+        .unwrap_or(head_window);
+    let text = std::str::from_utf8(header_slice).ok()?;
     let first_line = text.lines().next()?.trim_end_matches('\r');
     let is_resp = first_line.starts_with("HTTP/1.0 ") || first_line.starts_with("HTTP/1.1 ");
     let is_req = !is_resp
@@ -1882,7 +1896,10 @@ fn detect_memcached(bytes: &[u8]) -> Option<(String, ProtocolMetaDto)> {
     None
 }
 
-fn detect_redis_resp(bytes: &[u8]) -> Option<(String, ProtocolMetaDto)> {
+fn detect_redis_resp(bytes: &[u8], sticky: Option<&str>) -> Option<(String, ProtocolMetaDto)> {
+    if matches!(sticky, Some("pop3" | "imap" | "smtp" | "ftp")) {
+        return None;
+    }
     let text = std::str::from_utf8(bytes).ok()?;
     if !text.contains("\r\n") {
         return None;
@@ -1948,17 +1965,15 @@ fn detect_redis_resp(bytes: &[u8]) -> Option<(String, ProtocolMetaDto)> {
             let (kind_name, val) = match first_byte {
                 b'+' => {
                     let v = first_line.strip_prefix('+')?;
-                    if v.is_empty() || v.starts_with("OK ") || v == "OK" && bytes.len() > 5 {
-                        // Avoid matching POP3 "+OK ..." banner as Redis
-                        if v.starts_with("OK ") {
-                            return None;
-                        }
+                    // Avoid matching empty '+', POP3 "+OK ..." banners, or multi-line POP3 "+OK\r\n..." responses as Redis
+                    if v.is_empty() || v.starts_with("OK ") || (v == "OK" && bytes.len() > 5) {
+                        return None;
                     }
                     ("Simple String (+)", v.to_string())
                 }
                 b'-' => {
                     let v = first_line.strip_prefix('-')?;
-                    if v.starts_with("ERR ") && !v.contains("ERR ") {
+                    if v.is_empty() {
                         return None;
                     }
                     ("Error (-)", v.to_string())
@@ -2195,108 +2210,246 @@ fn detect_mail_or_ftp(bytes: &[u8], sticky: Option<&str>) -> Option<(String, Pro
     let text = std::str::from_utf8(bytes).ok()?;
     let first = text.lines().next()?.trim_end_matches('\r');
     let upper = first.to_ascii_uppercase();
+    let first_line_crlf = text.find("\r\n").is_some_and(|idx| idx == first.len());
 
-    // SMTP
-    if upper.starts_with("EHLO ")
-        || upper.starts_with("HELO ")
-        || upper.starts_with("MAIL FROM:")
-        || upper.starts_with("RCPT TO:")
-        || upper == "STARTTLS"
-        || upper == "DATA"
-        || (upper.starts_with("220 ") && (upper.contains("SMTP") || upper.contains("ESMTP")))
-        || (sticky == Some("smtp") && (upper.starts_with("AUTH ") || upper.starts_with("250") || upper.starts_with("354") || upper.starts_with("235") || upper.starts_with("535") || upper == "QUIT"))
-    {
-        return Some((
-            format!("SMTP {}", truncate_chars(first, 60)),
-            ProtocolMetaDto {
-                protocol_id: "smtp".to_string(),
-                display_name: "SMTP".to_string(),
-                category: "infra".to_string(),
-                signature: "SMTP Command / Reply".to_string(),
-                confidence: "high".to_string(),
-                fields: vec![pf_kind("Line", truncate_chars(first, 128), "highlight")],
-            },
-        ));
+    let try_smtp = || -> Option<(String, ProtocolMetaDto)> {
+        if upper.starts_with("EHLO ")
+            || upper.starts_with("HELO ")
+            || upper.starts_with("MAIL FROM:")
+            || upper.starts_with("RCPT TO:")
+            || upper == "STARTTLS"
+            || upper == "DATA"
+            || (upper.starts_with("220 ") && (upper.contains("SMTP") || upper.contains("ESMTP")))
+            || (sticky == Some("smtp")
+                && (upper.starts_with("AUTH ")
+                    || upper.starts_with("250")
+                    || upper.starts_with("354")
+                    || upper.starts_with("235")
+                    || upper.starts_with("535")
+                    || upper == "QUIT"))
+        {
+            return Some((
+                format!("SMTP {}", truncate_chars(first, 60)),
+                ProtocolMetaDto {
+                    protocol_id: "smtp".to_string(),
+                    display_name: "SMTP".to_string(),
+                    category: "infra".to_string(),
+                    signature: "SMTP Command / Reply".to_string(),
+                    confidence: "high".to_string(),
+                    fields: vec![pf_kind("Line", truncate_chars(first, 128), "highlight")],
+                },
+            ));
+        }
+        None
+    };
+
+    let try_ftp = || -> Option<(String, ProtocolMetaDto)> {
+        if (upper.starts_with("220 ") && upper.contains("FTP"))
+            || upper == "PASV"
+            || upper == "EPSV"
+            || upper == "SYST"
+            || upper == "FEAT"
+            || (sticky != Some("pop3") && upper.starts_with("RETR "))
+            || upper.starts_with("STOR ")
+            || upper.starts_with("CWD ")
+            || upper.starts_with("PORT ")
+            || (sticky == Some("ftp")
+                && (upper.starts_with("USER ")
+                    || upper.starts_with("PASS ")
+                    || upper.starts_with("230 ")
+                    || upper.starts_with("331 ")
+                    || upper.starts_with("530 ")
+                    || upper.starts_with("227 ")
+                    || upper == "LIST"
+                    || upper == "PWD"))
+        {
+            let kind = if upper.starts_with("USER ") || upper.starts_with("PASS ") {
+                "secret"
+            } else {
+                "highlight"
+            };
+            return Some((
+                format!("FTP {}", truncate_chars(first, 60)),
+                ProtocolMetaDto {
+                    protocol_id: "ftp".to_string(),
+                    display_name: "FTP".to_string(),
+                    category: "infra".to_string(),
+                    signature: "FTP Command / Reply".to_string(),
+                    confidence: "high".to_string(),
+                    fields: vec![pf_kind("Line", truncate_chars(first, 128), kind)],
+                },
+            ));
+        }
+        None
+    };
+
+    let try_imap = || -> Option<(String, ProtocolMetaDto)> {
+        let mut parts = first.split_whitespace();
+        let tag = parts.next();
+        let raw_cmd = parts.next();
+        let imap_tagged_word = raw_cmd.map(|c| c.to_ascii_uppercase());
+        let has_imap_tag = tag
+            .map(|t| {
+                !t.is_empty()
+                    && t.len() <= 12
+                    && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '.')
+            })
+            .unwrap_or(false);
+        let has_strict_imap_tag =
+            has_imap_tag && tag.is_some_and(|t| t.bytes().any(|b| b.is_ascii_digit()));
+        if (upper.starts_with("* OK") && upper.contains("IMAP"))
+            || (sticky == Some("imap")
+                && (upper.starts_with("* ")
+                    || upper.starts_with("+ ")
+                    || upper.contains(" LOGIN ")
+                    || upper.contains(" SELECT ")
+                    || upper.contains(" FETCH ")
+                    || upper.contains(" CAPABILITY")
+                    || (has_imap_tag
+                        && matches!(
+                            imap_tagged_word.as_deref(),
+                            Some(
+                                "OK" | "NO"
+                                    | "BAD"
+                                    | "BYE"
+                                    | "PREAUTH"
+                                    | "LOGOUT"
+                                    | "NOOP"
+                                    | "STATUS"
+                                    | "LIST"
+                                    | "LSUB"
+                                    | "STORE"
+                                    | "SEARCH"
+                                    | "APPEND"
+                                    | "UID"
+                                    | "IDLE"
+                                    | "AUTHENTICATE"
+                            )
+                        ))))
+            || (first_line_crlf
+                && has_strict_imap_tag
+                && matches!(
+                    raw_cmd,
+                    Some("CAPABILITY" | "LOGIN" | "SELECT" | "EXAMINE" | "FETCH" | "LOGOUT")
+                ))
+        {
+            return Some((
+                format!("IMAP {}", truncate_chars(first, 60)),
+                ProtocolMetaDto {
+                    protocol_id: "imap".to_string(),
+                    display_name: "IMAP".to_string(),
+                    category: "infra".to_string(),
+                    signature: "IMAP Tagged / Untagged Line".to_string(),
+                    confidence: "high".to_string(),
+                    fields: vec![pf_kind("Line", truncate_chars(first, 128), "highlight")],
+                },
+            ));
+        }
+        None
+    };
+
+    let try_pop3 = || -> Option<(String, ProtocolMetaDto)> {
+        if upper.starts_with("+OK ")
+            || upper == "+OK"
+            || upper.starts_with("APOP ")
+            || upper == "UIDL"
+            || (sticky == Some("pop3")
+                && (upper.starts_with("USER ")
+                    || upper.starts_with("PASS ")
+                    || upper.starts_with("-ERR")
+                    || upper == "STAT"
+                    || upper == "LIST"
+                    || upper == "QUIT"
+                    || upper == "NOOP"
+                    || upper.starts_with("RETR ")
+                    || upper.starts_with("DELE ")
+                    || upper.starts_with("TOP ")))
+        {
+            return Some((
+                format!("POP3 {}", truncate_chars(first, 60)),
+                ProtocolMetaDto {
+                    protocol_id: "pop3".to_string(),
+                    display_name: "POP3".to_string(),
+                    category: "infra".to_string(),
+                    signature: "POP3 Status / Command".to_string(),
+                    confidence: "medium".to_string(),
+                    fields: vec![pf_kind("Line", truncate_chars(first, 128), "highlight")],
+                },
+            ));
+        }
+        None
+    };
+
+    // Dispatch active sticky protocol first so shared commands (e.g. POP3 vs FTP `RETR`)
+    // never hijack an established connection.
+    match sticky {
+        Some("smtp") => {
+            if let Some(m) = try_smtp() {
+                return Some(m);
+            }
+        }
+        Some("ftp") => {
+            if let Some(m) = try_ftp() {
+                return Some(m);
+            }
+        }
+        Some("imap") => {
+            if let Some(m) = try_imap() {
+                return Some(m);
+            }
+        }
+        Some("pop3") => {
+            if let Some(m) = try_pop3() {
+                return Some(m);
+            }
+        }
+        _ => {}
     }
-    // FTP
-    if (upper.starts_with("220 ") && upper.contains("FTP"))
-        || upper == "PASV"
-        || upper == "EPSV"
-        || upper == "SYST"
-        || upper == "FEAT"
-        || upper.starts_with("RETR ")
-        || upper.starts_with("STOR ")
-        || upper.starts_with("CWD ")
-        || upper.starts_with("PORT ")
-        || (sticky == Some("ftp")
-            && (upper.starts_with("USER ")
-                || upper.starts_with("PASS ")
-                || upper.starts_with("230 ")
-                || upper.starts_with("331 ")
-                || upper.starts_with("530 ")
-                || upper.starts_with("227 ")
-                || upper == "LIST"
-                || upper == "PWD"))
-    {
-        let kind = if upper.starts_with("USER ") || upper.starts_with("PASS ") {
-            "secret"
-        } else {
-            "highlight"
-        };
-        return Some((
-            format!("FTP {}", truncate_chars(first, 60)),
-            ProtocolMetaDto {
-                protocol_id: "ftp".to_string(),
-                display_name: "FTP".to_string(),
-                category: "infra".to_string(),
-                signature: "FTP Command / Reply".to_string(),
-                confidence: "high".to_string(),
-                fields: vec![pf_kind("Line", truncate_chars(first, 128), kind)],
-            },
-        ));
+
+    None.or_else(try_smtp)
+        .or_else(try_ftp)
+        .or_else(try_imap)
+        .or_else(try_pop3)
+}
+
+fn detect_stun(bytes: &[u8]) -> Option<(String, ProtocolMetaDto)> {
+    // RFC 5389 STUN: top two bits must be 00, magic cookie 0x2112A442 at bytes 4..8,
+    // 20-byte header + 4-byte aligned message length matching payload size.
+    if bytes.len() < 20 || (bytes[0] & 0xc0) != 0 || &bytes[4..8] != &[0x21, 0x12, 0xa4, 0x42] {
+        return None;
     }
-    // IMAP
-    if (upper.starts_with("* OK") && upper.contains("IMAP"))
-        || (sticky == Some("imap") && (upper.starts_with("* ") || upper.contains(" LOGIN ") || upper.contains(" SELECT ") || upper.contains(" FETCH ") || upper.contains(" CAPABILITY")))
-        || first
-            .split_whitespace()
-            .nth(1)
-            .map(|c| matches!(c.to_ascii_uppercase().as_str(), "CAPABILITY" | "LOGIN" | "SELECT" | "EXAMINE" | "FETCH" | "LOGOUT"))
-            .unwrap_or(false)
-            && first.split_whitespace().next().map(|t| t.len() <= 8 && t.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or(false)
-    {
-        return Some((
-            format!("IMAP {}", truncate_chars(first, 60)),
-            ProtocolMetaDto {
-                protocol_id: "imap".to_string(),
-                display_name: "IMAP".to_string(),
-                category: "infra".to_string(),
-                signature: "IMAP Tagged / Untagged Line".to_string(),
-                confidence: "high".to_string(),
-                fields: vec![pf_kind("Line", truncate_chars(first, 128), "highlight")],
-            },
-        ));
+    let msg_type = u16::from_be_bytes([bytes[0], bytes[1]]);
+    let msg_len = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
+    if msg_len % 4 != 0 || 20 + msg_len != bytes.len() {
+        return None;
     }
-    // POP3
-    if upper.starts_with("+OK ")
-        || upper == "+OK"
-        || upper.starts_with("APOP ")
-        || upper == "UIDL"
-        || (sticky == Some("pop3") && (upper.starts_with("USER ") || upper.starts_with("PASS ") || upper.starts_with("-ERR ") || upper == "STAT" || upper == "LIST" || upper.starts_with("RETR ")))
-    {
-        return Some((
-            format!("POP3 {}", truncate_chars(first, 60)),
-            ProtocolMetaDto {
-                protocol_id: "pop3".to_string(),
-                display_name: "POP3".to_string(),
-                category: "infra".to_string(),
-                signature: "POP3 Status / Command".to_string(),
-                confidence: "medium".to_string(),
-                fields: vec![pf_kind("Line", truncate_chars(first, 128), "highlight")],
-            },
-        ));
-    }
-    None
+    let type_name = match msg_type {
+        0x0001 => "Binding Request",
+        0x0101 => "Binding Success Response",
+        0x0111 => "Binding Error Response",
+        0x0003 => "Allocate Request",
+        0x0103 => "Allocate Success Response",
+        0x0113 => "Allocate Error Response",
+        0x0004 => "Refresh Request",
+        0x0008 => "CreatePermission Request",
+        _ => "Message",
+    };
+    let txid = bytes_to_hex(&bytes[8..20], 12);
+    Some((
+        format!("STUN {} (0x{:04x}, {} B)", type_name, msg_type, bytes.len()),
+        ProtocolMetaDto {
+            protocol_id: "stun".to_string(),
+            display_name: "STUN / TURN".to_string(),
+            category: "infra".to_string(),
+            signature: format!("RFC5389 Cookie 0x2112a442 type=0x{:04x}", msg_type),
+            confidence: "high".to_string(),
+            fields: vec![
+                pf_kind("Type", format!("{} (0x{:04x})", type_name, msg_type), "highlight"),
+                pf("Payload Length", format!("{} B", msg_len)),
+                pf_kind("Transaction ID", txid, "code"),
+            ],
+        },
+    ))
 }
 
 fn detect_socks(bytes: &[u8]) -> Option<(String, ProtocolMetaDto)> {
@@ -2692,8 +2845,16 @@ pub fn inspect_payload_with_context(
                 }
             })
             .or_else(|| detect_stomp(bytes))
-            .or_else(|| detect_redis_resp(bytes))
+            .or_else(|| {
+                if matches!(sticky_ref, Some("pop3" | "imap" | "smtp" | "ftp")) {
+                    detect_mail_or_ftp(bytes, sticky_ref)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| detect_redis_resp(bytes, sticky_ref))
             .or_else(|| detect_mail_or_ftp(bytes, sticky_ref))
+            .or_else(|| detect_stun(bytes))
             .or_else(|| detect_dns_tcp(bytes))
             .or_else(|| detect_ldap(bytes))
             .or_else(|| detect_socks(bytes))
@@ -2894,6 +3055,109 @@ pub fn inspect_payload_with_context(
     }
 }
 
+const MAX_FRAME_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+
+enum FrameCheck {
+    Complete(usize),
+    Incomplete,
+    Malformed,
+}
+
+fn check_mqtt_frame(bytes: &[u8]) -> FrameCheck {
+    if bytes.is_empty() {
+        return FrameCheck::Incomplete;
+    }
+    let first = bytes[0];
+    let ptype = first >> 4;
+    let flags = first & 0x0f;
+    if mqtt_packet_type_name(ptype).is_none() {
+        return FrameCheck::Malformed;
+    }
+    match ptype {
+        1 | 2 | 4 | 5 | 7 | 9 | 11 | 12 | 13 | 14 | 15 => {
+            if flags != 0 {
+                return FrameCheck::Malformed;
+            }
+        }
+        6 | 8 | 10 => {
+            if flags != 0x02 {
+                return FrameCheck::Malformed;
+            }
+        }
+        3 => {
+            let qos = (flags >> 1) & 0x03;
+            if qos == 3 {
+                return FrameCheck::Malformed;
+            }
+        }
+        _ => return FrameCheck::Malformed,
+    }
+    if bytes.len() < 2 {
+        return FrameCheck::Incomplete;
+    }
+    let mut multiplier: usize = 1;
+    let mut rem_len: usize = 0;
+    for i in 0..4 {
+        let idx = 1 + i;
+        let Some(&b) = bytes.get(idx) else {
+            return FrameCheck::Incomplete;
+        };
+        let Some(part) = ((b & 0x7f) as usize).checked_mul(multiplier) else {
+            return FrameCheck::Malformed;
+        };
+        let Some(next_val) = rem_len.checked_add(part) else {
+            return FrameCheck::Malformed;
+        };
+        rem_len = next_val;
+        if (b & 0x80) == 0 {
+            let hdr_end = idx + 1;
+            let Some(total) = hdr_end.checked_add(rem_len) else {
+                return FrameCheck::Malformed;
+            };
+            if total > MAX_FRAME_BUFFER_BYTES {
+                return FrameCheck::Malformed;
+            }
+            return if bytes.len() >= total {
+                FrameCheck::Complete(total)
+            } else {
+                FrameCheck::Incomplete
+            };
+        }
+        if i == 3 {
+            return FrameCheck::Malformed;
+        }
+        let Some(next_mult) = multiplier.checked_mul(128) else {
+            return FrameCheck::Malformed;
+        };
+        multiplier = next_mult;
+    }
+    FrameCheck::Malformed
+}
+
+fn check_grpc_frame(bytes: &[u8]) -> FrameCheck {
+    if bytes.is_empty() {
+        return FrameCheck::Incomplete;
+    }
+    if bytes[0] != 0 && bytes[0] != 1 {
+        return FrameCheck::Malformed;
+    }
+    if bytes.len() < 5 {
+        return FrameCheck::Incomplete;
+    }
+    let msg_len = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize;
+    if msg_len == 0 || msg_len > MAX_FRAME_BUFFER_BYTES {
+        return FrameCheck::Malformed;
+    }
+    let Some(total) = 5usize.checked_add(msg_len) else {
+        return FrameCheck::Malformed;
+    };
+    if bytes.len() >= total {
+        FrameCheck::Complete(total)
+    } else {
+        FrameCheck::Incomplete
+    }
+}
+
 /// Extract one complete framed packet from `buf` according to `framing` mode.
 /// Returns `Some(frame_bytes)` and drains those bytes from `buf` if a complete frame is ready.
 pub fn pop_next_frame(buf: &mut Vec<u8>, framing: &str, protocol_hint: &str) -> Option<Vec<u8>> {
@@ -2928,20 +3192,36 @@ pub fn pop_next_frame(buf: &mut Vec<u8>, framing: &str, protocol_hint: &str) -> 
     };
 
     match effective {
-        "mqtt" => {
-            let total = mqtt_frame_length(buf)?;
-            let frame: Vec<u8> = buf.drain(..total).collect();
-            Some(frame)
-        }
-        "grpc" => {
-            let total = grpc_frame_length(buf)?;
-            let frame: Vec<u8> = buf.drain(..total).collect();
-            Some(frame)
-        }
+        "mqtt" => match check_mqtt_frame(buf) {
+            FrameCheck::Complete(total) => Some(buf.drain(..total).collect()),
+            FrameCheck::Malformed => Some(std::mem::take(buf)),
+            FrameCheck::Incomplete => {
+                if buf.len() >= MAX_FRAME_BUFFER_BYTES {
+                    Some(std::mem::take(buf))
+                } else {
+                    None
+                }
+            }
+        },
+        "grpc" => match check_grpc_frame(buf) {
+            FrameCheck::Complete(total) => Some(buf.drain(..total).collect()),
+            FrameCheck::Malformed => Some(std::mem::take(buf)),
+            FrameCheck::Incomplete => {
+                if buf.len() >= MAX_FRAME_BUFFER_BYTES {
+                    Some(std::mem::take(buf))
+                } else {
+                    None
+                }
+            }
+        },
         "line" => {
-            let pos = buf.iter().position(|&b| b == b'\n')?;
-            let frame: Vec<u8> = buf.drain(..=pos).collect();
-            Some(frame)
+            if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+                Some(buf.drain(..=pos).collect())
+            } else if buf.len() >= MAX_FRAME_BUFFER_BYTES {
+                Some(std::mem::take(buf))
+            } else {
+                None
+            }
         }
         "len2_be" => {
             if buf.len() < 2 {
@@ -2950,7 +3230,11 @@ pub fn pop_next_frame(buf: &mut Vec<u8>, framing: &str, protocol_hint: &str) -> 
             let body_len = u16::from_be_bytes([buf[0], buf[1]]) as usize;
             let total = 2 + body_len;
             if buf.len() < total {
-                return None;
+                return if buf.len() >= MAX_FRAME_BUFFER_BYTES {
+                    Some(std::mem::take(buf))
+                } else {
+                    None
+                };
             }
             Some(buf.drain(..total).collect())
         }
@@ -2961,7 +3245,11 @@ pub fn pop_next_frame(buf: &mut Vec<u8>, framing: &str, protocol_hint: &str) -> 
             let body_len = u16::from_le_bytes([buf[0], buf[1]]) as usize;
             let total = 2 + body_len;
             if buf.len() < total {
-                return None;
+                return if buf.len() >= MAX_FRAME_BUFFER_BYTES {
+                    Some(std::mem::take(buf))
+                } else {
+                    None
+                };
             }
             Some(buf.drain(..total).collect())
         }
@@ -2970,12 +3258,16 @@ pub fn pop_next_frame(buf: &mut Vec<u8>, framing: &str, protocol_hint: &str) -> 
                 return None;
             }
             let body_len = u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-            if body_len > 16 * 1024 * 1024 {
+            if body_len > MAX_FRAME_BUFFER_BYTES {
                 return Some(std::mem::take(buf));
             }
             let total = 4 + body_len;
             if buf.len() < total {
-                return None;
+                return if buf.len() >= MAX_FRAME_BUFFER_BYTES {
+                    Some(std::mem::take(buf))
+                } else {
+                    None
+                };
             }
             Some(buf.drain(..total).collect())
         }
@@ -2984,12 +3276,16 @@ pub fn pop_next_frame(buf: &mut Vec<u8>, framing: &str, protocol_hint: &str) -> 
                 return None;
             }
             let body_len = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-            if body_len > 16 * 1024 * 1024 {
+            if body_len > MAX_FRAME_BUFFER_BYTES {
                 return Some(std::mem::take(buf));
             }
             let total = 4 + body_len;
             if buf.len() < total {
-                return None;
+                return if buf.len() >= MAX_FRAME_BUFFER_BYTES {
+                    Some(std::mem::take(buf))
+                } else {
+                    None
+                };
             }
             Some(buf.drain(..total).collect())
         }
@@ -3041,9 +3337,14 @@ pub fn extract_tls_sni(data: &[u8]) -> Option<String> {
             // server_name list: 2-byte list len, 1-byte name type (0=host_name), 2-byte name len
             let name_type = data[pos + 2];
             let name_len = u16::from_be_bytes([data[pos + 3], data[pos + 4]]) as usize;
-            if name_type == 0 && pos + 5 + name_len <= ext_end {
-                if let Ok(sni) = std::str::from_utf8(&data[pos + 5..pos + 5 + name_len]) {
-                    return Some(sni.to_string());
+            if name_type == 0
+                && name_len > 0
+                && 5usize.checked_add(name_len).is_some_and(|n| n <= ext_len)
+            {
+                if let Some(sni_bytes) = data.get(pos + 5..pos + 5 + name_len) {
+                    if let Ok(sni) = std::str::from_utf8(sni_bytes) {
+                        return Some(sni.to_string());
+                    }
                 }
             }
         }
@@ -3363,5 +3664,169 @@ mod protocol_tests {
         assert_eq!(&p1[2..], b"HELLO");
         assert_eq!(&p2[2..], b"BYE");
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn dpi_handles_coalesced_http_binary_sticky_mail_and_stun() {
+        // 1. Coalesced HTTP 101 + binary WebSocket frame must be detected as websocket, never binary!
+        let coalesced = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n\x82\x04\xff\xfe\xfd\xfc";
+        let r1 = inspect_payload(coalesced, "auto");
+        assert_eq!(r1.detected_protocol, "websocket");
+
+        // 2. HTTP 200 with gzip binary body must stay http!
+        let http_gz = b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\n\r\n\x1f\x8b\x08\x00\xff\xfe\xab";
+        let r2 = inspect_payload(http_gz, "auto");
+        assert_eq!(r2.detected_protocol, "http");
+
+        // 3. Sticky POP3 "+OK\r\n" must stay pop3 (not stolen by Redis RESP)
+        let r3 = inspect_payload_with_context(b"+OK\r\n", "auto", Some("pop3"));
+        assert_eq!(r3.detected_protocol, "pop3");
+
+        // 4. Sticky IMAP tagged response "a001 OK Logged in\r\n" must stay imap
+        let r4 = inspect_payload_with_context(b"a001 OK Logged in\r\n", "auto", Some("imap"));
+        assert_eq!(r4.detected_protocol, "imap");
+
+        // 5. RFC 5389 STUN Binding Request
+        let mut stun = vec![0x00, 0x01, 0x00, 0x00, 0x21, 0x12, 0xa4, 0x42];
+        stun.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let r5 = inspect_payload(&stun, "auto");
+        assert_eq!(r5.detected_protocol, "stun");
+    }
+
+    #[test]
+    fn framing_flushes_malformed_mqtt_grpc_and_caps_unterminated_line() {
+        // 1. Definitively malformed MQTT fixed header (packet type 0) flushes immediately
+        let mut mqtt_bad = vec![0x00, 0x05, 0x01, 0x02];
+        let flushed = pop_next_frame(&mut mqtt_bad, "mqtt", "mqtt").expect("malformed mqtt flush");
+        assert_eq!(flushed, vec![0x00, 0x05, 0x01, 0x02]);
+        assert!(mqtt_bad.is_empty());
+
+        // 2. Definitively malformed MQTT 4th VLQ continuation byte flushes immediately
+        let mut mqtt_bad_vlq = vec![0x30, 0x80, 0x80, 0x80, 0x80];
+        let flushed_vlq =
+            pop_next_frame(&mut mqtt_bad_vlq, "mqtt", "mqtt").expect("malformed mqtt vlq flush");
+        assert_eq!(flushed_vlq, vec![0x30, 0x80, 0x80, 0x80, 0x80]);
+        assert!(mqtt_bad_vlq.is_empty());
+
+        // 3. Valid incomplete MQTT frame waits for remaining bytes
+        let mut mqtt_inc = vec![0x30, 0x05, 0x00, 0x01];
+        assert!(pop_next_frame(&mut mqtt_inc, "mqtt", "mqtt").is_none());
+        assert_eq!(mqtt_inc.len(), 4);
+
+        // 4. Malformed gRPC compression byte (>1), zero length, and >16 MiB length flush immediately
+        let mut grpc_bad_comp = vec![0x02, 0x00, 0x00, 0x00, 0x04, 1, 2, 3, 4];
+        assert_eq!(
+            pop_next_frame(&mut grpc_bad_comp, "grpc", "grpc"),
+            Some(vec![0x02, 0x00, 0x00, 0x00, 0x04, 1, 2, 3, 4])
+        );
+        assert!(grpc_bad_comp.is_empty());
+
+        let mut grpc_zero = vec![0x00, 0x00, 0x00, 0x00, 0x00];
+        assert_eq!(
+            pop_next_frame(&mut grpc_zero, "grpc", "grpc"),
+            Some(vec![0x00, 0x00, 0x00, 0x00, 0x00])
+        );
+
+        let mut grpc_huge = vec![0x00, 0x02, 0x00, 0x00, 0x00]; // 32 MiB > 16 MiB cap
+        assert_eq!(
+            pop_next_frame(&mut grpc_huge, "grpc", "grpc"),
+            Some(vec![0x00, 0x02, 0x00, 0x00, 0x00])
+        );
+
+        // 5. Valid incomplete gRPC header waits for payload
+        let mut grpc_inc = vec![0x00, 0x00, 0x00, 0x00, 0x0a, 1, 2];
+        assert!(pop_next_frame(&mut grpc_inc, "grpc", "grpc").is_none());
+        assert_eq!(grpc_inc.len(), 7);
+
+        // 6. Unterminated "line" buffer hitting MAX_FRAME_BUFFER_BYTES flushes instead of leaking
+        let mut huge_line = vec![b'A'; MAX_FRAME_BUFFER_BYTES];
+        let flushed_line = pop_next_frame(&mut huge_line, "line", "raw").expect("line cap flush");
+        assert_eq!(flushed_line.len(), MAX_FRAME_BUFFER_BYTES);
+        assert!(huge_line.is_empty());
+    }
+
+    #[test]
+    fn dpi_pop3_retr_sticky_redis_plus_guard_and_strict_imap() {
+        // 1. Sticky POP3 `RETR 1\r\n` must stay pop3 (not hijacked to ftp!)
+        let pop3_retr = inspect_payload_with_context(b"RETR 1\r\n", "auto", Some("pop3"));
+        assert_eq!(pop3_retr.detected_protocol, "pop3");
+
+        // Non-sticky FTP RETR still matches ftp
+        let ftp_retr = inspect_payload_with_context(b"RETR secret.txt\r\n", "auto", None);
+        assert_eq!(ftp_retr.detected_protocol, "ftp");
+
+        // 2. Redis '+' guard rejects empty "+\r\n" and multi-line POP3 "+OK\r\n..."
+        let empty_plus = inspect_payload_with_context(b"+\r\n", "auto", None);
+        assert_ne!(empty_plus.detected_protocol, "redis");
+
+        let multiline_pop3 =
+            inspect_payload_with_context(b"+OK\r\n1 120\r\n2 340\r\n.\r\n", "auto", None);
+        assert_eq!(multiline_pop3.detected_protocol, "pop3");
+
+        let redis_pong = inspect_payload_with_context(b"+PONG\r\n", "auto", None);
+        assert_eq!(redis_pong.detected_protocol, "redis");
+
+        // 3. Non-sticky IMAP must not false-match plain English sentences
+        let english1 = inspect_payload_with_context(b"Please login to continue", "auto", None);
+        assert_eq!(english1.detected_protocol, "text");
+        let english2 = inspect_payload_with_context(b"Please login to continue\r\n", "auto", None);
+        assert_eq!(english2.detected_protocol, "text");
+
+        // Valid non-sticky IMAP command with CRLF + digit tag + uppercase command still matches
+        let imap_cmd =
+            inspect_payload_with_context(b"a001 LOGIN alice s3cr3t\r\n", "auto", None);
+        assert_eq!(imap_cmd.detected_protocol, "imap");
+    }
+
+    #[test]
+    fn extract_tls_sni_respects_ext_len_bounds() {
+        fn build_client_hello(extensions: &[u8]) -> Vec<u8> {
+            let mut body = Vec::new();
+            body.extend_from_slice(&[0x03, 0x03]); // TLS 1.2
+            body.extend_from_slice(&[0u8; 32]); // random
+            body.push(0x00); // session_id len
+            body.extend_from_slice(&[0x00, 0x02, 0x13, 0x01]); // 1 cipher suite
+            body.extend_from_slice(&[0x01, 0x00]); // 1 compression method
+            body.extend_from_slice(&(extensions.len() as u16).to_be_bytes());
+            body.extend_from_slice(extensions);
+
+            let hs_len = body.len();
+            let mut hs = vec![
+                0x01,
+                ((hs_len >> 16) & 0xff) as u8,
+                ((hs_len >> 8) & 0xff) as u8,
+                (hs_len & 0xff) as u8,
+            ];
+            hs.extend_from_slice(&body);
+
+            let mut rec = vec![0x16, 0x03, 0x01];
+            rec.extend_from_slice(&(hs.len() as u16).to_be_bytes());
+            rec.extend_from_slice(&hs);
+            rec
+        }
+
+        // Malformed SNI ext: ext_len=6, name_len=20, followed by a second 24-byte extension
+        let mut bad_exts = Vec::new();
+        bad_exts.extend_from_slice(&[0x00, 0x00, 0x00, 0x06]); // SNI ext, len=6
+        bad_exts.extend_from_slice(&[0x00, 0x16, 0x00, 0x00, 0x14, b'x']);
+        bad_exts.extend_from_slice(&[0x00, 0x17, 0x00, 0x18]); // dummy ext len=24
+        bad_exts.extend_from_slice(&[b'b'; 24]);
+        let bad_hello = build_client_hello(&bad_exts);
+        assert_eq!(extract_tls_sni(&bad_hello), None);
+
+        // Valid SNI ext
+        let host = b"api.example.com";
+        let mut ok_exts = Vec::new();
+        ok_exts.extend_from_slice(&[0x00, 0x00]);
+        ok_exts.extend_from_slice(&((5 + host.len()) as u16).to_be_bytes());
+        ok_exts.extend_from_slice(&((3 + host.len()) as u16).to_be_bytes());
+        ok_exts.push(0x00);
+        ok_exts.extend_from_slice(&(host.len() as u16).to_be_bytes());
+        ok_exts.extend_from_slice(host);
+        let ok_hello = build_client_hello(&ok_exts);
+        assert_eq!(
+            extract_tls_sni(&ok_hello).as_deref(),
+            Some("api.example.com")
+        );
     }
 }

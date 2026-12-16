@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
 
 use super::ca_sha1_uppercase_hex;
-use super::dotfiles::{shell_escape_double_quoted, write_file_atomic};
+use super::dotfiles::{shell_escape_posix_single, write_file_atomic};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacProxyBackup {
@@ -452,40 +452,51 @@ pub fn launch_proxy_terminal(
     let script_path = runtime_dir.join("proxy-terminal.command");
     let ca_pem_s = ca_pem_path.to_string_lossy();
     let ca_bundle_s = ca_bundle_path.to_string_lossy();
+    let proxy_q = shell_escape_posix_single(proxy_url);
+    let no_proxy_q = shell_escape_posix_single(no_proxy);
+    let ca_bundle_q = shell_escape_posix_single(&ca_bundle_s);
+    let ca_pem_q = shell_escape_posix_single(&ca_pem_s);
+    let bin_dir = runtime_dir.join("bin");
+    let bin_dir_q = shell_escape_posix_single(&bin_dir.to_string_lossy());
     let mut script = String::new();
     script.push_str("#!/bin/sh\n");
-    script.push_str(&format!("export HTTP_PROXY=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
-    script.push_str(&format!("export http_proxy=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
-    script.push_str(&format!("export HTTPS_PROXY=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
-    script.push_str(&format!("export https_proxy=\"{}\"\n", shell_escape_double_quoted(proxy_url)));
+    script.push_str(&format!("export HTTP_PROXY={}\n", proxy_q));
+    script.push_str(&format!("export http_proxy={}\n", proxy_q));
+    script.push_str(&format!("export HTTPS_PROXY={}\n", proxy_q));
+    script.push_str(&format!("export https_proxy={}\n", proxy_q));
     // Do NOT export global ALL_PROXY=socks5h:// (breaks Python httpx/uv without socksio)
-    script.push_str(&format!("export NO_PROXY=\"{}\"\n", shell_escape_double_quoted(no_proxy)));
-    script.push_str(&format!("export no_proxy=\"{}\"\n", shell_escape_double_quoted(no_proxy)));
-    script.push_str(&format!("export SSL_CERT_FILE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-    script.push_str(&format!("export REQUESTS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-    script.push_str(&format!("export CURL_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-    script.push_str(&format!("export GIT_SSL_CAINFO=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-    script.push_str(&format!("export AWS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-    script.push_str(&format!("export PIP_CERT=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
-    script.push_str(&format!("export DENO_CERT=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
-    script.push_str(&format!("export NODE_EXTRA_CA_CERTS=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
-    script.push_str("export NODE_USE_ENV_PROXY=\"1\"\n");
-    let bin_dir = runtime_dir.join("bin");
-    script.push_str(&format!(
-        "case \":$PATH:\" in *\":{}:\"*) ;; *) export PATH=\"{}:$PATH\" ;; esac\n",
-        shell_escape_double_quoted(&bin_dir.to_string_lossy()),
-        shell_escape_double_quoted(&bin_dir.to_string_lossy())
-    ));
+    script.push_str(&format!("export NO_PROXY={}\n", no_proxy_q));
+    script.push_str(&format!("export no_proxy={}\n", no_proxy_q));
+    script.push_str(&format!("export SSL_CERT_FILE={}\n", ca_bundle_q));
+    script.push_str(&format!("export REQUESTS_CA_BUNDLE={}\n", ca_bundle_q));
+    script.push_str(&format!("export CURL_CA_BUNDLE={}\n", ca_bundle_q));
+    script.push_str(&format!("export GIT_SSL_CAINFO={}\n", ca_bundle_q));
+    script.push_str(&format!("export AWS_CA_BUNDLE={}\n", ca_bundle_q));
+    script.push_str(&format!("export PIP_CERT={}\n", ca_bundle_q));
+    script.push_str(&format!("export DENO_CERT={}\n", ca_pem_q));
+    script.push_str(&format!("export NODE_EXTRA_CA_CERTS={}\n", ca_pem_q));
+    script.push_str("export NODE_USE_ENV_PROXY='1'\n");
+    script.push_str(&format!("_RS_BIN={}\n", bin_dir_q));
+    script.push_str("case \":$PATH:\" in *\":$_RS_BIN:\"*) ;; *) export PATH=\"$_RS_BIN:$PATH\" ;; esac\n");
+    script.push_str("unset _RS_BIN\n");
     script.push_str("clear\n");
-    script.push_str("echo \"============================================================\"\n");
-    script.push_str(&format!("echo \" Rust Suite Proxy Terminal  |  Unified {}\"\n", proxy_url));
+    script.push_str("printf '%s\\n' '============================================================'\n");
+    let header_line = format!(" Rust Suite Proxy Terminal  |  Unified {}", proxy_url);
+    script.push_str(&format!(
+        "printf '%s\\n' {}\n",
+        shell_escape_posix_single(&header_line)
+    ));
     if let Some(s) = socks5_url {
-        script.push_str(&format!("echo \" Raw TCP / SOCKS5 (same port) |  {}\"\n", s));
-        script.push_str("echo \" Raw TCP helper: rustsuite-tcp <command>\"\n");
+        let socks_line = format!(" Raw TCP / SOCKS5 (same port) |  {}", s);
+        script.push_str(&format!(
+            "printf '%s\\n' {}\n",
+            shell_escape_posix_single(&socks_line)
+        ));
+        script.push_str("printf '%s\\n' ' Raw TCP helper: rustsuite-tcp <command>'\n");
     }
-    script.push_str("echo \" Claude, OpenCode, DSH, Codex, curl, python, node, git\"\n");
-    script.push_str("echo \" inherit proxy & CA cleanly. Close window when done.\"\n");
-    script.push_str("echo \"============================================================\"\n");
+    script.push_str("printf '%s\\n' ' Claude, OpenCode, DSH, Codex, curl, python, node, git'\n");
+    script.push_str("printf '%s\\n' ' inherit proxy & CA cleanly. Close window when done.'\n");
+    script.push_str("printf '%s\\n' '============================================================'\n");
     script.push_str("exec \"${SHELL:-/bin/zsh}\" -i\n");
 
     write_file_atomic(&script_path, script.as_bytes(), true)

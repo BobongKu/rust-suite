@@ -98,6 +98,7 @@ pub struct CaptureDiagnoseDto {
 struct CaptureRuntimeState {
     system_proxy_enabled: bool,
     system_socks_enabled: bool,
+    cli_bridge_active: bool,
     last_error: Option<String>,
     managed_dotfiles: Vec<PathBuf>,
     watchdog: Option<WatchdogHandle>,
@@ -402,6 +403,40 @@ fn build_persisted_state_locked(
     }
 }
 
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        const STILL_ACTIVE: u32 = 259;
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok != 0 && exit_code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 fn sync_watchdog_locked(
     g: &mut CaptureRuntimeState,
     state: &AppState,
@@ -409,7 +444,8 @@ fn sync_watchdog_locked(
     socks_port: Option<u16>,
 ) {
     let state_path = capture_state_path(state);
-    let any_external_state = g.system_proxy_enabled || !g.managed_dotfiles.is_empty();
+    let any_external_state =
+        g.system_proxy_enabled || g.cli_bridge_active || !g.managed_dotfiles.is_empty();
     let is_live = live_home_for_dotfiles(state).is_some();
 
     if any_external_state && is_live {
@@ -466,6 +502,7 @@ pub fn sync_live_agent_files(state: &AppState) {
     let (sys_proxy_on, sys_socks_on, capture_mode, watchdog_active) = {
         let mut g = state.mcp.capture.inner.lock().unwrap();
         g.managed_dotfiles = touched;
+        g.cli_bridge_active = cfg.agent_proxy_enabled && proxy_url.is_some();
         sync_watchdog_locked(
             &mut g,
             state,
@@ -701,13 +738,15 @@ pub fn set_capture_mode(
 
     let want_cli = matches!(mode, CaptureMode::Cli | CaptureMode::System);
     let want_sys = matches!(mode, CaptureMode::System);
-    {
+    let prev_agent_proxy_enabled = {
         let mut cfg = state.mcp.config.write().unwrap();
+        let prev = cfg.agent_proxy_enabled;
         cfg.agent_proxy_enabled = want_cli;
         let cloned = cfg.clone();
         drop(cfg);
         crate::mcp::persist_mcp_config(state, &cloned);
-    }
+        prev
+    };
 
     // Retire any legacy separate :1080 listener — the unified :8080 listener handles HTTP + SOCKS5
     crate::tcp_proxy::stop_managed_socks5_listener(state);
@@ -716,9 +755,19 @@ pub fn set_capture_mode(
         sync_effective_tls_passthrough(state);
     }
 
-    // Apply OS system proxy transition first; if enabling system proxy fails, keep CLI state clean
+    // Apply OS system proxy transition; if enabling system proxy fails, roll back CLI bridge state cleanly
     let sys_res = apply_system_proxy(state, want_sys);
     if let Err(err) = sys_res {
+        {
+            let mut cfg = state.mcp.config.write().unwrap();
+            cfg.agent_proxy_enabled = prev_agent_proxy_enabled;
+            let cloned = cfg.clone();
+            drop(cfg);
+            crate::mcp::persist_mcp_config(state, &cloned);
+        }
+        sync_live_agent_files(state);
+        let st = crate::mcp::current_status_dto(state);
+        state.mcp.emit_event("mcp-status-changed", st);
         return Err(err);
     }
     let _ = refresh_os_ca_trust(state);
@@ -729,7 +778,8 @@ pub fn set_capture_mode(
 
 /// One-click toggle for turnkey non-HTTP TCP / SOCKS5 traffic capture on the unified proxy port
 /// (`127.0.0.1:8080`, Auto-TLS SNI MITM + content-driven HTTP/WS vs TCP routing)
-/// and immediately syncs `ALL_PROXY`, `proxychains.conf`, `rustsuite-tcp`, and OS System SOCKS5 proxy.
+/// and immediately syncs `proxychains.conf`, `rustsuite-tcp` (which sets `ALL_PROXY` per-command),
+/// and OS System SOCKS5 proxy.
 pub fn set_tcp_capture_enabled(
     state: &Arc<AppState>,
     enabled: bool,
@@ -761,8 +811,16 @@ pub fn recover_stale_proxy_state_on_startup(state: &Arc<AppState>) {
     let legacy_backup_path = runtime_base_dir(state).join("system-proxy-backup.json");
 
     let recovered = if let Some(persisted) = load_capture_state(&state_path) {
-        restore_from_persisted_state(&persisted, &state_path);
-        true
+        if persisted.pid != 0
+            && persisted.pid != std::process::id()
+            && is_pid_alive(persisted.pid)
+        {
+            // Another live Rust Suite instance currently owns this persisted capture state.
+            false
+        } else {
+            restore_from_persisted_state(&persisted, &state_path);
+            true
+        }
     } else {
         if legacy_backup_path.exists() {
             let _ = fs::remove_file(&legacy_backup_path);
@@ -809,6 +867,7 @@ pub fn cleanup_on_exit(state: &Arc<AppState>) {
     let state_path = capture_state_path(state);
     let (managed, wd) = {
         let mut g = state.mcp.capture.inner.lock().unwrap();
+        g.cli_bridge_active = false;
         let m = std::mem::take(&mut g.managed_dotfiles);
         let w = g.watchdog.take();
         (m, w)
@@ -1175,6 +1234,10 @@ mod platform_proxy_tests {
         let env_txt = fs::read_to_string(runtime_dir.join("proxy-active.env")).unwrap();
         assert!(!env_txt.contains("ALL_PROXY=socks5h://"), "global ALL_PROXY=socks5h:// must be omitted: {}", env_txt);
         assert!(env_txt.contains("GIT_SSL_CAINFO="), "Proxy Terminal env must include GIT_SSL_CAINFO");
+        assert!(
+            env_txt.contains("unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE GIT_SSL_CAINFO AWS_CA_BUNDLE PIP_CERT DENO_CERT"),
+            "proxy-active.env unset must clean up GIT_SSL_CAINFO/AWS_CA_BUNDLE/PIP_CERT/DENO_CERT"
+        );
         assert!(managed.is_empty(), "home dotfiles must not be mutated");
         assert!(!fs::read_to_string(&curlrc).unwrap().contains("rust-suite-live-proxy"));
 
@@ -1289,8 +1352,8 @@ mod platform_proxy_tests {
         {
             let wrapper = fs::read_to_string(base.join("bin").join("rustsuite-tcp")).unwrap();
             assert!(wrapper.contains("socks5h://127.0.0.1:1089"));
-            assert!(wrapper.contains("NO_PROXY=\"localhost,127.0.0.1,opencode.ai\""));
-            assert!(wrapper.contains("NODE_USE_ENV_PROXY=\"1\""));
+            assert!(wrapper.contains("NO_PROXY='localhost,127.0.0.1,opencode.ai'"));
+            assert!(wrapper.contains("NODE_USE_ENV_PROXY='1'"));
             assert!(wrapper.contains("proxychains4"));
         }
 
@@ -1299,5 +1362,11 @@ mod platform_proxy_tests {
         assert!(!base.join("bin").join("rustsuite-tcp").exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_pid_alive_checks_current_and_zero_pids() {
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
     }
 }

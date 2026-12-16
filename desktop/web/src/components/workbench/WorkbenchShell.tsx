@@ -306,6 +306,8 @@ export function WorkbenchShell({
   const baseCompact = collapsed;
   const hoverExpanded = baseCompact && prefs.expandSidebarOnHover && hovered;
   const isCompact = baseCompact && !hoverExpanded;
+  const tcpAutoCaptureActive = Boolean(tunStatus?.running || captureStatus?.systemSocksEnabled);
+  const tcpAnyLive = tcpRunning || tcpAutoCaptureActive;
 
   const sidebarWidthClass = isCompact ? "w-12 px-1.5" : "w-[168px] px-2";
 
@@ -724,7 +726,7 @@ export function WorkbenchShell({
               const label = t(item.labelKey);
               const active = activeTool === item.id;
               const isMcpLive = item.id === "mcp" && mcpRunning;
-              const isTcpLive = item.id === "tcp" && tcpRunning && !tcpInterceptActive;
+              const isTcpLive = item.id === "tcp" && tcpAnyLive && !tcpInterceptActive;
               const showDot =
                 isMcpLive ||
                 isTcpLive ||
@@ -739,6 +741,7 @@ export function WorkbenchShell({
                   key={item.id}
                   type="button"
                   role="tab"
+                  tabIndex={active ? 0 : -1}
                   variant="ghost"
                   size={isIconOnly ? "icon" : "sm"}
                   aria-selected={active}
@@ -802,7 +805,7 @@ export function WorkbenchShell({
                 const label = t(item.labelKey);
                 const active = activeTool === item.id;
                 const isMcpLive = item.id === "mcp" && mcpRunning;
-                const isTcpLive = item.id === "tcp" && tcpRunning && !tcpInterceptActive;
+                const isTcpLive = item.id === "tcp" && tcpAnyLive && !tcpInterceptActive;
                 const showDot =
                   isMcpLive ||
                   isTcpLive ||
@@ -815,6 +818,7 @@ export function WorkbenchShell({
                     key={item.id}
                     type="button"
                     role="tab"
+                    tabIndex={active ? 0 : -1}
                     variant="ghost"
                     size="default"
                     aria-selected={active}
@@ -1241,7 +1245,6 @@ export function WorkbenchShell({
 
             {captureStatus && onCaptureStatusChange && (
               <CaptureControl
-                variant="statusBar"
                 status={captureStatus}
                 onStatusChange={onCaptureStatusChange}
                 tunStatus={tunStatus}
@@ -1255,6 +1258,9 @@ export function WorkbenchShell({
               <TunStatusPill
                 tunStatus={tunStatus}
                 onTunStatusChange={onTunStatusChange}
+                caUntrusted={Boolean(
+                  captureStatus?.osCaTrustSupported && !captureStatus?.caTrustedInOs,
+                )}
                 onNotifyError={onCaptureNotifyError}
               />
             )}
@@ -1272,7 +1278,7 @@ export function WorkbenchShell({
                   "h-1.5 w-1.5 shrink-0 rounded-full",
                   tcpInterceptActive
                     ? "bg-[var(--warn-fg)]"
-                    : tcpRunning || Boolean(tunStatus?.running)
+                    : tcpAnyLive
                       ? "bg-[var(--ok-fg)]"
                       : "bg-muted-foreground/60",
                 )}
@@ -1281,7 +1287,7 @@ export function WorkbenchShell({
               <span>
                 {tcpInterceptActive
                   ? t("shell.statusTcpIntercept")
-                  : tunStatus?.running
+                  : tcpAutoCaptureActive
                     ? t("shell.statusTcpAuto")
                     : tcpRunning
                       ? t("shell.statusTcpActive")

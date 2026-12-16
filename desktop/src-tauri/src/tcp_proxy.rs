@@ -6,16 +6,22 @@ pub use crate::tcp_codec::{
     TcpCodecStageDto, TcpFramingRuleDto, TcpKeyValueDto,
 };
 use rustls::pki_types::ServerName;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{
+    IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
+};
 use std::sync::Condvar;
 
 const MAX_TCP_HISTORY: usize = 2000;
+const MAX_TCP_ACTIVE_CONNECTIONS: usize = 1024;
+const RELAY_WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_OUTBOUND_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 const TCP_CODEC_KEY: &str = "tcp.codec.v2.json";
 const TCP_CODEC_PROFILES_KEY: &str = "tcp.codec.profiles.v1.json";
 pub const MANAGED_SOCKS5_NAME: &str = "Managed SOCKS5 Capture";
-#[allow(dead_code)]
+#[cfg(test)]
 pub const DEFAULT_SOCKS5_PORT: u16 = 1080;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -340,6 +346,13 @@ fn next_packet_seq(state: &AppState, connection_id: u64) -> u64 {
     *counter
 }
 
+fn cleanup_connection_runtime(state: &AppState, conn_id: u64) {
+    state.tcp.conn_protocols.lock().unwrap().remove(&conn_id);
+    state.tcp.conn_processes.lock().unwrap().remove(&conn_id);
+    state.tcp.conn_seq.lock().unwrap().remove(&conn_id);
+    state.tcp.runtime.lock().unwrap().clear_connection_streams(conn_id);
+}
+
 fn redecrypt_history_chronological(
     state: &AppState,
     filter_listener_id: Option<u64>,
@@ -352,20 +365,53 @@ fn redecrypt_history_chronological(
     };
     let fallback_codec = state.tcp.default_codec.read().unwrap().clone();
 
-    let mut rt = state.tcp.runtime.lock().unwrap();
+    // Snapshot history first so neither state.tcp.history nor state.tcp.runtime is held
+    // across heavy crypto/KDF/Rhai script execution.
+    let work_packets: Vec<TcpPacketDto> = state.tcp.history.lock().unwrap().clone();
+    let mut affected_cids: HashSet<u64> = HashSet::new();
     if let Some(cid) = filter_connection_id {
+        affected_cids.insert(cid);
+    }
+    for pkt in &work_packets {
+        if let Some(lid) = filter_listener_id {
+            if pkt.listener_id != lid {
+                continue;
+            }
+        }
+        if let Some(cid) = filter_connection_id {
+            if pkt.connection_id != cid {
+                continue;
+            }
+        }
+        affected_cids.insert(pkt.connection_id);
+    }
+
+    let mut work_rt = if filter_listener_id.is_none() && filter_connection_id.is_none() {
+        CodecRuntimeState::default()
+    } else if let Some(cid) = filter_connection_id {
+        let mut rt = state.tcp.runtime.lock().unwrap().clone_for_connection(cid);
         rt.clear_connection_streams(cid);
         rt.vars.remove(&cid);
         rt.script_sessions.remove(&cid);
+        rt
     } else {
-        rt.clear_all_streams();
-        rt.vars.clear();
-        rt.script_sessions.clear();
-    }
-    rt.apply_manual_overrides(&overrides);
+        let mut rt = CodecRuntimeState::default();
+        for &cid in &affected_cids {
+            rt.clear_connection_streams(cid);
+        }
+        rt
+    };
+    work_rt.apply_manual_overrides(&overrides);
 
-    let mut hist = state.tcp.history.lock().unwrap();
-    for pkt in hist.iter_mut() {
+    type DecryptPatch = (
+        Option<String>,
+        Option<ProtocolInspectionDto>,
+        Option<String>,
+        Option<String>,
+    );
+    let mut updates: HashMap<u64, DecryptPatch> = HashMap::new();
+
+    for pkt in &work_packets {
         if let Some(lid) = filter_listener_id {
             if pkt.listener_id != lid {
                 continue;
@@ -382,10 +428,7 @@ fn redecrypt_history_chronological(
             .unwrap_or(&fallback_codec);
 
         if !cfg.enabled {
-            pkt.decrypted_base64 = None;
-            pkt.decrypted_parsed = None;
-            pkt.decrypt_error = None;
-            pkt.decrypted_algorithm = None;
+            updates.insert(pkt.id, (None, None, None, None));
             continue;
         }
         let raw = base64::engine::general_purpose::STANDARD
@@ -397,26 +440,44 @@ fn redecrypt_history_chronological(
             direction: &pkt.direction,
             target: &pkt.target,
         };
-        let res = decrypt_packet_detailed(&raw, &pkt.parsed, &meta, cfg, &mut rt, false);
-        if res.ok {
-            pkt.decrypted_base64 = Some(res.plaintext_base64);
-            pkt.decrypted_parsed = Some(res.parsed);
-            pkt.decrypt_error = None;
-            pkt.decrypted_algorithm = if res.algorithm.is_empty() {
-                None
-            } else {
-                Some(res.algorithm)
-            };
+        let res = decrypt_packet_detailed(&raw, &pkt.parsed, &meta, cfg, &mut work_rt, false);
+        let patch = if res.ok {
+            (
+                Some(res.plaintext_base64),
+                Some(res.parsed),
+                None,
+                if res.algorithm.is_empty() {
+                    None
+                } else {
+                    Some(res.algorithm)
+                },
+            )
         } else if res.skipped {
-            pkt.decrypted_base64 = None;
-            pkt.decrypted_parsed = None;
-            pkt.decrypt_error = None;
-            pkt.decrypted_algorithm = None;
+            (None, None, None, None)
         } else {
-            pkt.decrypted_base64 = None;
-            pkt.decrypted_parsed = None;
-            pkt.decrypt_error = res.error;
-            pkt.decrypted_algorithm = None;
+            (None, None, res.error, None)
+        };
+        updates.insert(pkt.id, patch);
+    }
+
+    {
+        let mut rt = state.tcp.runtime.lock().unwrap();
+        if filter_listener_id.is_none() && filter_connection_id.is_none() {
+            *rt = work_rt;
+        } else {
+            for &cid in &affected_cids {
+                rt.merge_connection_state(&work_rt, cid);
+            }
+        }
+    }
+
+    let mut hist = state.tcp.history.lock().unwrap();
+    for pkt in hist.iter_mut() {
+        if let Some((dec_b64, dec_parsed, dec_err, dec_algo)) = updates.remove(&pkt.id) {
+            pkt.decrypted_base64 = dec_b64;
+            pkt.decrypted_parsed = dec_parsed;
+            pkt.decrypt_error = dec_err;
+            pkt.decrypted_algorithm = dec_algo;
         }
     }
     state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
@@ -779,12 +840,20 @@ fn push_tcp_packet(
 
     let mut hist = state.tcp.history.lock().unwrap();
     hist.push(dto.clone());
-    if hist.len() > MAX_TCP_HISTORY {
+    let evicted_live_cids: Option<HashSet<u64>> = if hist.len() > MAX_TCP_HISTORY {
         let excess = hist.len() - MAX_TCP_HISTORY;
         hist.drain(0..excess);
-    }
+        Some(hist.iter().map(|p| p.connection_id).collect())
+    } else {
+        None
+    };
     state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
     drop(hist);
+    if let Some(live_cids) = evicted_live_cids {
+        let mut rt = state.tcp.runtime.lock().unwrap();
+        rt.vars.retain(|cid, _| live_cids.contains(cid));
+        rt.script_sessions.retain(|cid, _| live_cids.contains(cid));
+    }
     state.tcp.emit_event("tcp-packet-added", dto.clone());
     crate::project::mark_project_dirty(state);
     dto
@@ -812,8 +881,11 @@ fn maybe_intercept_packet(
     tls: bool,
     protocol_hint: &str,
     bytes: Vec<u8>,
+    stop_flag: Option<&AtomicBool>,
 ) -> InterceptDecision {
-    if !state.tcp.intercept_enabled.load(Ordering::SeqCst) {
+    if !state.tcp.intercept_enabled.load(Ordering::SeqCst)
+        || stop_flag.is_some_and(|sf| sf.load(Ordering::SeqCst))
+    {
         return InterceptDecision::Forward(bytes, false);
     }
     if direction == "C->S" && !state.tcp.intercept_c2s.load(Ordering::SeqCst) {
@@ -850,7 +922,7 @@ fn maybe_intercept_packet(
     }
     let codec_cfg = resolve_codec_for_listener(state, listener_id);
 
-    // Clone runtime for preview so stateful stream ciphers do not advance twice before push_tcp_packet
+    // Clone only this connection's runtime for preview so stateful stream ciphers do not advance twice
     let (decrypted_base64, decrypted_parsed, decrypt_error, decrypted_algorithm) =
         if codec_cfg.enabled {
             let meta = PacketMeta {
@@ -859,7 +931,12 @@ fn maybe_intercept_packet(
                 direction,
                 target,
             };
-            let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone();
+            let mut rt_snapshot = state
+                .tcp
+                .runtime
+                .lock()
+                .unwrap()
+                .clone_for_connection(connection_id);
             let res =
                 decrypt_packet_detailed(&bytes, &parsed, &meta, &codec_cfg, &mut rt_snapshot, false);
             if res.ok {
@@ -903,8 +980,16 @@ fn maybe_intercept_packet(
         decrypted_algorithm,
     };
     let decision_pair = Arc::new((Mutex::new(None), Condvar::new()));
+    if listener_id == 0 && !state.proxy.any_running() {
+        return InterceptDecision::Forward(bytes, false);
+    }
     {
         let mut q = state.tcp.pending.lock().unwrap();
+        if !state.tcp.intercept_enabled.load(Ordering::SeqCst)
+            || stop_flag.is_some_and(|sf| sf.load(Ordering::SeqCst))
+        {
+            return InterceptDecision::Forward(bytes, false);
+        }
         q.push(PendingTcpIntercept {
             dto,
             decision: Arc::clone(&decision_pair),
@@ -919,8 +1004,30 @@ fn maybe_intercept_packet(
             .wait_timeout(guard, Duration::from_millis(250))
             .unwrap();
         guard = g;
-        if guard.is_none() && !state.tcp.intercept_enabled.load(Ordering::SeqCst) {
-            return InterceptDecision::Forward(bytes, false);
+        let should_release = !state.tcp.intercept_enabled.load(Ordering::SeqCst)
+            || stop_flag.is_some_and(|sf| sf.load(Ordering::SeqCst))
+            || (listener_id == 0 && !state.proxy.any_running());
+        if guard.is_none() && should_release {
+            drop(guard);
+            let removed = {
+                let mut q = state.tcp.pending.lock().unwrap();
+                if let Some(pos) = q.iter().position(|p| p.dto.id == id) {
+                    q.remove(pos);
+                    true
+                } else {
+                    false
+                }
+            };
+            if removed {
+                emit_pending_queue(state);
+                state
+                    .tcp
+                    .emit_event("tcp-status-changed", current_tcp_status(state));
+            }
+            let mut final_guard = lock.lock().unwrap();
+            return final_guard
+                .take()
+                .unwrap_or(InterceptDecision::Forward(bytes, false));
         }
     }
     guard.take().unwrap_or(InterceptDecision::Forward(bytes, false))
@@ -932,6 +1039,21 @@ pub fn resolve_intercept_item(
     action: &str,
     edited_base64: Option<&str>,
 ) -> Result<(), String> {
+    let is_drop = action.eq_ignore_ascii_case("drop");
+    let decoded_edit = if !is_drop {
+        if let Some(b64) = edited_base64 {
+            let trimmed = b64.trim();
+            let edited_bytes = base64::engine::general_purpose::STANDARD
+                .decode(trimmed.as_bytes())
+                .map_err(|e| format!("Invalid edited base64: {}", e))?;
+            Some((edited_bytes, trimmed.to_string()))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let removed = {
         let mut q = state.tcp.pending.lock().unwrap();
         if let Some(pos) = q.iter().position(|p| p.dto.id == id) {
@@ -944,13 +1066,10 @@ pub fn resolve_intercept_item(
         return Err("Intercept item not found".to_string());
     };
 
-    let dec = if action.eq_ignore_ascii_case("drop") {
+    let dec = if is_drop {
         InterceptDecision::Drop
-    } else if let Some(b64) = edited_base64 {
-        let edited_bytes = base64::engine::general_purpose::STANDARD
-            .decode(b64.trim().as_bytes())
-            .map_err(|e| format!("Invalid edited base64: {}", e))?;
-        let changed = b64.trim() != item.dto.raw_base64;
+    } else if let Some((edited_bytes, trimmed)) = decoded_edit {
+        let changed = trimmed != item.dto.raw_base64;
         InterceptDecision::Forward(edited_bytes, changed)
     } else {
         let orig = base64::engine::general_purpose::STANDARD
@@ -964,6 +1083,34 @@ pub fn resolve_intercept_item(
     cvar.notify_all();
     emit_pending_queue(state);
     Ok(())
+}
+
+fn release_listener_intercepts(state: &AppState, listener_id: u64) {
+    let released: Vec<PendingTcpIntercept> = {
+        let mut q = state.tcp.pending.lock().unwrap();
+        let mut matching = Vec::new();
+        let mut idx = 0;
+        while idx < q.len() {
+            if q[idx].dto.listener_id == listener_id {
+                matching.push(q.remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+        matching
+    };
+    if released.is_empty() {
+        return;
+    }
+    for item in released {
+        let orig = base64::engine::general_purpose::STANDARD
+            .decode(item.dto.raw_base64.as_bytes())
+            .unwrap_or_default();
+        let (lock, cvar) = &*item.decision;
+        *lock.lock().unwrap() = Some(InterceptDecision::Forward(orig, false));
+        cvar.notify_all();
+    }
+    emit_pending_queue(state);
 }
 
 pub fn resolve_all_intercepts(state: &AppState, action: &str) {
@@ -1125,18 +1272,51 @@ impl StreamEndpoint {
         }
     }
 
-    fn write_all_reliable(&mut self, data: &[u8]) -> io::Result<()> {
+    fn wants_write(&self) -> bool {
+        match self {
+            StreamEndpoint::Plain(_) => false,
+            StreamEndpoint::TlsServer(_, conn) => conn.wants_write(),
+            StreamEndpoint::TlsClient(_, conn) => conn.wants_write(),
+        }
+    }
+
+    fn write_all_reliable_with_deadline(
+        &mut self,
+        data: &[u8],
+        stall_timeout: Duration,
+        stop_flag: Option<&AtomicBool>,
+    ) -> io::Result<()> {
         if data.is_empty() {
             return Ok(());
         }
+        let mut deadline = std::time::Instant::now() + stall_timeout;
+        let check_abort = |deadline: std::time::Instant| -> io::Result<()> {
+            if stop_flag.is_some_and(|sf| sf.load(Ordering::SeqCst)) {
+                return Err(io::Error::new(
+                    ErrorKind::Interrupted,
+                    "Listener stopped during write",
+                ));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    ErrorKind::TimedOut,
+                    "Peer write stall timeout",
+                ));
+            }
+            Ok(())
+        };
         match self {
             StreamEndpoint::Plain(sock) => {
                 let mut offset = 0;
                 while offset < data.len() {
                     match sock.write(&data[offset..]) {
                         Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
-                        Ok(n) => offset += n,
+                        Ok(n) => {
+                            offset += n;
+                            deadline = std::time::Instant::now() + stall_timeout;
+                        }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            check_abort(deadline)?;
                             thread::sleep(Duration::from_millis(1));
                         }
                         Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -1150,8 +1330,11 @@ impl StreamEndpoint {
                 while conn.wants_write() {
                     match conn.write_tls(sock) {
                         Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
-                        Ok(_) => {}
+                        Ok(_) => {
+                            deadline = std::time::Instant::now() + stall_timeout;
+                        }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            check_abort(deadline)?;
                             thread::sleep(Duration::from_millis(1));
                         }
                         Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -1165,8 +1348,11 @@ impl StreamEndpoint {
                 while conn.wants_write() {
                     match conn.write_tls(sock) {
                         Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
-                        Ok(_) => {}
+                        Ok(_) => {
+                            deadline = std::time::Instant::now() + stall_timeout;
+                        }
                         Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            check_abort(deadline)?;
                             thread::sleep(Duration::from_millis(1));
                         }
                         Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -1177,20 +1363,231 @@ impl StreamEndpoint {
             }
         }
     }
+
+    fn write_all_reliable(&mut self, data: &[u8]) -> io::Result<()> {
+        self.write_all_reliable_with_deadline(data, RELAY_WRITE_STALL_TIMEOUT, None)
+    }
+}
+
+struct OutboundQueue {
+    buf: VecDeque<u8>,
+    eof_pending: bool,
+    eof_sent: bool,
+    stalled_since: Option<std::time::Instant>,
+}
+
+impl OutboundQueue {
+    fn new() -> Self {
+        Self {
+            buf: VecDeque::new(),
+            eof_pending: false,
+            eof_sent: false,
+            stalled_since: None,
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        if !data.is_empty() {
+            self.buf.extend(data);
+        }
+    }
+
+    fn mark_eof(&mut self) {
+        self.eof_pending = true;
+    }
+
+    fn is_full(&self) -> bool {
+        self.buf.len() >= MAX_OUTBOUND_QUEUE_BYTES
+    }
+
+    fn has_pending(&self, ep: &StreamEndpoint) -> bool {
+        !self.buf.is_empty() || ep.wants_write()
+    }
+
+    fn is_finished(&self, ep: &StreamEndpoint) -> bool {
+        !self.has_pending(ep) && (!self.eof_pending || self.eof_sent)
+    }
+
+    fn flush_nonblocking(
+        &mut self,
+        ep: &mut StreamEndpoint,
+        stall_timeout: Duration,
+    ) -> io::Result<bool> {
+        let mut progressed = false;
+        match ep {
+            StreamEndpoint::Plain(sock) => {
+                while !self.buf.is_empty() {
+                    let (front, _) = self.buf.as_slices();
+                    if front.is_empty() {
+                        break;
+                    }
+                    match sock.write(front) {
+                        Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
+                        Ok(n) => {
+                            self.buf.drain(..n);
+                            progressed = true;
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            StreamEndpoint::TlsServer(sock, conn) => loop {
+                if !conn.wants_write() && !self.buf.is_empty() {
+                    let (front, _) = self.buf.as_slices();
+                    let take = front.len().min(64 * 1024);
+                    if take > 0 {
+                        conn.writer().write_all(&front[..take])?;
+                        self.buf.drain(..take);
+                        progressed = true;
+                    }
+                }
+                if !conn.wants_write() {
+                    break;
+                }
+                let mut blocked = false;
+                while conn.wants_write() {
+                    match conn.write_tls(sock) {
+                        Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
+                        Ok(_) => {
+                            progressed = true;
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            blocked = true;
+                            break;
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                if blocked || self.buf.is_empty() {
+                    break;
+                }
+            },
+            StreamEndpoint::TlsClient(sock, conn) => loop {
+                if !conn.wants_write() && !self.buf.is_empty() {
+                    let (front, _) = self.buf.as_slices();
+                    let take = front.len().min(64 * 1024);
+                    if take > 0 {
+                        conn.writer().write_all(&front[..take])?;
+                        self.buf.drain(..take);
+                        progressed = true;
+                    }
+                }
+                if !conn.wants_write() {
+                    break;
+                }
+                let mut blocked = false;
+                while conn.wants_write() {
+                    match conn.write_tls(sock) {
+                        Ok(0) => return Err(io::Error::from(ErrorKind::WriteZero)),
+                        Ok(_) => {
+                            progressed = true;
+                        }
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                            blocked = true;
+                            break;
+                        }
+                        Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                        Err(e) => return Err(e),
+                    }
+                }
+                if blocked || self.buf.is_empty() {
+                    break;
+                }
+            },
+        }
+
+        if progressed {
+            self.stalled_since = None;
+        } else if self.has_pending(ep) {
+            let since = *self.stalled_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= stall_timeout {
+                return Err(io::Error::new(
+                    ErrorKind::TimedOut,
+                    "Peer write stall timeout",
+                ));
+            }
+        } else {
+            self.stalled_since = None;
+        }
+
+        if self.eof_pending && !self.eof_sent && !self.has_pending(ep) {
+            ep.shutdown_write();
+            self.eof_sent = true;
+            progressed = true;
+        }
+        Ok(progressed)
+    }
+}
+
+fn peek_tls_client_hello_full(
+    client: &TcpStream,
+    initial_len: usize,
+    buf: &mut [u8; 4096],
+) -> Vec<u8> {
+    let mut total = initial_len.min(buf.len());
+    let deadline = std::time::Instant::now() + Duration::from_millis(30);
+    loop {
+        let want = if total >= 5 {
+            let record_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+            5usize.saturating_add(record_len).min(buf.len())
+        } else {
+            64
+        };
+        if total >= want || std::time::Instant::now() >= deadline {
+            break;
+        }
+        match client.peek(buf) {
+            Ok(0) => break,
+            Ok(m) if m > total => total = m.min(buf.len()),
+            Ok(_) => thread::sleep(Duration::from_millis(1)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => break,
+        }
+    }
+    buf[..total].to_vec()
 }
 
 fn accept_client_tls(
     state: &AppState,
     mut sock: TcpStream,
     fallback_host: &str,
-) -> io::Result<(StreamEndpoint, String)> {
+    alpn_override: Option<&[&[u8]]>,
+) -> io::Result<(StreamEndpoint, String, Option<String>)> {
     let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = sock.set_write_timeout(Some(Duration::from_secs(5)));
-    // Peek up to 2048 bytes so post-quantum TLS 1.3 ClientHellos (e.g. X25519MLKEM768) still yield SNI.
-    let mut peek_buf = [0u8; 2048];
-    let sni = match sock.peek(&mut peek_buf) {
-        Ok(n) if n > 5 => protocols::extract_tls_sni(&peek_buf[..n]),
-        _ => None,
+    // Wait briefly for the full TLS ClientHello record (up to 4096 bytes) so fragmented
+    // or post-quantum TLS 1.3 ClientHellos (e.g. X25519MLKEM768) still yield SNI & ALPN.
+    let mut peek_buf = [0u8; 4096];
+    let hello = match sock.peek(&mut peek_buf) {
+        Ok(n) if n > 0 => {
+            let _ = sock.set_nonblocking(true);
+            let full = peek_tls_client_hello_full(&sock, n, &mut peek_buf);
+            let _ = sock.set_nonblocking(false);
+            full
+        }
+        _ => Vec::new(),
+    };
+    let sni = if hello.len() > 5 {
+        protocols::extract_tls_sni(&hello)
+    } else {
+        None
+    };
+    let alpn_offers = if hello.len() > 5 {
+        protocols::extract_tls_alpn(&hello)
+    } else {
+        Vec::new()
+    };
+    let pure_h2 = alpn_offers.iter().any(|p| p == "h2")
+        && !alpn_offers.iter().any(|p| p == "http/1.1");
+    let alpn_slice: &[&[u8]] = match alpn_override {
+        Some(slice) => slice,
+        None if pure_h2 => &[b"h2"],
+        None => &[],
     };
     let cert_host = sni
         .clone()
@@ -1202,18 +1599,30 @@ fn accept_client_tls(
                 fallback_host.to_string()
             }
         });
-    let srv_cfg = state.proxy.ca().context_for_host(&cert_host)?;
+    let srv_cfg = state
+        .proxy
+        .ca()
+        .context_for_with_alpn(&cert_host, None, alpn_slice)?;
     let mut conn = rustls::ServerConnection::new(srv_cfg)
         .map_err(|e| io::Error::other(format!("TLS server init failed: {}", e)))?;
     while conn.is_handshaking() {
         conn.complete_io(&mut sock)?;
     }
-    Ok((StreamEndpoint::TlsServer(sock, conn), cert_host))
+    let negotiated_alpn = conn
+        .alpn_protocol()
+        .and_then(|p| std::str::from_utf8(p).ok())
+        .map(|s| s.to_string());
+    Ok((StreamEndpoint::TlsServer(sock, conn), cert_host, negotiated_alpn))
 }
 
 fn dial_tcp_multi_addr(host: &str, port: u16, timeout_ms: u64) -> io::Result<TcpStream> {
-    let addr_str = format!("{}:{}", host, port);
-    let mut addrs: Vec<std::net::SocketAddr> = addr_str.to_socket_addrs()?.collect();
+    let clean = host.trim().trim_start_matches('[').trim_end_matches(']');
+    let addr_str = if clean.contains(':') {
+        format!("[{}]:{}", clean, port)
+    } else {
+        format!("{}:{}", clean, port)
+    };
+    let mut addrs: Vec<SocketAddr> = addr_str.to_socket_addrs()?.collect();
     if addrs.is_empty() {
         return Err(io::Error::new(
             ErrorKind::AddrNotAvailable,
@@ -1268,13 +1677,13 @@ fn upgrade_upstream_tls_with_alpn(
     let sni_host = tls_sni_override
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .unwrap_or(host);
-    let mut cli_cfg = network_config::context(sni_host, &[])?;
-    if let Some(proto) = alpn.filter(|p| !p.trim().is_empty()) {
-        let mut owned = (*cli_cfg).clone();
-        owned.alpn_protocols = vec![proto.as_bytes().to_vec()];
-        cli_cfg = Arc::new(owned);
-    }
+        .unwrap_or(host)
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let cli_cfg = match alpn.map(str::trim).filter(|p| !p.is_empty()) {
+        Some(proto) => network_config::context(sni_host, &[proto])?,
+        None => network_config::context(sni_host, &[])?,
+    };
     let server_name = if let Ok(ip) = sni_host.parse::<IpAddr>() {
         ServerName::IpAddress(ip.into())
     } else {
@@ -1393,21 +1802,109 @@ fn socks5_error_code(err: &io::Error) -> u8 {
     }
 }
 
+fn is_tcp_self_loop_target(
+    target_host: &str,
+    target_port: u16,
+    listener_addr: SocketAddr,
+) -> bool {
+    if target_port == 0 || target_port != listener_addr.port() {
+        return false;
+    }
+    let h = target_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost")
+        || h == "127.0.0.1"
+        || h == "::1"
+        || h == "0.0.0.0"
+        || h == "::"
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<IpAddr>() {
+        if ip.is_loopback() || ip.is_unspecified() || ip == listener_addr.ip() {
+            return true;
+        }
+        if let IpAddr::V6(v6) = ip {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                if v4.is_loopback()
+                    || v4.is_unspecified()
+                    || IpAddr::V4(v4) == listener_addr.ip()
+                {
+                    return true;
+                }
+            }
+        }
+        if listener_addr.ip().is_unspecified() {
+            return LocalAddresses::all().iter().any(|addr| {
+                let bare = addr.split('%').next().unwrap_or(addr);
+                bare.parse::<IpAddr>().ok() == Some(ip)
+            });
+        }
+    }
+    false
+}
+
+fn is_forward_self_loop(
+    bind_host: &str,
+    listen_port: u16,
+    target_host: &str,
+    target_port: u16,
+) -> bool {
+    if listen_port == 0 || listen_port != target_port {
+        return false;
+    }
+    let bh = bind_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let th = target_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if bh.eq_ignore_ascii_case(th) {
+        return true;
+    }
+    if let Ok(bind_ip) = bh.parse::<IpAddr>() {
+        return is_tcp_self_loop_target(th, target_port, SocketAddr::new(bind_ip, listen_port));
+    }
+    if bh.eq_ignore_ascii_case("localhost") {
+        return is_tcp_self_loop_target(
+            th,
+            target_port,
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), listen_port),
+        );
+    }
+    false
+}
+
+struct ActiveConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 enum RacePeekResult {
-    ClientTls(Option<String>),
+    ClientTls {
+        sni: Option<String>,
+        alpn: Vec<String>,
+    },
     Plain,
 }
 
 /// Zero-latency bidirectional race peek:
 /// - If upstream sends a greeting banner first (SSH, MySQL, SMTP, FTP, IMAP, POP3) -> Plain in 0ms!
-/// - If client sends TLS ClientHello (0x16 0x03 0x00..0x04) -> ClientTls(SNI) in 0ms!
+/// - If client sends TLS ClientHello (0x16 0x03 0x00..0x04) -> ClientTls { sni, alpn } in 0ms!
 /// - If client sends non-TLS bytes (Redis, HTTP, MQTT, Postgres, custom binary) -> Plain in 0ms!
 /// - Only waits up to 150ms when BOTH sides are completely silent (interactive nc).
 fn race_detect_tls_or_banner(client: &TcpStream, upstream: &TcpStream) -> RacePeekResult {
     let _ = client.set_nonblocking(true);
     let _ = upstream.set_nonblocking(true);
     let deadline = std::time::Instant::now() + Duration::from_millis(150);
-    let mut cbuf = [0u8; 2048];
+    let mut cbuf = [0u8; 4096];
     let mut sbuf = [0u8; 64];
     let mut outcome = RacePeekResult::Plain;
 
@@ -1419,29 +1916,25 @@ fn race_detect_tls_or_banner(client: &TcpStream, upstream: &TcpStream) -> RacePe
             }
             Ok(n) if n >= 3 => {
                 if cbuf[0] == 0x16 && cbuf[1] == 0x03 && cbuf[2] <= 0x04 {
-                    // Briefly wait up to 15ms if only record header arrived so SNI is present
-                    let mut total = n;
-                    if total < 43 {
-                        let sni_wait = std::time::Instant::now() + Duration::from_millis(15);
-                        while std::time::Instant::now() < sni_wait {
-                            if let Ok(m) = client.peek(&mut cbuf) {
-                                total = m;
-                                if total >= 43 {
-                                    break;
-                                }
-                            }
-                            thread::sleep(Duration::from_millis(1));
-                        }
-                    }
-                    let sni = if total > 5 {
-                        protocols::extract_tls_sni(&cbuf[..total])
+                    let hello = peek_tls_client_hello_full(client, n, &mut cbuf);
+                    let sni = if hello.len() > 5 {
+                        protocols::extract_tls_sni(&hello)
                     } else {
                         None
                     };
-                    outcome = RacePeekResult::ClientTls(sni);
+                    let alpn = if hello.len() > 5 {
+                        protocols::extract_tls_alpn(&hello)
+                    } else {
+                        Vec::new()
+                    };
+                    outcome = RacePeekResult::ClientTls { sni, alpn };
                 } else {
                     outcome = RacePeekResult::Plain;
                 }
+                break;
+            }
+            Ok(n) if n > 0 && cbuf[0] != 0x16 => {
+                outcome = RacePeekResult::Plain;
                 break;
             }
             Ok(_) => {}
@@ -1480,14 +1973,15 @@ fn race_detect_tls_or_banner(client: &TcpStream, upstream: &TcpStream) -> RacePe
 fn handle_tcp_connection(
     state: Arc<AppState>,
     listener_id: u64,
+    listener_addr: SocketAddr,
     mut client_raw: TcpStream,
     cfg: TcpListenerConfigDto,
     stop_flag: Arc<AtomicBool>,
     active_counter: Arc<AtomicUsize>,
     packet_counter: Arc<AtomicU64>,
 ) {
+    let _active_guard = ActiveConnGuard(active_counter);
     let conn_id = state.tcp.next_conn_id.fetch_add(1, Ordering::SeqCst);
-    active_counter.fetch_add(1, Ordering::SeqCst);
     let _ = client_raw.set_nonblocking(false);
     let _ = client_raw.set_nodelay(true);
     if let (Ok(peer), Ok(local)) = (client_raw.peer_addr(), client_raw.local_addr()) {
@@ -1505,70 +1999,102 @@ fn handle_tcp_connection(
 
     let result: io::Result<()> = (|| {
         let mut passthrough_bypass = false;
-        let (target_host, target_port, upstream_raw, is_tls_client, is_tls_upstream, peeked_sni) =
-            if cfg.mode == "socks5" {
-                let (h, p) = read_socks5_connect_request(&mut client_raw)?;
-                let up_sock = match dial_tcp_multi_addr(&h, p, 6000) {
-                    Ok(sock) => sock,
-                    Err(e) => {
-                        let _ = send_socks5_reply(&mut client_raw, socks5_error_code(&e), None);
-                        return Err(e);
-                    }
-                };
-                send_socks5_reply(&mut client_raw, 0x00, up_sock.local_addr().ok())?;
+        let (
+            target_host,
+            target_port,
+            upstream_raw,
+            is_tls_client,
+            is_tls_upstream,
+            peeked_sni,
+            peeked_alpn,
+        ) = if cfg.mode == "socks5" {
+            let (h, p) = read_socks5_connect_request(&mut client_raw)?;
+            if is_tcp_self_loop_target(&h, p, listener_addr) {
+                let _ = send_socks5_reply(&mut client_raw, 0x02, None);
+                return Err(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!("Refused SOCKS5 self-loop connection to {}:{}", h, p),
+                ));
+            }
+            let up_sock = match dial_tcp_multi_addr(&h, p, 6000) {
+                Ok(sock) => sock,
+                Err(e) => {
+                    let _ = send_socks5_reply(&mut client_raw, socks5_error_code(&e), None);
+                    return Err(e);
+                }
+            };
+            send_socks5_reply(&mut client_raw, 0x00, up_sock.local_addr().ok())?;
 
-                let pt_entries = TlsPassThrough::entries(&state.ctx.settings());
-                if TlsPassThrough::matches(&pt_entries, &h, p as i32) {
-                    passthrough_bypass = true;
-                    (h, p, up_sock, false, false, None)
-                } else {
-                    let (mut auto_tls, sni) = if cfg.client_tls {
-                        match race_detect_tls_or_banner(&client_raw, &up_sock) {
-                            RacePeekResult::ClientTls(s) => (true, s),
-                            RacePeekResult::Plain => (false, None),
-                        }
-                    } else {
-                        (false, None)
-                    };
-                    if let Some(ref sni_name) = sni {
-                        if TlsPassThrough::matches(&pt_entries, sni_name, p as i32) {
-                            passthrough_bypass = true;
-                            auto_tls = false;
-                        }
-                    }
-                    let up_tls = !passthrough_bypass && (auto_tls || cfg.upstream_tls);
-                    (h, p, up_sock, auto_tls, up_tls, sni)
+            let (mut auto_tls, sni, alpn) = if cfg.client_tls {
+                match race_detect_tls_or_banner(&client_raw, &up_sock) {
+                    RacePeekResult::ClientTls { sni, alpn } => (true, sni, alpn),
+                    RacePeekResult::Plain => (false, None, Vec::new()),
                 }
             } else {
-                let up_sock = dial_tcp_multi_addr(&cfg.target_host, cfg.target_port, 6000)?;
-                let (client_is_tls, sni) = if cfg.client_tls {
-                    match race_detect_tls_or_banner(&client_raw, &up_sock) {
-                        RacePeekResult::ClientTls(s) => (true, s),
-                        RacePeekResult::Plain => (false, None),
-                    }
-                } else {
-                    (false, None)
-                };
-                let up_is_tls = cfg.upstream_tls || client_is_tls;
-                (
-                    cfg.target_host.clone(),
-                    cfg.target_port,
-                    up_sock,
-                    client_is_tls,
-                    up_is_tls,
-                    sni,
-                )
+                (false, None, Vec::new())
             };
+            if auto_tls {
+                // Only apply TlsPassThrough after TLS ClientHello is confirmed so plaintext
+                // TCP connections remain captured and inspectable.
+                let pt_entries = TlsPassThrough::entries(&state.ctx.settings());
+                let host_matched = TlsPassThrough::matches(&pt_entries, &h, p as i32);
+                let sni_matched = sni.as_deref().is_some_and(|sni_name| {
+                    TlsPassThrough::matches(&pt_entries, sni_name, p as i32)
+                });
+                if host_matched || sni_matched {
+                    passthrough_bypass = true;
+                    auto_tls = false;
+                }
+            }
+            let up_tls = !passthrough_bypass && (auto_tls || cfg.upstream_tls);
+            (h, p, up_sock, auto_tls, up_tls, sni, alpn)
+        } else {
+            if is_tcp_self_loop_target(&cfg.target_host, cfg.target_port, listener_addr) {
+                return Err(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!(
+                        "Refused forward self-loop connection to {}:{}",
+                        cfg.target_host, cfg.target_port
+                    ),
+                ));
+            }
+            let up_sock = dial_tcp_multi_addr(&cfg.target_host, cfg.target_port, 6000)?;
+            let (client_is_tls, sni, alpn) = if cfg.client_tls {
+                match race_detect_tls_or_banner(&client_raw, &up_sock) {
+                    RacePeekResult::ClientTls { sni, alpn } => (true, sni, alpn),
+                    RacePeekResult::Plain => (false, None, Vec::new()),
+                }
+            } else {
+                (false, None, Vec::new())
+            };
+            let up_is_tls = cfg.upstream_tls;
+            (
+                cfg.target_host.clone(),
+                cfg.target_port,
+                up_sock,
+                client_is_tls,
+                up_is_tls,
+                sni,
+                alpn,
+            )
+        };
 
         let display_host = peeked_sni
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&target_host);
         let target_label = format!("{}:{}", display_host, target_port);
-        let (mut client_ep, sni_host) = if is_tls_client {
-            accept_client_tls(&state, client_raw, display_host)?
+        let pure_h2_peeked = peeked_alpn.iter().any(|p| p == "h2")
+            && !peeked_alpn.iter().any(|p| p == "http/1.1");
+        let client_alpn: Option<&[&[u8]]> = if pure_h2_peeked {
+            Some(&[b"h2"])
         } else {
-            (StreamEndpoint::Plain(client_raw), display_host.to_string())
+            None
+        };
+        let (mut client_ep, sni_host, negotiated_alpn) = if is_tls_client {
+            accept_client_tls(&state, client_raw, display_host, client_alpn)?
+        } else {
+            (StreamEndpoint::Plain(client_raw), display_host.to_string(), None)
         };
 
         let upstream_dial_host = if !target_host.is_empty() {
@@ -1581,8 +2107,15 @@ fn handle_tcp_connection(
         } else {
             peeked_sni.as_deref()
         };
+        let want_h2_alpn = negotiated_alpn.as_deref() == Some("h2") || pure_h2_peeked;
         let mut upstream_ep = if is_tls_upstream {
-            upgrade_upstream_tls(upstream_raw, &upstream_dial_host, upstream_sni, 8000)?
+            upgrade_upstream_tls_with_alpn(
+                upstream_raw,
+                &upstream_dial_host,
+                upstream_sni,
+                if want_h2_alpn { Some("h2") } else { None },
+                8000,
+            )?
         } else {
             StreamEndpoint::Plain(upstream_raw)
         };
@@ -1591,50 +2124,92 @@ fn handle_tcp_connection(
         upstream_ep.set_nonblocking(true)?;
 
         if passthrough_bypass {
+            let mut c2s_out = OutboundQueue::new();
+            let mut s2c_out = OutboundQueue::new();
             let mut tmp = [0u8; 16 * 1024];
             let mut client_eof = false;
             let mut upstream_eof = false;
             while !stop_flag.load(Ordering::SeqCst) {
                 let mut progressed = false;
-                if !client_eof {
+                match c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+                match s2c_out.flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+                if !client_eof && !c2s_out.is_full() {
                     match client_ep.try_read(&mut tmp) {
                         Ok(0) => {
                             client_eof = true;
-                            upstream_ep.shutdown_write();
+                            c2s_out.mark_eof();
+                            if c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                            progressed = true;
                         }
                         Ok(n) => {
                             progressed = true;
-                            if upstream_ep.write_all_reliable(&tmp[..n]).is_err() {
+                            c2s_out.push(&tmp[..n]);
+                            if c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
                                 break;
                             }
                         }
                         Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
                         Err(_) => {
                             client_eof = true;
-                            upstream_ep.shutdown_write();
+                            c2s_out.mark_eof();
+                            let _ = c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
                         }
                     }
                 }
-                if !upstream_eof {
+                if !upstream_eof && !s2c_out.is_full() {
                     match upstream_ep.try_read(&mut tmp) {
                         Ok(0) => {
                             upstream_eof = true;
-                            client_ep.shutdown_write();
+                            s2c_out.mark_eof();
+                            if s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                            progressed = true;
                         }
                         Ok(n) => {
                             progressed = true;
-                            if client_ep.write_all_reliable(&tmp[..n]).is_err() {
+                            s2c_out.push(&tmp[..n]);
+                            if s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
                                 break;
                             }
                         }
                         Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
                         Err(_) => {
                             upstream_eof = true;
-                            client_ep.shutdown_write();
+                            s2c_out.mark_eof();
+                            let _ = s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
                         }
                     }
                 }
-                if client_eof && upstream_eof {
+                if client_eof
+                    && upstream_eof
+                    && c2s_out.is_finished(&upstream_ep)
+                    && s2c_out.is_finished(&client_ep)
+                {
                     break;
                 }
                 if !progressed {
@@ -1648,15 +2223,24 @@ fn handle_tcp_connection(
 
         let mut c2s_buf: Vec<u8> = Vec::new();
         let mut s2c_buf: Vec<u8> = Vec::new();
+        let mut c2s_out = OutboundQueue::new();
+        let mut s2c_out = OutboundQueue::new();
         let mut tmp = [0u8; 16 * 1024];
         let mut client_eof = false;
         let mut upstream_eof = false;
         let tls_flag = is_tls_client || is_tls_upstream;
 
-        while !stop_flag.load(Ordering::SeqCst) {
+        'relay: while !stop_flag.load(Ordering::SeqCst) {
             let mut progressed = false;
 
-            if !client_eof {
+            if c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)? {
+                progressed = true;
+            }
+            if s2c_out.flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)? {
+                progressed = true;
+            }
+
+            if !client_eof && !c2s_out.is_full() {
                 match client_ep.try_read(&mut tmp) {
                     Ok(0) => {
                         client_eof = true;
@@ -1674,9 +2258,15 @@ fn handle_tcp_connection(
                                     tls_flag,
                                     &cfg.protocol,
                                     tail,
+                                    Some(&stop_flag),
                                 )
                             {
-                                let _ = upstream_ep.write_all_reliable(&out_bytes);
+                                if stop_flag.load(Ordering::SeqCst) {
+                                    break 'relay;
+                                }
+                                c2s_out.push(&out_bytes);
+                                let _ = c2s_out
+                                    .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
                                 push_tcp_packet(
                                     &state,
                                     listener_id,
@@ -1692,7 +2282,10 @@ fn handle_tcp_connection(
                                 packet_counter.fetch_add(1, Ordering::SeqCst);
                             }
                         }
-                        upstream_ep.shutdown_write();
+                        c2s_out.mark_eof();
+                        let _ = c2s_out
+                            .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
+                        progressed = true;
                     }
                     Ok(n) => {
                         progressed = true;
@@ -1710,9 +2303,17 @@ fn handle_tcp_connection(
                                 tls_flag,
                                 &cfg.protocol,
                                 frame,
+                                Some(&stop_flag),
                             ) {
                                 InterceptDecision::Forward(out_bytes, edited) => {
-                                    upstream_ep.write_all_reliable(&out_bytes)?;
+                                    if stop_flag.load(Ordering::SeqCst) {
+                                        break 'relay;
+                                    }
+                                    c2s_out.push(&out_bytes);
+                                    c2s_out.flush_nonblocking(
+                                        &mut upstream_ep,
+                                        RELAY_WRITE_STALL_TIMEOUT,
+                                    )?;
                                     push_tcp_packet(
                                         &state,
                                         listener_id,
@@ -1736,12 +2337,14 @@ fn handle_tcp_connection(
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                     Err(_) => {
                         client_eof = true;
-                        upstream_ep.shutdown_write();
+                        c2s_out.mark_eof();
+                        let _ = c2s_out
+                            .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
                     }
                 }
             }
 
-            if !upstream_eof {
+            if !upstream_eof && !s2c_out.is_full() {
                 match upstream_ep.try_read(&mut tmp) {
                     Ok(0) => {
                         upstream_eof = true;
@@ -1758,9 +2361,15 @@ fn handle_tcp_connection(
                                     tls_flag,
                                     &cfg.protocol,
                                     tail,
+                                    Some(&stop_flag),
                                 )
                             {
-                                let _ = client_ep.write_all_reliable(&out_bytes);
+                                if stop_flag.load(Ordering::SeqCst) {
+                                    break 'relay;
+                                }
+                                s2c_out.push(&out_bytes);
+                                let _ = s2c_out
+                                    .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
                                 push_tcp_packet(
                                     &state,
                                     listener_id,
@@ -1776,7 +2385,10 @@ fn handle_tcp_connection(
                                 packet_counter.fetch_add(1, Ordering::SeqCst);
                             }
                         }
-                        client_ep.shutdown_write();
+                        s2c_out.mark_eof();
+                        let _ = s2c_out
+                            .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
+                        progressed = true;
                     }
                     Ok(n) => {
                         progressed = true;
@@ -1794,9 +2406,17 @@ fn handle_tcp_connection(
                                 tls_flag,
                                 &cfg.protocol,
                                 frame,
+                                Some(&stop_flag),
                             ) {
                                 InterceptDecision::Forward(out_bytes, edited) => {
-                                    client_ep.write_all_reliable(&out_bytes)?;
+                                    if stop_flag.load(Ordering::SeqCst) {
+                                        break 'relay;
+                                    }
+                                    s2c_out.push(&out_bytes);
+                                    s2c_out.flush_nonblocking(
+                                        &mut client_ep,
+                                        RELAY_WRITE_STALL_TIMEOUT,
+                                    )?;
                                     push_tcp_packet(
                                         &state,
                                         listener_id,
@@ -1818,12 +2438,18 @@ fn handle_tcp_connection(
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                     Err(_) => {
                         upstream_eof = true;
-                        client_ep.shutdown_write();
+                        s2c_out.mark_eof();
+                        let _ = s2c_out
+                            .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
                     }
                 }
             }
 
-            if client_eof && upstream_eof {
+            if client_eof
+                && upstream_eof
+                && c2s_out.is_finished(&upstream_ep)
+                && s2c_out.is_finished(&client_ep)
+            {
                 break;
             }
             if !progressed {
@@ -1836,15 +2462,13 @@ fn handle_tcp_connection(
         Ok(())
     })();
 
-    state.tcp.conn_protocols.lock().unwrap().remove(&conn_id);
-    state.tcp.conn_processes.lock().unwrap().remove(&conn_id);
+    cleanup_connection_runtime(&state, conn_id);
     if let Err(err) = result {
         state.ctx.alert(
             Some("tcp-proxy"),
             Some(&format!("{} connection #{} ended: {}", cfg.name, conn_id, err)),
         );
     }
-    active_counter.fetch_sub(1, Ordering::SeqCst);
 }
 
 /// Handles a non-HTTP TCP/TLS tunnel handed off from the unified proxy port (`:8080`)
@@ -1913,56 +2537,111 @@ pub fn handle_unified_tunnel(
 
         // When TCP capture logging is explicitly turned off, still relay transparently so no app breaks
         if !capture_enabled {
+            let mut c2s_out = OutboundQueue::new();
+            let mut s2c_out = OutboundQueue::new();
             if !tunnel.initial_client_bytes.is_empty() {
-                upstream_ep.write_all_reliable(&tunnel.initial_client_bytes)?;
+                c2s_out.push(&tunnel.initial_client_bytes);
             }
             let mut tmp = [0u8; 16 * 1024];
             let mut client_eof = false;
             let mut upstream_eof = false;
+            let mut last_activity = std::time::Instant::now();
+            let mut last_running_check = std::time::Instant::now();
             loop {
                 let mut progressed = false;
-                if !client_eof {
+                match c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+                match s2c_out.flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT) {
+                    Ok(true) => progressed = true,
+                    Ok(false) => {}
+                    Err(_) => break,
+                }
+                if !client_eof && !c2s_out.is_full() {
                     match client_ep.try_read(&mut tmp) {
                         Ok(0) => {
                             client_eof = true;
-                            upstream_ep.shutdown_write();
+                            c2s_out.mark_eof();
+                            if c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                            progressed = true;
                         }
                         Ok(n) => {
                             progressed = true;
-                            if upstream_ep.write_all_reliable(&tmp[..n]).is_err() {
+                            c2s_out.push(&tmp[..n]);
+                            if c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
                                 break;
                             }
                         }
                         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
                         Err(_) => {
                             client_eof = true;
-                            upstream_ep.shutdown_write();
+                            c2s_out.mark_eof();
+                            let _ = c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
                         }
                     }
                 }
-                if !upstream_eof {
+                if !upstream_eof && !s2c_out.is_full() {
                     match upstream_ep.try_read(&mut tmp) {
                         Ok(0) => {
                             upstream_eof = true;
-                            client_ep.shutdown_write();
+                            s2c_out.mark_eof();
+                            if s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
+                                break;
+                            }
+                            progressed = true;
                         }
                         Ok(n) => {
                             progressed = true;
-                            if client_ep.write_all_reliable(&tmp[..n]).is_err() {
+                            s2c_out.push(&tmp[..n]);
+                            if s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)
+                                .is_err()
+                            {
                                 break;
                             }
                         }
                         Err(ref e) if e.kind() == ErrorKind::WouldBlock => {}
                         Err(_) => {
                             upstream_eof = true;
-                            client_ep.shutdown_write();
+                            s2c_out.mark_eof();
+                            let _ = s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
                         }
                     }
                 }
-                if client_eof && upstream_eof {
+                if client_eof
+                    && upstream_eof
+                    && c2s_out.is_finished(&upstream_ep)
+                    && s2c_out.is_finished(&client_ep)
+                {
                     break;
                 }
-                if !progressed {
+                if last_running_check.elapsed() >= Duration::from_millis(50) {
+                    if !state.proxy.any_running() {
+                        break;
+                    }
+                    last_running_check = std::time::Instant::now();
+                }
+                if progressed {
+                    last_activity = std::time::Instant::now();
+                } else {
+                    if last_activity.elapsed() >= RELAY_IDLE_TIMEOUT {
+                        break;
+                    }
                     thread::sleep(Duration::from_millis(1));
                 }
             }
@@ -1973,12 +2652,14 @@ pub fn handle_unified_tunnel(
 
         let mut c2s_buf: Vec<u8> = tunnel.initial_client_bytes;
         let mut s2c_buf: Vec<u8> = Vec::new();
+        let mut c2s_out = OutboundQueue::new();
+        let mut s2c_out = OutboundQueue::new();
         let mut tmp = [0u8; 16 * 1024];
         let mut client_eof = false;
         let mut upstream_eof = false;
         let tls_flag = tunnel.is_tls;
 
-        // Immediately inspect & forward any initial client bytes already read during protocol classification!
+        // Immediately inspect & enqueue any initial client bytes already read during protocol classification!
         while let Some(frame) = protocols::pop_next_frame(&mut c2s_buf, "auto", "auto") {
             match maybe_intercept_packet(
                 &state,
@@ -1990,9 +2671,11 @@ pub fn handle_unified_tunnel(
                 tls_flag,
                 "auto",
                 frame,
+                None,
             ) {
                 InterceptDecision::Forward(out_bytes, edited) => {
-                    upstream_ep.write_all_reliable(&out_bytes)?;
+                    c2s_out.push(&out_bytes);
+                    c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)?;
                     push_tcp_packet(
                         &state,
                         0,
@@ -2010,10 +2693,20 @@ pub fn handle_unified_tunnel(
             }
         }
 
+        let mut last_activity = std::time::Instant::now();
+        let mut last_running_check = std::time::Instant::now();
+
         loop {
             let mut progressed = false;
 
-            if !client_eof {
+            if c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)? {
+                progressed = true;
+            }
+            if s2c_out.flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT)? {
+                progressed = true;
+            }
+
+            if !client_eof && !c2s_out.is_full() {
                 match client_ep.try_read(&mut tmp) {
                     Ok(0) => {
                         client_eof = true;
@@ -2030,9 +2723,12 @@ pub fn handle_unified_tunnel(
                                     tls_flag,
                                     "auto",
                                     tail,
+                                    None,
                                 )
                             {
-                                let _ = upstream_ep.write_all_reliable(&out_bytes);
+                                c2s_out.push(&out_bytes);
+                                let _ = c2s_out
+                                    .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
                                 push_tcp_packet(
                                     &state,
                                     0,
@@ -2047,7 +2743,10 @@ pub fn handle_unified_tunnel(
                                 );
                             }
                         }
-                        upstream_ep.shutdown_write();
+                        c2s_out.mark_eof();
+                        let _ = c2s_out
+                            .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
+                        progressed = true;
                     }
                     Ok(n) => {
                         progressed = true;
@@ -2065,9 +2764,14 @@ pub fn handle_unified_tunnel(
                                 tls_flag,
                                 "auto",
                                 frame,
+                                None,
                             ) {
                                 InterceptDecision::Forward(out_bytes, edited) => {
-                                    upstream_ep.write_all_reliable(&out_bytes)?;
+                                    c2s_out.push(&out_bytes);
+                                    c2s_out.flush_nonblocking(
+                                        &mut upstream_ep,
+                                        RELAY_WRITE_STALL_TIMEOUT,
+                                    )?;
                                     push_tcp_packet(
                                         &state,
                                         0,
@@ -2088,12 +2792,14 @@ pub fn handle_unified_tunnel(
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                     Err(_) => {
                         client_eof = true;
-                        upstream_ep.shutdown_write();
+                        c2s_out.mark_eof();
+                        let _ = c2s_out
+                            .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
                     }
                 }
             }
 
-            if !upstream_eof {
+            if !upstream_eof && !s2c_out.is_full() {
                 match upstream_ep.try_read(&mut tmp) {
                     Ok(0) => {
                         upstream_eof = true;
@@ -2110,9 +2816,12 @@ pub fn handle_unified_tunnel(
                                     tls_flag,
                                     "auto",
                                     tail,
+                                    None,
                                 )
                             {
-                                let _ = client_ep.write_all_reliable(&out_bytes);
+                                s2c_out.push(&out_bytes);
+                                let _ = s2c_out
+                                    .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
                                 push_tcp_packet(
                                     &state,
                                     0,
@@ -2127,7 +2836,10 @@ pub fn handle_unified_tunnel(
                                 );
                             }
                         }
-                        client_ep.shutdown_write();
+                        s2c_out.mark_eof();
+                        let _ = s2c_out
+                            .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
+                        progressed = true;
                     }
                     Ok(n) => {
                         progressed = true;
@@ -2145,9 +2857,14 @@ pub fn handle_unified_tunnel(
                                 tls_flag,
                                 "auto",
                                 frame,
+                                None,
                             ) {
                                 InterceptDecision::Forward(out_bytes, edited) => {
-                                    client_ep.write_all_reliable(&out_bytes)?;
+                                    s2c_out.push(&out_bytes);
+                                    s2c_out.flush_nonblocking(
+                                        &mut client_ep,
+                                        RELAY_WRITE_STALL_TIMEOUT,
+                                    )?;
                                     push_tcp_packet(
                                         &state,
                                         0,
@@ -2168,15 +2885,32 @@ pub fn handle_unified_tunnel(
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {}
                     Err(_) => {
                         upstream_eof = true;
-                        client_ep.shutdown_write();
+                        s2c_out.mark_eof();
+                        let _ = s2c_out
+                            .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
                     }
                 }
             }
 
-            if client_eof && upstream_eof {
+            if client_eof
+                && upstream_eof
+                && c2s_out.is_finished(&upstream_ep)
+                && s2c_out.is_finished(&client_ep)
+            {
                 break;
             }
-            if !progressed {
+            if last_running_check.elapsed() >= Duration::from_millis(50) {
+                if !state.proxy.any_running() {
+                    break;
+                }
+                last_running_check = std::time::Instant::now();
+            }
+            if progressed {
+                last_activity = std::time::Instant::now();
+            } else {
+                if last_activity.elapsed() >= RELAY_IDLE_TIMEOUT {
+                    break;
+                }
                 thread::sleep(Duration::from_millis(1));
             }
         }
@@ -2186,8 +2920,7 @@ pub fn handle_unified_tunnel(
         Ok(())
     })();
 
-    state.tcp.conn_protocols.lock().unwrap().remove(&conn_id);
-    state.tcp.conn_processes.lock().unwrap().remove(&conn_id);
+    cleanup_connection_runtime(&state, conn_id);
     if let Err(err) = result {
         state.ctx.alert(
             Some("tcp-proxy"),
@@ -2206,13 +2939,22 @@ fn spawn_listener_thread(
     active_counter: Arc<AtomicUsize>,
     packet_counter: Arc<AtomicU64>,
 ) -> Result<(Arc<AtomicBool>, u16), String> {
-    let bind_addr = format!("{}:{}", cfg.bind_host, cfg.listen_port);
+    let clean_bind = cfg
+        .bind_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    let bind_addr = if clean_bind.contains(':') {
+        format!("[{}]:{}", clean_bind, cfg.listen_port)
+    } else {
+        format!("{}:{}", clean_bind, cfg.listen_port)
+    };
     let tcp_listener = TcpListener::bind(&bind_addr)
         .map_err(|e| format!("Failed to bind TCP listener on {}: {}", bind_addr, e))?;
-    let actual_port = tcp_listener
+    let listener_addr = tcp_listener
         .local_addr()
-        .map(|a| a.port())
-        .unwrap_or(cfg.listen_port);
+        .unwrap_or_else(|_| SocketAddr::from(([127, 0, 0, 1], cfg.listen_port)));
+    let actual_port = listener_addr.port();
     tcp_listener
         .set_nonblocking(true)
         .map_err(|e| format!("Failed to set nonblocking: {}", e))?;
@@ -2225,16 +2967,45 @@ fn spawn_listener_thread(
             while !stop_clone.load(Ordering::SeqCst) {
                 match tcp_listener.accept() {
                     Ok((stream, _peer)) => {
+                        let reserved = active_counter.fetch_update(
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
+                            |cur| {
+                                if cur < MAX_TCP_ACTIVE_CONNECTIONS {
+                                    Some(cur + 1)
+                                } else {
+                                    None
+                                }
+                            },
+                        );
+                        if reserved.is_err() {
+                            let _ = stream.shutdown(Shutdown::Both);
+                            continue;
+                        }
                         let st = Arc::clone(&state);
                         let c = cfg.clone();
                         let sf = Arc::clone(&stop_clone);
                         let ac = Arc::clone(&active_counter);
+                        let ac_err = Arc::clone(&active_counter);
                         let pc = Arc::clone(&packet_counter);
-                        let _ = thread::Builder::new()
+                        if thread::Builder::new()
                             .name(format!("rustsuite-tcp-conn-{}", listener_id))
                             .spawn(move || {
-                                handle_tcp_connection(st, listener_id, stream, c, sf, ac, pc)
-                            });
+                                handle_tcp_connection(
+                                    st,
+                                    listener_id,
+                                    listener_addr,
+                                    stream,
+                                    c,
+                                    sf,
+                                    ac,
+                                    pc,
+                                )
+                            })
+                            .is_err()
+                        {
+                            ac_err.fetch_sub(1, Ordering::SeqCst);
+                        }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(20));
@@ -2267,6 +3038,17 @@ pub fn add_and_start_listener(
         }
         if cfg.target_port == 0 {
             return Err("Target port must be > 0".to_string());
+        }
+        if is_forward_self_loop(
+            &cfg.bind_host,
+            cfg.listen_port,
+            &cfg.target_host,
+            cfg.target_port,
+        ) {
+            return Err(
+                "Forward listener target cannot point to its own bind address and port (self-loop)"
+                    .to_string(),
+            );
         }
     }
     if cfg.name.trim().is_empty() {
@@ -2473,7 +3255,7 @@ pub fn restore_tcp_session(state: &AppState, saved: &SavedTcpSessionDto) {
         .emit_event("tcp-status-changed", current_tcp_status(state));
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn pick_free_loopback_port(preferred: u16) -> u16 {
     let start = if preferred == 0 {
         DEFAULT_SOCKS5_PORT
@@ -2491,7 +3273,7 @@ pub fn pick_free_loopback_port(preferred: u16) -> u16 {
 
 /// Ensures at least one SOCKS5 TCP capture listener is running (auto-creating a managed
 /// `127.0.0.1:1080` listener with auto-TLS MITM if none exists).
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn ensure_managed_socks5_listener(state: &Arc<AppState>) -> Result<TcpListenerDto, String> {
     let existing = list_tcp_listeners(state);
     if let Some(running) = existing.iter().find(|l| l.running && l.mode == "socks5") {
@@ -2527,10 +3309,16 @@ pub fn ensure_managed_socks5_listener(state: &Arc<AppState>) -> Result<TcpListen
         {
             let mut list = state.tcp.listeners.lock().unwrap();
             if let Some(entry) = list.iter_mut().find(|l| l.id == id) {
-                entry.config.listen_port = actual_port;
-                entry.stop_flag = Some(sf);
-                entry.running = true;
-                entry.last_error = None;
+                if entry.running {
+                    sf.store(true, Ordering::SeqCst);
+                } else {
+                    entry.config.listen_port = actual_port;
+                    entry.stop_flag = Some(sf);
+                    entry.running = true;
+                    entry.last_error = None;
+                }
+            } else {
+                sf.store(true, Ordering::SeqCst);
             }
         }
         let updated = list_tcp_listeners(state);
@@ -2646,7 +3434,22 @@ pub fn execute_tcp_repeater(
     };
     let target_label = format!("{}:{}", req.host.trim(), req.port);
     let conn_id = state.tcp.next_conn_id.fetch_add(1, Ordering::SeqCst);
-    let mut rep_rt = state.tcp.runtime.lock().unwrap().clone();
+    struct RepeaterCleanupGuard<'a> {
+        state: &'a AppState,
+        conn_id: u64,
+    }
+    impl<'a> Drop for RepeaterCleanupGuard<'a> {
+        fn drop(&mut self) {
+            cleanup_connection_runtime(self.state, self.conn_id);
+        }
+    }
+    let _cleanup_guard = RepeaterCleanupGuard { state, conn_id };
+    let mut rep_rt = state
+        .tcp
+        .runtime
+        .lock()
+        .unwrap()
+        .clone_for_connection(conn_id);
 
     let payload = if req.auto_encrypt && codec_cfg.enabled {
         let meta = PacketMeta {
@@ -2655,7 +3458,7 @@ pub fn execute_tcp_repeater(
             direction: "C->S",
             target: &target_label,
         };
-        match encrypt_packet(&raw_payload, Some(&raw_payload), &meta, &codec_cfg, &mut rep_rt) {
+        match encrypt_packet(&raw_payload, None, &meta, &codec_cfg, &mut rep_rt) {
             Ok(enc) => enc,
             Err(e) => {
                 return TcpRepeaterResponseDto {
@@ -2864,6 +3667,7 @@ pub fn tcp_listener_toggle(
             entry.running = false;
             entry.last_error = None;
             drop(list);
+            release_listener_intercepts(&state, id);
             state
                 .tcp
                 .emit_event("tcp-status-changed", current_tcp_status(&state));
@@ -2890,13 +3694,30 @@ pub fn tcp_listener_toggle(
     match spawn_listener_thread(Arc::clone(&state), id, cfg, ac, pc) {
         Ok((sf, actual_port)) => {
             let mut list = state.tcp.listeners.lock().unwrap();
-            if let Some(entry) = list.iter_mut().find(|l| l.id == id) {
-                entry.config.listen_port = actual_port;
-                entry.stop_flag = Some(sf);
-                entry.running = true;
-                entry.last_error = None;
-            }
+            let attached = if let Some(entry) = list.iter_mut().find(|l| l.id == id) {
+                if entry.running {
+                    // Concurrent toggle already started this listener; terminate our duplicate.
+                    sf.store(true, Ordering::SeqCst);
+                    false
+                } else {
+                    entry.config.listen_port = actual_port;
+                    entry.stop_flag = Some(sf);
+                    entry.running = true;
+                    entry.last_error = None;
+                    true
+                }
+            } else {
+                // Listener was deleted while binding; terminate newly spawned thread immediately.
+                sf.store(true, Ordering::SeqCst);
+                false
+            };
             drop(list);
+            if !attached {
+                return list_tcp_listeners(&state)
+                    .into_iter()
+                    .find(|l| l.id == id)
+                    .ok_or_else(|| "Listener not found".to_string());
+            }
             state
                 .tcp
                 .emit_event("tcp-status-changed", current_tcp_status(&state));
@@ -3019,20 +3840,34 @@ pub async fn tcp_send_demo_packet(
         .map_err(|e| format!("TCP demo packet task failed: {}", e))?
 }
 
-#[tauri::command]
-pub fn tcp_listener_delete(state: State<'_, Arc<AppState>>, id: u64) -> Vec<TcpListenerDto> {
+pub fn delete_listener(state: &Arc<AppState>, id: u64) -> bool {
     let mut list = state.tcp.listeners.lock().unwrap();
-    if let Some(pos) = list.iter().position(|l| l.id == id) {
+    let removed_any = if let Some(pos) = list.iter().position(|l| l.id == id) {
         let removed = list.remove(pos);
         if let Some(sf) = removed.stop_flag {
             sf.store(true, Ordering::SeqCst);
         }
-    }
+        true
+    } else {
+        false
+    };
     drop(list);
-    state
-        .tcp
-        .emit_event("tcp-status-changed", current_tcp_status(&state));
-    crate::mcp::notify_proxy_topology_changed(&state);
+    if removed_any {
+        release_listener_intercepts(state, id);
+        state
+            .tcp
+            .emit_event("tcp-listeners-updated", list_tcp_listeners(state));
+        state
+            .tcp
+            .emit_event("tcp-status-changed", current_tcp_status(state));
+        crate::mcp::notify_proxy_topology_changed(state);
+    }
+    removed_any
+}
+
+#[tauri::command]
+pub fn tcp_listener_delete(state: State<'_, Arc<AppState>>, id: u64) -> Vec<TcpListenerDto> {
+    let _ = delete_listener(&state, id);
     list_tcp_listeners(&state)
 }
 
@@ -3066,6 +3901,11 @@ pub fn tcp_history_list(state: State<'_, Arc<AppState>>) -> Vec<TcpPacketDto> {
 #[tauri::command]
 pub fn tcp_history_clear(state: State<'_, Arc<AppState>>) {
     state.tcp.history.lock().unwrap().clear();
+    {
+        let mut rt = state.tcp.runtime.lock().unwrap();
+        rt.vars.clear();
+        rt.script_sessions.clear();
+    }
     state.tcp.history_revision.fetch_add(1, Ordering::SeqCst);
     state
         .tcp
@@ -3241,7 +4081,7 @@ pub fn tcp_codec_decrypt_preview(
     let tgt = target.unwrap_or_default();
     let cid = connection_id.unwrap_or(0);
     let seq = packet_seq.unwrap_or(1);
-    let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone();
+    let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone_for_connection(cid);
     // Apply latest manual overrides so preview immediately reflects per-connection keys
     let overrides = state.tcp.connection_overrides.read().unwrap().clone();
     rt_snapshot.apply_manual_overrides(&overrides);
@@ -3286,11 +4126,12 @@ pub fn tcp_codec_encrypt_payload(
     };
     let cfg = config.unwrap_or_else(|| current_tcp_codec(&state, listener_id));
     let dir = direction.unwrap_or_else(|| "C->S".to_string());
-    let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone();
+    let cid = connection_id.unwrap_or(0);
+    let mut rt_snapshot = state.tcp.runtime.lock().unwrap().clone_for_connection(cid);
     let overrides = state.tcp.connection_overrides.read().unwrap().clone();
     rt_snapshot.apply_manual_overrides(&overrides);
     let meta = PacketMeta {
-        connection_id: connection_id.unwrap_or(0),
+        connection_id: cid,
         packet_seq: 1,
         direction: &dir,
         target: "",
@@ -4425,6 +5266,294 @@ mod tcp_proxy_tests {
 
         state.proxy.set_tun_handoff_token(None);
         state.proxy.stop_all();
+        stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn forward_mode_tls_termination_does_not_force_upstream_tls() {
+        let state = make_tcp_test_state();
+
+        // Plaintext upstream echo server
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let got_plain = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let got_clone = Arc::clone(&got_plain);
+        let up_thread = thread::spawn(move || {
+            let (mut s, _) = upstream.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = [0u8; 256];
+            if let Ok(n) = s.read(&mut buf) {
+                got_clone.lock().unwrap().extend_from_slice(&buf[..n]);
+                let _ = s.write_all(b"PLAIN-OK");
+            }
+        });
+
+        let listener = add_and_start_listener(
+            &state,
+            TcpListenerConfigDto {
+                name: "TLS Termination".to_string(),
+                mode: "forward".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                listen_port: 0,
+                target_host: "127.0.0.1".to_string(),
+                target_port: up_port,
+                client_tls: true,
+                upstream_tls: false,
+                protocol: "raw".to_string(),
+                framing: "chunk".to_string(),
+                codec: TcpCodecConfigDto::default(),
+            },
+            true,
+        )
+        .expect("start forward TLS termination listener");
+
+        let mut client_ep =
+            connect_upstream("127.0.0.1", listener.listen_port, true, Some("localhost"), 4000)
+                .expect("TLS client handshake against forward listener");
+        client_ep.set_nonblocking(true).unwrap();
+        client_ep
+            .write_all_reliable(b"HELLO-TLS-TERM")
+            .expect("write over TLS");
+
+        let mut resp = Vec::new();
+        let mut buf = [0u8; 256];
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline && resp.len() < 8 {
+            match client_ep.try_read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => resp.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("TLS client read error: {}", e),
+            }
+        }
+        client_ep.shutdown();
+        up_thread.join().unwrap();
+
+        assert_eq!(got_plain.lock().unwrap().as_slice(), b"HELLO-TLS-TERM");
+        assert_eq!(resp.as_slice(), b"PLAIN-OK");
+
+        thread::sleep(Duration::from_millis(40));
+        let hist = list_tcp_history(&state);
+        assert!(hist.iter().any(|p| p.direction == "C->S" && p.tls));
+        assert!(hist.iter().any(|p| p.direction == "S->C" && p.tls));
+
+        stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn intercept_bad_base64_self_loop_repeater_framing_and_plaintext_passthrough() {
+        let state = make_tcp_test_state();
+
+        // 1. P1-18: resolve_intercept_item with invalid base64 must NOT drop pending item
+        let decision_pair = Arc::new((Mutex::new(None), Condvar::new()));
+        let orig_b64 = base64::engine::general_purpose::STANDARD.encode(b"orig");
+        {
+            let mut q = state.tcp.pending.lock().unwrap();
+            q.push(PendingTcpIntercept {
+                dto: TcpInterceptItemDto {
+                    id: 9001,
+                    listener_id: 1,
+                    connection_id: 1,
+                    packet_seq: 1,
+                    listener_name: "Test".to_string(),
+                    held_at: "00:00:00".to_string(),
+                    direction: "C->S".to_string(),
+                    target: "127.0.0.1:9000".to_string(),
+                    tls: false,
+                    protocol: "text".to_string(),
+                    summary: "orig".to_string(),
+                    length: 4,
+                    raw_base64: orig_b64,
+                    parsed: protocols::inspect_payload(b"orig", "auto"),
+                    decrypted_base64: None,
+                    decrypted_parsed: None,
+                    decrypt_error: None,
+                    decrypted_algorithm: None,
+                },
+                decision: Arc::clone(&decision_pair),
+            });
+        }
+        assert!(resolve_intercept_item(&state, 9001, "forward", Some("!!!not-base64!!!")).is_err());
+        assert_eq!(
+            state.tcp.pending.lock().unwrap().len(),
+            1,
+            "bad base64 must keep pending item intact"
+        );
+        assert!(resolve_intercept_item(&state, 9001, "forward", None).is_ok());
+        assert!(state.tcp.pending.lock().unwrap().is_empty());
+
+        // 2. P1-19: forward listener self-loop rejected on add
+        let self_fwd = add_and_start_listener(
+            &state,
+            TcpListenerConfigDto {
+                name: "Self Loop".to_string(),
+                mode: "forward".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                listen_port: 19999,
+                target_host: "localhost".to_string(),
+                target_port: 19999,
+                client_tls: false,
+                upstream_tls: false,
+                protocol: "auto".to_string(),
+                framing: "auto".to_string(),
+                codec: TcpCodecConfigDto::default(),
+            },
+            false,
+        );
+        assert!(self_fwd.is_err(), "forward self-loop must be rejected");
+
+        // Standalone SOCKS5 self-loop returns RFC 1928 REP=0x02 AND P2-09 plaintext stays captured
+        let socks = add_and_start_listener(
+            &state,
+            TcpListenerConfigDto {
+                name: "SOCKS5 Guard".to_string(),
+                mode: "socks5".to_string(),
+                bind_host: "127.0.0.1".to_string(),
+                listen_port: 0,
+                target_host: String::new(),
+                target_port: 0,
+                client_tls: true,
+                upstream_tls: false,
+                protocol: "auto".to_string(),
+                framing: "auto".to_string(),
+                codec: TcpCodecConfigDto::default(),
+            },
+            true,
+        )
+        .expect("start socks5");
+
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", socks.listen_port)).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            s.write_all(&[0x05, 0x01, 0x00]).unwrap();
+            let mut g = [0u8; 2];
+            s.read_exact(&mut g).unwrap();
+            let pb = socks.listen_port.to_be_bytes();
+            s.write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, pb[0], pb[1]])
+                .unwrap();
+            let mut r = [0u8; 10];
+            s.read_exact(&mut r).unwrap();
+            assert_eq!(r[1], 0x02, "SOCKS5 self-loop must return REP=0x02");
+        }
+
+        // P2-09: Even with 127.0.0.1 in TlsPassThrough, plaintext TCP over standalone SOCKS5 is captured
+        let prev_pt = state.ctx.settings().get(TlsPassThrough::LIST_KEY, "");
+        TlsPassThrough::add(&state.ctx.settings(), "127.0.0.1");
+        let plain_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let plain_port = plain_srv.local_addr().unwrap().port();
+        let plain_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = plain_srv.accept() {
+                let mut b = [0u8; 256];
+                if let Ok(n) = s.read(&mut b) {
+                    let _ = s.write_all(&b[..n]);
+                }
+            }
+        });
+        {
+            let mut s = TcpStream::connect(("127.0.0.1", socks.listen_port)).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            s.write_all(&[0x05, 0x01, 0x00]).unwrap();
+            let mut g = [0u8; 2];
+            s.read_exact(&mut g).unwrap();
+            let pb = plain_port.to_be_bytes();
+            s.write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, pb[0], pb[1]])
+                .unwrap();
+            let mut r = [0u8; 10];
+            s.read_exact(&mut r).unwrap();
+            assert_eq!(r[1], 0x00);
+            s.write_all(b"PLAINTEXT_MUST_CAPTURE").unwrap();
+            let mut echo = [0u8; 64];
+            let n = s.read(&mut echo).unwrap();
+            assert_eq!(&echo[..n], b"PLAINTEXT_MUST_CAPTURE");
+        }
+        plain_thread.join().unwrap();
+        state.ctx.settings().set(TlsPassThrough::LIST_KEY, &prev_pt);
+        thread::sleep(Duration::from_millis(40));
+        assert!(
+            list_tcp_history(&state)
+                .iter()
+                .any(|p| p.text_preview.contains("PLAINTEXT_MUST_CAPTURE")),
+            "Plaintext TCP over SOCKS5 must remain captured even if host is in TlsPassThrough"
+        );
+
+        // 3. P1-23 + P1-26: execute_tcp_repeater passes original_raw=None so framed length header is valid,
+        //    and cleans up conn_seq / conn_protocols on exit.
+        let rep_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let rep_port = rep_srv.local_addr().unwrap().port();
+        let rep_got = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let rep_got_clone = Arc::clone(&rep_got);
+        let rep_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = rep_srv.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut b = [0u8; 256];
+                if let Ok(n) = s.read(&mut b) {
+                    rep_got_clone.lock().unwrap().extend_from_slice(&b[..n]);
+                    let _ = s.write_all(&b[..n]);
+                }
+            }
+        });
+        let rep_codec = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![TcpCodecStageDto {
+                    kind: "xor".to_string(),
+                    key: "k".to_string(),
+                    ..TcpCodecStageDto::default()
+                }],
+                framing: TcpFramingRuleDto {
+                    target_scope: "offset".to_string(),
+                    skip_prefix_bytes: 2,
+                    length_field_kind: "u16_be".to_string(),
+                    length_field_offset: 0,
+                    ..TcpFramingRuleDto::default()
+                },
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+        let rep_conn_id = state.tcp.next_conn_id.load(Ordering::SeqCst);
+        let rep_res = execute_tcp_repeater(
+            &state,
+            TcpRepeaterRequestDto {
+                host: "127.0.0.1".to_string(),
+                port: rep_port,
+                tls: false,
+                protocol_hint: "raw".to_string(),
+                payload_base64: base64::engine::general_purpose::STANDARD.encode(b"PING-REP"),
+                auto_encrypt: true,
+                codec_listener_id: None,
+                codec_override: Some(rep_codec),
+                read_timeout_ms: Some(500),
+                max_read_bytes: None,
+            },
+        );
+        rep_thread.join().unwrap();
+        assert!(rep_res.connected && rep_res.error.is_none());
+        let wire = rep_got.lock().unwrap().clone();
+        assert_eq!(wire.len(), 2 + b"PING-REP".len());
+        assert_eq!(
+            u16::from_be_bytes([wire[0], wire[1]]) as usize,
+            b"PING-REP".len(),
+            "repeater must write proper length header instead of plaintext prefix"
+        );
+        assert!(
+            !state.tcp.conn_seq.lock().unwrap().contains_key(&rep_conn_id),
+            "conn_seq must be cleaned up on repeater exit"
+        );
+        assert!(
+            !state
+                .tcp
+                .conn_protocols
+                .lock()
+                .unwrap()
+                .contains_key(&rep_conn_id),
+            "conn_protocols must be cleaned up on repeater exit"
+        );
+
         stop_all_tcp_listeners(&state);
     }
 }

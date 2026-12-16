@@ -123,16 +123,20 @@ impl TlsPassThrough {
         if e.is_empty() {
             return false;
         }
-        let mut pattern = e.clone();
-        // A trailing :digits is a port. A bracketed IPv6 literal keeps its colons.
+        let mut pattern = e.as_str();
+        // A trailing :digits is a port only when the host prefix is bracketed ([...])
+        // or contains no other ':' (so bare IPv6 literals like ::1 or 2001:db8::8080 are not split).
         if let Some(colon) = e.rfind(':') {
-            let last_bracket = e.rfind(']').map(|i| i as i64).unwrap_or(-1);
+            let prefix = &e[..colon];
+            let port_part = &e[colon + 1..];
+            let is_bracketed_prefix = prefix.starts_with('[') && prefix.ends_with(']');
+            let has_other_colon = prefix.contains(':');
             if colon > 0
-                && colon as i64 > last_bracket
-                && colon < e.len() - 1
-                && e[colon + 1..].chars().all(|c| c.is_ascii_digit())
+                && !port_part.is_empty()
+                && (is_bracketed_prefix || !has_other_colon)
+                && port_part.bytes().all(|b| b.is_ascii_digit())
             {
-                match e[colon + 1..].parse::<i32>() {
+                match port_part.parse::<i32>() {
                     Ok(p) => {
                         if p != port {
                             return false;
@@ -140,11 +144,20 @@ impl TlsPassThrough {
                     }
                     Err(_) => return false,
                 }
-                pattern = e[..colon].to_string();
+                pattern = prefix;
             }
         }
-        let h = host.to_ascii_lowercase();
-        let p = pattern.to_ascii_lowercase();
+        let strip_brackets = |s: &str| -> String {
+            let t = s.trim();
+            if let Some(inner) = t.strip_prefix('[').and_then(|r| r.strip_suffix(']')) {
+                if inner.contains(':') {
+                    return inner.to_ascii_lowercase();
+                }
+            }
+            t.to_ascii_lowercase()
+        };
+        let h = strip_brackets(host);
+        let p = strip_brackets(pattern);
         if let Some(bare) = p.strip_prefix("*.") {
             if h == bare {
                 return true;
@@ -182,4 +195,36 @@ fn wildcard(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_ipv6_literals_bracketed_and_bare() {
+        assert!(TlsPassThrough::matches_one("[::1]:443", "::1", 443));
+        assert!(TlsPassThrough::matches_one("[::1]:443", "[::1]", 443));
+        assert!(!TlsPassThrough::matches_one("[::1]:443", "::1", 8443));
+        assert!(TlsPassThrough::matches_one("[::1]", "::1", 8443));
+        assert!(TlsPassThrough::matches_one("::1", "::1", 443));
+        assert!(TlsPassThrough::matches_one("::1", "[::1]", 443));
+        assert!(TlsPassThrough::matches_one("2001:db8::8080", "2001:db8::8080", 443));
+        assert!(TlsPassThrough::matches_one(
+            "[2001:DB8::8080]:443",
+            "2001:db8::8080",
+            443
+        ));
+        assert!(!TlsPassThrough::matches_one(
+            "[2001:db8::8080]:443",
+            "2001:db8::8080",
+            8080
+        ));
+        assert!(TlsPassThrough::matches_one(
+            "https://[::1]:8443/path",
+            "::1",
+            8443
+        ));
+        assert!(TlsPassThrough::matches_one("2001:db8::*", "2001:db8::1", 443));
+    }
 }

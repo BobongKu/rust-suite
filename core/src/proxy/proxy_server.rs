@@ -519,11 +519,22 @@ impl ProxyServer {
         -1
     }
 
-    fn free(bind: Bind, bind_host: &str, port: i32) -> bool {
-        let addr = match bind {
+    fn format_bind_addr(bind: Bind, bind_host: &str, port: i32) -> String {
+        match bind {
             Bind::All => format!("0.0.0.0:{}", port),
-            _ => format!("{}:{}", bind_host, port),
-        };
+            _ => {
+                let h = bind_host.trim();
+                if h.contains(':') && !h.starts_with('[') {
+                    format!("[{}]:{}", h, port)
+                } else {
+                    format!("{}:{}", h, port)
+                }
+            }
+        }
+    }
+
+    fn free(bind: Bind, bind_host: &str, port: i32) -> bool {
+        let addr = Self::format_bind_addr(bind, bind_host, port);
         TcpListener::bind(&addr).is_ok()
     }
 
@@ -537,10 +548,7 @@ impl ProxyServer {
         if self.sockets.lock().unwrap().contains_key(&port) {
             return true;
         }
-        let addr = match bind {
-            Bind::All => format!("0.0.0.0:{}", port),
-            _ => format!("{}:{}", bind_host, port),
-        };
+        let addr = Self::format_bind_addr(bind, &bind_host, port);
         let ok = match TcpListener::bind(&addr) {
             Ok(ss) => {
                 // Note: keep blocking accept() like Java's ServerSocket; stop() removes the
@@ -590,7 +598,11 @@ impl ProxyServer {
             // Note: std has no ServerSocket.close(); wake blocking accept() with a self-connect.
             if let Ok(local) = ss.local_addr() {
                 let wake_ip = if local.ip().is_unspecified() {
-                    std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                    if local.is_ipv6() {
+                        std::net::IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                    } else {
+                        std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                    }
                 } else {
                     local.ip()
                 };
@@ -898,19 +910,40 @@ impl ProxyServer {
         }
     }
 
-    fn parse_host_header(host_header: &str, secure: bool) -> HttpService {
+    fn parse_host_header(host_header: &str, secure: bool) -> Option<HttpService> {
         let mut h = host_header.trim();
+        if h.is_empty() {
+            return None;
+        }
         let mut port = if secure { 443 } else { 80 };
-        if let Some(c) = h.rfind(':') {
-            let bracket = h.rfind(']').map(|i| i as isize).unwrap_or(-1);
-            if c > 0 && (c as isize) > bracket {
-                if let Ok(p) = h[c + 1..].trim().parse::<i32>() {
-                    port = p;
-                    h = &h[..c];
+        if let Some(rest) = h.strip_prefix('[') {
+            let end_b = rest.find(']')?;
+            let after = rest[end_b + 1..].trim();
+            if let Some(port_str) = after.strip_prefix(':') {
+                let p = port_str.trim().parse::<i32>().ok()?;
+                if !(1..=65535).contains(&p) {
+                    return None;
                 }
+                port = p;
+            } else if !after.is_empty() {
+                return None;
+            }
+            h = &h[..end_b + 2];
+        } else if let Some(c) = h.rfind(':') {
+            // Bare IPv6 literals contain multiple colons and no port suffix.
+            if !h[..c].contains(':') {
+                let p = h[c + 1..].trim().parse::<i32>().ok()?;
+                if !(1..=65535).contains(&p) {
+                    return None;
+                }
+                port = p;
+                h = &h[..c];
             }
         }
-        HttpService::new(h.to_string(), port, secure)
+        if h.trim().is_empty() {
+            return None;
+        }
+        Some(HttpService::new(h.to_string(), port, secure))
     }
 
     fn log_entry(&self, entry: LogEntry, svc: &HttpService, request: &HttpMessage) {
@@ -1000,6 +1033,7 @@ impl ProxyServer {
         client_pid: Option<u32>,
         client_process: Option<String>,
     ) {
+        let t0 = now_millis();
         let up_res = HttpClient::open_socket(svc, 15000, 0);
         let up = match up_res {
             Ok(s) => s,
@@ -1041,6 +1075,7 @@ impl ProxyServer {
             entry.set_listener_port(listener_port);
             entry.set_client_pid(client_pid);
             entry.set_client_process(client_process);
+            entry.set_duration_millis((now_millis() - t0).max(0));
             entry.set_response(Some(resp.copy()));
             self.log_entry(entry, svc, request);
 
@@ -1268,12 +1303,12 @@ impl Read for SplitServerTlsReader {
                 }
             };
             if need_more {
+                // Keep both locks released across the blocking network read.
                 let n = self.read_sock.read(&mut raw)?;
                 if n == 0 {
                     return Ok(0);
                 }
-                let mut pending_out = Vec::new();
-                {
+                let wants_write = {
                     let mut conn = self.conn.lock().unwrap();
                     let mut slice = &raw[..n];
                     while !slice.is_empty() {
@@ -1281,17 +1316,41 @@ impl Read for SplitServerTlsReader {
                         if taken == 0 {
                             break;
                         }
-                        conn.process_new_packets()
-                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                        if let Err(e) = conn.process_new_packets() {
+                            drop(conn);
+                            // Strict lock order: write_sock -> conn when draining TLS alerts.
+                            let mut ws = self.write_sock.lock().unwrap();
+                            let mut out = Vec::new();
+                            {
+                                let mut conn = self.conn.lock().unwrap();
+                                while conn.wants_write() {
+                                    let _ = conn.write_tls(&mut out);
+                                }
+                            }
+                            if !out.is_empty() {
+                                let _ = ws.write_all(&out);
+                                let _ = ws.flush();
+                            }
+                            return Err(io::Error::new(io::ErrorKind::InvalidData, e));
+                        }
                     }
-                    while conn.wants_write() {
-                        conn.write_tls(&mut pending_out)?;
-                    }
-                }
-                if !pending_out.is_empty() {
+                    conn.wants_write()
+                };
+                if wants_write {
+                    // Strict lock order: write_sock -> conn guarantees ciphertext records
+                    // are written to the TCP socket in exact TLS sequence-number order.
                     let mut ws = self.write_sock.lock().unwrap();
-                    ws.write_all(&pending_out)?;
-                    ws.flush()?;
+                    let mut pending_out = Vec::new();
+                    {
+                        let mut conn = self.conn.lock().unwrap();
+                        while conn.wants_write() {
+                            conn.write_tls(&mut pending_out)?;
+                        }
+                    }
+                    if !pending_out.is_empty() {
+                        ws.write_all(&pending_out)?;
+                        ws.flush()?;
+                    }
                 }
             }
         }
@@ -1305,6 +1364,9 @@ struct SplitServerTlsWriter {
 
 impl Write for SplitServerTlsWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Strict lock order: write_sock -> conn keeps write_tls and TCP write atomic
+        // with respect to TLS record ordering while releasing conn before socket I/O.
+        let mut ws = self.write_sock.lock().unwrap();
         let mut out = Vec::new();
         let written = {
             let mut conn = self.conn.lock().unwrap();
@@ -1315,13 +1377,13 @@ impl Write for SplitServerTlsWriter {
             n
         };
         if !out.is_empty() {
-            let mut ws = self.write_sock.lock().unwrap();
             ws.write_all(&out)?;
         }
         Ok(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        let mut ws = self.write_sock.lock().unwrap();
         let mut out = Vec::new();
         {
             let mut conn = self.conn.lock().unwrap();
@@ -1330,7 +1392,6 @@ impl Write for SplitServerTlsWriter {
                 conn.write_tls(&mut out)?;
             }
         }
-        let mut ws = self.write_sock.lock().unwrap();
         if !out.is_empty() {
             ws.write_all(&out)?;
         }
@@ -1569,7 +1630,45 @@ fn is_self_loop_target(host: &str, port: u16, listener_port: i32) -> bool {
         return false;
     }
     let h = host.trim().trim_start_matches('[').trim_end_matches(']');
-    h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0"
+    if h.eq_ignore_ascii_case("localhost")
+        || h == "127.0.0.1"
+        || h == "::1"
+        || h == "0.0.0.0"
+        || h == "::"
+    {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() || ip.is_unspecified() {
+            return true;
+        }
+        if let std::net::IpAddr::V6(v6) = ip {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return v4.is_loopback() || v4.is_unspecified();
+            }
+        }
+    }
+    false
+}
+
+fn is_valid_tun_target_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 255 {
+        return false;
+    }
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .filter(|inner| inner.contains(':'))
+        .unwrap_or(host);
+    if bare.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    !bare.starts_with('.')
+        && !bare.ends_with('.')
+        && !bare.contains("..")
+        && bare
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
 fn is_server_speaks_first_tls_port(port: u16) -> bool {
@@ -1686,6 +1785,11 @@ fn read_socks5_connect(stream: &mut TcpStream) -> io::Result<(String, u16)> {
     }
     let mut methods = vec![0u8; hdr[1] as usize];
     stream.read_exact(&mut methods)?;
+    if !methods.contains(&0x00) {
+        let _ = stream.write_all(&[0x05, 0xff]);
+        let _ = stream.flush();
+        return Err(io::Error::other("SOCKS5 client did not offer No-Auth (0x00)"));
+    }
     stream.write_all(&[0x05, 0x00])?;
     stream.flush()?;
 
@@ -1790,15 +1894,34 @@ fn peek_tls_client_hello_full(client: &TcpStream, initial_len: usize, buf: &mut 
     buf[..total].to_vec()
 }
 
-fn race_peek_tunnel(client: &TcpStream, upstream: Option<&TcpStream>) -> TunnelPeek {
+fn race_peek_tunnel(
+    client: &TcpStream,
+    upstream: Option<&TcpStream>,
+    short_timeout: bool,
+) -> TunnelPeek {
     let mut cbuf = [0u8; 4096];
     let mut sbuf = [0u8; 64];
 
-    // If there is no pre-dialed upstream (HTTP CONNECT / direct-tls), block cleanly on client.peek
-    // (preserving full Chrome speculative preconnect patience with zero busy-wait!)
+    // If there is no pre-dialed upstream:
+    // - On web ports / HTTP CONNECT, block cleanly on client.peek (preserving full Chrome
+    //   speculative preconnect patience with zero busy-wait).
+    // - On non-web ports (e.g., TUN/SOCKS when an upstream router skipped pre-dial), bound the
+    //   peek timeout so server-speaks-first TCP protocols transition to SilentTimeout instead of
+    //   stalling for 120s and dropping as Eof.
     let Some(up) = upstream else {
         let _ = client.set_nonblocking(false);
-        return match client.peek(&mut cbuf) {
+        let prev_timeout = if short_timeout {
+            let prev = client.read_timeout().ok().flatten();
+            let _ = client.set_read_timeout(Some(Duration::from_millis(150)));
+            Some(prev)
+        } else {
+            None
+        };
+        let peek_res = client.peek(&mut cbuf);
+        if let Some(prev) = prev_timeout {
+            let _ = client.set_read_timeout(prev);
+        }
+        return match peek_res {
             Ok(0) => TunnelPeek::Eof,
             Ok(n) => {
                 if cbuf[0] == 0x16 && (n < 2 || cbuf[1] == 0x03) {
@@ -1811,6 +1934,12 @@ fn race_peek_tunnel(client: &TcpStream, upstream: Option<&TcpStream>) -> TunnelP
                 } else {
                     TunnelPeek::ClientPlain
                 }
+            }
+            Err(e)
+                if short_timeout
+                    && matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) =>
+            {
+                TunnelPeek::SilentTimeout
             }
             Err(_) => TunnelPeek::Eof,
         };
@@ -2116,21 +2245,33 @@ impl Connection {
         let mut sock = self.client.try_clone()?;
         let mut line = Vec::with_capacity(256);
         let mut b = [0u8; 1];
+        let mut saw_newline = false;
         while line.len() < 1024 {
             let n = sock.read(&mut b)?;
             if n == 0 {
                 return Ok(());
             }
             if b[0] == b'\n' {
+                saw_newline = true;
                 break;
             }
-            if b[0] != b'\r' {
-                line.push(b[0]);
-            }
+            line.push(b[0]);
         }
-        let text = String::from_utf8_lossy(&line);
-        let parts: Vec<&str> = text.split_whitespace().collect();
-        if parts.len() < 6 || parts[0] != "RS-TUN/1" {
+        if !saw_newline {
+            return Ok(());
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        // Defensively reject control bytes (including embedded CR/NUL/TAB/ESC) or invalid UTF-8.
+        if line.iter().any(|&c| c < 0x20 || c == 0x7f) {
+            return Ok(());
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            return Ok(());
+        };
+        let parts: Vec<&str> = text.split(' ').collect();
+        if parts.len() != 6 || parts[0] != "RS-TUN/1" || parts.iter().any(|p| p.is_empty()) {
             return Ok(());
         }
         let expected = self.server.tun_handoff_token.read().unwrap().clone();
@@ -2138,14 +2279,31 @@ impl Connection {
             return Ok(());
         }
         let target_host = parts[2].to_string();
+        if !is_valid_tun_target_host(&target_host) {
+            return Ok(());
+        }
         let Ok(target_port) = parts[3].parse::<u16>() else {
             return Ok(());
         };
-        let pid = parts[4].parse::<u32>().ok().filter(|&p| p > 0);
-        let proc_name = if parts[5] != "-" {
+        if target_port == 0 {
+            return Ok(());
+        }
+        let Ok(pid_raw) = parts[4].parse::<u32>() else {
+            return Ok(());
+        };
+        let pid = (pid_raw > 0).then_some(pid_raw);
+        let proc_field = parts[5];
+        if proc_field != "-"
+            && !proc_field
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Ok(());
+        }
+        let proc_name = if proc_field != "-" {
             use base64::Engine as _;
             base64::engine::general_purpose::URL_SAFE_NO_PAD
-                .decode(parts[5].as_bytes())
+                .decode(proc_field.as_bytes())
                 .ok()
                 .and_then(|v| String::from_utf8(v).ok())
                 .filter(|s| !s.trim().is_empty())
@@ -2161,7 +2319,51 @@ impl Connection {
         if is_self_loop_target(&target_host, target_port, self.listener_port()) {
             return Ok(());
         }
-        self.handle_established_tunnel(&target_host, target_port, None, "tun")
+        // On non-web ports, check briefly whether the client already sent bytes (e.g., HTTP/TLS/Redis
+        // on a custom/ephemeral port); if the client stays silent, pre-dial upstream so server-speaks-
+        // first protocols (MySQL, SMTP, FTP, IMAP, POP3, SSH, banner services) stream without stalling.
+        let has_upstream_proxy = self.server.ctx.live_scan_router().is_some();
+        let pre_dialed = if !has_upstream_proxy && !is_standard_web_port(target_port) {
+            let mut probe = [0u8; 1];
+            let mut client_ready = false;
+            let mut client_eof = false;
+            let _ = self.client.set_nonblocking(true);
+            let deadline = Instant::now() + Duration::from_millis(15);
+            loop {
+                match self.client.peek(&mut probe) {
+                    Ok(0) => {
+                        client_eof = true;
+                        break;
+                    }
+                    Ok(_) => {
+                        client_ready = true;
+                        break;
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        if Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(1));
+                    }
+                    Err(_) => {
+                        client_eof = true;
+                        break;
+                    }
+                }
+            }
+            let _ = self.client.set_nonblocking(false);
+            if client_eof {
+                return Ok(());
+            }
+            if client_ready {
+                None
+            } else {
+                Some(dial_tcp_multi_addr(&target_host, target_port, 6000)?)
+            }
+        } else {
+            None
+        };
+        self.handle_established_tunnel(&target_host, target_port, pre_dialed, "tun")
     }
 
     fn handle_socks5(&self) -> io::Result<()> {
@@ -2260,9 +2462,15 @@ impl Connection {
     ) -> io::Result<()> {
         let target = req.request_target();
         let (host, port) = parse_connect_target(&target);
-        let port_u16 = u16::try_from(port).unwrap_or(443);
+        let Some(port_u16) = u16::try_from(port).ok().filter(|&p| p > 0) else {
+            client_out.write_all(&latin1_bytes(Some(
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )))?;
+            client_out.flush()?;
+            return Ok(());
+        };
         let lp = self.listener_port();
-        if is_self_loop_target(host, port_u16, lp) {
+        if is_self_loop_target(host, port_u16, lp) || self.is_own_bound_target(host, port_u16) {
             client_out.write_all(&latin1_bytes(Some(
                 "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             )))?;
@@ -2301,7 +2509,8 @@ impl Connection {
     ) -> io::Result<()> {
         let pt_entries = TlsPassThrough::entries(&self.server.ctx.settings());
 
-        let peek = race_peek_tunnel(&self.client, pre_dialed.as_ref());
+        let short_peek = ingress != "http-connect" && !is_standard_web_port(target_port);
+        let peek = race_peek_tunnel(&self.client, pre_dialed.as_ref(), short_peek);
         match peek {
             TunnelPeek::Eof => return Ok(()),
             TunnelPeek::ServerFirst | TunnelPeek::SilentTimeout => {
@@ -2607,15 +2816,17 @@ impl Connection {
             .stack_size(512 * 1024)
             .spawn(move || {
                 Self::pump(&mut up_in, &mut client_out);
-                let _ = client_close.shutdown(Shutdown::Write);
+                let _ = client_close.shutdown(Shutdown::Both);
                 let _ = done_tx.send(());
             });
         Self::pump(&mut client_in, &mut up_out);
         let _ = up_close.shutdown(Shutdown::Write);
         if let Ok(handle) = back {
-            if done_rx.recv_timeout(Duration::from_secs(2)).is_ok() {
-                let _ = handle.join();
+            if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                let _ = up_close.shutdown(Shutdown::Both);
+                let _ = self.client.shutdown(Shutdown::Both);
             }
+            let _ = handle.join();
         }
         Ok(())
     }
@@ -2756,7 +2967,7 @@ impl Connection {
                     self.write_error(&mut out, "no Host header in request");
                     return Ok(false);
                 };
-                svc = Some(ProxyServer::parse_host_header(&host_header, secure));
+                svc = ProxyServer::parse_host_header(&host_header, secure);
             }
         }
         let Some(mut svc) = svc else {
@@ -2772,8 +2983,10 @@ impl Connection {
                 } else {
                     svc.port()
                 },
-                svc.secure(),
+                svc.secure() || self.cfg.force_tls,
             );
+        } else if self.cfg.force_tls && !svc.secure() {
+            svc = HttpService::new(svc.host().to_string(), svc.port(), true);
         }
 
         if self.is_local_request(&svc) {
@@ -2790,6 +3003,23 @@ impl Connection {
             } else {
                 self.serve_certificate(&mut out, &p)?;
             }
+            return Ok(false);
+        }
+
+        let Some(port_u16) = u16::try_from(svc.port()).ok().filter(|&p| p > 0) else {
+            out.write_all(&latin1_bytes(Some(
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )))?;
+            out.flush()?;
+            return Ok(false);
+        };
+        if is_self_loop_target(svc.host(), port_u16, self.listener_port())
+            || self.is_own_bound_target(svc.host(), port_u16)
+        {
+            out.write_all(&latin1_bytes(Some(
+                "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            )))?;
+            out.flush()?;
             return Ok(false);
         }
 
@@ -3036,11 +3266,38 @@ impl Connection {
             .map_or(true, |c| !c.to_ascii_lowercase().contains("close")))
     }
 
+    fn is_own_bound_target(&self, host: &str, port: u16) -> bool {
+        let Ok(local) = self.client.local_addr() else {
+            return false;
+        };
+        if port != local.port() {
+            return false;
+        }
+        let h = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        h.parse::<std::net::IpAddr>()
+            .map(|ip| ip == local.ip())
+            .unwrap_or(false)
+    }
+
     fn is_local_request(&self, svc: &HttpService) -> bool {
-        let h = svc.host();
-        h == "opensuite"
-            || h == "opensuite.proxy"
-            || ((h == "localhost" || h == "127.0.0.1") && svc.port() == self.cfg.port)
+        let h = svc
+            .host()
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if h.eq_ignore_ascii_case("opensuite") || h.eq_ignore_ascii_case("opensuite.proxy") {
+            return true;
+        }
+        let lp = self.listener_port();
+        lp > 0
+            && svc.port() == lp
+            && (h.eq_ignore_ascii_case("localhost")
+                || h == "127.0.0.1"
+                || h == "0.0.0.0"
+                || h == "::1")
     }
 
     fn serve_show(&self, out: &mut dyn Write, path: &str) -> io::Result<()> {
@@ -3157,4 +3414,253 @@ fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::sync::atomic::AtomicU64;
+
+    static PS_TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    fn start_test_proxy() -> (Arc<ProxyServer>, u16, std::path::PathBuf) {
+        std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
+        let seq = PS_TEST_SEQ.fetch_add(1, Ordering::SeqCst);
+        let ca_dir = std::env::temp_dir().join(format!(
+            "opensuite-ps-unit-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&ca_dir);
+        fs::create_dir_all(&ca_dir).unwrap();
+        let port = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let ctx = SuiteContext::new();
+        let server = ProxyServer::new(ctx, &ca_dir).unwrap();
+        server.listeners().lock().unwrap()[0].lock().unwrap().port = i32::from(port);
+        server.start_all();
+        (server, port, ca_dir)
+    }
+
+    #[test]
+    fn parse_host_header_rejects_out_of_range_and_handles_ipv6() {
+        assert!(ProxyServer::parse_host_header("localhost:73616", false).is_none());
+        assert!(ProxyServer::parse_host_header("localhost:0", false).is_none());
+        assert!(ProxyServer::parse_host_header("localhost:-1", false).is_none());
+        assert!(ProxyServer::parse_host_header("[::1]:73616", false).is_none());
+        assert!(ProxyServer::parse_host_header("", false).is_none());
+
+        let v6_with_port = ProxyServer::parse_host_header("[::1]:8443", true).unwrap();
+        assert_eq!(v6_with_port.host(), "[::1]");
+        assert_eq!(v6_with_port.port(), 8443);
+
+        let v6_bare = ProxyServer::parse_host_header("::1", false).unwrap();
+        assert_eq!(v6_bare.host(), "::1");
+        assert_eq!(v6_bare.port(), 80);
+    }
+
+    #[test]
+    fn plain_http_rejects_port_wrap_and_self_loop_dos() {
+        let (server, port, ca_dir) = start_test_proxy();
+        let wrapped_port = i32::from(port) + 65536;
+
+        // 1. Port wrap attack: Host: 127.0.0.1:(port + 65536) must be rejected immediately.
+        {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let req = format!(
+                "GET / HTTP/1.1\r\nHost: 127.0.0.1:{wrapped_port}\r\nConnection: close\r\n\r\n"
+            );
+            c.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = c.read_to_string(&mut resp);
+            assert!(
+                resp.contains("502") || resp.contains("400"),
+                "wrapped port must fail cleanly without recursing: {resp:?}"
+            );
+        }
+
+        // 2. Uppercase LOCALHOST at listener port must be caught locally (no recursion).
+        {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let req = format!(
+                "GET http://LOCALHOST:{port}/cert/pem HTTP/1.1\r\nHost: LOCALHOST:{port}\r\nConnection: close\r\n\r\n"
+            );
+            c.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = c.read_to_string(&mut resp);
+            assert!(
+                resp.starts_with("HTTP/1.1 200") && resp.contains("BEGIN CERTIFICATE"),
+                "LOCALHOST must serve local cert without self-looping: {resp:?}"
+            );
+        }
+
+        // 3. 127.0.0.2 / ::ffff:127.0.0.1 at listener port must be rejected with 400 Bad Request.
+        {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let req = format!(
+                "GET http://[::ffff:127.0.0.1]:{port}/ HTTP/1.1\r\nHost: [::ffff:127.0.0.1]:{port}\r\nConnection: close\r\n\r\n"
+            );
+            c.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            let _ = c.read_to_string(&mut resp);
+            assert!(
+                resp.starts_with("HTTP/1.1 400"),
+                "ipv4-mapped loopback self-loop must return 400: {resp:?}"
+            );
+        }
+
+        server.stop_all();
+        let _ = fs::remove_dir_all(&ca_dir);
+    }
+
+    #[test]
+    fn tun_handoff_delivers_server_speaks_first_banner_without_deadlock_and_rejects_malformed_lines() {
+        let (server, port, ca_dir) = start_test_proxy();
+        let token = "unit-tun-tok-42";
+        server.set_tun_handoff_token(Some(token.to_string()));
+
+        // Server-speaks-first mock (e.g., SMTP/MySQL/SSH banner).
+        let banner_srv = TcpListener::bind("127.0.0.1:0").unwrap();
+        let banner_port = banner_srv.local_addr().unwrap().port();
+        let srv_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = banner_srv.accept() {
+                let _ = s.write_all(b"220 banner.test ESMTP\r\n");
+                let _ = s.flush();
+                let mut buf = [0u8; 64];
+                let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = s.read(&mut buf);
+            }
+        });
+
+        // 1. Valid RS-TUN/1 to server-speaks-first server must deliver banner quickly (no 120s stall).
+        {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            let header = format!("RS-TUN/1 {token} 127.0.0.1 {banner_port} 100 -\r\n");
+            c.write_all(header.as_bytes()).unwrap();
+            c.flush().unwrap();
+            let started = Instant::now();
+            let mut got = [0u8; 64];
+            let n = c.read(&mut got).unwrap();
+            let elapsed = started.elapsed();
+            assert_eq!(&got[..n], b"220 banner.test ESMTP\r\n");
+            assert!(
+                elapsed < Duration::from_secs(1),
+                "server-speaks-first over RS-TUN/1 stalled for {:?}",
+                elapsed
+            );
+        }
+
+        // 2. Injected extra space-separated tokens / control chars in RS-TUN/1 must be dropped.
+        for bad_header in [
+            format!("RS-TUN/1 {token} evil.com 80 0 - extra\r\n"),
+            format!("RS-TUN/1 {token} 127.0.0.1\t{banner_port} 0 -\r\n"),
+            format!("RS-TUN/1 {token} bad/host {banner_port} 0 -\r\n"),
+        ] {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            c.write_all(bad_header.as_bytes()).unwrap();
+            let mut buf = [0u8; 32];
+            let n = c.read(&mut buf).unwrap_or(0);
+            assert_eq!(n, 0, "malformed RS-TUN/1 header must be rejected: {bad_header:?}");
+        }
+
+        let _ = srv_thread.join();
+        server.stop_all();
+        let _ = fs::remove_dir_all(&ca_dir);
+    }
+
+    #[test]
+    fn format_bind_addr_brackets_bare_ipv6_hosts() {
+        assert_eq!(
+            ProxyServer::format_bind_addr(Bind::Specific, "::1", 8080),
+            "[::1]:8080"
+        );
+        assert_eq!(
+            ProxyServer::format_bind_addr(Bind::Specific, "[::1]", 8080),
+            "[::1]:8080"
+        );
+        assert_eq!(
+            ProxyServer::format_bind_addr(Bind::Specific, "::", 8080),
+            "[::]:8080"
+        );
+        assert_eq!(
+            ProxyServer::format_bind_addr(Bind::Loopback, "127.0.0.1", 8080),
+            "127.0.0.1:8080"
+        );
+        assert_eq!(
+            ProxyServer::format_bind_addr(Bind::All, "0.0.0.0", 8080),
+            "0.0.0.0:8080"
+        );
+    }
+
+    #[test]
+    fn force_tls_upgrades_plain_http_request_to_https_upstream() {
+        std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
+        let seq = PS_TEST_SEQ.fetch_add(1, Ordering::SeqCst);
+        let ca_dir = std::env::temp_dir().join(format!(
+            "opensuite-ps-forcetls-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&ca_dir);
+        fs::create_dir_all(&ca_dir).unwrap();
+
+        let port = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let ctx = SuiteContext::new();
+        let server = ProxyServer::new(ctx, &ca_dir).unwrap();
+        let tls_cfg = server.ca().context_for_host("127.0.0.1").unwrap();
+
+        // Upstream HTTPS server on ephemeral port
+        let up = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = up.local_addr().unwrap().port();
+        let up_thread = thread::spawn(move || {
+            if let Ok((mut s, _)) = up.accept() {
+                let mut conn = ServerConnection::new(tls_cfg).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut s);
+                let mut buf = [0u8; 1024];
+                let _ = tls.read(&mut buf);
+                let _ = tls.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nTLS-OK",
+                );
+                let _ = tls.flush();
+            }
+        });
+
+        {
+            let ls = server.listeners().lock().unwrap();
+            let mut g = ls[0].lock().unwrap();
+            g.port = i32::from(port);
+            g.force_tls = true;
+        }
+        server.start_all();
+
+        // Client sends plain HTTP; listener with force_tls=true must speak TLS upstream.
+        let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let req = format!(
+            "GET http://127.0.0.1:{up_port}/check HTTP/1.1\r\nHost: 127.0.0.1:{up_port}\r\nConnection: close\r\n\r\n"
+        );
+        c.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        let _ = c.read_to_string(&mut resp);
+
+        let _ = up_thread.join();
+        server.stop_all();
+        let _ = fs::remove_dir_all(&ca_dir);
+
+        assert!(
+            resp.contains("TLS-OK"),
+            "force_tls listener must connect upstream via TLS: {resp:?}"
+        );
+    }
 }

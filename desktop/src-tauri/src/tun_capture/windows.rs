@@ -1,14 +1,9 @@
 //! Windows `Wintun` (`wintun.dll`) adapter + Split Route + UAC elevation driver.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
+use std::process::{Child, Command};
 
 use rustsuite_core::core::outbound_bind::OutboundInterface;
-
-#[allow(dead_code)]
-pub fn wintun_dll_path(runtime_dir: &Path) -> PathBuf {
-    runtime_dir.join("tun").join("wintun.dll")
-}
 
 pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
     let out = Command::new("powershell.exe")
@@ -33,7 +28,7 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
 }
 
 pub fn platform_install_summary() -> &'static str {
-    "Windows 공식 서명 Wintun(wintun.dll) 가상 드라이버를 사용하며, Split Route + IP_UNICAST_IF로 루프 없이 모든 트래픽을 캡처합니다."
+    "Windows Wintun TUN 캡처는 이 빌드에서 아직 지원되지 않습니다. Windows에서는 System Proxy, Proxy Terminal 또는 TCP 리스너(SOCKS5/Port Forward)를 사용하세요."
 }
 
 pub fn install_tun_prerequisites(runtime_dir: &Path) -> Result<String, String> {
@@ -69,19 +64,21 @@ pub fn uninstall_tun_prerequisites(runtime_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn spawn_elevated_helper(exe_path: &Path, session_path: &Path) -> Result<(), String> {
-    let exe_s = exe_path.to_string_lossy().replace('\'', "''");
-    let sess_s = session_path.to_string_lossy().replace('\'', "''");
-    let ps = format!(
-        "Start-Process -FilePath '{}' -ArgumentList '--tun-helper','{}' -Verb RunAs -WindowStyle Hidden",
-        exe_s, sess_s
-    );
+pub fn spawn_elevated_helper(
+    exe_path: &Path,
+    session_path: &Path,
+) -> Result<Option<Child>, String> {
+    // Pass paths out-of-band via environment variables (avoiding PowerShell string interpolation)
+    // and wrap the session path argument in embedded double quotes so spaces in paths are preserved.
+    let ps = r#"$exe = $env:RS_TUN_EXE; $sess = $env:RS_TUN_SESSION -replace '"', '\"'; Start-Process -FilePath $exe -ArgumentList ('--tun-helper', "`"$sess`"") -Verb RunAs -WindowStyle Hidden"#;
     let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .env("RS_TUN_EXE", exe_path)
+        .env("RS_TUN_SESSION", session_path)
         .output()
         .map_err(|e| format!("Failed to launch Windows UAC dialog: {}", e))?;
     if !out.status.success() {
         return Err("Windows UAC 관리자 승인이 취소되었거나 실패했습니다.".to_string());
     }
-    Ok(())
+    Ok(None)
 }

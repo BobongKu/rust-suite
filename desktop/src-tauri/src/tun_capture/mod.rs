@@ -13,7 +13,8 @@ pub mod windows;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -69,7 +70,9 @@ struct TunHelperSessionConfig {
 #[derive(Default)]
 struct TunRuntimeInner {
     installed: bool,
+    starting: bool,
     running: bool,
+    session_id: u64,
     interface_name: Option<String>,
     outbound_interface: Option<String>,
     active_flows: usize,
@@ -114,7 +117,9 @@ pub fn load_initial_tun_installed(ctx: &rustsuite_core::core::suite_context::Sui
 }
 
 pub fn tun_supported_on_platform() -> bool {
-    cfg!(any(target_os = "macos", target_os = "linux", target_os = "windows"))
+    // macOS (native utun) and Linux (/dev/net/tun) have full runtime drivers; Windows Wintun
+    // adapter loop is not yet wired into the release bundle, so report false honestly on Windows.
+    cfg!(any(target_os = "macos", target_os = "linux"))
 }
 
 pub fn tun_platform_name() -> &'static str {
@@ -239,19 +244,101 @@ pub fn uninstall_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
     Ok(st)
 }
 
+fn format_bypass_host_rule(host: &str, port: &str) -> Option<String> {
+    let h = host.trim();
+    if h.is_empty() {
+        return None;
+    }
+    let p = port.trim();
+    if p.is_empty() {
+        Some(h.to_string())
+    } else {
+        Some(format!("{}:{}", h, p))
+    }
+}
+
+fn reap_child_in_background(mut child: Child, terminate_first: bool) {
+    let _ = thread::Builder::new()
+        .name("rustsuite-tun-reaper".to_string())
+        .spawn(move || {
+            if terminate_first {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        });
+}
+
+struct StartSessionGuard<'a> {
+    state: &'a Arc<AppState>,
+    session_id: u64,
+    session_path: Option<PathBuf>,
+    outbound_armed: bool,
+    token_armed: bool,
+    helper_child: Option<Child>,
+    committed: bool,
+}
+
+impl<'a> Drop for StartSessionGuard<'a> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        let still_mine = {
+            let mut g = self.state.tun.inner.lock().unwrap();
+            if g.session_id == self.session_id {
+                g.starting = false;
+                true
+            } else {
+                false
+            }
+        };
+        if still_mine {
+            if self.outbound_armed {
+                outbound_bind::set_outbound_interface(None);
+            }
+            if self.token_armed {
+                self.state.proxy.set_tun_handoff_token(None);
+            }
+            if let Some(ref p) = self.session_path {
+                let _ = fs::remove_file(p);
+            }
+        }
+        if let Some(child) = self.helper_child.take() {
+            reap_child_in_background(child, true);
+        }
+    }
+}
+
 pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
     if !tun_supported_on_platform() {
         return Err("Transparent TUN capture is not supported on this OS.".to_string());
     }
-    {
-        let g = state.tun.inner.lock().unwrap();
+    let my_session_id = {
+        let mut g = state.tun.inner.lock().unwrap();
         if !g.installed {
             return Err("Transparent TUN capture is not installed yet.".to_string());
         }
         if g.running {
+            drop(g);
             return Ok(current_tun_status(state));
         }
-    }
+        if g.starting {
+            return Err("Transparent TUN capture is already starting.".to_string());
+        }
+        g.starting = true;
+        g.session_id = g.session_id.wrapping_add(1).max(1);
+        g.session_id
+    };
+
+    let mut guard = StartSessionGuard {
+        state,
+        session_id: my_session_id,
+        session_path: None,
+        outbound_armed: false,
+        token_armed: false,
+        helper_child: None,
+        committed: false,
+    };
 
     let proxy_port = crate::mcp::active_proxy_listener_port(state)
         .and_then(|p| u16::try_from(p).ok())
@@ -263,12 +350,15 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
     let is_live = live_home_for_dotfiles(state).is_some();
     if !is_live {
         // Isolated unit-test environment: never mutate host routes or prompt OS password dialog
-        let mut g = state.tun.inner.lock().unwrap();
-        g.running = true;
-        g.interface_name = Some("utun-test".to_string());
-        g.outbound_interface = Some("en0".to_string());
-        g.last_error = None;
-        drop(g);
+        {
+            let mut g = state.tun.inner.lock().unwrap();
+            g.starting = false;
+            g.running = true;
+            g.interface_name = Some("utun-test".to_string());
+            g.outbound_interface = Some("en0".to_string());
+            g.last_error = None;
+        }
+        guard.committed = true;
         let st = current_tun_status(state);
         state.tun.emit_status(&st);
         return Ok(st);
@@ -280,6 +370,7 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
             .to_string()
     })?;
     outbound_bind::set_outbound_interface(Some(outbound.clone()));
+    guard.outbound_armed = true;
 
     // 2. Bind local loopback control listener and mint authenticated RS-TUN/1 token
     let ctrl_listener = TcpListener::bind("127.0.0.1:0")
@@ -292,6 +383,7 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
 
     let token = generate_handoff_token();
     state.proxy.set_tun_handoff_token(Some(token.clone()));
+    guard.token_armed = true;
 
     let mut bypass_hosts: Vec<String> = Vec::new();
     if state.mcp.config.read().unwrap().bypass_llm_apis {
@@ -300,8 +392,10 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
         }
     }
     for r in state.tls_passthrough.read().unwrap().iter() {
-        if r.enabled && !r.host.trim().is_empty() {
-            bypass_hosts.push(r.host.trim().to_string());
+        if r.enabled {
+            if let Some(entry) = format_bypass_host_rule(&r.host, &r.port) {
+                bypass_hosts.push(entry);
+            }
         }
     }
 
@@ -321,6 +415,7 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
         .map_err(|e| format!("Failed to serialize TUN session: {}", e))?;
     crate::platform_proxy::dotfiles::write_file_atomic(&session_path, &json_bytes, true)
         .map_err(|e| format!("Failed to write TUN session config: {}", e))?;
+    guard.session_path = Some(session_path.clone());
 
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("Failed to resolve Rust Suite executable path: {}", e))?;
@@ -346,37 +441,92 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
             Err("Unsupported OS".to_string())
         }
     };
-    if let Err(err) = spawn_res {
-        outbound_bind::set_outbound_interface(None);
-        state.proxy.set_tun_handoff_token(None);
-        let _ = fs::remove_file(&session_path);
-        let mut g = state.tun.inner.lock().unwrap();
-        g.last_error = Some(err.clone());
-        drop(g);
-        let st = current_tun_status(state);
-        state.tun.emit_status(&st);
-        return Err(err);
+    match spawn_res {
+        Ok(child_opt) => {
+            guard.helper_child = child_opt;
+        }
+        Err(err) => {
+            drop(guard);
+            state.tun.inner.lock().unwrap().last_error = Some(err.clone());
+            let st = current_tun_status(state);
+            state.tun.emit_status(&st);
+            return Err(err);
+        }
     }
 
-    // 3. Wait up to 8s for elevated `--tun-helper` to connect back on ctrl_port and report `ready`
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut ctrl_stream: Option<TcpStream> = None;
+    // 3. Wait for elevated `--tun-helper` to connect back on ctrl_port and authenticate.
+    //    - On Linux (`pkexec`), `helper_child` runs asynchronously while the polkit dialog is open,
+    //      so allow 60s and poll `child.try_wait()` to detect cancellation immediately.
+    //    - If an unauthenticated loopback peer connects to `ctrl_port`, ignore it and keep accepting
+    //      until `deadline`.
+    let wait_secs = if guard.helper_child.is_some() { 60 } else { 10 };
+    let deadline = Instant::now() + Duration::from_secs(wait_secs);
+    let mut authed_handshake: Option<(BufReader<TcpStream>, TcpStream, Option<String>)> = None;
+    let mut helper_error: Option<String> = None;
+
     while Instant::now() < deadline {
+        if let Some(ref mut child) = guard.helper_child {
+            if let Ok(Some(exit_status)) = child.try_wait() {
+                guard.helper_child = None;
+                let code = exit_status.code();
+                helper_error = Some(if code == Some(126) || code == Some(127) {
+                    "관리자 인증이 취소되었거나 권한이 거부되었습니다.".to_string()
+                } else {
+                    format!("TUN 헬퍼가 조기 종료되었습니다 ({}).", exit_status)
+                });
+                break;
+            }
+        }
         match ctrl_listener.accept() {
-            Ok((s, _)) => {
-                ctrl_stream = Some(s);
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let remaining = deadline
+                    .saturating_duration_since(Instant::now())
+                    .clamp(Duration::from_millis(200), Duration::from_secs(3));
+                let _ = stream.set_read_timeout(Some(remaining));
+                let Ok(writer) = stream.try_clone() else {
+                    continue;
+                };
+                let mut reader = BufReader::new(stream);
+                let mut first_line = String::new();
+                let _ = reader.by_ref().take(8192).read_line(&mut first_line);
+                let first_json: serde_json::Value =
+                    serde_json::from_str(first_line.trim()).unwrap_or_default();
+                if first_json.get("token").and_then(|v| v.as_str()) != Some(token.as_str()) {
+                    // Reject unauthenticated loopback connection and keep waiting for the real helper
+                    continue;
+                }
+                if let Some(err) = first_json.get("error").and_then(|v| v.as_str()) {
+                    helper_error = Some(err.to_string());
+                    break;
+                }
+                let iface_name = first_json
+                    .get("iface")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                authed_handshake = Some((reader, writer, iface_name));
                 break;
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(30));
             }
-            Err(_) => break,
+            Err(e) => {
+                helper_error = Some(format!("TUN control accept failed: {}", e));
+                break;
+            }
         }
     }
-    let Some(stream) = ctrl_stream else {
-        outbound_bind::set_outbound_interface(None);
-        state.proxy.set_tun_handoff_token(None);
-        let _ = fs::remove_file(&session_path);
+
+    if let Some(msg) = helper_error {
+        drop(guard);
+        state.tun.inner.lock().unwrap().last_error = Some(msg.clone());
+        let st = current_tun_status(state);
+        state.tun.emit_status(&st);
+        return Err(msg);
+    }
+
+    let Some((mut reader, writer, iface_name)) = authed_handshake else {
+        drop(guard);
         let msg = "TUN 헬퍼 응답 시간 초과 — 권한 인증 또는 가상 인터페이스 초기화를 확인하세요.".to_string();
         state.tun.inner.lock().unwrap().last_error = Some(msg.clone());
         let st = current_tun_status(state);
@@ -384,50 +534,41 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
         return Err(msg);
     };
 
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let writer = stream
-        .try_clone()
-        .map_err(|e| format!("Failed to clone TUN control socket: {}", e))?;
-    let mut reader = BufReader::new(stream);
-    let mut first_line = String::new();
-    let _ = reader.read_line(&mut first_line);
-    let first_json: serde_json::Value = serde_json::from_str(first_line.trim()).unwrap_or_default();
-    if first_json.get("token").and_then(|v| v.as_str()) != Some(token.as_str()) {
-        outbound_bind::set_outbound_interface(None);
-        state.proxy.set_tun_handoff_token(None);
-        return Err("TUN helper authentication mismatch.".to_string());
-    }
-    if let Some(err) = first_json.get("error").and_then(|v| v.as_str()) {
-        outbound_bind::set_outbound_interface(None);
-        state.proxy.set_tun_handoff_token(None);
-        let msg = err.to_string();
-        state.tun.inner.lock().unwrap().last_error = Some(msg.clone());
-        let st = current_tun_status(state);
-        state.tun.emit_status(&st);
-        return Err(msg);
-    }
-
-    let iface_name = first_json
-        .get("iface")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
     let stop_flag = Arc::new(AtomicBool::new(false));
-    {
+    let mut writer_opt = Some(writer);
+    let still_current = {
         let mut g = state.tun.inner.lock().unwrap();
-        g.running = true;
-        g.interface_name = iface_name;
-        g.outbound_interface = Some(outbound.name.clone());
-        g.active_flows = 0;
-        g.total_tcp_flows = 0;
-        g.dropped_quic_packets = 0;
-        g.dns_cached_hosts = 0;
-        g.bypassed_llm_flows = 0;
-        g.last_error = None;
-        g.stop_flag = Some(Arc::clone(&stop_flag));
-        g.ctrl_writer = Some(writer);
+        if g.session_id != my_session_id {
+            false
+        } else {
+            g.starting = false;
+            g.running = true;
+            g.interface_name = iface_name;
+            g.outbound_interface = Some(outbound.name.clone());
+            g.active_flows = 0;
+            g.total_tcp_flows = 0;
+            g.dropped_quic_packets = 0;
+            g.dns_cached_hosts = 0;
+            g.bypassed_llm_flows = 0;
+            g.last_error = None;
+            g.stop_flag = Some(Arc::clone(&stop_flag));
+            g.ctrl_writer = writer_opt.take();
+            true
+        }
+    };
+    if !still_current {
+        // `stop_tun` superseded this startup while waiting for elevation
+        if let Some(mut w) = writer_opt.take() {
+            let _ = w.write_all(b"{\"cmd\":\"stop\"}\n");
+            let _ = w.flush();
+            let _ = w.shutdown(std::net::Shutdown::Both);
+        }
+        drop(guard);
+        return Err("TUN startup was cancelled.".to_string());
     }
+
+    let child_for_monitor = guard.helper_child.take();
+    guard.committed = true;
 
     // 4. Background status monitor thread (reads helper JSON heartbeats; cleans up if helper exits)
     let st_bg = Arc::clone(state);
@@ -447,6 +588,9 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
                     Ok(_) => {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(line.trim()) {
                             let mut g = st_bg.tun.inner.lock().unwrap();
+                            if g.session_id != my_session_id {
+                                break;
+                            }
                             if let Some(n) = v.get("activeFlows").and_then(|x| x.as_u64()) {
                                 g.active_flows = n as usize;
                             }
@@ -476,20 +620,31 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
                     Err(_) => break,
                 }
             }
-            // Helper disconnected: reset GUI state & release outbound interface binding
-            outbound_bind::set_outbound_interface(None);
-            st_bg.proxy.set_tun_handoff_token(None);
-            let _ = fs::remove_file(&sess_bg);
-            {
+            // Helper disconnected: only tear down shared state if this session is still active!
+            let should_teardown = {
                 let mut g = st_bg.tun.inner.lock().unwrap();
-                g.running = false;
-                g.interface_name = None;
-                g.active_flows = 0;
-                g.stop_flag = None;
-                g.ctrl_writer = None;
+                if g.session_id == my_session_id {
+                    g.running = false;
+                    g.interface_name = None;
+                    g.active_flows = 0;
+                    g.stop_flag = None;
+                    g.ctrl_writer = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if should_teardown {
+                outbound_bind::set_outbound_interface(None);
+                st_bg.proxy.set_tun_handoff_token(None);
+                let _ = fs::remove_file(&sess_bg);
+                let dto = current_tun_status(&st_bg);
+                st_bg.tun.emit_status(&dto);
             }
-            let dto = current_tun_status(&st_bg);
-            st_bg.tun.emit_status(&dto);
+            // Reap elevated child process (e.g. Linux pkexec) so no zombie leaks
+            if let Some(mut child) = child_for_monitor {
+                let _ = child.wait();
+            }
         });
 
     let st = current_tun_status(state);
@@ -500,9 +655,11 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
 pub fn stop_tun(state: &Arc<AppState>) -> TunStatusDto {
     let writer = {
         let mut g = state.tun.inner.lock().unwrap();
+        g.session_id = g.session_id.wrapping_add(1).max(1);
         if let Some(sf) = g.stop_flag.take() {
             sf.store(true, Ordering::SeqCst);
         }
+        g.starting = false;
         g.running = false;
         g.interface_name = None;
         g.active_flows = 0;
@@ -526,13 +683,162 @@ pub fn stop_tun(state: &Arc<AppState>) -> TunStatusDto {
 // Privileged `--tun-helper <session.json>` Entry Point (Runs in Elevated Subprocess)
 // =========================================================================
 
+#[cfg(unix)]
+static HELPER_TERMINATE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn handle_helper_signal(_sig: libc::c_int) {
+    HELPER_TERMINATE.store(true, Ordering::SeqCst);
+}
+
+#[cfg(unix)]
+fn install_helper_signal_handlers() {
+    HELPER_TERMINATE.store(false, Ordering::SeqCst);
+    unsafe {
+        libc::signal(
+            libc::SIGTERM,
+            handle_helper_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGINT,
+            handle_helper_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGHUP,
+            handle_helper_signal as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+fn helper_terminated() -> bool {
+    #[cfg(unix)]
+    {
+        HELPER_TERMINATE.load(Ordering::SeqCst)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+#[cfg(unix)]
+fn process_owner_uid(pid: u32) -> Option<u32> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(format!("/proc/{}", pid)).ok().map(|m| m.uid())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let out = std::process::Command::new("/bin/ps")
+            .args(["-o", "uid=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().ok()
+    }
+}
+
+fn read_and_consume_session_file(session_path: &Path) -> Result<TunHelperSessionConfig, String> {
+    const MAX_SESSION_BYTES: u64 = 256 * 1024;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let lmeta = fs::symlink_metadata(session_path)
+            .map_err(|e| format!("Failed to stat TUN session file: {}", e))?;
+        if lmeta.file_type().is_symlink() || !lmeta.file_type().is_file() {
+            return Err("Refusing non-regular or symlinked TUN session file.".to_string());
+        }
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(session_path)
+            .map_err(|e| format!("Failed to open TUN session file: {}", e))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("Failed to fstat TUN session file: {}", e))?;
+        if !meta.file_type().is_file() {
+            return Err("TUN session path is not a regular file.".to_string());
+        }
+        if (meta.mode() & 0o777) != 0o600 {
+            return Err(format!(
+                "Refusing TUN session file with unsafe mode {:o} (expected 0600).",
+                meta.mode() & 0o777
+            ));
+        }
+        if meta.len() > MAX_SESSION_BYTES {
+            return Err("TUN session file exceeds maximum allowed size.".to_string());
+        }
+        let file_uid = meta.uid();
+        let invoking_uid = std::env::var("PKEXEC_UID")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .or_else(|| {
+                std::env::var("SUDO_UID")
+                    .ok()
+                    .and_then(|s| s.parse::<u32>().ok())
+            })
+            .or_else(|| {
+                let ruid = unsafe { libc::getuid() };
+                if ruid != 0 { Some(ruid) } else { None }
+            });
+        if let Some(expected_uid) = invoking_uid {
+            if file_uid != 0 && file_uid != expected_uid {
+                return Err(format!(
+                    "Refusing TUN session file owned by uid {} (expected {} or root).",
+                    file_uid, expected_uid
+                ));
+            }
+        }
+        let mut raw = String::new();
+        file.read_to_string(&mut raw)
+            .map_err(|e| format!("Failed to read TUN session file: {}", e))?;
+        let cfg: TunHelperSessionConfig = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid TUN session JSON: {}", e))?;
+        if invoking_uid.is_none() && file_uid != 0 {
+            let parent_uid = process_owner_uid(cfg.parent_pid);
+            if parent_uid != Some(file_uid) {
+                return Err(format!(
+                    "Refusing TUN session file owned by uid {} (parent pid {} owner {:?}).",
+                    file_uid, cfg.parent_pid, parent_uid
+                ));
+            }
+        }
+        let _ = fs::remove_file(session_path);
+        Ok(cfg)
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = fs::symlink_metadata(session_path)
+            .map_err(|e| format!("Failed to stat TUN session file: {}", e))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err("Refusing non-regular or symlinked TUN session file.".to_string());
+        }
+        if meta.len() > MAX_SESSION_BYTES {
+            return Err("TUN session file exceeds maximum allowed size.".to_string());
+        }
+        let raw = fs::read_to_string(session_path)
+            .map_err(|e| format!("Failed to read TUN session file: {}", e))?;
+        let cfg: TunHelperSessionConfig = serde_json::from_str(&raw)
+            .map_err(|e| format!("Invalid TUN session JSON: {}", e))?;
+        let _ = fs::remove_file(session_path);
+        Ok(cfg)
+    }
+}
+
 fn parent_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
     #[cfg(unix)]
     {
-        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     #[cfg(not(unix))]
     {
@@ -578,14 +884,16 @@ fn open_os_tun_driver(outbound_iface_hint: Option<&str>) -> Result<Box<dyn TunDr
 }
 
 fn run_tun_helper(session_path: &Path) {
-    let raw = match fs::read_to_string(session_path) {
-        Ok(r) => r,
-        Err(_) => return,
-    };
-    let cfg: TunHelperSessionConfig = match serde_json::from_str(&raw) {
+    #[cfg(unix)]
+    install_helper_signal_handlers();
+
+    let cfg = match read_and_consume_session_file(session_path) {
         Ok(c) => c,
         Err(_) => return,
     };
+    if helper_terminated() {
+        return;
+    }
     let ctrl_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, cfg.ctrl_port));
     let mut ctrl = match TcpStream::connect_timeout(&ctrl_addr, Duration::from_secs(3)) {
         Ok(s) => s,
@@ -632,6 +940,9 @@ fn run_tun_helper(session_path: &Path) {
     let mut ctrl_buf = [0u8; 256];
 
     loop {
+        if helper_terminated() {
+            break;
+        }
         // Check control channel for stop command or GUI disconnect
         match ctrl.read(&mut ctrl_buf) {
             Ok(0) => break, // GUI exited or closed control socket!
@@ -713,4 +1024,72 @@ pub async fn tun_stop(state: State<'_, Arc<AppState>>) -> Result<TunStatusDto, S
     Ok(tauri::async_runtime::spawn_blocking(move || stop_tun(&st))
         .await
         .map_err(|e| format!("TUN stop task failed: {}", e))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tun_bypass_hosts_preserves_port_qualifiers() {
+        assert_eq!(
+            format_bypass_host_rule("api.example.com", "8443").as_deref(),
+            Some("api.example.com:8443")
+        );
+        assert_eq!(
+            format_bypass_host_rule(" api.example.com ", " ").as_deref(),
+            Some("api.example.com")
+        );
+        assert_eq!(format_bypass_host_rule("   ", "443"), None);
+    }
+
+    #[test]
+    fn read_and_consume_session_file_enforces_mode_symlink_and_unlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustsuite-tun-sess-test-{}-{}",
+            std::process::id(),
+            crate::project::now_epoch_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cfg = TunHelperSessionConfig {
+            ctrl_port: 12345,
+            handoff_token: "tok123".to_string(),
+            proxy_port: 8080,
+            parent_pid: std::process::id(),
+            outbound_iface_name: Some("en0".to_string()),
+            outbound_iface_index: Some(1),
+            bypass_hosts: vec!["example.com:443".to_string()],
+            drop_quic_udp_443: true,
+        };
+        let bytes = serde_json::to_vec(&cfg).unwrap();
+
+        // 1. Valid 0600 file succeeds and is unlinked immediately
+        let good = dir.join("good.json");
+        crate::platform_proxy::dotfiles::write_file_atomic(&good, &bytes, true).unwrap();
+        let parsed = read_and_consume_session_file(&good).expect("0600 regular file must succeed");
+        assert_eq!(parsed.ctrl_port, 12345);
+        assert_eq!(parsed.handoff_token, "tok123");
+        assert!(!good.exists(), "session file must be unlinked after reading");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+            // 2. Mode 0644 file must be rejected and NOT unlinked
+            let wide = dir.join("wide.json");
+            fs::write(&wide, &bytes).unwrap();
+            fs::set_permissions(&wide, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(read_and_consume_session_file(&wide).is_err());
+            assert!(wide.exists(), "rejected wide-mode file must not be unlinked");
+
+            // 3. Symlink to a valid 0600 file must be rejected and target NOT unlinked
+            let target = dir.join("target.json");
+            crate::platform_proxy::dotfiles::write_file_atomic(&target, &bytes, true).unwrap();
+            let link = dir.join("link.json");
+            symlink(&target, &link).unwrap();
+            assert!(read_and_consume_session_file(&link).is_err());
+            assert!(target.exists(), "symlink target must not be unlinked");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

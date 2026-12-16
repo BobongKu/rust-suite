@@ -3,6 +3,11 @@ use super::*;
 pub const PROJECT_FORMAT_ID: &str = "rust-suite-project";
 pub const PROJECT_FORMAT_VERSION: u32 = 1;
 const MAX_RECENT_PROJECTS: usize = 20;
+const MAX_PROJECT_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PROJECT_JSON_BYTES: usize = 512 * 1024 * 1024;
+
+static PROJECT_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
+static PROJECT_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,6 +111,17 @@ struct SavedOrganizerRecord {
     response_raw_b64: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedAdvancedScopeRuleRecord {
+    enabled: bool,
+    kind: String, // "include" | "exclude"
+    protocol: String,
+    host: String,
+    port: String,
+    file: String,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RustSuiteProjectFile {
@@ -117,6 +133,8 @@ struct RustSuiteProjectFile {
     entries: Vec<SavedHttpEntryRecord>,
     ws_frames: Vec<SavedWsFrameRecord>,
     scope_rules: Vec<ScopeRuleDto>,
+    #[serde(default)]
+    advanced_scope_rules: Vec<SavedAdvancedScopeRuleRecord>,
     match_replace_rules: Vec<MatchReplaceRuleDto>,
     proxy_options: ProxyOptionsDto,
     tls_passthrough: TlsPassthroughConfigDto,
@@ -279,23 +297,92 @@ fn remove_recent_entry_from(store_path: &Path, file_path: &str) -> Vec<RecentPro
 }
 
 fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    use rand::RngCore as _;
+    use std::io::Write as _;
+
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create directory {}: {}", parent.display(), e))?;
         }
     }
-    let tmp_name = format!(
-        ".{}.tmp.{}",
-        target
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("project"),
-        std::process::id()
-    );
-    let tmp_path = target.with_file_name(tmp_name);
-    fs::write(&tmp_path, bytes)
-        .map_err(|e| format!("Failed to write temporary file {}: {}", tmp_path.display(), e))?;
+    let base_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("project");
+    let pid = std::process::id();
+
+    let mut created: Option<(PathBuf, fs::File)> = None;
+    let mut last_err: Option<std::io::Error> = None;
+    for _ in 0..16 {
+        let seq = PROJECT_ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let mut rnd = [0u8; 6];
+        rand::rngs::OsRng.fill_bytes(&mut rnd);
+        let tmp_name = format!(
+            ".{}.tmp.{}.{}.{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            base_name, pid, seq, rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5]
+        );
+        let tmp_path = target.with_file_name(tmp_name);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        match opts.open(&tmp_path) {
+            Ok(file) => {
+                created = Some((tmp_path, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_err = Some(e);
+                continue;
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Failed to create temporary file {}: {}",
+                    tmp_path.display(),
+                    e
+                ));
+            }
+        }
+    }
+    let (tmp_path, mut file) = created.ok_or_else(|| {
+        format!(
+            "Failed to allocate unique temporary file for {}: {}",
+            target.display(),
+            last_err
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "file exists".to_string())
+        )
+    })?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!(
+                "Failed to set permissions on temporary file {}: {}",
+                tmp_path.display(),
+                e
+            ));
+        }
+    }
+
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!(
+            "Failed to write temporary file {}: {}",
+            tmp_path.display(),
+            e
+        ));
+    }
+    drop(file);
+
     fs::rename(&tmp_path, target).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         format!("Failed to finalize project file {}: {}", target.display(), e)
@@ -439,7 +526,7 @@ pub fn snapshot_scope_rules(state: &AppState) -> Vec<ScopeRuleDto> {
             enabled: r.enabled,
             kind: "include".to_string(),
             prefix: r.describe(),
-            include_subdomains: true,
+            include_subdomains: r.subdomains,
         });
     }
     for (i, r) in scope.exclude().read().unwrap().iter().enumerate() {
@@ -448,16 +535,99 @@ pub fn snapshot_scope_rules(state: &AppState) -> Vec<ScopeRuleDto> {
             enabled: r.enabled,
             kind: "exclude".to_string(),
             prefix: r.describe(),
-            include_subdomains: true,
+            include_subdomains: r.subdomains,
         });
     }
     out
 }
 
-pub fn apply_scope_rules(state: &AppState, rules: &[ScopeRuleDto]) {
+fn snapshot_scope_rules_split(state: &AppState) -> (Vec<ScopeRuleDto>, Vec<SavedAdvancedScopeRuleRecord>) {
+    let scope = state.ctx.scope();
+    let mut prefix_rules = Vec::new();
+    let mut advanced_rules = Vec::new();
+    for (i, r) in scope.include().read().unwrap().iter().enumerate() {
+        if r.is_prefix() {
+            prefix_rules.push(ScopeRuleDto {
+                id: format!("inc-{}", i),
+                enabled: r.enabled,
+                kind: "include".to_string(),
+                prefix: r.describe(),
+                include_subdomains: r.subdomains,
+            });
+        } else {
+            advanced_rules.push(SavedAdvancedScopeRuleRecord {
+                enabled: r.enabled,
+                kind: "include".to_string(),
+                protocol: r.protocol.clone(),
+                host: r.host.clone(),
+                port: r.port.clone(),
+                file: r.file.clone(),
+            });
+        }
+    }
+    for (i, r) in scope.exclude().read().unwrap().iter().enumerate() {
+        if r.is_prefix() {
+            prefix_rules.push(ScopeRuleDto {
+                id: format!("exc-{}", i),
+                enabled: r.enabled,
+                kind: "exclude".to_string(),
+                prefix: r.describe(),
+                include_subdomains: r.subdomains,
+            });
+        } else {
+            advanced_rules.push(SavedAdvancedScopeRuleRecord {
+                enabled: r.enabled,
+                kind: "exclude".to_string(),
+                protocol: r.protocol.clone(),
+                host: r.host.clone(),
+                port: r.port.clone(),
+                file: r.file.clone(),
+            });
+        }
+    }
+    (prefix_rules, advanced_rules)
+}
+
+fn apply_scope_rules_full(
+    state: &AppState,
+    prefix_rules: &[ScopeRuleDto],
+    advanced_rules: &[SavedAdvancedScopeRuleRecord],
+) {
     let scope = state.ctx.scope();
     let mut inc = Vec::new();
     let mut exc = Vec::new();
+    for r in prefix_rules {
+        if let Some(mut rule) = ScopeRule::prefix(&r.prefix, r.include_subdomains) {
+            rule.enabled = r.enabled;
+            if r.kind == "exclude" {
+                exc.push(rule);
+            } else {
+                inc.push(rule);
+            }
+        }
+    }
+    for a in advanced_rules {
+        let mut rule = ScopeRule::of(&a.protocol, &a.host, &a.port, &a.file);
+        rule.enabled = a.enabled;
+        if a.kind == "exclude" {
+            exc.push(rule);
+        } else {
+            inc.push(rule);
+        }
+    }
+    *scope.include().write().unwrap() = inc;
+    *scope.exclude().write().unwrap() = exc;
+    state.ctx.scope_changed();
+}
+
+pub fn apply_scope_rules(state: &AppState, rules: &[ScopeRuleDto]) {
+    apply_scope_rules_full(state, rules, &[]);
+}
+
+pub fn append_scope_rules(state: &AppState, rules: &[ScopeRuleDto]) {
+    let scope = state.ctx.scope();
+    let mut inc = scope.include().write().unwrap();
+    let mut exc = scope.exclude().write().unwrap();
     for r in rules {
         if let Some(mut rule) = ScopeRule::prefix(&r.prefix, r.include_subdomains) {
             rule.enabled = r.enabled;
@@ -468,8 +638,8 @@ pub fn apply_scope_rules(state: &AppState, rules: &[ScopeRuleDto]) {
             }
         }
     }
-    *scope.include().write().unwrap() = inc;
-    *scope.exclude().write().unwrap() = exc;
+    drop(exc);
+    drop(inc);
     state.ctx.scope_changed();
 }
 
@@ -638,6 +808,8 @@ fn build_project_file_snapshot(state: &AppState, name: &str, created_at: i64) ->
         auto_add: state.tls_passthrough_auto_add.load(Ordering::SeqCst),
     };
 
+    let (scope_rules, advanced_scope_rules) = snapshot_scope_rules_split(state);
+
     RustSuiteProjectFile {
         format: PROJECT_FORMAT_ID.to_string(),
         version: PROJECT_FORMAT_VERSION,
@@ -646,7 +818,8 @@ fn build_project_file_snapshot(state: &AppState, name: &str, created_at: i64) ->
         updated_at: now_epoch_ms(),
         entries,
         ws_frames,
-        scope_rules: snapshot_scope_rules(state),
+        scope_rules,
+        advanced_scope_rules,
         match_replace_rules: snapshot_match_replace(state),
         proxy_options: snapshot_proxy_options(state),
         tls_passthrough,
@@ -662,6 +835,48 @@ fn build_project_file_snapshot(state: &AppState, name: &str, created_at: i64) ->
     }
 }
 
+fn build_empty_project_file_snapshot(state: &AppState, name: &str, created_at: i64) -> RustSuiteProjectFile {
+    let tls_passthrough = TlsPassthroughConfigDto {
+        rules: state.tls_passthrough.read().unwrap().clone(),
+        auto_add: state.tls_passthrough_auto_add.load(Ordering::SeqCst),
+    };
+    RustSuiteProjectFile {
+        format: PROJECT_FORMAT_ID.to_string(),
+        version: PROJECT_FORMAT_VERSION,
+        name: name.to_string(),
+        created_at,
+        updated_at: created_at,
+        entries: Vec::new(),
+        ws_frames: Vec::new(),
+        scope_rules: Vec::new(),
+        advanced_scope_rules: Vec::new(),
+        match_replace_rules: snapshot_match_replace(state),
+        proxy_options: snapshot_proxy_options(state),
+        tls_passthrough,
+        logger_config: state.logger_config.read().unwrap().clone(),
+        organizer_collections: vec!["Inbox".to_string()],
+        organizer_items: Vec::new(),
+        browser_noise_enabled: state.browser_noise_enabled.load(Ordering::SeqCst),
+        browser_noise_hosts: state.browser_noise_hosts.read().unwrap().clone(),
+        browser_start_url: state.browser_start_url.read().unwrap().clone(),
+        workspace_state: serde_json::Value::Null,
+        tcp_session: None,
+        attack_surface: None,
+    }
+}
+
+fn encode_project_file(snapshot: &RustSuiteProjectFile) -> Result<Vec<u8>, String> {
+    let json_bytes = serde_json::to_vec(snapshot)
+        .map_err(|e| format!("Failed to serialize project session: {}", e))?;
+    // Gzip-compress `.rsuite` files (fast compression) so real sessions shrink 10-30x on disk
+    // while `load_project_from_path` remains 100% backward-compatible with legacy plain-JSON files.
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut gz, &json_bytes)
+        .map_err(|e| format!("Failed to compress project session: {}", e))?;
+    gz.finish()
+        .map_err(|e| format!("Failed to finalize compressed project session: {}", e))
+}
+
 pub fn save_project_to_path(
     state: &AppState,
     path: &Path,
@@ -669,12 +884,12 @@ pub fn save_project_to_path(
     auto_save: bool,
     recent_store: Option<&Path>,
 ) -> Result<ProjectSessionDto, String> {
+    let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let created_at = state.project.read().unwrap().created_at;
     let display_name = project_display_name(name, path);
     let snapshot = build_project_file_snapshot(state, &display_name, created_at);
     let entry_count = snapshot.entries.len();
-    let payload = serde_json::to_vec_pretty(&snapshot)
-        .map_err(|e| format!("Failed to serialize project session: {}", e))?;
+    let payload = encode_project_file(&snapshot)?;
     write_file_atomic(path, &payload)?;
 
     let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -715,6 +930,59 @@ pub fn auto_save_on_exit(state: &AppState) {
     }
 }
 
+fn read_project_file_bounded(
+    path: &Path,
+    max_file_bytes: u64,
+    max_json_bytes: usize,
+) -> Result<RustSuiteProjectFile, String> {
+    let file = fs::File::open(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            format!("Project file not found: {}", path.display())
+        } else {
+            format!("Failed to open project file {}: {}", path.display(), e)
+        }
+    })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to read project file metadata {}: {}", path.display(), e))?;
+    if !meta.is_file() {
+        return Err(format!("Project file not found: {}", path.display()));
+    }
+    if meta.len() > max_file_bytes {
+        return Err(format!(
+            "Project file {} ({} bytes) exceeds maximum allowed size ({} bytes).",
+            path.display(),
+            meta.len(),
+            max_file_bytes
+        ));
+    }
+
+    let mut reader = std::io::BufReader::new(file);
+    let peek = std::io::BufRead::fill_buf(&mut reader)
+        .map_err(|e| format!("Failed to read project file {}: {}", path.display(), e))?;
+    let is_gzip = peek.len() >= 2 && peek[0] == 0x1f && peek[1] == 0x8b;
+
+    let mut json_bytes = Vec::new();
+    let cap = (max_json_bytes as u64).saturating_add(1);
+    if is_gzip {
+        let dec = flate2::read::GzDecoder::new(reader);
+        std::io::Read::read_to_end(&mut std::io::Read::take(dec, cap), &mut json_bytes)
+            .map_err(|e| format!("Failed to decompress project file {}: {}", path.display(), e))?;
+    } else {
+        std::io::Read::read_to_end(&mut std::io::Read::take(reader, cap), &mut json_bytes)
+            .map_err(|e| format!("Failed to read project file {}: {}", path.display(), e))?;
+    }
+    if json_bytes.len() > max_json_bytes {
+        return Err(format!(
+            "Project file {} exceeds maximum uncompressed size ({} bytes).",
+            path.display(),
+            max_json_bytes
+        ));
+    }
+    serde_json::from_slice(&json_bytes)
+        .map_err(|e| format!("Invalid Rust Suite project file: {}", e))
+}
+
 pub fn load_project_from_path(
     state: &AppState,
     path: &Path,
@@ -725,10 +993,7 @@ pub fn load_project_from_path(
     if !path.is_file() {
         return Err(format!("Project file not found: {}", path.display()));
     }
-    let raw = fs::read_to_string(path)
-        .map_err(|e| format!("Failed to read project file {}: {}", path.display(), e))?;
-    let parsed: RustSuiteProjectFile = serde_json::from_str(&raw)
-        .map_err(|e| format!("Invalid Rust Suite project file: {}", e))?;
+    let parsed = read_project_file_bounded(path, MAX_PROJECT_FILE_BYTES, MAX_PROJECT_JSON_BYTES)?;
     if parsed.format != PROJECT_FORMAT_ID {
         return Err(format!(
             "Unsupported project format '{}' (expected '{}').",
@@ -776,7 +1041,7 @@ pub fn load_project_from_path(
     *state.ws_index.lock().unwrap() = restored_ws;
     state.ctx.ws_store().replace_all(Some(core_ws));
 
-    apply_scope_rules(state, &parsed.scope_rules);
+    apply_scope_rules_full(state, &parsed.scope_rules, &parsed.advanced_scope_rules);
     apply_match_replace(state, &parsed.match_replace_rules);
     apply_proxy_options(state, &parsed.proxy_options);
     if pause_intercept {
@@ -934,6 +1199,60 @@ pub fn project_start_temporary(
     }
 }
 
+fn create_disk_project_at_path(
+    state: &Arc<AppState>,
+    name: &str,
+    target: &Path,
+    auto_save: bool,
+    pause_intercept: bool,
+    recent_store: Option<&Path>,
+) -> Result<ProjectOpenResultDto, String> {
+    let _save_guard = PROJECT_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let now = now_epoch_ms();
+    let display_name = project_display_name(name, target);
+    // Build and atomically persist the empty initial project file BEFORE clearing live
+    // session stores or mutating `state.project` so a write failure never wipes the active
+    // session or leaves the old `.rsuite` pointer armed for auto-save overwrite.
+    let initial_snapshot = build_empty_project_file_snapshot(state, &display_name, now);
+    let payload = encode_project_file(&initial_snapshot)?;
+    write_file_atomic(target, &payload)?;
+
+    let canonical = fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    let file_size = fs::metadata(&canonical)
+        .map(|m| m.len())
+        .unwrap_or(payload.len() as u64);
+
+    clear_live_session_stores(state);
+    restore_managed_tcp_capture_if_enabled(state);
+    if pause_intercept {
+        state.proxy.intercepting_enabled.store(false, Ordering::SeqCst);
+        state.proxy.intercept_queue().release_all();
+    }
+    {
+        let mut proj = state.project.write().unwrap();
+        *proj = ProjectSessionState {
+            mode: "disk".to_string(),
+            name: display_name.clone(),
+            file_path: Some(canonical.to_string_lossy().to_string()),
+            auto_save,
+            dirty: false,
+            created_at: now,
+            last_saved_at_ms: Some(now),
+            file_size_bytes: file_size,
+        };
+    }
+
+    let store_path = recent_store
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(recent_projects_store_path);
+    record_recent_entry_in(&store_path, &display_name, &canonical, 0);
+    Ok(ProjectOpenResultDto {
+        session: current_session_dto(state),
+        workspace_state: serde_json::Value::Null,
+        recent_projects: load_recent_entries_from(&store_path),
+    })
+}
+
 #[tauri::command]
 pub fn project_create_disk(
     state: State<'_, Arc<AppState>>,
@@ -943,23 +1262,7 @@ pub fn project_create_disk(
     pause_intercept: bool,
 ) -> Result<ProjectOpenResultDto, String> {
     let target = normalize_project_path(&file_path)?;
-    clear_live_session_stores(&state);
-    restore_managed_tcp_capture_if_enabled(&state);
-    if pause_intercept {
-        state.proxy.intercepting_enabled.store(false, Ordering::SeqCst);
-        state.proxy.intercept_queue().release_all();
-    }
-    let now = now_epoch_ms();
-    {
-        let mut proj = state.project.write().unwrap();
-        proj.created_at = now;
-    }
-    let session = save_project_to_path(&state, &target, &name, auto_save, None)?;
-    Ok(ProjectOpenResultDto {
-        session,
-        workspace_state: serde_json::Value::Null,
-        recent_projects: load_recent_entries_from(&recent_projects_store_path()),
-    })
+    create_disk_project_at_path(&state, &name, &target, auto_save, pause_intercept, None)
 }
 
 #[tauri::command]
@@ -1050,8 +1353,8 @@ pub fn project_pick_file(
         if mode == "save" {
             let _ = fs::create_dir_all(&dir);
         }
-        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = if mode == "save" {
+        let mut cmd = Command::new("/usr/bin/osascript");
+        if mode == "save" {
             let fname = default_name
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
@@ -1063,21 +1366,31 @@ pub fn project_pick_file(
                     }
                 })
                 .unwrap_or_else(|| format!("{}.rsuite", default_project_name()));
-            format!(
-                "POSIX path of (choose file name with prompt \"Save Rust Suite project\" default name \"{}\" default location (POSIX file \"{}\"))",
-                esc(&fname),
-                esc(&dir.to_string_lossy())
-            )
+            cmd.args([
+                "-e",
+                "on run argv",
+                "-e",
+                "POSIX path of (choose file name with prompt \"Save Rust Suite project\" default name (item 1 of argv) default location (POSIX file (item 2 of argv)))",
+                "-e",
+                "end run",
+                "--",
+            ])
+            .arg(&fname)
+            .arg(&dir);
         } else {
             let loc = if dir.is_dir() { dir } else { user_home() };
-            format!(
-                "POSIX path of (choose file with prompt \"Open Rust Suite project\" default location (POSIX file \"{}\"))",
-                esc(&loc.to_string_lossy())
-            )
-        };
-        let output = Command::new("osascript")
-            .arg("-e")
-            .arg(&script)
+            cmd.args([
+                "-e",
+                "on run argv",
+                "-e",
+                "POSIX path of (choose file with prompt \"Open Rust Suite project\" default location (POSIX file (item 1 of argv)))",
+                "-e",
+                "end run",
+                "--",
+            ])
+            .arg(&loc);
+        }
+        let output = cmd
             .output()
             .map_err(|e| format!("Failed to invoke file picker: {}", e))?;
         if !output.status.success() {
@@ -1099,6 +1412,24 @@ pub fn project_pick_file(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const SAVE_PS_SCRIPT: &str = "\
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+            Add-Type -AssemblyName System.Windows.Forms; \
+            $d = New-Object System.Windows.Forms.SaveFileDialog; \
+            $d.Title = 'Save Rust Suite project'; \
+            $d.Filter = 'Rust Suite Project (*.rsuite)|*.rsuite|All files (*.*)|*.*'; \
+            $d.DefaultExt = 'rsuite'; \
+            if ($env:RS_PICK_DIR) { $d.InitialDirectory = $env:RS_PICK_DIR }; \
+            if ($env:RS_PICK_NAME) { $d.FileName = $env:RS_PICK_NAME }; \
+            if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($d.FileName) }";
+        const OPEN_PS_SCRIPT: &str = "\
+            [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+            Add-Type -AssemblyName System.Windows.Forms; \
+            $d = New-Object System.Windows.Forms.OpenFileDialog; \
+            $d.Title = 'Open Rust Suite project'; \
+            $d.Filter = 'Rust Suite Project (*.rsuite)|*.rsuite|All files (*.*)|*.*'; \
+            if ($env:RS_PICK_DIR) { $d.InitialDirectory = $env:RS_PICK_DIR }; \
+            if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Write($d.FileName) }";
         let dir = default_dir
             .as_deref()
             .filter(|s| !s.trim().is_empty())
@@ -1107,9 +1438,20 @@ pub fn project_pick_file(
         if mode == "save" {
             let _ = fs::create_dir_all(&dir);
         }
-        let esc_ps = |s: &str| s.replace('\'', "''");
-        let dir_str = esc_ps(&dir.to_string_lossy());
-        let ps_script = if mode == "save" {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-STA",
+            "-Command",
+            if mode == "save" {
+                SAVE_PS_SCRIPT
+            } else {
+                OPEN_PS_SCRIPT
+            },
+        ])
+        .env("RS_PICK_DIR", &dir)
+        .creation_flags(CREATE_NO_WINDOW);
+        if mode == "save" {
             let fname = default_name
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
@@ -1121,34 +1463,9 @@ pub fn project_pick_file(
                     }
                 })
                 .unwrap_or_else(|| format!("{}.rsuite", default_project_name()));
-            format!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-                 Add-Type -AssemblyName System.Windows.Forms; \
-                 $d = New-Object System.Windows.Forms.SaveFileDialog; \
-                 $d.Title = 'Save Rust Suite project'; \
-                 $d.Filter = 'Rust Suite Project (*.rsuite)|*.rsuite|All files (*.*)|*.*'; \
-                 $d.DefaultExt = 'rsuite'; \
-                 $d.InitialDirectory = '{}'; \
-                 $d.FileName = '{}'; \
-                 if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Write($d.FileName) }}",
-                dir_str,
-                esc_ps(&fname)
-            )
-        } else {
-            format!(
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-                 Add-Type -AssemblyName System.Windows.Forms; \
-                 $d = New-Object System.Windows.Forms.OpenFileDialog; \
-                 $d.Title = 'Open Rust Suite project'; \
-                 $d.Filter = 'Rust Suite Project (*.rsuite)|*.rsuite|All files (*.*)|*.*'; \
-                 $d.InitialDirectory = '{}'; \
-                 if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Write($d.FileName) }}",
-                dir_str
-            )
-        };
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", &ps_script])
-            .creation_flags(CREATE_NO_WINDOW)
+            cmd.env("RS_PICK_NAME", &fname);
+        }
+        let output = cmd
             .output()
             .map_err(|e| format!("Failed to invoke Windows file picker: {}", e))?;
         if !output.status.success() {
@@ -1313,6 +1630,21 @@ mod project_tests {
         assert_eq!(saved.ws_count, 1);
         assert!(!saved.dirty);
         assert!(saved.file_size_bytes > 0);
+        // Saved .rsuite files must be gzip-compressed (magic 1f 8b)
+        let saved_raw = fs::read(&proj_file).unwrap();
+        assert!(saved_raw.len() >= 2 && saved_raw[0] == 0x1f && saved_raw[1] == 0x8b);
+
+        // Also verify legacy uncompressed plain-JSON .rsuite files still load cleanly!
+        let legacy_file = dir.join("legacy-plain.rsuite");
+        let mut dec = flate2::read::GzDecoder::new(&saved_raw[..]);
+        let mut plain_json = Vec::new();
+        std::io::Read::read_to_end(&mut dec, &mut plain_json).unwrap();
+        fs::write(&legacy_file, &plain_json).unwrap();
+        let legacy_recent = dir.join("recent-legacy.json");
+        let state_legacy = make_test_state();
+        let loaded_legacy = load_project_from_path(&state_legacy, &legacy_file, false, true, Some(&legacy_recent))
+            .expect("legacy plain JSON .rsuite must load cleanly");
+        assert_eq!(loaded_legacy.session.entry_count, 1);
 
         let state_b = make_test_state();
         let loaded = load_project_from_path(&state_b, &proj_file, true, true, Some(&recent_store))
@@ -1363,5 +1695,166 @@ mod project_tests {
         let p2 = normalize_project_path("/tmp/custom.json").unwrap();
         assert_eq!(p2.extension().and_then(|s| s.to_str()), Some("json"));
         assert!(normalize_project_path("   ").is_err());
+    }
+
+    #[test]
+    fn create_disk_failure_preserves_live_session_and_previous_disk_project_pointer() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustsuite-proj-create-fail-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let old_proj = dir.join("existing.rsuite");
+        let recent_store = dir.join("recent.json");
+
+        let state = make_test_state();
+        let svc = HttpService::new("bank.example.test".to_string(), 443, true);
+        let req = HttpMessage::new(b"GET /account HTTP/1.1\r\nHost: bank.example.test\r\n\r\n".to_vec());
+        let entry = LogEntry::new("Proxy".to_string(), svc, Some(req));
+        state.entry_index.lock().unwrap().push((501, entry));
+        save_project_to_path(&state, &old_proj, "Existing Engagement", true, Some(&recent_store))
+            .expect("save existing project");
+        let old_bytes_before = fs::read(&old_proj).unwrap();
+
+        // Attempt to create a new disk project at a target path that is an existing directory (forces rename failure)
+        let bad_target = dir.join("not-a-file.rsuite");
+        fs::create_dir_all(&bad_target).unwrap();
+        let err = create_disk_project_at_path(&state, "Broken New", &bad_target, true, true, Some(&recent_store));
+        assert!(err.is_err(), "creating project over directory must fail");
+
+        // Live session stores and previous disk pointer must be completely intact
+        assert_eq!(state.entry_index.lock().unwrap().len(), 1);
+        let proj = state.project.read().unwrap().clone();
+        assert_eq!(proj.mode, "disk");
+        assert_eq!(proj.name, "Existing Engagement");
+        assert_eq!(
+            proj.file_path.as_deref(),
+            Some(fs::canonicalize(&old_proj).unwrap().to_string_lossy().as_ref())
+        );
+
+        // Simulating auto-save on exit must keep the existing entry rather than wiping the previous .rsuite file
+        save_project_to_path(&state, &old_proj, &proj.name, proj.auto_save, Some(&recent_store))
+            .expect("re-saving previous project must keep live entries");
+        let verify_state = make_test_state();
+        let reopened = load_project_from_path(&verify_state, &old_proj, false, true, Some(&recent_store))
+            .expect("existing .rsuite must remain intact");
+        assert_eq!(reopened.session.entry_count, 1);
+        assert!(!old_bytes_before.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_project_rejects_gzip_decompression_bomb() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustsuite-proj-gzbomb-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let bomb_path = dir.join("bomb.rsuite");
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let zeros = vec![b' '; 256 * 1024];
+        std::io::Write::write_all(&mut gz, &zeros).unwrap();
+        let compressed = gz.finish().unwrap();
+        assert!(compressed.len() < 4096, "compressed bomb should be tiny");
+        fs::write(&bomb_path, &compressed).unwrap();
+
+        let res = read_project_file_bounded(&bomb_path, 1024 * 1024, 32 * 1024);
+        assert!(res.is_err());
+        let msg = res.err().unwrap();
+        assert!(msg.contains("maximum uncompressed size"), "unexpected error: {}", msg);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scope_roundtrip_and_append_preserve_subdomains_flag_and_advanced_rules() {
+        let dir = std::env::temp_dir().join(format!(
+            "rustsuite-proj-scope-{}-{}",
+            std::process::id(),
+            now_epoch_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let proj_file = dir.join("scope.rsuite");
+        let recent_store = dir.join("recent.json");
+
+        let state_a = make_test_state();
+        apply_scope_rules(
+            &state_a,
+            &[
+                ScopeRuleDto {
+                    id: "inc-0".to_string(),
+                    enabled: true,
+                    kind: "include".to_string(),
+                    prefix: "https://exact.example.test".to_string(),
+                    include_subdomains: false,
+                },
+                ScopeRuleDto {
+                    id: "exc-0".to_string(),
+                    enabled: true,
+                    kind: "exclude".to_string(),
+                    prefix: "https://exact.example.test/logout".to_string(),
+                    include_subdomains: false,
+                },
+            ],
+        );
+        // Add an advanced regex exclude rule directly to Scope
+        state_a
+            .ctx
+            .scope()
+            .exclude()
+            .write()
+            .unwrap()
+            .push(ScopeRule::of("https", r"^exact\.example\.test$", "^443$", r"/admin/.*"));
+
+        // snapshot_scope_rules must report include_subdomains: false (not hardcoded true)
+        let snap = snapshot_scope_rules(&state_a);
+        assert_eq!(snap.len(), 3);
+        assert!(!snap[0].include_subdomains);
+        assert!(!snap[1].include_subdomains);
+
+        // append_scope_rules must preserve both exact-host and advanced rules
+        append_scope_rules(
+            &state_a,
+            &[ScopeRuleDto {
+                id: "inc-1".to_string(),
+                enabled: true,
+                kind: "include".to_string(),
+                prefix: "https://api.example.test".to_string(),
+                include_subdomains: true,
+            }],
+        );
+        assert_eq!(state_a.ctx.scope().include().read().unwrap().len(), 2);
+        assert_eq!(state_a.ctx.scope().exclude().read().unwrap().len(), 2);
+
+        // Save and reload .rsuite
+        save_project_to_path(&state_a, &proj_file, "Scope Test", false, Some(&recent_store))
+            .expect("save");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&proj_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, ".rsuite file must be owner-only 0600");
+        }
+
+        let state_b = make_test_state();
+        load_project_from_path(&state_b, &proj_file, false, true, Some(&recent_store))
+            .expect("load");
+        let scope_b = state_b.ctx.scope();
+        let exact_svc = HttpService::new("exact.example.test".to_string(), 443, true);
+        let sub_svc = HttpService::new("sub.exact.example.test".to_string(), 443, true);
+        assert!(scope_b.is_in_scope(Some(&exact_svc), Some("/home")));
+        assert!(
+            !scope_b.is_in_scope(Some(&sub_svc), Some("/home")),
+            "include_subdomains=false must NOT widen to subdomains after save/load"
+        );
+        assert!(
+            !scope_b.is_in_scope(Some(&exact_svc), Some("/admin/delete")),
+            "advanced regex exclude rule must survive save/load"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

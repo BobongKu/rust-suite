@@ -105,6 +105,92 @@ struct State {
 // messages as their raw bytes (null once the entry is offloaded, exactly when indexBytes is
 // called), the HttpService fields, and the Date as epoch millis. bodyStore is transient, so
 // from_index reattaches it.
+/// Compact base64 serde for `Option<Vec<u8>>` that also deserializes legacy JSON `[u8]` arrays
+/// so existing `.rsuite` project files remain 100% backward compatible while cutting JSON size ~3-4x.
+pub(crate) mod opt_bytes_b64 {
+    use base64::Engine as _;
+    use serde::de::{self, SeqAccess, Visitor};
+    use serde::{Deserializer, Serializer};
+    use std::fmt;
+
+    pub fn serialize<S>(val: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match val {
+            Some(bytes) => {
+                let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                s.serialize_some(&encoded)
+            }
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(d: D) -> Result<Option<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct OptBytesVisitor;
+
+        impl<'de> Visitor<'de> for OptBytesVisitor {
+            type Value = Option<Vec<u8>>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("null, a base64 string, or a byte array")
+            }
+
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_some<D2: Deserializer<'de>>(self, d2: D2) -> Result<Self::Value, D2::Error> {
+                d2.deserialize_any(BytesOrB64Visitor).map(Some)
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                base64::engine::general_purpose::STANDARD
+                    .decode(v.as_bytes())
+                    .map(Some)
+                    .map_err(de::Error::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                BytesOrB64Visitor.visit_seq(seq).map(Some)
+            }
+        }
+
+        struct BytesOrB64Visitor;
+
+        impl<'de> Visitor<'de> for BytesOrB64Visitor {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("a base64 string or a byte array")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                base64::engine::general_purpose::STANDARD
+                    .decode(v.as_bytes())
+                    .map_err(de::Error::custom)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(b) = seq.next_element::<u8>()? {
+                    out.push(b);
+                }
+                Ok(out)
+            }
+        }
+
+        d.deserialize_option(OptBytesVisitor)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Index {
     number: i32,
@@ -112,9 +198,13 @@ struct Index {
     service_host: String,
     service_port: i32,
     service_secure: bool,
+    #[serde(default, with = "opt_bytes_b64")]
     request: Option<Vec<u8>>,
+    #[serde(default, with = "opt_bytes_b64")]
     response: Option<Vec<u8>>,
+    #[serde(default, with = "opt_bytes_b64")]
     original_request: Option<Vec<u8>>,
+    #[serde(default, with = "opt_bytes_b64")]
     original_response: Option<Vec<u8>>,
     time: i64,
     remote_ip: String,
@@ -1094,5 +1184,34 @@ impl Clone for LogEntry {
             state: Arc::clone(&self.state),
             time: self.time,
         }
+    }
+}
+
+#[cfg(test)]
+mod index_serde_tests {
+    use super::*;
+
+    #[test]
+    fn index_bytes_serializes_base64_and_reads_legacy_u8_arrays() {
+        let svc = HttpService::new("example.com".to_string(), 443, true);
+        let req = HttpMessage::new(b"GET /hello HTTP/1.1\r\nHost: example.com\r\n\r\n".to_vec());
+        let resp = HttpMessage::new(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n\xde\xad\xbe\xef".to_vec());
+        let entry = LogEntry::new("proxy".to_string(), svc, Some(req));
+        entry.set_response(Some(resp));
+
+        let bytes = entry.index_bytes().expect("serialize");
+        let text = std::str::from_utf8(&bytes).unwrap();
+        // Compact base64 string, NOT a decimal byte array `[72,84,84,80,...]`!
+        assert!(!text.contains("[72,84,84,80"), "must use compact base64, got: {}", &text[..text.len().min(300)]);
+        let restored = LogEntry::from_index(&bytes, None).expect("deserialize b64");
+        assert_eq!(restored.response().unwrap().raw(), b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n\xde\xad\xbe\xef");
+
+        // Legacy compatibility: replace base64 response string with a legacy JSON integer array
+        let mut val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let legacy_resp: Vec<u8> = b"HTTP/1.1 200 OK\r\n\r\nlegacy".to_vec();
+        val["response"] = serde_json::json!(legacy_resp);
+        let legacy_bytes = serde_json::to_vec(&val).unwrap();
+        let from_legacy = LogEntry::from_index(&legacy_bytes, None).expect("deserialize legacy u8 array");
+        assert_eq!(from_legacy.response().unwrap().raw(), b"HTTP/1.1 200 OK\r\n\r\nlegacy");
     }
 }

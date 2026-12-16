@@ -372,7 +372,7 @@ mod linux {
 mod windows {
     use super::ClientProcess;
     use std::net::{IpAddr, SocketAddr};
-    use windows_sys::Win32::Foundation::{CloseHandle, NO_ERROR};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, MIB_TCPTABLE_OWNER_PID,
         TCP_TABLE_OWNER_PID_CONNECTIONS,
@@ -381,6 +381,11 @@ mod windows {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
+
+    const _: () = assert!(
+        std::mem::align_of::<MIB_TCPTABLE_OWNER_PID>() <= std::mem::align_of::<u32>()
+            && std::mem::align_of::<MIB_TCPROW_OWNER_PID>() <= std::mem::align_of::<u32>()
+    );
 
     fn process_name(pid: u32) -> String {
         unsafe {
@@ -409,8 +414,9 @@ mod windows {
         let want_ip = u32::from_ne_bytes(v4.octets());
         let want_lport = client_addr.port();
         unsafe {
+            const MAX_RETRIES: usize = 3;
             let mut size: u32 = 0;
-            let _ = GetExtendedTcpTable(
+            let first_rc = GetExtendedTcpTable(
                 std::ptr::null_mut(),
                 &mut size,
                 0,
@@ -418,24 +424,58 @@ mod windows {
                 TCP_TABLE_OWNER_PID_CONNECTIONS,
                 0,
             );
-            if size == 0 {
+            if (first_rc != ERROR_INSUFFICIENT_BUFFER && first_rc != NO_ERROR) || size == 0 {
                 return None;
             }
-            let mut buf = vec![0u8; size as usize];
-            let rc = GetExtendedTcpTable(
-                buf.as_mut_ptr().cast(),
-                &mut size,
-                0,
-                AF_INET as u32,
-                TCP_TABLE_OWNER_PID_CONNECTIONS,
-                0,
-            );
-            if rc != NO_ERROR {
+            let mut buf: Vec<u32> = Vec::new();
+            let mut ok = false;
+            for _ in 0..MAX_RETRIES {
+                let min_bytes = std::mem::size_of::<MIB_TCPTABLE_OWNER_PID>();
+                let alloc_bytes = (size as usize).saturating_add(4096).max(min_bytes);
+                let word_count = alloc_bytes.div_ceil(std::mem::size_of::<u32>());
+                let total_bytes = word_count.checked_mul(std::mem::size_of::<u32>())?;
+                let Ok(mut cap) = u32::try_from(total_bytes) else {
+                    return None;
+                };
+                buf = vec![0u32; word_count];
+                let rc = GetExtendedTcpTable(
+                    buf.as_mut_ptr().cast(),
+                    &mut cap,
+                    0,
+                    AF_INET as u32,
+                    TCP_TABLE_OWNER_PID_CONNECTIONS,
+                    0,
+                );
+                if rc == NO_ERROR {
+                    ok = true;
+                    break;
+                }
+                if rc == ERROR_INSUFFICIENT_BUFFER {
+                    size = cap.max(size.saturating_mul(2));
+                    continue;
+                }
                 return None;
             }
-            let table = &*(buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>());
-            let rows_ptr = table.table.as_ptr();
-            let count = table.dwNumEntries as usize;
+            if !ok {
+                return None;
+            }
+            let byte_len = buf.len().checked_mul(std::mem::size_of::<u32>())?;
+            if byte_len < std::mem::size_of::<u32>() {
+                return None;
+            }
+            let raw = buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+            let count = std::ptr::addr_of!((*raw).dwNumEntries).read() as usize;
+            if count == 0 {
+                return None;
+            }
+            let table_offset = std::mem::offset_of!(MIB_TCPTABLE_OWNER_PID, table);
+            let needed = count
+                .checked_mul(std::mem::size_of::<MIB_TCPROW_OWNER_PID>())?
+                .checked_add(table_offset)?;
+            if needed > byte_len {
+                return None;
+            }
+            let rows_ptr = std::ptr::addr_of!((*raw).table).cast::<MIB_TCPROW_OWNER_PID>();
             let rows = std::slice::from_raw_parts(rows_ptr, count);
             for row in rows {
                 let lport = u16::from_be((row.dwLocalPort & 0xFFFF) as u16);

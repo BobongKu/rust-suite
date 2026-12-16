@@ -1,15 +1,19 @@
 use std::collections::HashSet;
-use std::fs;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use rand::RngCore;
 use rustsuite_core::core::private_files::PrivateFiles;
 use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
 
 pub const MANAGED_BLOCK_START: &str = "# >>> rust-suite-live-proxy >>>";
 pub const MANAGED_BLOCK_END: &str = "# <<< rust-suite-live-proxy <<<";
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CurlTlsBackend {
@@ -30,8 +34,52 @@ pub fn detect_curl_tls_backend() -> CurlTlsBackend {
     CurlTlsBackend::OpenSslOrLibreSsl
 }
 
+/// Escapes `\` and `"` for double-quoted config strings (legacy `.curlrc` test helper).
+#[cfg(test)]
 pub fn shell_escape_double_quoted(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Wraps `s` in POSIX single quotes (`'...'`), replacing embedded `'` with `'\''`.
+/// Inside POSIX single quotes, `$`, `` ` ``, `\`, `"`, and newlines are strictly literal.
+pub fn shell_escape_posix_single(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Escapes content for placement inside a PowerShell single-quoted string (`'...'`).
+/// Doubles both ASCII `'` and Unicode smart single quotes (`U+2018`..=`U+201B`) that PowerShell's
+/// lexer recognizes as string delimiters, and strips CR/LF/NUL control characters.
+pub fn escape_powershell_single(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\r' | '\n' | '\0' => {}
+            '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => {
+                out.push(ch);
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Strips characters (`"`, `%`, `\r`, `\n`, `\0`) that can break out of or expand variables
+/// inside `cmd.exe` `set "KEY=VALUE"` assignments.
+pub fn sanitize_cmd_value(s: &str) -> String {
+    s.chars()
+        .filter(|&c| !matches!(c, '"' | '%' | '\r' | '\n' | '\0'))
+        .collect()
 }
 
 pub fn build_no_proxy_value(bypass_llm_apis: bool) -> String {
@@ -65,31 +113,95 @@ pub fn build_no_proxy_value(bypass_llm_apis: bool) -> String {
 }
 
 pub fn write_file_atomic(path: &Path, bytes: &[u8], owner_only: bool) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!(
-        "tmp.{}",
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
-    let res = (|| -> io::Result<()> {
-        if owner_only {
-            PrivateFiles::create_owner_only_file(&tmp)?;
+    // When modifying existing user dotfiles (`owner_only == false`), follow symlinks so
+    // Stow/chezmoi/Nix-managed symlinked dotfiles are updated in place rather than replaced.
+    let target: PathBuf = if !owner_only
+        && fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+    {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            if owner_only {
+                let is_symlink = fs::symlink_metadata(parent)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+                if !parent.exists() {
+                    PrivateFiles::ensure_directory(parent)?;
+                } else if !is_symlink
+                    && parent != crate::user_home().as_path()
+                    && parent != std::env::temp_dir().as_path()
+                {
+                    PrivateFiles::ensure_directory(parent)?;
+                }
+            } else {
+                fs::create_dir_all(parent)?;
+            }
         }
-        fs::write(&tmp, bytes)?;
+    }
+
+    #[cfg(unix)]
+    let (create_mode, preserve_mode): (u32, Option<u32>) = {
+        use std::os::unix::fs::PermissionsExt;
+        if owner_only {
+            (0o600, Some(0o600))
+        } else {
+            match fs::metadata(&target) {
+                Ok(m) => {
+                    let mode = m.permissions().mode() & 0o777;
+                    (mode, Some(mode))
+                }
+                Err(_) => (0o644, None),
+            }
+        }
+    };
+
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let pid = std::process::id();
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut rand_bytes = [0u8; 8];
+    rand::rngs::OsRng.fill_bytes(&mut rand_bytes);
+    let rand_val = u64::from_ne_bytes(rand_bytes);
+    let tmp_name = format!(".{}.tmp.{}.{}.{:016x}", file_name, pid, seq, rand_val);
+    let tmp = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+
+    let res = (|| -> io::Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = if owner_only { 0o600 } else { 0o644 };
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(create_mode);
         }
-        fs::rename(&tmp, path)?;
+        let mut file = opts.open(&tmp)?;
+        #[cfg(unix)]
+        if let Some(mode) = preserve_mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+        }
+        file.write_all(bytes)?;
+        file.flush()?;
+        drop(file);
+        fs::rename(&tmp, &target)?;
         if owner_only {
-            PrivateFiles::restrict_file(path);
+            PrivateFiles::restrict_file(&target);
         }
         Ok(())
     })();
-    let _ = fs::remove_file(&tmp);
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
     res
 }
 
@@ -113,6 +225,7 @@ pub fn strip_managed_block_str(existing: &str) -> String {
     out
 }
 
+#[cfg(test)]
 pub fn upsert_managed_block(path: &Path, block_body: &str) -> io::Result<()> {
     let existing = fs::read_to_string(path).unwrap_or_default();
     let mut cleaned = strip_managed_block_str(&existing);
@@ -165,8 +278,17 @@ pub fn default_managed_dotfiles(home: &Path) -> Vec<PathBuf> {
     list
 }
 
-/// Syncs ~/.curlrc (_curlrc on Windows), ~/.wgetrc, ~/.zshenv (and ~/.bashrc on Linux),
-/// preserving all user content outside the managed marker block.
+/// Removes any legacy managed Rust Suite proxy blocks from user home dotfiles
+/// (`~/.curlrc` / `_curlrc`, `~/.wgetrc`, `~/.zshenv`, and `~/.bashrc` on Linux),
+/// preserving all user content, permissions, and symlinks.
+pub fn cleanup_legacy_shell_dotfiles(home: &Path) {
+    for p in default_managed_dotfiles(home) {
+        let _ = remove_managed_block(&p);
+    }
+}
+
+/// Test-only helper that exercises legacy home dotfile managed-block injection and cleanup.
+#[cfg(test)]
 pub fn sync_shell_dotfiles_in_home(
     home: &Path,
     enabled: bool,
@@ -267,13 +389,17 @@ pub fn sync_shell_dotfiles_in_home(
 pub fn render_posix_proxy_env(
     pid: u32,
     proxy_url: &str,
-    socks5_url: Option<&str>,
     no_proxy: &str,
     ca_pem_path: &Path,
     ca_bundle_path: &Path,
 ) -> String {
     let ca_pem_s = ca_pem_path.to_string_lossy();
     let ca_bundle_s = ca_bundle_path.to_string_lossy();
+    let proxy_q = shell_escape_posix_single(proxy_url);
+    let no_proxy_q = shell_escape_posix_single(no_proxy);
+    let ca_bundle_q = shell_escape_posix_single(&ca_bundle_s);
+    let ca_pem_q = shell_escape_posix_single(&ca_pem_s);
+
     let mut sh = String::new();
     sh.push_str(&format!(
         "# Managed live by Rust Suite Proxy Bridge (PID {})\n",
@@ -281,68 +407,25 @@ pub fn render_posix_proxy_env(
     ));
     sh.push_str("# Auto-removed when Capture turns OFF or on app exit; self-guarded if PID is gone.\n");
     sh.push_str(&format!("if kill -0 {} 2>/dev/null; then\n", pid));
-    sh.push_str("  export _RUSTSUITE_PROXY_MANAGED=\"1\"\n");
-    sh.push_str(&format!(
-        "  export HTTP_PROXY=\"{}\"\n",
-        shell_escape_double_quoted(proxy_url)
-    ));
-    sh.push_str(&format!(
-        "  export http_proxy=\"{}\"\n",
-        shell_escape_double_quoted(proxy_url)
-    ));
-    sh.push_str(&format!(
-        "  export HTTPS_PROXY=\"{}\"\n",
-        shell_escape_double_quoted(proxy_url)
-    ));
-    sh.push_str(&format!(
-        "  export https_proxy=\"{}\"\n",
-        shell_escape_double_quoted(proxy_url)
-    ));
+    sh.push_str("  export _RUSTSUITE_PROXY_MANAGED='1'\n");
+    sh.push_str(&format!("  export HTTP_PROXY={}\n", proxy_q));
+    sh.push_str(&format!("  export http_proxy={}\n", proxy_q));
+    sh.push_str(&format!("  export HTTPS_PROXY={}\n", proxy_q));
+    sh.push_str(&format!("  export https_proxy={}\n", proxy_q));
     // Never export global ALL_PROXY=socks5h:// here: Python httpx/uv/pip crash with
     // `ImportError: socksio is not installed` when ALL_PROXY uses a socks5 scheme.
     // Raw TCP tools use `rustsuite-tcp <cmd>` or `nc -X 5 -x 127.0.0.1:8080` directly.
-    let _ = socks5_url;
-    sh.push_str(&format!(
-        "  export NO_PROXY=\"{}\"\n",
-        shell_escape_double_quoted(no_proxy)
-    ));
-    sh.push_str(&format!(
-        "  export no_proxy=\"{}\"\n",
-        shell_escape_double_quoted(no_proxy)
-    ));
-    sh.push_str(&format!(
-        "  export SSL_CERT_FILE=\"{}\"\n",
-        shell_escape_double_quoted(&ca_bundle_s)
-    ));
-    sh.push_str(&format!(
-        "  export REQUESTS_CA_BUNDLE=\"{}\"\n",
-        shell_escape_double_quoted(&ca_bundle_s)
-    ));
-    sh.push_str(&format!(
-        "  export CURL_CA_BUNDLE=\"{}\"\n",
-        shell_escape_double_quoted(&ca_bundle_s)
-    ));
-    sh.push_str(&format!(
-        "  export GIT_SSL_CAINFO=\"{}\"\n",
-        shell_escape_double_quoted(&ca_bundle_s)
-    ));
-    sh.push_str(&format!(
-        "  export AWS_CA_BUNDLE=\"{}\"\n",
-        shell_escape_double_quoted(&ca_bundle_s)
-    ));
-    sh.push_str(&format!(
-        "  export PIP_CERT=\"{}\"\n",
-        shell_escape_double_quoted(&ca_bundle_s)
-    ));
-    sh.push_str(&format!(
-        "  export DENO_CERT=\"{}\"\n",
-        shell_escape_double_quoted(&ca_pem_s)
-    ));
-    sh.push_str(&format!(
-        "  export NODE_EXTRA_CA_CERTS=\"{}\"\n",
-        shell_escape_double_quoted(&ca_pem_s)
-    ));
-    sh.push_str("  export NODE_USE_ENV_PROXY=\"1\"\n");
+    sh.push_str(&format!("  export NO_PROXY={}\n", no_proxy_q));
+    sh.push_str(&format!("  export no_proxy={}\n", no_proxy_q));
+    sh.push_str(&format!("  export SSL_CERT_FILE={}\n", ca_bundle_q));
+    sh.push_str(&format!("  export REQUESTS_CA_BUNDLE={}\n", ca_bundle_q));
+    sh.push_str(&format!("  export CURL_CA_BUNDLE={}\n", ca_bundle_q));
+    sh.push_str(&format!("  export GIT_SSL_CAINFO={}\n", ca_bundle_q));
+    sh.push_str(&format!("  export AWS_CA_BUNDLE={}\n", ca_bundle_q));
+    sh.push_str(&format!("  export PIP_CERT={}\n", ca_bundle_q));
+    sh.push_str(&format!("  export DENO_CERT={}\n", ca_pem_q));
+    sh.push_str(&format!("  export NODE_EXTRA_CA_CERTS={}\n", ca_pem_q));
+    sh.push_str("  export NODE_USE_ENV_PROXY='1'\n");
     sh.push_str("  if [ -d \"$HOME/.rustsuite/bin\" ]; then\n");
     sh.push_str("    case \":$PATH:\" in *\":$HOME/.rustsuite/bin:\"*) ;; *) export PATH=\"$HOME/.rustsuite/bin:$PATH\" ;; esac\n");
     sh.push_str("  fi\n");
@@ -354,7 +437,7 @@ pub fn render_posix_proxy_env(
     sh.push_str("          if [ -f \"$HOME/.rustsuite/proxy-active.env\" ]; then\n");
     sh.push_str("            . \"$HOME/.rustsuite/proxy-active.env\"\n");
     sh.push_str("          elif [ -n \"${_RUSTSUITE_PROXY_MANAGED:-}\" ]; then\n");
-    sh.push_str("            unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY BASH_ENV _RUSTSUITE_PROXY_MANAGED\n");
+    sh.push_str("            unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE GIT_SSL_CAINFO AWS_CA_BUNDLE PIP_CERT DENO_CERT NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY BASH_ENV _RUSTSUITE_PROXY_MANAGED\n");
     sh.push_str("          fi\n");
     sh.push_str("        }\n");
     sh.push_str("        if [ -n \"${ZSH_VERSION:-}\" ]; then\n");
@@ -366,61 +449,67 @@ pub fn render_posix_proxy_env(
     sh.push_str("    esac\n");
     sh.push_str("  fi\n");
     sh.push_str("elif [ -n \"${_RUSTSUITE_PROXY_MANAGED:-}\" ]; then\n");
-    sh.push_str("  unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY BASH_ENV _RUSTSUITE_PROXY_MANAGED\n");
+    sh.push_str("  unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy NO_PROXY no_proxy SSL_CERT_FILE REQUESTS_CA_BUNDLE CURL_CA_BUNDLE GIT_SSL_CAINFO AWS_CA_BUNDLE PIP_CERT DENO_CERT NODE_EXTRA_CA_CERTS NODE_USE_ENV_PROXY BASH_ENV _RUSTSUITE_PROXY_MANAGED\n");
     sh.push_str("fi\n");
     sh
 }
 
 pub fn render_powershell_proxy_env(
     proxy_url: &str,
-    socks5_url: Option<&str>,
     no_proxy: &str,
     ca_pem_path: &Path,
     ca_bundle_path: &Path,
 ) -> String {
     let ca_pem_s = ca_pem_path.to_string_lossy();
     let ca_bundle_s = ca_bundle_path.to_string_lossy();
+    let proxy_e = escape_powershell_single(proxy_url);
+    let no_proxy_e = escape_powershell_single(no_proxy);
+    let ca_bundle_e = escape_powershell_single(&ca_bundle_s);
+    let ca_pem_e = escape_powershell_single(&ca_pem_s);
+
     let mut ps1 = String::new();
     ps1.push_str("# Managed live by Rust Suite Proxy Bridge\n");
-    ps1.push_str(&format!("$env:HTTP_PROXY = \"{}\"\n", proxy_url));
-    ps1.push_str(&format!("$env:HTTPS_PROXY = \"{}\"\n", proxy_url));
-    let _ = socks5_url;
-    ps1.push_str(&format!("$env:NO_PROXY = \"{}\"\n", no_proxy));
-    ps1.push_str(&format!("$env:SSL_CERT_FILE = \"{}\"\n", ca_bundle_s));
-    ps1.push_str(&format!("$env:REQUESTS_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
-    ps1.push_str(&format!("$env:CURL_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
-    ps1.push_str(&format!("$env:GIT_SSL_CAINFO = \"{}\"\n", ca_bundle_s));
-    ps1.push_str(&format!("$env:AWS_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
-    ps1.push_str(&format!("$env:PIP_CERT = \"{}\"\n", ca_bundle_s));
-    ps1.push_str(&format!("$env:DENO_CERT = \"{}\"\n", ca_pem_s));
-    ps1.push_str(&format!("$env:NODE_EXTRA_CA_CERTS = \"{}\"\n", ca_pem_s));
-    ps1.push_str("$env:NODE_USE_ENV_PROXY = \"1\"\n");
+    ps1.push_str(&format!("$env:HTTP_PROXY = '{}'\n", proxy_e));
+    ps1.push_str(&format!("$env:HTTPS_PROXY = '{}'\n", proxy_e));
+    ps1.push_str(&format!("$env:NO_PROXY = '{}'\n", no_proxy_e));
+    ps1.push_str(&format!("$env:SSL_CERT_FILE = '{}'\n", ca_bundle_e));
+    ps1.push_str(&format!("$env:REQUESTS_CA_BUNDLE = '{}'\n", ca_bundle_e));
+    ps1.push_str(&format!("$env:CURL_CA_BUNDLE = '{}'\n", ca_bundle_e));
+    ps1.push_str(&format!("$env:GIT_SSL_CAINFO = '{}'\n", ca_bundle_e));
+    ps1.push_str(&format!("$env:AWS_CA_BUNDLE = '{}'\n", ca_bundle_e));
+    ps1.push_str(&format!("$env:PIP_CERT = '{}'\n", ca_bundle_e));
+    ps1.push_str(&format!("$env:DENO_CERT = '{}'\n", ca_pem_e));
+    ps1.push_str(&format!("$env:NODE_EXTRA_CA_CERTS = '{}'\n", ca_pem_e));
+    ps1.push_str("$env:NODE_USE_ENV_PROXY = '1'\n");
     ps1
 }
 
 pub fn render_cmd_proxy_env(
     proxy_url: &str,
-    socks5_url: Option<&str>,
     no_proxy: &str,
     ca_pem_path: &Path,
     ca_bundle_path: &Path,
 ) -> String {
     let ca_pem_s = ca_pem_path.to_string_lossy();
     let ca_bundle_s = ca_bundle_path.to_string_lossy();
+    let proxy_c = sanitize_cmd_value(proxy_url);
+    let no_proxy_c = sanitize_cmd_value(no_proxy);
+    let ca_bundle_c = sanitize_cmd_value(&ca_bundle_s);
+    let ca_pem_c = sanitize_cmd_value(&ca_pem_s);
+
     let mut cmd = String::new();
     cmd.push_str("@echo off\r\n");
-    cmd.push_str(&format!("set \"HTTP_PROXY={}\"\r\n", proxy_url));
-    cmd.push_str(&format!("set \"HTTPS_PROXY={}\"\r\n", proxy_url));
-    let _ = socks5_url;
-    cmd.push_str(&format!("set \"NO_PROXY={}\"\r\n", no_proxy));
-    cmd.push_str(&format!("set \"SSL_CERT_FILE={}\"\r\n", ca_bundle_s));
-    cmd.push_str(&format!("set \"REQUESTS_CA_BUNDLE={}\"\r\n", ca_bundle_s));
-    cmd.push_str(&format!("set \"CURL_CA_BUNDLE={}\"\r\n", ca_bundle_s));
-    cmd.push_str(&format!("set \"GIT_SSL_CAINFO={}\"\r\n", ca_bundle_s));
-    cmd.push_str(&format!("set \"AWS_CA_BUNDLE={}\"\r\n", ca_bundle_s));
-    cmd.push_str(&format!("set \"PIP_CERT={}\"\r\n", ca_bundle_s));
-    cmd.push_str(&format!("set \"DENO_CERT={}\"\r\n", ca_pem_s));
-    cmd.push_str(&format!("set \"NODE_EXTRA_CA_CERTS={}\"\r\n", ca_pem_s));
+    cmd.push_str(&format!("set \"HTTP_PROXY={}\"\r\n", proxy_c));
+    cmd.push_str(&format!("set \"HTTPS_PROXY={}\"\r\n", proxy_c));
+    cmd.push_str(&format!("set \"NO_PROXY={}\"\r\n", no_proxy_c));
+    cmd.push_str(&format!("set \"SSL_CERT_FILE={}\"\r\n", ca_bundle_c));
+    cmd.push_str(&format!("set \"REQUESTS_CA_BUNDLE={}\"\r\n", ca_bundle_c));
+    cmd.push_str(&format!("set \"CURL_CA_BUNDLE={}\"\r\n", ca_bundle_c));
+    cmd.push_str(&format!("set \"GIT_SSL_CAINFO={}\"\r\n", ca_bundle_c));
+    cmd.push_str(&format!("set \"AWS_CA_BUNDLE={}\"\r\n", ca_bundle_c));
+    cmd.push_str(&format!("set \"PIP_CERT={}\"\r\n", ca_bundle_c));
+    cmd.push_str(&format!("set \"DENO_CERT={}\"\r\n", ca_pem_c));
+    cmd.push_str(&format!("set \"NODE_EXTRA_CA_CERTS={}\"\r\n", ca_pem_c));
     cmd.push_str("set \"NODE_USE_ENV_PROXY=1\"\r\n");
     cmd
 }
@@ -470,41 +559,56 @@ pub fn sync_tcp_helper_files(
                 let ca_pem_s = ca_pem_path.to_string_lossy();
                 let ca_bundle_s = ca_bundle_path.to_string_lossy();
                 let pc_path_s = pc_path.to_string_lossy();
+                let s_url_q = shell_escape_posix_single(s_url);
+                let no_proxy_q = shell_escape_posix_single(no_proxy);
+                let ca_bundle_q = shell_escape_posix_single(&ca_bundle_s);
+                let ca_pem_q = shell_escape_posix_single(&ca_pem_s);
+                let pc_path_q = shell_escape_posix_single(&pc_path_s);
+                let usage_msg = format!(
+                    "Routes raw TCP tools through Rust Suite SOCKS5 ({})",
+                    s_url
+                );
+                let fallback_msg = format!(
+                    "[rustsuite-tcp] Note: proxychains4 not found; only ALL_PROXY={} is set (proxy-unaware tools may bypass capture). Install proxychains-ng or enable Transparent TUN.",
+                    s_url
+                );
                 let script = format!(
                     "#!/bin/sh\n\
                      # Managed live by Rust Suite TCP Capture\n\
                      if [ \"$#\" -eq 0 ]; then\n\
-                       echo \"Usage: rustsuite-tcp <command> [args...]\"\n\
-                       echo \"Routes raw TCP tools through Rust Suite SOCKS5 ({})\"\n\
+                       printf '%s\\n' 'Usage: rustsuite-tcp <command> [args...]'\n\
+                       printf '%s\\n' {}\n\
                        exit 1\n\
                      fi\n\
-                     export ALL_PROXY=\"{}\"\n\
-                     export all_proxy=\"{}\"\n\
-                     export NO_PROXY=\"{}\"\n\
-                     export no_proxy=\"{}\"\n\
-                     export SSL_CERT_FILE=\"{}\"\n\
-                     export REQUESTS_CA_BUNDLE=\"{}\"\n\
-                     export CURL_CA_BUNDLE=\"{}\"\n\
-                     export NODE_EXTRA_CA_CERTS=\"{}\"\n\
-                     export NODE_USE_ENV_PROXY=\"1\"\n\
+                     export ALL_PROXY={}\n\
+                     export all_proxy={}\n\
+                     export NO_PROXY={}\n\
+                     export no_proxy={}\n\
+                     export SSL_CERT_FILE={}\n\
+                     export REQUESTS_CA_BUNDLE={}\n\
+                     export CURL_CA_BUNDLE={}\n\
+                     export NODE_EXTRA_CA_CERTS={}\n\
+                     export NODE_USE_ENV_PROXY='1'\n\
                      if command -v proxychains4 >/dev/null 2>&1; then\n\
-                       exec proxychains4 -q -f \"{}\" \"$@\"\n\
+                       exec proxychains4 -q -f {} \"$@\"\n\
                      elif command -v proxychains >/dev/null 2>&1; then\n\
-                       exec proxychains -q -f \"{}\" \"$@\"\n\
+                       exec proxychains -q -f {} \"$@\"\n\
                      else\n\
+                       printf '%s\\n' {} >&2\n\
                        exec \"$@\"\n\
                      fi\n",
-                    s_url,
-                    shell_escape_double_quoted(s_url),
-                    shell_escape_double_quoted(s_url),
-                    shell_escape_double_quoted(no_proxy),
-                    shell_escape_double_quoted(no_proxy),
-                    shell_escape_double_quoted(&ca_bundle_s),
-                    shell_escape_double_quoted(&ca_bundle_s),
-                    shell_escape_double_quoted(&ca_bundle_s),
-                    shell_escape_double_quoted(&ca_pem_s),
-                    shell_escape_double_quoted(&pc_path_s),
-                    shell_escape_double_quoted(&pc_path_s),
+                    shell_escape_posix_single(&usage_msg),
+                    s_url_q,
+                    s_url_q,
+                    no_proxy_q,
+                    no_proxy_q,
+                    ca_bundle_q,
+                    ca_bundle_q,
+                    ca_bundle_q,
+                    ca_pem_q,
+                    pc_path_q,
+                    pc_path_q,
+                    shell_escape_posix_single(&fallback_msg),
                 );
                 if write_file_atomic(&wrapper_path, script.as_bytes(), false).is_ok() {
                     use std::os::unix::fs::PermissionsExt;
@@ -513,7 +617,7 @@ pub fn sync_tcp_helper_files(
             }
             #[cfg(not(unix))]
             {
-                let _ = (&ca_pem_path, &ca_bundle_path, &wrapper_path);
+                let _ = (no_proxy, &ca_pem_path, &ca_bundle_path, &wrapper_path);
             }
             return;
         }
@@ -548,18 +652,18 @@ pub fn sync_cli_bridge_files(
     // Users capture via: (1) Transparent TUN, (2) System Proxy, or (3) Proxy Terminal / explicit env file.
     let _ = curl_backend;
     if let Some(h) = home {
-        let _ = sync_shell_dotfiles_in_home(h, false, None, no_proxy, ca_bundle_path, curl_backend);
+        cleanup_legacy_shell_dotfiles(h);
     }
 
     if enabled {
         if let Some(p_url) = proxy_url {
-            let sh = render_posix_proxy_env(pid, p_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
+            let sh = render_posix_proxy_env(pid, p_url, no_proxy, ca_pem_path, ca_bundle_path);
             let _ = write_file_atomic(&env_path, sh.as_bytes(), false);
 
-            let ps1 = render_powershell_proxy_env(p_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
+            let ps1 = render_powershell_proxy_env(p_url, no_proxy, ca_pem_path, ca_bundle_path);
             let _ = write_file_atomic(&ps1_path, ps1.as_bytes(), false);
 
-            let cmd = render_cmd_proxy_env(p_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
+            let cmd = render_cmd_proxy_env(p_url, no_proxy, ca_pem_path, ca_bundle_path);
             let _ = write_file_atomic(&cmd_path, cmd.as_bytes(), false);
             let _ = fs::remove_file(&bash_env_path);
             return Vec::new();
@@ -588,8 +692,122 @@ pub fn cleanup_cli_bridge_files(
         let _ = remove_managed_block(p);
     }
     if let Some(h) = home {
-        for p in default_managed_dotfiles(h) {
-            let _ = remove_managed_block(&p);
+        cleanup_legacy_shell_dotfiles(h);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_file_atomic_preserves_existing_mode_and_symlinks_and_restricts_owner_only() {
+        let base = std::env::temp_dir().join(format!(
+            "rustsuite-atomic-test-{}-{}",
+            std::process::id(),
+            crate::project::now_epoch_ms()
+        ));
+        fs::create_dir_all(&base).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+
+            // 1. Existing 0600 dotfile preserves 0600 even with owner_only == false
+            let dot = base.join(".curlrc");
+            fs::write(&dot, "user = \"me:secret\"\n").unwrap();
+            fs::set_permissions(&dot, fs::Permissions::from_mode(0o600)).unwrap();
+            write_file_atomic(&dot, b"user = \"me:secret\"\n# updated\n", false).unwrap();
+            let mode = fs::metadata(&dot).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "existing 0600 dotfile must not be widened to 0644");
+
+            // 2. Symlinked dotfile stays a symlink and target keeps 0600 mode
+            let real_target = base.join("stow-curlrc");
+            fs::write(&real_target, "silent\n").unwrap();
+            fs::set_permissions(&real_target, fs::Permissions::from_mode(0o600)).unwrap();
+            let link_path = base.join("linked-curlrc");
+            symlink(&real_target, &link_path).unwrap();
+            write_file_atomic(&link_path, b"silent\n# cleaned\n", false).unwrap();
+            assert!(
+                fs::symlink_metadata(&link_path)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "symlink must not be destroyed by atomic replace"
+            );
+            assert_eq!(
+                fs::read_to_string(&real_target).unwrap(),
+                "silent\n# cleaned\n"
+            );
+            let target_mode = fs::metadata(&real_target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(target_mode, 0o600);
+
+            // 3. owner_only == true creates private 0700 parent dir and 0600 file
+            let priv_dir = base.join("private_sub");
+            let priv_file = priv_dir.join("secret.token");
+            write_file_atomic(&priv_file, b"top-secret", true).unwrap();
+            assert_eq!(
+                fs::metadata(&priv_dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(&priv_file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
         }
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn shell_and_terminal_escapers_neutralize_metacharacters() {
+        assert_eq!(
+            shell_escape_posix_single("a'b$(id)`whoami`$HOME"),
+            "'a'\\''b$(id)`whoami`$HOME'"
+        );
+        assert_eq!(
+            escape_powershell_single("a'b\u{2018}c\u{2019}d\r\ne"),
+            "a''b\u{2018}\u{2018}c\u{2019}\u{2019}de"
+        );
+        assert_eq!(
+            sanitize_cmd_value("foo\" & calc %PATH%\r\nbar"),
+            "foo & calc PATHbar"
+        );
+
+        let tricky_dir = Path::new("/tmp/o'reilly $(id) `uname` %PATH%");
+        let pem = tricky_dir.join("ca.pem");
+        let bundle = tricky_dir.join("ca-bundle.pem");
+
+        let sh = render_posix_proxy_env(
+            1234,
+            "http://127.0.0.1:8080",
+            "127.0.0.1:8080",
+            &pem,
+            &bundle,
+        );
+        assert!(sh.contains("export HTTP_PROXY='http://127.0.0.1:8080'"));
+        assert!(sh.contains(&format!(
+            "export CURL_CA_BUNDLE={}",
+            shell_escape_posix_single(&bundle.to_string_lossy())
+        )));
+        assert!(sh.contains("o'\\''reilly $(id) `uname` %PATH%"));
+
+        let ps1 = render_powershell_proxy_env(
+            "http://127.0.0.1:8080",
+            "127.0.0.1:8080",
+            &pem,
+            &bundle,
+        );
+        assert!(ps1.contains("$env:HTTP_PROXY = 'http://127.0.0.1:8080'"));
+        assert!(ps1.contains("o''reilly $(id) `uname` %PATH%"));
+
+        let cmd = render_cmd_proxy_env(
+            "http://127.0.0.1:8080",
+            "127.0.0.1:8080",
+            &pem,
+            &bundle,
+        );
+        assert!(!cmd.contains("%PATH%"));
+        assert!(cmd.contains("set \"HTTP_PROXY=http://127.0.0.1:8080\""));
     }
 }

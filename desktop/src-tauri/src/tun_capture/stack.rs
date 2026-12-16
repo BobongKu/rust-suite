@@ -10,7 +10,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -28,7 +29,14 @@ use super::driver::{TunDriver, TUN_MTU, TUN_PEER_IP};
 
 const MAX_ACTIVE_TCP_FLOWS: usize = 2048;
 const MAX_ACTIVE_UDP_NAT: usize = 512;
+const MAX_DNS_CACHE_ENTRIES: usize = 2048;
+const DNS_CACHE_TTL: Duration = Duration::from_secs(600);
+const MAX_PENDING_DNS_QUERIES: usize = 32;
+const DNS_QUERY_TTL: Duration = Duration::from_secs(15);
+const MAX_IPV4_UDP_PAYLOAD: usize = 65_507;
 const TCP_SOCK_BUF: usize = 65_536;
+
+static NEXT_IPV4_FRAG_ID: AtomicU16 = AtomicU16::new(1);
 
 #[derive(Clone, Debug, Default)]
 pub struct TunStackStats {
@@ -135,7 +143,10 @@ struct ActiveTcpFlow {
     connect_started: Instant,
     backend_eof: bool,
     tun_eof: bool,
+    tun_close_sent: bool,
     backend_write_shut: bool,
+    last_send_queue: usize,
+    eof_since: Option<Instant>,
     last_activity: Instant,
 }
 
@@ -144,6 +155,7 @@ struct UdpNatEntry {
     client_ip: Ipv4Addr,
     client_port: u16,
     last_activity: Instant,
+    pending_dns_queries: VecDeque<(u16, Ipv4Addr, String, Instant)>,
 }
 
 pub struct TunStack {
@@ -257,6 +269,10 @@ impl TunStack {
         if ihl < 20 || pkt.len() < ihl {
             return;
         }
+        // Drop IPv4 fragments (MF bit or non-zero fragment offset) before transport parsing
+        if (u16::from_be_bytes([pkt[6], pkt[7]]) & 0x3fff) != 0 {
+            return;
+        }
         let proto = pkt[9];
         let src_ip = Ipv4Addr::new(pkt[12], pkt[13], pkt[14], pkt[15]);
         let dst_ip = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]);
@@ -307,6 +323,16 @@ impl TunStack {
                 let cutoff = Instant::now() - Duration::from_secs(20);
                 self.udp_nat.retain(|_, v| v.last_activity > cutoff);
             }
+            if self.udp_nat.len() >= MAX_ACTIVE_UDP_NAT {
+                if let Some(oldest_key) = self
+                    .udp_nat
+                    .iter()
+                    .min_by_key(|(_, v)| v.last_activity)
+                    .map(|(k, _)| *k)
+                {
+                    self.udp_nat.remove(&oldest_key);
+                }
+            }
             let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
             let sock_res = if let Some(ref iface) = self.cfg.outbound_iface {
                 outbound_bind::bind_udp_via_interface(bind_addr, iface)
@@ -322,6 +348,7 @@ impl TunStack {
                         client_ip: src_ip,
                         client_port: src_port,
                         last_activity: Instant::now(),
+                        pending_dns_queries: VecDeque::new(),
                     },
                 );
             } else {
@@ -329,15 +356,35 @@ impl TunStack {
             }
         }
         if let Some(entry) = self.udp_nat.get_mut(&key) {
-            entry.last_activity = Instant::now();
+            let now = Instant::now();
+            entry.last_activity = now;
+            if dst_port == 53 {
+                if let Some((txid, qname)) = parse_dns_query(payload) {
+                    let q_cutoff = now - DNS_QUERY_TTL;
+                    while entry
+                        .pending_dns_queries
+                        .front()
+                        .is_some_and(|(_, _, _, ts)| *ts <= q_cutoff)
+                    {
+                        entry.pending_dns_queries.pop_front();
+                    }
+                    if entry.pending_dns_queries.len() >= MAX_PENDING_DNS_QUERIES {
+                        entry.pending_dns_queries.pop_front();
+                    }
+                    entry
+                        .pending_dns_queries
+                        .push_back((txid, dst_ip, qname, now));
+                }
+            }
             let _ = entry.sock.send_to(payload, SocketAddrV4::new(dst_ip, dst_port));
         }
     }
 
     fn pump_udp_nat(&mut self, driver: &mut dyn TunDriver) -> bool {
         let mut progressed = false;
-        let mut buf = [0u8; 2048];
+        let mut buf = [0u8; 4096];
         let now = Instant::now();
+        let mtu = driver.mtu();
 
         for entry in self.udp_nat.values_mut() {
             for _ in 0..8 {
@@ -345,17 +392,38 @@ impl TunStack {
                     Ok((n, SocketAddr::V4(remote))) => {
                         progressed = true;
                         entry.last_activity = now;
-                        if remote.port() == 53 {
-                            snoop_dns_a_records(&buf[..n], &mut self.dns_cache);
+                        if remote.port() == 53 && n >= 12 {
+                            let resp_txid = u16::from_be_bytes([buf[0], buf[1]]);
+                            let q_cutoff = now - DNS_QUERY_TTL;
+                            entry.pending_dns_queries.retain(|(_, _, _, ts)| *ts > q_cutoff);
+                            if let Some(pos) = entry
+                                .pending_dns_queries
+                                .iter()
+                                .position(|(txid, srv_ip, _, _)| {
+                                    *txid == resp_txid && *srv_ip == *remote.ip()
+                                })
+                            {
+                                if let Some((_, _, expected_qname, _)) =
+                                    entry.pending_dns_queries.remove(pos)
+                                {
+                                    snoop_dns_a_records_inner(
+                                        &buf[..n],
+                                        Some(&expected_qname),
+                                        &mut self.dns_cache,
+                                    );
+                                }
+                            }
                         }
-                        let ip_pkt = build_ipv4_udp_packet(
+                        for ip_pkt in build_ipv4_udp_packets(
                             *remote.ip(),
                             remote.port(),
                             entry.client_ip,
                             entry.client_port,
                             &buf[..n],
-                        );
-                        let _ = driver.write_packet(&ip_pkt);
+                            mtu,
+                        ) {
+                            let _ = driver.write_packet(&ip_pkt);
+                        }
                     }
                     _ => break,
                 }
@@ -383,7 +451,8 @@ impl TunStack {
         let src_port = u16::from_be_bytes([pkt[ihl], pkt[ihl + 1]]);
         let dst_port = u16::from_be_bytes([pkt[ihl + 2], pkt[ihl + 3]]);
         let flags = pkt[ihl + 13];
-        let is_syn = (flags & 0x02) != 0 && (flags & 0x10) == 0;
+        // Require pure SYN (SYN=1, ACK=0, RST=0, FIN=0) and non-zero ports
+        let is_syn = (flags & 0x17) == 0x02 && src_port != 0 && dst_port != 0;
 
         let key = TcpFlowKey {
             src_ip,
@@ -428,11 +497,23 @@ impl TunStack {
                 let _ = self.iface.poll(now, &mut self.vdev, &mut self.sockets);
             }
             if let Some(flow) = self.accept_new_tcp_flow(key) {
+                let handle = flow.handle;
                 self.flows.insert(key, flow);
-                self.stats.total_tcp_flows += 1;
                 self.vdev.rx_queue.push_back(pkt.to_vec());
                 let now = self.smol_now();
                 let _ = self.iface.poll(now, &mut self.vdev, &mut self.sockets);
+                // If smoltcp rejected the SYN (e.g. bad checksum or malformed options), never
+                // leave a wildcard Listen socket behind to hijack future flows to (dst_ip, dst_port).
+                if self.sockets.get::<TcpSocket>(handle).state() == TcpState::Listen {
+                    if let Some(stuck) = self.flows.remove(&key) {
+                        let sock = self.sockets.get_mut::<TcpSocket>(stuck.handle);
+                        sock.abort();
+                        let _ = stuck.backend.shutdown(Shutdown::Both);
+                        self.sockets.remove(stuck.handle);
+                    }
+                    return;
+                }
+                self.stats.total_tcp_flows += 1;
                 return;
             } else {
                 return;
@@ -442,9 +523,20 @@ impl TunStack {
         self.vdev.rx_queue.push_back(pkt.to_vec());
     }
 
+    fn lookup_valid_dns_host(&mut self, ip: Ipv4Addr) -> Option<String> {
+        let entry = self.dns_cache.get(&ip).cloned();
+        match entry {
+            Some((h, ts)) if ts.elapsed() <= DNS_CACHE_TTL && is_valid_dns_hostname(&h) => Some(h),
+            Some(_) => {
+                self.dns_cache.remove(&ip);
+                None
+            }
+            None => None,
+        }
+    }
+
     fn accept_new_tcp_flow(&mut self, key: TcpFlowKey) -> Option<ActiveTcpFlow> {
-        let dns_host = self.dns_cache.get(&key.dst_ip).map(|(h, _)| h.clone());
-        let host_label = dns_host.clone().unwrap_or_else(|| key.dst_ip.to_string());
+        let dns_host = self.lookup_valid_dns_host(key.dst_ip);
 
         // Attribute owning local PID & process name on the TUN client socket!
         let client_proc = process_lookup::lookup_tcp_client(
@@ -476,6 +568,22 @@ impl TunStack {
             }
             (stream, Vec::new(), true)
         } else {
+            // Defense-in-depth: re-validate DNS host_label strictly before formatting RS-TUN/1
+            // so no whitespace/CRLF/IP/localhost/bypass label can ever smuggle handoff fields.
+            let host_label = dns_host
+                .as_deref()
+                .filter(|h| {
+                    is_valid_dns_hostname(h)
+                        && !TlsPassThrough::matches(
+                            &self.cfg.bypass_hosts,
+                            h,
+                            i32::from(key.dst_port),
+                        )
+                        && !h.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+                })
+                .map(|h| h.to_string())
+                .unwrap_or_else(|| key.dst_ip.to_string());
+
             let proc_b64 = client_proc
                 .as_ref()
                 .map(|p| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(p.name.as_bytes()))
@@ -517,7 +625,10 @@ impl TunStack {
             connect_started: now,
             backend_eof: false,
             tun_eof: false,
+            tun_close_sent: false,
             backend_write_shut: false,
+            last_send_queue: 0,
+            eof_since: None,
             last_activity: now,
         })
     }
@@ -574,8 +685,13 @@ impl TunStack {
                         progressed = true;
                     }
                 }
-            } else if matches!(sock.state(), TcpState::CloseWait | TcpState::Closed | TcpState::TimeWait)
-                && !flow.tun_eof
+            }
+            if !flow.tun_eof
+                && !sock.can_recv()
+                && matches!(
+                    sock.state(),
+                    TcpState::CloseWait | TcpState::Closed | TcpState::TimeWait
+                )
             {
                 flow.tun_eof = true;
             }
@@ -618,16 +734,47 @@ impl TunStack {
                 }
             }
 
-            if flow.backend_eof && flow.to_tun.is_empty() && sock.is_open() {
+            let cur_send_queue = sock.send_queue();
+            if cur_send_queue < flow.last_send_queue {
+                flow.last_activity = now;
+            }
+            flow.last_send_queue = cur_send_queue;
+
+            if flow.backend_eof && flow.to_tun.is_empty() && !flow.tun_close_sent && sock.is_open() {
                 sock.close();
+                flow.tun_close_sent = true;
+                progressed = true;
             }
 
+            // Let smoltcp drain its internal TX buffer (`sock.send_queue()`) and complete the
+            // graceful FIN handshake to `TcpState::Closed` instead of calling `sock.abort()`
+            // while buffered response bytes are still pending transmission.
             let state = sock.state();
+            let both_drained = flow.backend_eof
+                && flow.tun_eof
+                && flow.to_tun.is_empty()
+                && flow.to_backend.is_empty()
+                && cur_send_queue == 0;
+            if state == TcpState::TimeWait || both_drained {
+                let since = *flow.eof_since.get_or_insert(now);
+                let grace = if state == TcpState::TimeWait {
+                    Duration::from_secs(2)
+                } else {
+                    Duration::from_secs(5)
+                };
+                if now.duration_since(since) >= grace {
+                    if state != TcpState::Closed {
+                        sock.abort();
+                    }
+                    remove_keys.push(key);
+                    continue;
+                }
+            } else {
+                flow.eof_since = None;
+            }
+
             let idle_expired = now.duration_since(flow.last_activity) > Duration::from_secs(120);
-            if state == TcpState::Closed
-                || (flow.backend_eof && flow.tun_eof && flow.to_tun.is_empty() && flow.to_backend.is_empty())
-                || idle_expired
-            {
+            if state == TcpState::Closed || idle_expired {
                 if state != TcpState::Closed {
                     sock.abort();
                 }
@@ -736,7 +883,10 @@ pub fn build_ipv4_udp_packet(
     dst_ip: Ipv4Addr,
     dst_port: u16,
     payload: &[u8],
-) -> Vec<u8> {
+) -> Option<Vec<u8>> {
+    if payload.len() > MAX_IPV4_UDP_PAYLOAD {
+        return None;
+    }
     let udp_len = (8 + payload.len()) as u16;
     let total_len = 20 + udp_len;
     let mut out = vec![0u8; total_len as usize];
@@ -754,12 +904,165 @@ pub fn build_ipv4_udp_packet(
     out[24..26].copy_from_slice(&udp_len.to_be_bytes());
     // UDP checksum = 0 is valid in IPv4 per RFC 768
     out[28..].copy_from_slice(payload);
-    out
+    Some(out)
+}
+
+/// Builds one or more IPv4 UDP packets sized to `<= mtu`, emitting RFC 791 IPv4 fragments
+/// whenever `28 + payload.len() > mtu`. Returns an empty `Vec` if `payload.len() > 65507` or `mtu < 28`.
+pub fn build_ipv4_udp_packets(
+    src_ip: Ipv4Addr,
+    src_port: u16,
+    dst_ip: Ipv4Addr,
+    dst_port: u16,
+    payload: &[u8],
+    mtu: usize,
+) -> Vec<Vec<u8>> {
+    if payload.len() > MAX_IPV4_UDP_PAYLOAD || mtu < 28 {
+        return Vec::new();
+    }
+    if 28 + payload.len() <= mtu {
+        return build_ipv4_udp_packet(src_ip, src_port, dst_ip, dst_port, payload)
+            .into_iter()
+            .collect();
+    }
+
+    let udp_len = (8 + payload.len()) as u16;
+    let mut udp_datagram = Vec::with_capacity(8 + payload.len());
+    udp_datagram.extend_from_slice(&src_port.to_be_bytes());
+    udp_datagram.extend_from_slice(&dst_port.to_be_bytes());
+    udp_datagram.extend_from_slice(&udp_len.to_be_bytes());
+    udp_datagram.extend_from_slice(&[0u8, 0u8]); // UDP checksum = 0 (RFC 768)
+    udp_datagram.extend_from_slice(payload);
+
+    let max_frag_payload = ((mtu - 20) / 8) * 8;
+    if max_frag_payload == 0 {
+        return Vec::new();
+    }
+    let ip_id = NEXT_IPV4_FRAG_ID.fetch_add(1, Ordering::Relaxed);
+    let mut fragments = Vec::new();
+    let mut offset = 0usize;
+    while offset < udp_datagram.len() {
+        let end = (offset + max_frag_payload).min(udp_datagram.len());
+        let chunk = &udp_datagram[offset..end];
+        let more_frags = end < udp_datagram.len();
+        let frag_offset_units = (offset / 8) as u16;
+        let flags_frag = if more_frags {
+            0x2000 | frag_offset_units
+        } else {
+            frag_offset_units
+        };
+        let total_len = (20 + chunk.len()) as u16;
+        let mut pkt = vec![0u8; total_len as usize];
+        pkt[0] = 0x45;
+        pkt[2..4].copy_from_slice(&total_len.to_be_bytes());
+        pkt[4..6].copy_from_slice(&ip_id.to_be_bytes());
+        pkt[6..8].copy_from_slice(&flags_frag.to_be_bytes());
+        pkt[8] = 64;
+        pkt[9] = 17; // UDP
+        pkt[12..16].copy_from_slice(&src_ip.octets());
+        pkt[16..20].copy_from_slice(&dst_ip.octets());
+        let ip_ck = ipv4_checksum(&pkt[..20]);
+        pkt[10..12].copy_from_slice(&ip_ck.to_be_bytes());
+        pkt[20..].copy_from_slice(chunk);
+        fragments.push(pkt);
+        offset = end;
+    }
+    fragments
+}
+
+fn is_numeric_label(label: &str) -> bool {
+    if label.is_empty() {
+        return false;
+    }
+    if let Some(hex) = label
+        .strip_prefix("0x")
+        .or_else(|| label.strip_prefix("0X"))
+    {
+        return !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    }
+    label.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Validates a DNS hostname strictly per RFC 1123 (`[A-Za-z0-9-_]`, 1..=63B per label,
+/// <= 253B total, no whitespace/control chars), while rejecting IP literals, `localhost`,
+/// and `.local` domains so DNS snooping cannot spoof or inject `RS-TUN/1` handoff targets.
+pub fn is_valid_dns_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.starts_with('.') || host.ends_with('.') {
+        return false;
+    }
+    if host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    let mut all_numeric_labels = true;
+    for label in host.split('.') {
+        let bytes = label.as_bytes();
+        if bytes.is_empty() || bytes.len() > 63 {
+            return false;
+        }
+        if bytes[0] == b'-' || bytes[bytes.len() - 1] == b'-' {
+            return false;
+        }
+        if !bytes
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return false;
+        }
+        if !is_numeric_label(label) {
+            all_numeric_labels = false;
+        }
+    }
+    if all_numeric_labels {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower == "local"
+        || lower.ends_with(".local")
+        || lower == "localdomain"
+        || lower.ends_with(".localdomain")
+    {
+        return false;
+    }
+    true
+}
+
+fn parse_dns_query(pkt: &[u8]) -> Option<(u16, String)> {
+    if pkt.len() < 12 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([pkt[2], pkt[3]]);
+    if (flags & 0x8000) != 0 {
+        return None; // Response, not query
+    }
+    let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]);
+    if qdcount == 0 {
+        return None;
+    }
+    let txid = u16::from_be_bytes([pkt[0], pkt[1]]);
+    let (qname, next) = read_dns_name(pkt, 12, 0)?;
+    if next + 4 > pkt.len() || !is_valid_dns_hostname(&qname) {
+        return None;
+    }
+    Some((txid, qname))
 }
 
 /// Parses DNS response `A` (IPv4) records (including RFC 1035 name compression pointers)
 /// and populates `cache` (`Ipv4Addr -> hostname`) so raw TCP/TLS flows show exact domains.
+#[cfg(test)]
 pub fn snoop_dns_a_records(pkt: &[u8], cache: &mut HashMap<Ipv4Addr, (String, Instant)>) {
+    snoop_dns_a_records_inner(pkt, None, cache);
+}
+
+fn snoop_dns_a_records_inner(
+    pkt: &[u8],
+    expected_query: Option<&str>,
+    cache: &mut HashMap<Ipv4Addr, (String, Instant)>,
+) {
     if pkt.len() < 12 {
         return;
     }
@@ -770,6 +1073,9 @@ pub fn snoop_dns_a_records(pkt: &[u8], cache: &mut HashMap<Ipv4Addr, (String, In
     let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
     let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
     if ancount == 0 {
+        return;
+    }
+    if expected_query.is_some() && qdcount == 0 {
         return;
     }
 
@@ -784,6 +1090,11 @@ pub fn snoop_dns_a_records(pkt: &[u8], cache: &mut HashMap<Ipv4Addr, (String, In
         }
         pos = next + 4; // QTYPE + QCLASS
         if pos > pkt.len() {
+            return;
+        }
+    }
+    if let Some(exp) = expected_query {
+        if !query_name.eq_ignore_ascii_case(exp) {
             return;
         }
     }
@@ -813,21 +1124,39 @@ pub fn snoop_dns_a_records(pkt: &[u8], cache: &mut HashMap<Ipv4Addr, (String, In
                 pkt[rdata_start + 2],
                 pkt[rdata_start + 3],
             );
-            let host = if !query_name.is_empty() {
-                query_name.clone()
-            } else {
-                aname
-            };
-            if !host.is_empty() {
-                cache.insert(ip, (host, now));
+            // Never cache loopback, link-local, unspecified, multicast, broadcast, or TUN management IPs
+            let disallowed_ip = ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || ip.is_link_local()
+                || (ip.octets()[0] == 10 && ip.octets()[1] == 198);
+            if !disallowed_ip {
+                let host = if !query_name.is_empty() {
+                    query_name.clone()
+                } else {
+                    aname
+                };
+                if is_valid_dns_hostname(&host) {
+                    cache.insert(ip, (host, now));
+                }
             }
         }
         pos = rdata_end;
     }
 
-    if cache.len() > 2048 {
-        let cutoff = now - Duration::from_secs(600);
+    if cache.len() > MAX_DNS_CACHE_ENTRIES {
+        let cutoff = now - DNS_CACHE_TTL;
         cache.retain(|_, (_, ts)| *ts > cutoff);
+    }
+    if cache.len() > MAX_DNS_CACHE_ENTRIES {
+        let mut by_age: Vec<(Ipv4Addr, Instant)> =
+            cache.iter().map(|(&ip, (_, ts))| (ip, *ts)).collect();
+        by_age.sort_by_key(|&(_, ts)| ts);
+        let to_drop = cache.len() - MAX_DNS_CACHE_ENTRIES;
+        for (ip, _) in by_age.into_iter().take(to_drop) {
+            cache.remove(&ip);
+        }
     }
 }
 
@@ -835,7 +1164,8 @@ fn read_dns_name(pkt: &[u8], start: usize, depth: usize) -> Option<(String, usiz
     if depth > 8 || start >= pkt.len() {
         return None;
     }
-    let mut labels = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    let mut total_len = 0usize;
     let mut pos = start;
 
     loop {
@@ -851,20 +1181,53 @@ fn read_dns_name(pkt: &[u8], start: usize, depth: usize) -> Option<(String, usiz
                 return None;
             }
             let ptr = (usize::from(len & 0x3f) << 8) | usize::from(pkt[pos + 1]);
+            // RFC 1035 compression pointers must point backwards to prevent loops/forward jumps
+            if ptr >= pos {
+                return None;
+            }
             let (rest, _) = read_dns_name(pkt, ptr, depth + 1)?;
             if !rest.is_empty() {
+                let added = if total_len == 0 {
+                    rest.len()
+                } else {
+                    1 + rest.len()
+                };
+                if total_len + added > 253 {
+                    return None;
+                }
                 labels.push(rest);
             }
             return Some((labels.join("."), pos + 2));
         }
+        // Reject invalid/reserved DNS label length prefixes (0x40..=0xbf)
+        if (len & 0xc0) != 0 {
+            return None;
+        }
         let l = len as usize;
+        if l == 0 || l > 63 {
+            return None;
+        }
         pos += 1;
         if pos + l > pkt.len() {
             return None;
         }
-        if let Ok(s) = std::str::from_utf8(&pkt[pos..pos + l]) {
-            labels.push(s.to_string());
+        let raw_label = &pkt[pos..pos + l];
+        if raw_label[0] == b'-' || raw_label[l - 1] == b'-' {
+            return None;
         }
+        if !raw_label
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return None;
+        }
+        let added = if total_len == 0 { l } else { 1 + l };
+        if total_len + added > 253 {
+            return None;
+        }
+        total_len += added;
+        let label = std::str::from_utf8(raw_label).ok()?.to_ascii_lowercase();
+        labels.push(label);
         pos += l;
     }
 }
@@ -918,7 +1281,8 @@ mod tests {
             Ipv4Addr::new(142, 251, 42, 78),
             443,
             b"QUIC-INITIAL-HELLO",
-        );
+        )
+        .unwrap();
         let mut drv = MockTunDriver {
             inbound: VecDeque::from([quic_pkt]),
             outbound: Vec::new(),
@@ -1121,5 +1485,277 @@ mod tests {
             .get(&Ipv4Addr::new(93, 184, 216, 34))
             .expect("DNS A record must be cached");
         assert_eq!(host, "example.com");
+    }
+
+    fn build_dns_a_response(raw_qname_labels: &[u8], answer_ip: [u8; 4]) -> Vec<u8> {
+        let mut pkt = vec![
+            0xAB, 0xCD, // ID
+            0x81, 0x80, // QR=1 Response
+            0x00, 0x01, // QDCOUNT=1
+            0x00, 0x01, // ANCOUNT=1
+            0x00, 0x00, 0x00, 0x00,
+        ];
+        pkt.extend_from_slice(raw_qname_labels);
+        pkt.extend_from_slice(&[0x00, 0x01, 0x00, 0x01]); // QTYPE=A, QCLASS=IN
+        pkt.extend_from_slice(&[
+            0xC0, 0x0C, // Name ptr -> offset 12
+            0x00, 0x01, // TYPE=A
+            0x00, 0x01, // CLASS=IN
+            0x00, 0x00, 0x00, 0x3C, // TTL=60
+            0x00, 0x04, // RDLEN=4
+        ]);
+        pkt.extend_from_slice(&answer_ip);
+        pkt
+    }
+
+    #[test]
+    fn dns_label_injection_and_invalid_hostnames_are_rejected() {
+        // Strict hostname validation
+        assert!(is_valid_dns_hostname("api.example.com"));
+        assert!(is_valid_dns_hostname("_dmarc.example-site.org"));
+        assert!(!is_valid_dns_hostname(""));
+        assert!(!is_valid_dns_hostname("127.0.0.1"));
+        assert!(!is_valid_dns_hostname("::1"));
+        assert!(!is_valid_dns_hostname("2130706433"));
+        assert!(!is_valid_dns_hostname("0x7f000001"));
+        assert!(!is_valid_dns_hostname("localhost"));
+        assert!(!is_valid_dns_hostname("sub.localhost"));
+        assert!(!is_valid_dns_hostname("printer.local"));
+        assert!(!is_valid_dns_hostname("evil.com 9877 0 -"));
+        assert!(!is_valid_dns_hostname("evil.com\r\nPOST /mcp"));
+        assert!(!is_valid_dns_hostname("-leading.example.com"));
+        assert!(!is_valid_dns_hostname("trailing-.example.com"));
+
+        // Crafted DNS label containing spaces + CRLF (RS-TUN/1 injection payload)
+        let evil_label = b"127.0.0.1 9877 0 -\r\nPOST";
+        let mut qname = vec![evil_label.len() as u8];
+        qname.extend_from_slice(evil_label);
+        qname.push(0);
+        let evil_pkt = build_dns_a_response(&qname, [93, 184, 216, 34]);
+        let mut cache = HashMap::new();
+        snoop_dns_a_records(&evil_pkt, &mut cache);
+        assert!(cache.is_empty(), "injected DNS label must never enter cache");
+
+        // Reserved label length prefix (0x41) must be rejected
+        let reserved_pkt = build_dns_a_response(&[0x41, b'a', 0], [93, 184, 216, 35]);
+        snoop_dns_a_records(&reserved_pkt, &mut cache);
+        assert!(cache.is_empty(), "reserved DNS label prefix 0x41 must be rejected");
+
+        // localhost and .local must be rejected
+        let localhost_pkt = build_dns_a_response(b"\x09localhost\x00", [93, 184, 216, 36]);
+        snoop_dns_a_records(&localhost_pkt, &mut cache);
+        assert!(cache.is_empty());
+        let local_pkt = build_dns_a_response(b"\x04host\x05local\x00", [93, 184, 216, 37]);
+        snoop_dns_a_records(&local_pkt, &mut cache);
+        assert!(cache.is_empty());
+
+        // Loopback answer IP must not be cached even for valid domain
+        let loopback_ans = build_dns_a_response(b"\x07example\x03com\x00", [127, 0, 0, 1]);
+        snoop_dns_a_records(&loopback_ans, &mut cache);
+        assert!(cache.is_empty());
+
+        // Hard 2048 cache cap must be enforced
+        let now = Instant::now();
+        for i in 0..2050u32 {
+            let ip = Ipv4Addr::new(198, 51, ((i >> 8) & 0xff) as u8, (i & 0xff) as u8);
+            cache.insert(ip, (format!("h{}.example.com", i), now));
+        }
+        let valid_pkt = build_dns_a_response(b"\x07example\x03com\x00", [93, 184, 216, 38]);
+        snoop_dns_a_records(&valid_pkt, &mut cache);
+        assert!(cache.len() <= MAX_DNS_CACHE_ENTRIES);
+    }
+
+    #[test]
+    fn udp_packet_builder_guards_max_payload_and_fragments_above_mtu() {
+        let src = Ipv4Addr::new(8, 8, 8, 8);
+        let dst = TUN_LOCAL_IP;
+        // Over-limit payload (> 65507 bytes) must not panic
+        let oversized = vec![0u8; MAX_IPV4_UDP_PAYLOAD + 1];
+        assert!(build_ipv4_udp_packet(src, 53, dst, 55000, &oversized).is_none());
+        assert!(build_ipv4_udp_packets(src, 53, dst, 55000, &oversized, TUN_MTU).is_empty());
+
+        // 2000-byte UDP reply must fragment cleanly into 2 packets <= 1500B MTU
+        let payload: Vec<u8> = (0..2000).map(|i| (i & 0xff) as u8).collect();
+        let frags = build_ipv4_udp_packets(src, 53, dst, 55000, &payload, TUN_MTU);
+        assert_eq!(frags.len(), 2);
+        assert_eq!(frags[0].len(), 1500);
+        assert_eq!(frags[1].len(), 20 + (2008 - 1480));
+        assert_eq!(frags[0][4..6], frags[1][4..6], "IPv4 ID must match across fragments");
+        assert_eq!(u16::from_be_bytes([frags[0][6], frags[0][7]]), 0x2000); // MF=1, offset=0
+        assert_eq!(u16::from_be_bytes([frags[1][6], frags[1][7]]), 185); // MF=0, offset=1480/8
+        assert_eq!(ipv4_checksum(&frags[0][..20]), 0);
+        assert_eq!(ipv4_checksum(&frags[1][..20]), 0);
+
+        // Reassemble UDP payload from fragments and verify exact bytes
+        let mut reassembled = Vec::new();
+        reassembled.extend_from_slice(&frags[0][20..]);
+        reassembled.extend_from_slice(&frags[1][20..]);
+        assert_eq!(reassembled.len(), 2008);
+        assert_eq!(&reassembled[8..], payload.as_slice());
+    }
+
+    #[test]
+    fn ipv4_fragments_and_invalid_syn_flags_do_not_leave_listen_socket() {
+        let mut stack = TunStack::new(
+            TunStackConfig {
+                proxy_port: 8080,
+                handoff_token: "tok".to_string(),
+                parent_pid: 0,
+                outbound_iface: None,
+                bypass_hosts: Vec::new(),
+                drop_quic_udp_443: true,
+            },
+            TUN_MTU,
+        );
+        let dst_ip = Ipv4Addr::new(93, 184, 216, 34);
+
+        // 1. Fragmented IPv4 packet (MF=1)
+        let mut frag_syn = build_ipv4_tcp_packet(TUN_LOCAL_IP, 51100, dst_ip, 443, 1, 0, 0x02, &[]);
+        frag_syn[6] = 0x20; // MF=1
+        frag_syn[10] = 0;
+        frag_syn[11] = 0;
+        let csum = ipv4_checksum(&frag_syn[..20]);
+        frag_syn[10..12].copy_from_slice(&csum.to_be_bytes());
+
+        // 2. SYN|RST (0x06), SYN|FIN (0x03), and src_port == 0
+        let syn_rst = build_ipv4_tcp_packet(TUN_LOCAL_IP, 51101, dst_ip, 443, 1, 0, 0x06, &[]);
+        let syn_fin = build_ipv4_tcp_packet(TUN_LOCAL_IP, 51102, dst_ip, 443, 1, 0, 0x03, &[]);
+        let zero_port = build_ipv4_tcp_packet(TUN_LOCAL_IP, 0, dst_ip, 443, 1, 0, 0x02, &[]);
+
+        let mut drv = MockTunDriver {
+            inbound: VecDeque::from([frag_syn, syn_rst, syn_fin, zero_port]),
+            outbound: Vec::new(),
+        };
+        stack.step(&mut drv);
+        assert_eq!(stack.stats().active_flows, 0);
+        assert_eq!(stack.stats().total_tcp_flows, 0);
+    }
+
+    #[test]
+    fn half_closed_tcp_flow_drains_large_buffered_response_without_rst() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let expected_body: Vec<u8> = (0..32_768).map(|i| b'A' + (i % 26) as u8).collect();
+        let body_srv = expected_body.clone();
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let srv_handle = thread::spawn(move || {
+            let (mut s, _) = proxy_listener.accept().unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let mut buf = [0u8; 1024];
+            let mut acc = Vec::new();
+            while !acc.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                acc.extend_from_slice(&buf[..n]);
+            }
+            let _ = s.write_all(&body_srv);
+            let _ = s.flush();
+            let _ = s.shutdown(Shutdown::Both);
+        });
+
+        let mut stack = TunStack::new(
+            TunStackConfig {
+                proxy_port,
+                handoff_token: "halfclose-tok".to_string(),
+                parent_pid: 0,
+                outbound_iface: None,
+                bypass_hosts: Vec::new(),
+                drop_quic_udp_443: true,
+            },
+            TUN_MTU,
+        );
+        let dst_ip = Ipv4Addr::new(93, 184, 216, 40);
+        let syn = build_ipv4_tcp_packet(TUN_LOCAL_IP, 52001, dst_ip, 80, 1000, 0, 0x02, &[]);
+        let mut drv = MockTunDriver {
+            inbound: VecDeque::from([syn]),
+            outbound: Vec::new(),
+        };
+        stack.step(&mut drv);
+
+        let srv_seq = drv
+            .outbound
+            .drain(..)
+            .find_map(|p| {
+                if p.len() >= 40 && p[9] == 6 && (p[33] & 0x12) == 0x12 {
+                    Some(u32::from_be_bytes([p[24], p[25], p[26], p[27]]))
+                } else {
+                    None
+                }
+            })
+            .expect("must receive SYN-ACK");
+
+        // Send HTTP request WITH FIN flag set immediately (half-close -> CloseWait!)
+        let req = b"GET /big HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        let cli_seq_after = 1001 + req.len() as u32 + 1;
+        drv.inbound.push_back(build_ipv4_tcp_packet(
+            TUN_LOCAL_IP,
+            52001,
+            dst_ip,
+            80,
+            1001,
+            srv_seq + 1,
+            0x19, // ACK | PSH | FIN
+            req,
+        ));
+
+        let mut received = Vec::new();
+        let mut saw_rst = false;
+        let mut expected_srv_seq = srv_seq + 1;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && received.len() < expected_body.len() {
+            stack.step(&mut drv);
+            let mut need_ack = false;
+            for p in drv.outbound.drain(..) {
+                if p.len() >= 40 && p[9] == 6 {
+                    let ihl = ((p[0] & 0x0f) as usize) * 4;
+                    let tcp_hdr_len = ((p[ihl + 12] >> 4) as usize) * 4;
+                    let flags = p[ihl + 13];
+                    if (flags & 0x04) != 0 {
+                        saw_rst = true;
+                    }
+                    let seq = u32::from_be_bytes([p[ihl + 4], p[ihl + 5], p[ihl + 6], p[ihl + 7]]);
+                    let payload = if p.len() > ihl + tcp_hdr_len {
+                        &p[ihl + tcp_hdr_len..]
+                    } else {
+                        &[]
+                    };
+                    if !payload.is_empty() && seq == expected_srv_seq {
+                        received.extend_from_slice(payload);
+                        expected_srv_seq = expected_srv_seq.wrapping_add(payload.len() as u32);
+                        need_ack = true;
+                    }
+                    if (flags & 0x01) != 0 && seq.wrapping_add(payload.len() as u32) == expected_srv_seq {
+                        expected_srv_seq = expected_srv_seq.wrapping_add(1);
+                        need_ack = true;
+                    }
+                }
+            }
+            if need_ack {
+                drv.inbound.push_back(build_ipv4_tcp_packet(
+                    TUN_LOCAL_IP,
+                    52001,
+                    dst_ip,
+                    80,
+                    cli_seq_after,
+                    expected_srv_seq,
+                    0x10, // ACK
+                    &[],
+                ));
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+
+        let _ = srv_handle.join();
+        assert!(!saw_rst, "half-closed flow must drain cleanly without RST");
+        assert_eq!(
+            received.len(),
+            expected_body.len(),
+            "all 32 KiB of buffered response data must be delivered before close"
+        );
+        assert_eq!(received, expected_body);
     }
 }

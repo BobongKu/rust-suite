@@ -15,8 +15,19 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
+use std::sync::{Arc, Mutex, OnceLock};
 
 type HmacSha256 = Hmac<Sha256>;
+
+const MAX_DECOMPRESS_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RHAI_STRING_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RHAI_BLOB_BYTES: usize = 4 * 1024 * 1024;
+const MAX_RHAI_MAP_SIZE: usize = 4096;
+const MAX_PBKDF2_ITERATIONS: u32 = 600_000;
+const MAX_PBKDF2_CACHE_ENTRIES: usize = 128;
+const MAX_RHAI_AST_CACHE_ENTRIES: usize = 64;
+const MAX_FRAMING_PADDING_BYTES: usize = 16 * 1024 * 1024;
+const MAX_IV_ALLOC_BYTES: usize = 65_536;
 
 fn default_utf8() -> String {
     "utf8".to_string()
@@ -575,6 +586,48 @@ impl CodecRuntimeState {
     pub fn clear_all_streams(&mut self) {
         self.stream_states.clear();
     }
+
+    pub fn clone_for_connection(&self, connection_id: u64) -> Self {
+        let mut vars = HashMap::new();
+        if let Some(m) = self.vars.get(&connection_id) {
+            vars.insert(connection_id, m.clone());
+        }
+        let mut script_sessions = HashMap::new();
+        if let Some(s) = self.script_sessions.get(&connection_id) {
+            script_sessions.insert(connection_id, s.clone());
+        }
+        let stream_states = self
+            .stream_states
+            .iter()
+            .filter(|((cid, _, _), _)| *cid == connection_id)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        Self {
+            vars,
+            script_sessions,
+            stream_states,
+        }
+    }
+
+    pub fn merge_connection_state(&mut self, other: &Self, connection_id: u64) {
+        self.clear_connection_streams(connection_id);
+        for ((cid, dir, idx), st) in &other.stream_states {
+            if *cid == connection_id {
+                self.stream_states
+                    .insert((*cid, dir.clone(), *idx), st.clone());
+            }
+        }
+        if let Some(v) = other.vars.get(&connection_id) {
+            self.vars.insert(connection_id, v.clone());
+        } else {
+            self.vars.remove(&connection_id);
+        }
+        if let Some(s) = other.script_sessions.get(&connection_id) {
+            self.script_sessions.insert(connection_id, s.clone());
+        } else {
+            self.script_sessions.remove(&connection_id);
+        }
+    }
 }
 
 pub fn codec_summary_label(cfg: &TcpCodecConfigDto) -> String {
@@ -981,8 +1034,20 @@ fn xor_bytes_slice(data: &[u8], key: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
-    let iters = iterations.max(1);
+    let iters = iterations.clamp(1, MAX_PBKDF2_ITERATIONS);
     let out_len = dk_len.clamp(1, 64);
+
+    static PBKDF2_CACHE: OnceLock<Mutex<HashMap<(Vec<u8>, Vec<u8>, u32, usize), Vec<u8>>>> =
+        OnceLock::new();
+    let cache = PBKDF2_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache_key = (password.to_vec(), salt.to_vec(), iters, out_len);
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.get(&cache_key) {
+            return cached.clone();
+        }
+    }
+
     let mut dk = Vec::with_capacity(out_len);
     let blocks = (out_len + 31) / 32;
     for block_idx in 1..=(blocks as u32) {
@@ -1002,6 +1067,14 @@ fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usi
         dk.extend_from_slice(&t);
     }
     dk.truncate(out_len);
+
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_PBKDF2_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(cache_key, dk.clone());
+    }
     dk
 }
 
@@ -1088,13 +1161,20 @@ pub fn extract_dynamic_keys(
         }
         let extracted_opt: Option<Vec<u8>> = match rule.extract_mode.as_str() {
             "offset" => {
-                if rule.offset + rule.length <= raw.len() && rule.length > 0 {
-                    let slice = &raw[rule.offset..rule.offset + rule.length];
-                    if rule.value_encoding == "raw" {
-                        Some(slice.to_vec())
+                if rule.length > 0 {
+                    if let Some(slice) = rule
+                        .offset
+                        .checked_add(rule.length)
+                        .and_then(|end| raw.get(rule.offset..end))
+                    {
+                        if rule.value_encoding == "raw" {
+                            Some(slice.to_vec())
+                        } else {
+                            let s = String::from_utf8_lossy(slice);
+                            decode_encoded_bytes(s.trim(), &rule.value_encoding).ok()
+                        }
                     } else {
-                        let s = String::from_utf8_lossy(slice);
-                        decode_encoded_bytes(s.trim(), &rule.value_encoding).ok()
+                        None
                     }
                 } else {
                     None
@@ -1266,6 +1346,275 @@ fn compute_checksum(kind: &str, data: &[u8], key: &str, key_enc: &str) -> Result
     }
 }
 
+fn read_bounded_decompress<R: Read>(
+    reader: R,
+    limit: usize,
+    label: &str,
+) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut limited = reader.take((limit as u64).saturating_add(1));
+    limited
+        .read_to_end(&mut out)
+        .map_err(|e| format!("{} decompress failed: {}", label, e))?;
+    if out.len() > limit {
+        return Err(format!(
+            "{} decompressed payload exceeds maximum allowed size ({} B)",
+            label, limit
+        ));
+    }
+    Ok(out)
+}
+
+fn pb_read_varint(bytes: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut result: u64 = 0;
+    let mut shift: u32 = 0;
+    for _ in 0..10 {
+        let b = *bytes.get(*pos)?;
+        *pos += 1;
+        result |= ((b & 0x7f) as u64) << shift;
+        if (b & 0x80) == 0 {
+            return Some(result);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+    None
+}
+
+fn pb_write_varint(out: &mut Vec<u8>, mut val: u64) {
+    loop {
+        let mut byte = (val & 0x7f) as u8;
+        val >>= 7;
+        if val != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if val == 0 {
+            break;
+        }
+    }
+}
+
+fn extract_protobuf_field_raw(
+    raw: &[u8],
+    is_grpc_hint: bool,
+    target_field: u32,
+) -> Result<(Vec<u8>, usize, bool), String> {
+    if target_field == 0 || target_field > 536_870_911 {
+        return Err(format!("Invalid protobuf field number {}", target_field));
+    }
+    let is_grpc = is_grpc_hint
+        || (raw.len() >= 5 && protocols::grpc_frame_length(raw) == Some(raw.len()));
+    let (pb_offset, pb_slice) = if is_grpc {
+        if raw.len() < 5 {
+            return Err("Incomplete gRPC frame header".to_string());
+        }
+        if raw[0] == 1 {
+            return Err(
+                "gRPC frame is compressed; decompress before protobuf_field extraction".to_string(),
+            );
+        }
+        let msg_len = u32::from_be_bytes([raw[1], raw[2], raw[3], raw[4]]) as usize;
+        let end = 5usize
+            .checked_add(msg_len)
+            .filter(|&e| e <= raw.len())
+            .ok_or_else(|| "Incomplete gRPC frame payload".to_string())?;
+        (5usize, &raw[5..end])
+    } else {
+        (0usize, raw)
+    };
+
+    let mut pos = 0usize;
+    let mut field_count = 0usize;
+    while pos < pb_slice.len() {
+        let tag = pb_read_varint(pb_slice, &mut pos)
+            .ok_or_else(|| "Invalid protobuf wire tag".to_string())?;
+        let wire_type = (tag & 0x07) as u8;
+        let field_num_u64 = tag >> 3;
+        if field_num_u64 == 0 || field_num_u64 > 536_870_911 {
+            return Err("Invalid protobuf field number in packet".to_string());
+        }
+        let field_num = field_num_u64 as u32;
+        match wire_type {
+            0 => {
+                let _ = pb_read_varint(pb_slice, &mut pos)
+                    .ok_or_else(|| "Truncated protobuf varint".to_string())?;
+                if field_num == target_field {
+                    return Err(format!(
+                        "Protobuf field #{} is not length-delimited bytes/string",
+                        target_field
+                    ));
+                }
+            }
+            1 => {
+                pos = pos
+                    .checked_add(8)
+                    .filter(|&e| e <= pb_slice.len())
+                    .ok_or_else(|| "Truncated protobuf fixed64".to_string())?;
+                if field_num == target_field {
+                    return Err(format!(
+                        "Protobuf field #{} is not length-delimited bytes/string",
+                        target_field
+                    ));
+                }
+            }
+            2 => {
+                let len_u64 = pb_read_varint(pb_slice, &mut pos)
+                    .ok_or_else(|| "Truncated protobuf length varint".to_string())?;
+                let len = usize::try_from(len_u64)
+                    .map_err(|_| "Protobuf field length overflow".to_string())?;
+                let val_start = pos;
+                let val_end = pos
+                    .checked_add(len)
+                    .filter(|&e| e <= pb_slice.len())
+                    .ok_or_else(|| "Truncated protobuf length-delimited field".to_string())?;
+                pos = val_end;
+                if field_num == target_field {
+                    return Ok((
+                        pb_slice[val_start..val_end].to_vec(),
+                        pb_offset + val_start,
+                        is_grpc,
+                    ));
+                }
+            }
+            5 => {
+                pos = pos
+                    .checked_add(4)
+                    .filter(|&e| e <= pb_slice.len())
+                    .ok_or_else(|| "Truncated protobuf fixed32".to_string())?;
+                if field_num == target_field {
+                    return Err(format!(
+                        "Protobuf field #{} is not length-delimited bytes/string",
+                        target_field
+                    ));
+                }
+            }
+            other => {
+                return Err(format!("Unsupported protobuf wire type {}", other));
+            }
+        }
+        field_count += 1;
+        if field_count > 10_000 {
+            return Err("Protobuf field count limit exceeded".to_string());
+        }
+    }
+    Err(format!(
+        "Protobuf field #{} not found in packet",
+        target_field
+    ))
+}
+
+fn rewrite_protobuf_field_raw(
+    orig: &[u8],
+    target_field: u32,
+    new_value: &[u8],
+) -> Result<Vec<u8>, String> {
+    if target_field == 0 || target_field > 536_870_911 {
+        return Err(format!("Invalid protobuf field number {}", target_field));
+    }
+    let is_grpc = orig.len() >= 5 && protocols::grpc_frame_length(orig) == Some(orig.len());
+    let pb_slice = if is_grpc {
+        if orig[0] == 1 {
+            return Err("Cannot rewrite fields inside compressed gRPC frame".to_string());
+        }
+        let msg_len = u32::from_be_bytes([orig[1], orig[2], orig[3], orig[4]]) as usize;
+        let end = 5usize
+            .checked_add(msg_len)
+            .filter(|&e| e <= orig.len())
+            .ok_or_else(|| "Incomplete gRPC frame payload".to_string())?;
+        &orig[5..end]
+    } else {
+        orig
+    };
+
+    let mut pos = 0usize;
+    let mut out_pb = Vec::with_capacity(pb_slice.len().saturating_add(new_value.len()));
+    let mut replaced = false;
+    let mut field_count = 0usize;
+
+    while pos < pb_slice.len() {
+        let field_start = pos;
+        let tag = pb_read_varint(pb_slice, &mut pos)
+            .ok_or_else(|| "Original packet is not valid protobuf wire bytes".to_string())?;
+        let wire_type = (tag & 0x07) as u8;
+        let field_num_u64 = tag >> 3;
+        if field_num_u64 == 0 || field_num_u64 > 536_870_911 {
+            return Err("Invalid protobuf field number in original packet".to_string());
+        }
+        let field_num = field_num_u64 as u32;
+        match wire_type {
+            0 => {
+                let _ = pb_read_varint(pb_slice, &mut pos)
+                    .ok_or_else(|| "Truncated protobuf varint in original packet".to_string())?;
+            }
+            1 => {
+                pos = pos
+                    .checked_add(8)
+                    .filter(|&e| e <= pb_slice.len())
+                    .ok_or_else(|| "Truncated protobuf fixed64 in original packet".to_string())?;
+            }
+            2 => {
+                let len_u64 = pb_read_varint(pb_slice, &mut pos)
+                    .ok_or_else(|| "Truncated protobuf length in original packet".to_string())?;
+                let len = usize::try_from(len_u64)
+                    .map_err(|_| "Protobuf field length overflow".to_string())?;
+                pos = pos
+                    .checked_add(len)
+                    .filter(|&e| e <= pb_slice.len())
+                    .ok_or_else(|| {
+                        "Truncated protobuf length-delimited field in original packet".to_string()
+                    })?;
+            }
+            5 => {
+                pos = pos
+                    .checked_add(4)
+                    .filter(|&e| e <= pb_slice.len())
+                    .ok_or_else(|| "Truncated protobuf fixed32 in original packet".to_string())?;
+            }
+            other => {
+                return Err(format!("Unsupported protobuf wire type {}", other));
+            }
+        }
+        let field_end = pos;
+
+        if field_num == target_field && !replaced {
+            let new_tag = ((target_field as u64) << 3) | 2;
+            pb_write_varint(&mut out_pb, new_tag);
+            pb_write_varint(&mut out_pb, new_value.len() as u64);
+            out_pb.extend_from_slice(new_value);
+            replaced = true;
+        } else {
+            out_pb.extend_from_slice(&pb_slice[field_start..field_end]);
+        }
+
+        field_count += 1;
+        if field_count > 10_000 {
+            return Err("Protobuf field count limit exceeded".to_string());
+        }
+    }
+
+    if !replaced {
+        let new_tag = ((target_field as u64) << 3) | 2;
+        pb_write_varint(&mut out_pb, new_tag);
+        pb_write_varint(&mut out_pb, new_value.len() as u64);
+        out_pb.extend_from_slice(new_value);
+    }
+
+    if is_grpc {
+        let len_u32 = u32::try_from(out_pb.len())
+            .map_err(|_| "gRPC payload exceeds 4GB limit".to_string())?;
+        let mut frame = Vec::with_capacity(5 + out_pb.len());
+        frame.push(0u8);
+        frame.extend_from_slice(&len_u32.to_be_bytes());
+        frame.extend_from_slice(&out_pb);
+        Ok(frame)
+    } else {
+        Ok(out_pb)
+    }
+}
+
 fn extract_target_payload(
     raw: &[u8],
     parsed: &ProtocolInspectionDto,
@@ -1316,32 +1665,8 @@ fn extract_target_payload(
             })
         }
         "protobuf_field" => {
-            let is_grpc = parsed.grpc.is_some();
-            let fields = parsed
-                .grpc
-                .as_ref()
-                .map(|g| &g.fields)
-                .or(parsed.protobuf.as_ref())
-                .ok_or_else(|| "Packet has no parsed Protobuf fields".to_string())?;
-            let f = fields
-                .iter()
-                .find(|f| f.field_number == framing.protobuf_field_number)
-                .ok_or_else(|| {
-                    format!(
-                        "Protobuf field #{} not found in packet",
-                        framing.protobuf_field_number
-                    )
-                })?;
-            let bytes = if let Some(s) = &f.string_value {
-                s.as_bytes().to_vec()
-            } else if let Some(h) = &f.hex_value {
-                protocols::hex_to_bytes(h)?
-            } else {
-                return Err(format!(
-                    "Protobuf field #{} is not length-delimited bytes/string",
-                    framing.protobuf_field_number
-                ));
-            };
+            let (bytes, val_offset, is_grpc) =
+                extract_protobuf_field_raw(raw, parsed.grpc.is_some(), framing.protobuf_field_number)?;
             if is_grpc && raw.len() >= 5 {
                 spans.push(TcpByteSpanDto {
                     start: 0,
@@ -1352,7 +1677,7 @@ fn extract_target_payload(
             }
             Ok(ExtractedTarget {
                 payload: bytes,
-                payload_offset_in_raw: 0,
+                payload_offset_in_raw: val_offset,
                 spans,
             })
         }
@@ -1410,7 +1735,13 @@ fn extract_target_payload(
             } else {
                 checksum_byte_len(&framing.checksum_kind)
             };
-            if raw.len() <= prefix + suffix {
+            let total_overhead = prefix.checked_add(suffix).ok_or_else(|| {
+                format!(
+                    "Framing prefix ({} B) + suffix ({} B) overflows",
+                    prefix, suffix
+                )
+            })?;
+            if raw.len() <= total_overhead {
                 return Err(format!(
                     "Packet ({} B) too short for prefix ({} B) + suffix ({} B)",
                     raw.len(),
@@ -1420,30 +1751,40 @@ fn extract_target_payload(
             }
             let len_w = length_field_width(&framing.length_field_kind);
             if prefix > 0 {
-                if len_w > 0 && framing.length_field_offset + len_w <= prefix {
-                    if framing.length_field_offset > 0 {
+                if len_w > 0 {
+                    if let Some(len_end) = framing
+                        .length_field_offset
+                        .checked_add(len_w)
+                        .filter(|&end| end <= prefix)
+                    {
+                        if framing.length_field_offset > 0 {
+                            spans.push(TcpByteSpanDto {
+                                start: 0,
+                                end: framing.length_field_offset,
+                                kind: "header".to_string(),
+                                label: format!("Header ({} B)", framing.length_field_offset),
+                            });
+                        }
+                        spans.push(TcpByteSpanDto {
+                            start: framing.length_field_offset,
+                            end: len_end,
+                            kind: "length".to_string(),
+                            label: format!("Length ({})", framing.length_field_kind),
+                        });
+                        if len_end < prefix {
+                            spans.push(TcpByteSpanDto {
+                                start: len_end,
+                                end: prefix,
+                                kind: "header".to_string(),
+                                label: format!("Header ({} B)", prefix - len_end),
+                            });
+                        }
+                    } else {
                         spans.push(TcpByteSpanDto {
                             start: 0,
-                            end: framing.length_field_offset,
-                            kind: "header".to_string(),
-                            label: format!("Header ({} B)", framing.length_field_offset),
-                        });
-                    }
-                    spans.push(TcpByteSpanDto {
-                        start: framing.length_field_offset,
-                        end: framing.length_field_offset + len_w,
-                        kind: "length".to_string(),
-                        label: format!("Length ({})", framing.length_field_kind),
-                    });
-                    if framing.length_field_offset + len_w < prefix {
-                        spans.push(TcpByteSpanDto {
-                            start: framing.length_field_offset + len_w,
                             end: prefix,
                             kind: "header".to_string(),
-                            label: format!(
-                                "Header ({} B)",
-                                prefix - (framing.length_field_offset + len_w)
-                            ),
+                            label: format!("Plaintext Header ({} B)", prefix),
                         });
                     }
                 } else {
@@ -1469,8 +1810,12 @@ fn extract_target_payload(
                     },
                 });
             }
+            let payload = raw
+                .get(prefix..body_end)
+                .ok_or_else(|| "Framing slice out of bounds".to_string())?
+                .to_vec();
             Ok(ExtractedTarget {
-                payload: raw[prefix..body_end].to_vec(),
+                payload,
                 payload_offset_in_raw: prefix,
                 spans,
             })
@@ -1517,59 +1862,11 @@ fn reassemble_packet(
         }
         "protobuf_field" => {
             if let Some(orig) = original_raw {
-                let parsed = protocols::inspect_payload(orig, "auto");
-                let is_grpc = parsed.grpc.is_some();
-                let compressed = parsed.grpc.as_ref().map(|g| g.compressed).unwrap_or(false);
-                let fields = parsed
-                    .grpc
-                    .as_ref()
-                    .map(|g| &g.fields)
-                    .or(parsed.protobuf.as_ref());
-                if let Some(fs) = fields {
-                    let edits: Vec<protocols::ProtobufFieldEditDto> = fs
-                        .iter()
-                        .map(|f| {
-                            if f.field_number == framing.protobuf_field_number {
-                                protocols::ProtobufFieldEditDto {
-                                    field_number: f.field_number,
-                                    wire_type: "length_delimited".to_string(),
-                                    value: protocols::bytes_to_hex(&encrypted_body, encrypted_body.len()),
-                                    value_encoding: Some("hex".to_string()),
-                                    nested: None,
-                                }
-                            } else if let Some(s) = &f.string_value {
-                                protocols::ProtobufFieldEditDto {
-                                    field_number: f.field_number,
-                                    wire_type: f.wire_type.clone(),
-                                    value: s.clone(),
-                                    value_encoding: Some("utf8".to_string()),
-                                    nested: None,
-                                }
-                            } else if let Some(h) = &f.hex_value {
-                                protocols::ProtobufFieldEditDto {
-                                    field_number: f.field_number,
-                                    wire_type: f.wire_type.clone(),
-                                    value: h.clone(),
-                                    value_encoding: Some("hex".to_string()),
-                                    nested: None,
-                                }
-                            } else {
-                                protocols::ProtobufFieldEditDto {
-                                    field_number: f.field_number,
-                                    wire_type: f.wire_type.clone(),
-                                    value: f.int_value.clone().unwrap_or_else(|| "0".to_string()),
-                                    value_encoding: Some("utf8".to_string()),
-                                    nested: None,
-                                }
-                            }
-                        })
-                        .collect();
-                    return if is_grpc {
-                        protocols::encode_grpc_frame(compressed, &edits)
-                    } else {
-                        protocols::encode_protobuf_fields(&edits)
-                    };
-                }
+                return rewrite_protobuf_field_raw(
+                    orig,
+                    framing.protobuf_field_number,
+                    &encrypted_body,
+                );
             }
             Ok(encrypted_body)
         }
@@ -1614,11 +1911,17 @@ fn reassemble_packet(
             } else {
                 ck_len
             };
+            if prefix_len > MAX_FRAMING_PADDING_BYTES || suffix_len > MAX_FRAMING_PADDING_BYTES {
+                return Err(format!(
+                    "Framing prefix ({} B) or suffix ({} B) exceeds maximum allowed size",
+                    prefix_len, suffix_len
+                ));
+            }
 
             let mut header = if prefix_len > 0 {
                 if let Some(orig) = original_raw {
-                    if orig.len() >= prefix_len {
-                        orig[..prefix_len].to_vec()
+                    if let Some(slice) = orig.get(..prefix_len) {
+                        slice.to_vec()
                     } else {
                         vec![0u8; prefix_len]
                     }
@@ -1630,23 +1933,40 @@ fn reassemble_packet(
             };
 
             let len_w = length_field_width(&framing.length_field_kind);
-            if len_w > 0 && framing.length_field_offset + len_w <= header.len() {
-                let len_val = if framing.length_includes_header {
-                    header.len() + encrypted_body.len() + suffix_len
-                } else {
-                    encrypted_body.len()
-                };
-                let off = framing.length_field_offset;
-                match framing.length_field_kind.as_str() {
-                    "u16_be" => header[off..off + 2].copy_from_slice(&(len_val as u16).to_be_bytes()),
-                    "u16_le" => header[off..off + 2].copy_from_slice(&(len_val as u16).to_le_bytes()),
-                    "u32_be" => header[off..off + 4].copy_from_slice(&(len_val as u32).to_be_bytes()),
-                    "u32_le" => header[off..off + 4].copy_from_slice(&(len_val as u32).to_le_bytes()),
-                    _ => {}
+            if len_w > 0 {
+                if let Some(end) = framing
+                    .length_field_offset
+                    .checked_add(len_w)
+                    .filter(|&end| end <= header.len())
+                {
+                    let len_val = if framing.length_includes_header {
+                        header
+                            .len()
+                            .checked_add(encrypted_body.len())
+                            .and_then(|v| v.checked_add(suffix_len))
+                            .ok_or_else(|| "Reassembled packet length overflow".to_string())?
+                    } else {
+                        encrypted_body.len()
+                    };
+                    let off = framing.length_field_offset;
+                    if let Some(slot) = header.get_mut(off..end) {
+                        match framing.length_field_kind.as_str() {
+                            "u16_be" => slot.copy_from_slice(&(len_val as u16).to_be_bytes()),
+                            "u16_le" => slot.copy_from_slice(&(len_val as u16).to_le_bytes()),
+                            "u32_be" => slot.copy_from_slice(&(len_val as u32).to_be_bytes()),
+                            "u32_le" => slot.copy_from_slice(&(len_val as u32).to_le_bytes()),
+                            _ => {}
+                        }
+                    }
                 }
             }
 
-            let mut out = Vec::with_capacity(header.len() + encrypted_body.len() + suffix_len);
+            let total_cap = header
+                .len()
+                .checked_add(encrypted_body.len())
+                .and_then(|v| v.checked_add(suffix_len))
+                .ok_or_else(|| "Reassembled packet size overflow".to_string())?;
+            let mut out = Vec::with_capacity(total_cap);
             out.extend_from_slice(&header);
             out.extend_from_slice(&encrypted_body);
 
@@ -1711,12 +2031,14 @@ fn split_iv_and_data<'a>(
                 ));
             }
             if let Some(base) = base_offset_in_raw {
-                spans.push(TcpByteSpanDto {
-                    start: base,
-                    end: base + iv_len,
-                    kind: "iv".to_string(),
-                    label: format!("IV/Nonce ({} B)", iv_len),
-                });
+                if let Some(span_end) = base.checked_add(iv_len) {
+                    spans.push(TcpByteSpanDto {
+                        start: base,
+                        end: span_end,
+                        kind: "iv".to_string(),
+                        label: format!("IV/Nonce ({} B)", iv_len),
+                    });
+                }
             }
             Ok((input[..iv_len].to_vec(), input[iv_len..].to_vec()))
         }
@@ -1730,36 +2052,50 @@ fn split_iv_and_data<'a>(
             }
             let split = input.len() - iv_len;
             if let Some(base) = base_offset_in_raw {
-                spans.push(TcpByteSpanDto {
-                    start: base + split,
-                    end: base + input.len(),
-                    kind: "iv".to_string(),
-                    label: format!("IV/Nonce ({} B)", iv_len),
-                });
+                if let (Some(span_start), Some(span_end)) =
+                    (base.checked_add(split), base.checked_add(input.len()))
+                {
+                    spans.push(TcpByteSpanDto {
+                        start: span_start,
+                        end: span_end,
+                        kind: "iv".to_string(),
+                        label: format!("IV/Nonce ({} B)", iv_len),
+                    });
+                }
             }
             Ok((input[split..].to_vec(), input[..split].to_vec()))
         }
         "offset" => {
-            if stage.iv_offset + iv_len > input.len() {
-                return Err(format!(
+            let iv_end = stage.iv_offset.checked_add(iv_len).ok_or_else(|| {
+                format!(
+                    "IV offset {} + len {} overflows",
+                    stage.iv_offset, iv_len
+                )
+            })?;
+            let iv_slice = input.get(stage.iv_offset..iv_end).ok_or_else(|| {
+                format!(
                     "IV offset {} + len {} exceeds payload length {} B",
                     stage.iv_offset,
                     iv_len,
                     input.len()
-                ));
-            }
+                )
+            })?;
             if let Some(base) = base_offset_in_raw {
-                spans.push(TcpByteSpanDto {
-                    start: base + stage.iv_offset,
-                    end: base + stage.iv_offset + iv_len,
-                    kind: "iv".to_string(),
-                    label: format!("IV @{} ({} B)", stage.iv_offset, iv_len),
-                });
+                if let (Some(span_start), Some(span_end)) =
+                    (base.checked_add(stage.iv_offset), base.checked_add(iv_end))
+                {
+                    spans.push(TcpByteSpanDto {
+                        start: span_start,
+                        end: span_end,
+                        kind: "iv".to_string(),
+                        label: format!("IV @{} ({} B)", stage.iv_offset, iv_len),
+                    });
+                }
             }
-            let iv = input[stage.iv_offset..stage.iv_offset + iv_len].to_vec();
+            let iv = iv_slice.to_vec();
             let mut rest = Vec::with_capacity(input.len() - iv_len);
             rest.extend_from_slice(&input[..stage.iv_offset]);
-            rest.extend_from_slice(&input[stage.iv_offset + iv_len..]);
+            rest.extend_from_slice(&input[iv_end..]);
             Ok((iv, rest))
         }
         _ => {
@@ -1800,34 +2136,16 @@ fn decrypt_stage(
             protocols::hex_to_bytes(&s)
         }
         "reverse" => Ok(input.iter().rev().copied().collect()),
-        "gzip" => {
-            let mut dec = GzDecoder::new(input);
-            let mut out = Vec::new();
-            dec.read_to_end(&mut out)
-                .map_err(|e| format!("Gzip decompress failed: {}", e))?;
-            Ok(out)
-        }
-        "zlib" => {
-            let mut dec = ZlibDecoder::new(input);
-            let mut out = Vec::new();
-            dec.read_to_end(&mut out)
-                .map_err(|e| format!("Zlib decompress failed: {}", e))?;
-            Ok(out)
-        }
+        "gzip" => read_bounded_decompress(GzDecoder::new(input), MAX_DECOMPRESS_BYTES, "Gzip"),
+        "zlib" => read_bounded_decompress(ZlibDecoder::new(input), MAX_DECOMPRESS_BYTES, "Zlib"),
         "deflate" => {
-            let mut dec = DeflateDecoder::new(input);
-            let mut out = Vec::new();
-            dec.read_to_end(&mut out)
-                .map_err(|e| format!("Raw Deflate decompress failed: {}", e))?;
-            Ok(out)
+            read_bounded_decompress(DeflateDecoder::new(input), MAX_DECOMPRESS_BYTES, "Raw Deflate")
         }
-        "brotli" => {
-            let mut dec = brotli::Decompressor::new(input, 4096);
-            let mut out = Vec::new();
-            dec.read_to_end(&mut out)
-                .map_err(|e| format!("Brotli decompress failed: {}", e))?;
-            Ok(out)
-        }
+        "brotli" => read_bounded_decompress(
+            brotli::Decompressor::new(input, 4096),
+            MAX_DECOMPRESS_BYTES,
+            "Brotli",
+        ),
         "xor" => {
             let key = resolve_stage_key(stage, conn_vars.as_ref())?;
             xor_bytes_slice(input, &key)
@@ -1954,24 +2272,34 @@ fn decrypt_stage(
             let (ct, tag) = if stage.gcm_tag_mode == "prepend" {
                 if let Some(base) = base_offset_in_raw {
                     let iv_shift = if stage.iv_mode == "prepend" { nonce.len() } else { 0 };
-                    spans.push(TcpByteSpanDto {
-                        start: base + iv_shift,
-                        end: base + iv_shift + 16,
-                        kind: "tag".to_string(),
-                        label: "GCM Tag (16 B)".to_string(),
-                    });
+                    if let Some(span_start) = base.checked_add(iv_shift) {
+                        if let Some(span_end) = span_start.checked_add(16) {
+                            spans.push(TcpByteSpanDto {
+                                start: span_start,
+                                end: span_end,
+                                kind: "tag".to_string(),
+                                label: "GCM Tag (16 B)".to_string(),
+                            });
+                        }
+                    }
                 }
                 (&rest[16..], &rest[..16])
             } else {
                 let split = rest.len() - 16;
                 if let Some(base) = base_offset_in_raw {
                     let iv_shift = if stage.iv_mode == "prepend" { nonce.len() } else { 0 };
-                    spans.push(TcpByteSpanDto {
-                        start: base + iv_shift + split,
-                        end: base + iv_shift + rest.len(),
-                        kind: "tag".to_string(),
-                        label: "GCM Tag (16 B)".to_string(),
-                    });
+                    if let Some(s0) = base.checked_add(iv_shift) {
+                        if let (Some(span_start), Some(span_end)) =
+                            (s0.checked_add(split), s0.checked_add(rest.len()))
+                        {
+                            spans.push(TcpByteSpanDto {
+                                start: span_start,
+                                end: span_end,
+                                kind: "tag".to_string(),
+                                label: "GCM Tag (16 B)".to_string(),
+                            });
+                        }
+                    }
                 }
                 (&rest[..split], &rest[split..])
             };
@@ -1992,9 +2320,12 @@ fn encrypt_stage(
         match stage.iv_mode.as_str() {
             "prepend" => {
                 if let Some(src) = deterministic_iv_source {
-                    if src.len() >= len {
-                        return Ok(src[..len].to_vec());
+                    if let Some(slice) = src.get(..len) {
+                        return Ok(slice.to_vec());
                     }
+                }
+                if len > MAX_IV_ALLOC_BYTES {
+                    return Err(format!("IV length {} exceeds limit", len));
                 }
                 let mut v = vec![0u8; len];
                 rand::rngs::OsRng.fill_bytes(&mut v);
@@ -2002,9 +2333,14 @@ fn encrypt_stage(
             }
             "append" => {
                 if let Some(src) = deterministic_iv_source {
-                    if src.len() >= len {
-                        return Ok(src[src.len() - len..].to_vec());
+                    if let Some(start) = src.len().checked_sub(len) {
+                        if let Some(slice) = src.get(start..) {
+                            return Ok(slice.to_vec());
+                        }
                     }
+                }
+                if len > MAX_IV_ALLOC_BYTES {
+                    return Err(format!("IV length {} exceeds limit", len));
                 }
                 let mut v = vec![0u8; len];
                 rand::rngs::OsRng.fill_bytes(&mut v);
@@ -2012,9 +2348,16 @@ fn encrypt_stage(
             }
             "offset" => {
                 if let Some(src) = deterministic_iv_source {
-                    if stage.iv_offset + len <= src.len() {
-                        return Ok(src[stage.iv_offset..stage.iv_offset + len].to_vec());
+                    if let Some(slice) = stage
+                        .iv_offset
+                        .checked_add(len)
+                        .and_then(|end| src.get(stage.iv_offset..end))
+                    {
+                        return Ok(slice.to_vec());
                     }
+                }
+                if len > MAX_IV_ALLOC_BYTES {
+                    return Err(format!("IV length {} exceeds limit", len));
                 }
                 let mut v = vec![0u8; len];
                 rand::rngs::OsRng.fill_bytes(&mut v);
@@ -2144,8 +2487,15 @@ fn encrypt_stage(
 
 fn build_rhai_engine() -> Engine {
     let mut engine = Engine::new();
+    engine.set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new());
+    engine.disable_symbol("eval");
     engine.set_max_operations(500_000);
     engine.set_max_expr_depths(64, 64);
+    engine.set_max_call_levels(32);
+    engine.set_max_modules(0);
+    engine.set_max_string_size(MAX_RHAI_STRING_BYTES);
+    engine.set_max_array_size(MAX_RHAI_BLOB_BYTES);
+    engine.set_max_map_size(MAX_RHAI_MAP_SIZE);
 
     engine.register_fn("to_utf8", |b: Blob| String::from_utf8_lossy(&b).to_string());
     engine.register_fn("from_utf8", |s: &str| s.as_bytes().to_vec());
@@ -2210,23 +2560,29 @@ fn build_rhai_engine() -> Engine {
                 .unwrap_or_default()
         },
     );
-    engine.register_fn("zlib_decompress", |data: Blob| {
-        let mut dec = ZlibDecoder::new(data.as_slice());
-        let mut out = Vec::new();
-        let _ = dec.read_to_end(&mut out);
-        out
-    });
+    engine.register_fn(
+        "zlib_decompress",
+        |data: Blob| -> Result<Blob, Box<rhai::EvalAltResult>> {
+            read_bounded_decompress(
+                ZlibDecoder::new(data.as_slice()),
+                MAX_RHAI_BLOB_BYTES,
+                "Zlib",
+            )
+            .map_err(|e| e.into())
+        },
+    );
     engine.register_fn("zlib_compress", |data: Blob| {
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
         let _ = enc.write_all(&data);
         enc.finish().unwrap_or_default()
     });
-    engine.register_fn("gzip_decompress", |data: Blob| {
-        let mut dec = GzDecoder::new(data.as_slice());
-        let mut out = Vec::new();
-        let _ = dec.read_to_end(&mut out);
-        out
-    });
+    engine.register_fn(
+        "gzip_decompress",
+        |data: Blob| -> Result<Blob, Box<rhai::EvalAltResult>> {
+            read_bounded_decompress(GzDecoder::new(data.as_slice()), MAX_RHAI_BLOB_BYTES, "Gzip")
+                .map_err(|e| e.into())
+        },
+    );
     engine.register_fn("gzip_compress", |data: Blob| {
         let mut enc = GzEncoder::new(Vec::new(), Compression::default());
         let _ = enc.write_all(&data);
@@ -2253,29 +2609,71 @@ fn build_rhai_engine() -> Engine {
             data[s..e].to_vec()
         }
     });
-    engine.register_fn("concat_bytes", |mut a: Blob, b: Blob| {
-        a.extend_from_slice(&b);
-        a
-    });
+    engine.register_fn(
+        "concat_bytes",
+        |mut a: Blob, b: Blob| -> Result<Blob, Box<rhai::EvalAltResult>> {
+            if a.len().saturating_add(b.len()) > MAX_RHAI_BLOB_BYTES {
+                return Err(format!(
+                    "concat_bytes output exceeds maximum allowed size ({} B)",
+                    MAX_RHAI_BLOB_BYTES
+                )
+                .into());
+            }
+            a.extend_from_slice(&b);
+            Ok(a)
+        },
+    );
     engine.register_fn("u16_be", |n: i64| (n as u16).to_be_bytes().to_vec());
     engine.register_fn("u32_be", |n: i64| (n as u32).to_be_bytes().to_vec());
     engine.register_fn("read_u16_be", |data: Blob, off: i64| -> i64 {
-        let o = off.max(0) as usize;
-        if o + 2 <= data.len() {
-            u16::from_be_bytes([data[o], data[o + 1]]) as i64
+        let Ok(o) = usize::try_from(off) else {
+            return 0;
+        };
+        if let Some(s) = o.checked_add(2).and_then(|end| data.get(o..end)) {
+            u16::from_be_bytes([s[0], s[1]]) as i64
         } else {
             0
         }
     });
     engine.register_fn("read_u32_be", |data: Blob, off: i64| -> i64 {
-        let o = off.max(0) as usize;
-        if o + 4 <= data.len() {
-            u32::from_be_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]) as i64
+        let Ok(o) = usize::try_from(off) else {
+            return 0;
+        };
+        if let Some(s) = o.checked_add(4).and_then(|end| data.get(o..end)) {
+            u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as i64
         } else {
             0
         }
     });
     engine
+}
+
+fn shared_rhai_engine() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(build_rhai_engine)
+}
+
+fn compiled_rhai_ast(script: &str) -> Result<Arc<rhai::AST>, String> {
+    static AST_CACHE: OnceLock<Mutex<HashMap<String, Arc<rhai::AST>>>> = OnceLock::new();
+    let cache = AST_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ast) = guard.get(script) {
+            return Ok(Arc::clone(ast));
+        }
+    }
+    let ast = shared_rhai_engine()
+        .compile(script)
+        .map_err(|e| format!("Rhai compile error: {}", e))?;
+    let arc = Arc::new(ast);
+    {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_RHAI_AST_CACHE_ENTRIES {
+            guard.clear();
+        }
+        guard.insert(script.to_string(), Arc::clone(&arc));
+    }
+    Ok(arc)
 }
 
 fn run_rhai_hook(
@@ -2285,10 +2683,8 @@ fn run_rhai_hook(
     meta: &PacketMeta<'_>,
     runtime: &mut CodecRuntimeState,
 ) -> Result<Vec<u8>, String> {
-    let engine = build_rhai_engine();
-    let ast = engine
-        .compile(script)
-        .map_err(|e| format!("Rhai compile error: {}", e))?;
+    let engine = shared_rhai_engine();
+    let ast = compiled_rhai_ast(script)?;
     let mut scope = Scope::new();
     let mut ctx = Map::new();
     ctx.insert("direction".into(), Dynamic::from(meta.direction.to_string()));
@@ -2302,9 +2698,21 @@ fn run_rhai_hook(
         .unwrap_or_default();
     ctx.insert("session".into(), Dynamic::from(sess));
 
+    // Share ctx so in-place mutations to ctx.session inside Rhai persist back to runtime.
+    let ctx_shared = Dynamic::from(ctx).into_shared();
     let res: Dynamic = engine
-        .call_fn(&mut scope, &ast, fn_name, (input.to_vec(), ctx))
+        .call_fn(&mut scope, &ast, fn_name, (input.to_vec(), ctx_shared.clone()))
         .map_err(|e| format!("Rhai {}() runtime error: {}", fn_name, e))?;
+
+    if let Ok(ctx_map) = ctx_shared.as_map_ref() {
+        if let Some(sess_val) = ctx_map.get("session") {
+            if let Ok(updated_session) = sess_val.as_map_ref() {
+                runtime
+                    .script_sessions
+                    .insert(meta.connection_id, (*updated_session).clone());
+            }
+        }
+    }
 
     if res.is_blob() {
         Ok(res.into_blob().unwrap())
@@ -2373,7 +2781,8 @@ pub fn decrypt_packet_detailed(
             Ok(pt) => {
                 let pt_parsed = protocols::inspect_payload(&pt, "auto");
                 let (rt_ok, rt_note) = if verify_round_trip {
-                    match run_rhai_hook(&cfg.rhai_script, "encrypt", &pt, meta, runtime) {
+                    let mut verify_rt = runtime.clone();
+                    match run_rhai_hook(&cfg.rhai_script, "encrypt", &pt, meta, &mut verify_rt) {
                         Ok(re) => {
                             if re == raw {
                                 (Some(true), Some(format!("Exact wire match ({} B)", re.len())))
@@ -3012,5 +3421,381 @@ mod tcp_codec_tests {
         assert!(dec.ok, "json_field decrypt failed: {:?}", dec.error);
         assert_eq!(dec.parsed.text_utf8, "secret-inner-value");
         assert_eq!(dec.round_trip_ok, Some(true));
+    }
+
+    #[test]
+    fn rhai_sandbox_rejects_import_eval_caps_concat_and_persists_session() {
+        let mut rt = CodecRuntimeState::default();
+        let meta = PacketMeta {
+            connection_id: 55,
+            packet_seq: 1,
+            direction: "C->S",
+            target: "srv:9000",
+        };
+        let sample = b"hello";
+        let parsed = protocols::inspect_payload(sample, "auto");
+
+        // 1. Rejects `import` (DummyModuleResolver + max_modules=0)
+        let import_cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "script".to_string(),
+            rhai_script: r#"
+                import "nonexistent_local_file" as m;
+                fn decrypt(bytes, ctx) {
+                    bytes
+                }
+            "#
+            .to_string(),
+            ..TcpCodecConfigDto::default()
+        };
+        let r_imp = decrypt_packet_detailed(sample, &parsed, &meta, &import_cfg, &mut rt, false);
+        assert!(!r_imp.ok, "import must be rejected in Rhai sandbox");
+        assert!(r_imp.error.is_some());
+
+        // 2. Rejects `eval(...)`
+        let eval_cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "script".to_string(),
+            rhai_script: r#"
+                fn decrypt(bytes, ctx) {
+                    let x = eval("1 + 1");
+                    bytes
+                }
+            "#
+            .to_string(),
+            ..TcpCodecConfigDto::default()
+        };
+        let r_eval = decrypt_packet_detailed(sample, &parsed, &meta, &eval_cfg, &mut rt, false);
+        assert!(!r_eval.ok, "eval must be disabled in Rhai sandbox");
+        assert!(r_eval.error.is_some());
+
+        // 3. Caps `concat_bytes` output size to prevent OOM bomb
+        let concat_bomb_cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "script".to_string(),
+            rhai_script: r#"
+                fn decrypt(bytes, ctx) {
+                    let b = from_utf8("0123456789abcdef");
+                    for i in 0..20 {
+                        b = concat_bytes(b, b);
+                    }
+                    b
+                }
+            "#
+            .to_string(),
+            ..TcpCodecConfigDto::default()
+        };
+        let r_bomb =
+            decrypt_packet_detailed(sample, &parsed, &meta, &concat_bomb_cfg, &mut rt, false);
+        assert!(!r_bomb.ok, "concat_bytes OOM bomb must be rejected");
+        assert!(r_bomb.error.is_some());
+
+        // 4. Persists `ctx.session` mutations across packets on the same connection
+        let sess_cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "script".to_string(),
+            rhai_script: r#"
+                fn decrypt(bytes, ctx) {
+                    let n = if ctx.session.contains("count") { ctx.session["count"] } else { 0 };
+                    ctx.session["count"] = n + 1;
+                    from_utf8("seen:" + (n + 1).to_string())
+                }
+                fn encrypt(pt, ctx) { pt }
+            "#
+            .to_string(),
+            ..TcpCodecConfigDto::default()
+        };
+        let d1 = decrypt_packet_detailed(sample, &parsed, &meta, &sess_cfg, &mut rt, false);
+        assert!(d1.ok, "session decrypt #1 failed: {:?}", d1.error);
+        assert_eq!(d1.parsed.text_utf8, "seen:1");
+
+        let meta2 = PacketMeta {
+            packet_seq: 2,
+            ..meta
+        };
+        let d2 = decrypt_packet_detailed(sample, &parsed, &meta2, &sess_cfg, &mut rt, false);
+        assert!(d2.ok, "session decrypt #2 failed: {:?}", d2.error);
+        assert_eq!(d2.parsed.text_utf8, "seen:2");
+
+        let other_conn = PacketMeta {
+            connection_id: 56,
+            packet_seq: 1,
+            ..meta
+        };
+        let d_other =
+            decrypt_packet_detailed(sample, &parsed, &other_conn, &sess_cfg, &mut rt, false);
+        assert!(d_other.ok);
+        assert_eq!(d_other.parsed.text_utf8, "seen:1");
+    }
+
+    #[test]
+    fn decompression_bomb_rejected_in_stages_and_rhai() {
+        // Compress (MAX_DECOMPRESS_BYTES + 4096) zero bytes into a tiny gzip bomb
+        let zeros = vec![0u8; MAX_DECOMPRESS_BYTES + 4096];
+        let mut gz_enc = GzEncoder::new(Vec::new(), Compression::fast());
+        gz_enc.write_all(&zeros).unwrap();
+        let gz_bomb = gz_enc.finish().unwrap();
+
+        let gz_cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![TcpCodecStageDto {
+                    kind: "gzip".to_string(),
+                    ..TcpCodecStageDto::default()
+                }],
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+        let mut rt = CodecRuntimeState::default();
+        let meta = PacketMeta {
+            connection_id: 60,
+            packet_seq: 1,
+            direction: "S->C",
+            target: "srv:9000",
+        };
+        let res = decrypt_packet_detailed(
+            &gz_bomb,
+            &protocols::inspect_payload(&gz_bomb, "auto"),
+            &meta,
+            &gz_cfg,
+            &mut rt,
+            false,
+        );
+        assert!(!res.ok, "gzip decompression bomb must be rejected");
+        assert!(
+            res.error.as_deref().unwrap_or("").contains("exceeds"),
+            "unexpected error: {:?}",
+            res.error
+        );
+
+        // Rhai zlib_decompress bomb (> MAX_RHAI_BLOB_BYTES)
+        let rhai_zeros = vec![0u8; MAX_RHAI_BLOB_BYTES + 4096];
+        let mut zl_enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        zl_enc.write_all(&rhai_zeros).unwrap();
+        let zl_bomb = zl_enc.finish().unwrap();
+        let rhai_cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "script".to_string(),
+            rhai_script: "fn decrypt(bytes, ctx) { zlib_decompress(bytes) }".to_string(),
+            ..TcpCodecConfigDto::default()
+        };
+        let res_rhai = decrypt_packet_detailed(
+            &zl_bomb,
+            &protocols::inspect_payload(&zl_bomb, "auto"),
+            &meta,
+            &rhai_cfg,
+            &mut rt,
+            false,
+        );
+        assert!(!res_rhai.ok, "Rhai zlib decompression bomb must be rejected");
+    }
+
+    #[test]
+    fn unchecked_usize_overflow_rejected_cleanly_without_panic() {
+        let mut rt = CodecRuntimeState::default();
+        let meta = PacketMeta {
+            connection_id: 70,
+            packet_seq: 1,
+            direction: "C->S",
+            target: "srv:9000",
+        };
+        let raw = b"0123456789abcdef0123456789abcdef";
+        let parsed = protocols::inspect_payload(raw, "auto");
+
+        // 1. Dynamic key offset + length overflow
+        let bad_dk = vec![TcpDynamicKeyRuleDto {
+            id: "ov".to_string(),
+            enabled: true,
+            var_name: "k".to_string(),
+            direction: "any".to_string(),
+            packet_seq: 0,
+            extract_mode: "offset".to_string(),
+            offset: usize::MAX - 4,
+            length: 16,
+            json_path: String::new(),
+            regex_pattern: String::new(),
+            value_encoding: "raw".to_string(),
+        }];
+        extract_dynamic_keys(raw, &parsed, &meta, &bad_dk, &mut rt);
+        assert!(rt.vars.get(&70).is_none());
+
+        // 2. Framing prefix + suffix overflow
+        let cfg_frame_ov = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![TcpCodecStageDto {
+                    kind: "xor".to_string(),
+                    key: "k".to_string(),
+                    ..TcpCodecStageDto::default()
+                }],
+                framing: TcpFramingRuleDto {
+                    target_scope: "offset".to_string(),
+                    skip_prefix_bytes: usize::MAX - 2,
+                    skip_suffix_bytes: 8,
+                    ..TcpFramingRuleDto::default()
+                },
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+        let r_ov = decrypt_packet_detailed(raw, &parsed, &meta, &cfg_frame_ov, &mut rt, false);
+        assert!(!r_ov.ok);
+        assert!(r_ov.error.is_some());
+
+        // 3. Length field offset + width overflow in extract & reassemble
+        let cfg_len_ov = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![TcpCodecStageDto {
+                    kind: "xor".to_string(),
+                    key: "k".to_string(),
+                    ..TcpCodecStageDto::default()
+                }],
+                framing: TcpFramingRuleDto {
+                    target_scope: "offset".to_string(),
+                    skip_prefix_bytes: 4,
+                    length_field_kind: "u32_be".to_string(),
+                    length_field_offset: usize::MAX - 1,
+                    ..TcpFramingRuleDto::default()
+                },
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+        let r_len = decrypt_packet_detailed(raw, &parsed, &meta, &cfg_len_ov, &mut rt, true);
+        assert!(r_len.ok);
+
+        // 4. IV offset + len overflow in decrypt & encrypt
+        let cfg_iv_ov = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![TcpCodecStageDto {
+                    kind: "aes-cbc".to_string(),
+                    key: "0123456789abcdef".to_string(),
+                    iv_mode: "offset".to_string(),
+                    iv_offset: usize::MAX - 4,
+                    iv_len: 16,
+                    ..TcpCodecStageDto::default()
+                }],
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+        let r_iv = decrypt_packet_detailed(raw, &parsed, &meta, &cfg_iv_ov, &mut rt, false);
+        assert!(!r_iv.ok);
+        assert!(r_iv.error.is_some());
+        let enc_iv = encrypt_packet(b"hello-world-test", Some(raw), &meta, &cfg_iv_ov, &mut rt);
+        assert!(enc_iv.is_ok());
+    }
+
+    #[test]
+    fn protobuf_field_large_binary_and_fixed_types_round_trip() {
+        let key = b"0123456789abcdef";
+        let iv: [u8; 16] = *b"abcdef0123456789";
+        // >128 byte plaintext -> AES-CBC ciphertext is >128 bytes of non-UTF-8 binary
+        let long_pt = "PAYLOAD-BLOCK-".repeat(20);
+        assert!(long_pt.len() > 200);
+        let ct = aes_cbc_encrypt(key, &iv, long_pt.as_bytes(), "pkcs7").unwrap();
+        assert!(ct.len() > 200);
+
+        let edits = vec![
+            protocols::ProtobufFieldEditDto {
+                field_number: 1,
+                wire_type: "fixed32".to_string(),
+                value: "305419896".to_string(), // 0x12345678
+                value_encoding: None,
+                nested: None,
+            },
+            protocols::ProtobufFieldEditDto {
+                field_number: 2,
+                wire_type: "fixed64".to_string(),
+                value: "1311768467463790320".to_string(), // 0x123456789abcdef0
+                value_encoding: None,
+                nested: None,
+            },
+            protocols::ProtobufFieldEditDto {
+                field_number: 3,
+                wire_type: "length_delimited".to_string(),
+                value: protocols::bytes_to_hex(&ct, ct.len()),
+                value_encoding: Some("hex".to_string()),
+                nested: None,
+            },
+            protocols::ProtobufFieldEditDto {
+                field_number: 4,
+                wire_type: "varint".to_string(),
+                value: "42".to_string(),
+                value_encoding: None,
+                nested: None,
+            },
+        ];
+        let grpc_wire = protocols::encode_grpc_frame(false, &edits).unwrap();
+        let pb_wire = protocols::encode_protobuf_fields(&edits).unwrap();
+
+        let cfg = TcpCodecConfigDto {
+            enabled: true,
+            mode: "pipeline".to_string(),
+            both: TcpCodecDirectionPipelineDto {
+                enabled: true,
+                stages: vec![TcpCodecStageDto {
+                    kind: "aes-cbc".to_string(),
+                    key: "0123456789abcdef".to_string(),
+                    iv_mode: "fixed".to_string(),
+                    iv: "abcdef0123456789".to_string(),
+                    ..TcpCodecStageDto::default()
+                }],
+                framing: TcpFramingRuleDto {
+                    target_scope: "protobuf_field".to_string(),
+                    protobuf_field_number: 3,
+                    ..TcpFramingRuleDto::default()
+                },
+                ..TcpCodecDirectionPipelineDto::default()
+            },
+            ..TcpCodecConfigDto::default()
+        };
+
+        let mut rt = CodecRuntimeState::default();
+        let meta = PacketMeta {
+            connection_id: 80,
+            packet_seq: 1,
+            direction: "C->S",
+            target: "grpc.internal:50051",
+        };
+
+        // 1. gRPC 5-byte framed round-trip
+        let grpc_parsed = protocols::inspect_payload(&grpc_wire, "grpc");
+        let dec_grpc =
+            decrypt_packet_detailed(&grpc_wire, &grpc_parsed, &meta, &cfg, &mut rt, true);
+        assert!(dec_grpc.ok, "gRPC protobuf_field decrypt failed: {:?}", dec_grpc.error);
+        assert_eq!(dec_grpc.parsed.text_utf8, long_pt);
+        assert_eq!(dec_grpc.round_trip_ok, Some(true));
+
+        // Re-encrypt modified plaintext and confirm fixed32/fixed64/varint survived verbatim
+        let new_pt = "TAMPERED-LARGE-".repeat(16);
+        let rewritten =
+            encrypt_packet(new_pt.as_bytes(), Some(&grpc_wire), &meta, &cfg, &mut rt).unwrap();
+        let rw_parsed = protocols::inspect_payload(&rewritten, "grpc");
+        let rw_fields = &rw_parsed.grpc.as_ref().expect("valid gRPC frame").fields;
+        assert_eq!(rw_fields[0].int_value.as_deref(), Some("305419896"));
+        assert_eq!(rw_fields[1].int_value.as_deref(), Some("1311768467463790320"));
+        assert_eq!(rw_fields[3].int_value.as_deref(), Some("42"));
+        let dec_rw = decrypt_packet_detailed(&rewritten, &rw_parsed, &meta, &cfg, &mut rt, true);
+        assert!(dec_rw.ok);
+        assert_eq!(dec_rw.parsed.text_utf8, new_pt);
+
+        // 2. Raw protobuf (no gRPC header) round-trip
+        let pb_parsed = protocols::inspect_payload(&pb_wire, "protobuf");
+        let dec_pb = decrypt_packet_detailed(&pb_wire, &pb_parsed, &meta, &cfg, &mut rt, true);
+        assert!(dec_pb.ok, "raw protobuf_field decrypt failed: {:?}", dec_pb.error);
+        assert_eq!(dec_pb.parsed.text_utf8, long_pt);
+        assert_eq!(dec_pb.round_trip_ok, Some(true));
     }
 }

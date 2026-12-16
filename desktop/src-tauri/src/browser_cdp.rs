@@ -161,9 +161,7 @@ fn cdp_http_request(port: u16, method: &str, path: &str, timeout_secs: u64) -> R
 
     let mut reader = BufReader::new(stream);
     let mut status_line = String::new();
-    let n = reader
-        .read_line(&mut status_line)
-        .map_err(|e| format!("CDP HTTP status read failed: {}", e))?;
+    let n = read_bounded_line(&mut reader, &mut status_line, 8192, "CDP HTTP status")?;
     if n == 0 {
         return Err("Empty HTTP response from Chromium CDP.".to_string());
     }
@@ -175,13 +173,16 @@ fn cdp_http_request(port: u16, method: &str, path: &str, timeout_secs: u64) -> R
 
     let mut content_length: Option<usize> = None;
     let mut is_chunked = false;
+    let mut header_count = 0usize;
     loop {
         let mut line = String::new();
-        let r = reader
-            .read_line(&mut line)
-            .map_err(|e| format!("CDP HTTP header read failed: {}", e))?;
+        let r = read_bounded_line(&mut reader, &mut line, 16 * 1024, "CDP HTTP header")?;
         if r == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        header_count += 1;
+        if header_count > 128 {
+            return Err("CDP HTTP response exceeded maximum header count.".to_string());
         }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
@@ -195,42 +196,39 @@ fn cdp_http_request(port: u16, method: &str, path: &str, timeout_secs: u64) -> R
     }
 
     let body_bytes = if is_chunked {
-        let mut out = Vec::new();
-        loop {
-            let mut size_line = String::new();
-            let r = reader
-                .read_line(&mut size_line)
-                .map_err(|e| format!("CDP HTTP chunk size read failed: {}", e))?;
-            if r == 0 {
-                break;
-            }
-            let hex = size_line.trim().split(';').next().unwrap_or("");
-            let len = usize::from_str_radix(hex, 16).unwrap_or(0);
-            if len == 0 {
-                let mut trailer = String::new();
-                let _ = reader.read_line(&mut trailer);
-                break;
-            }
-            let mut chunk = vec![0u8; len];
+        read_chunked_body(&mut reader, MAX_WS_MESSAGE_BYTES)?
+    } else if let Some(len) = content_length {
+        if len > MAX_WS_MESSAGE_BYTES {
+            return Err(format!(
+                "CDP HTTP response Content-Length {} exceeds {} byte limit.",
+                len, MAX_WS_MESSAGE_BYTES
+            ));
+        }
+        let mut out = Vec::with_capacity(len.min(64 * 1024));
+        let mut remaining = len;
+        let mut buf = [0u8; 8192];
+        while remaining > 0 {
+            let to_read = remaining.min(buf.len());
             reader
-                .read_exact(&mut chunk)
-                .map_err(|e| format!("CDP HTTP chunk body read failed: {}", e))?;
-            out.extend_from_slice(&chunk);
-            let mut crlf = String::new();
-            let _ = reader.read_line(&mut crlf);
+                .read_exact(&mut buf[..to_read])
+                .map_err(|e| format!("CDP HTTP body read failed: {}", e))?;
+            out.extend_from_slice(&buf[..to_read]);
+            remaining -= to_read;
         }
         out
-    } else if let Some(len) = content_length {
-        let mut buf = vec![0u8; len.min(MAX_WS_MESSAGE_BYTES)];
-        if !buf.is_empty() {
-            reader
-                .read_exact(&mut buf)
-                .map_err(|e| format!("CDP HTTP body read failed: {}", e))?;
-        }
-        buf
     } else {
         let mut raw = Vec::new();
-        let _ = reader.read_to_end(&mut raw);
+        reader
+            .by_ref()
+            .take((MAX_WS_MESSAGE_BYTES as u64).saturating_add(1))
+            .read_to_end(&mut raw)
+            .map_err(|e| format!("CDP HTTP body read failed: {}", e))?;
+        if raw.len() > MAX_WS_MESSAGE_BYTES {
+            return Err(format!(
+                "CDP HTTP response exceeded {} byte limit.",
+                MAX_WS_MESSAGE_BYTES
+            ));
+        }
         raw
     };
 
@@ -238,29 +236,66 @@ fn cdp_http_request(port: u16, method: &str, path: &str, timeout_secs: u64) -> R
     Ok((status_code, body_text))
 }
 
-#[cfg(test)]
-fn decode_http_chunked(mut data: &[u8]) -> Vec<u8> {
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut String,
+    max_bytes: usize,
+    label: &str,
+) -> Result<usize, String> {
+    out.clear();
+    let mut buf = Vec::new();
+    let mut limited = reader.by_ref().take((max_bytes as u64).saturating_add(1));
+    let n = limited
+        .read_until(b'\n', &mut buf)
+        .map_err(|e| format!("{} read failed: {}", label, e))?;
+    if n > max_bytes {
+        return Err(format!("{} exceeded {} byte limit.", label, max_bytes));
+    }
+    *out = String::from_utf8_lossy(&buf).into_owned();
+    Ok(n)
+}
+
+fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     loop {
-        let Some(pos) = data.windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = String::from_utf8_lossy(&data[..pos]);
-        let hex = size_str.split(';').next().unwrap_or("").trim();
-        let Ok(len) = usize::from_str_radix(hex, 16) else {
-            break;
-        };
-        data = &data[pos + 2..];
-        if len == 0 || data.len() < len {
+        let mut size_line = String::new();
+        let r = read_bounded_line(reader, &mut size_line, 4096, "CDP HTTP chunk size")?;
+        if r == 0 {
             break;
         }
-        out.extend_from_slice(&data[..len]);
-        data = &data[len..];
-        if data.starts_with(b"\r\n") {
-            data = &data[2..];
+        let hex = size_line.trim().split(';').next().unwrap_or("").trim();
+        let len = usize::from_str_radix(hex, 16)
+            .map_err(|_| format!("Invalid CDP HTTP chunk size: '{}'", hex))?;
+        if len == 0 {
+            for _ in 0..64 {
+                let mut trailer = String::new();
+                let tr = read_bounded_line(reader, &mut trailer, 8192, "CDP HTTP chunk trailer")?;
+                if tr == 0 || trailer == "\r\n" || trailer == "\n" {
+                    break;
+                }
+            }
+            break;
         }
+        if len > max_bytes || out.len().saturating_add(len) > max_bytes {
+            return Err(format!(
+                "CDP HTTP chunked response exceeded {} byte limit.",
+                max_bytes
+            ));
+        }
+        let mut remaining = len;
+        let mut buf = [0u8; 8192];
+        while remaining > 0 {
+            let to_read = remaining.min(buf.len());
+            reader
+                .read_exact(&mut buf[..to_read])
+                .map_err(|e| format!("CDP HTTP chunk body read failed: {}", e))?;
+            out.extend_from_slice(&buf[..to_read]);
+            remaining -= to_read;
+        }
+        let mut crlf = String::new();
+        let _ = read_bounded_line(reader, &mut crlf, 64, "CDP HTTP chunk terminator")?;
     }
-    out
+    Ok(out)
 }
 
 pub fn get_version(port: u16) -> Result<BrowserVersionInfo, String> {
@@ -1308,16 +1343,25 @@ pub fn capture_screenshot(
 
 pub fn get_storage(tab: &BrowserTabDto, include_all_cookies: bool) -> Result<Value, String> {
     let mut sess = CdpSession::connect(&tab.ws_url, DEFAULT_CDP_TIMEOUT_SECS)?;
-    let cookie_params = if include_all_cookies || (!tab.url.starts_with("http://") && !tab.url.starts_with("https://")) {
-        json!({})
+    let lower_url = tab.url.trim().to_ascii_lowercase();
+    let is_http_tab = lower_url.starts_with("http://") || lower_url.starts_with("https://");
+    let cookies = if include_all_cookies {
+        let cookies_res = sess
+            .call("Storage.getCookies", json!({}))
+            .or_else(|_| sess.call("Network.getAllCookies", json!({})))?;
+        cookies_res
+            .get("cookies")
+            .cloned()
+            .unwrap_or_else(|| json!([]))
+    } else if !is_http_tab {
+        json!([])
     } else {
-        json!({ "urls": [tab.url] })
+        let cookies_res = sess.call("Network.getCookies", json!({ "urls": [tab.url] }))?;
+        cookies_res
+            .get("cookies")
+            .cloned()
+            .unwrap_or_else(|| json!([]))
     };
-    let cookies_res = sess.call("Network.getCookies", cookie_params)?;
-    let cookies = cookies_res
-        .get("cookies")
-        .cloned()
-        .unwrap_or_else(|| json!([]));
 
     let (total_cookies, http_only_count, secure_count, session_count) = cookies
         .as_array()
@@ -2007,8 +2051,16 @@ mod browser_cdp_tests {
     #[test]
     fn chunked_http_decoder_handles_multiple_chunks() {
         let raw = b"4\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n";
-        let decoded = decode_http_chunked(raw);
+        let mut cursor = std::io::Cursor::new(&raw[..]);
+        let decoded = read_chunked_body(&mut cursor, MAX_WS_MESSAGE_BYTES).unwrap();
         assert_eq!(String::from_utf8(decoded).unwrap(), "Wikipedia in\r\n\r\nchunks.");
+    }
+
+    #[test]
+    fn chunked_http_decoder_rejects_oversized_chunk_before_allocation() {
+        let raw = b"ffffffff\r\nabcd\r\n0\r\n\r\n";
+        let mut cursor = std::io::Cursor::new(&raw[..]);
+        assert!(read_chunked_body(&mut cursor, 1024).is_err());
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::platform_proxy::dotfiles::{shell_escape_double_quoted, write_file_atomic};
+use crate::platform_proxy::dotfiles::write_file_atomic;
 use crate::{mcp, user_home, AppState};
 
 const RUST_SUITE_SERVER_KEY: &str = "rust-suite";
@@ -267,12 +267,93 @@ fn sync_client_skills(id: &str, home: &Path, install: bool) -> Result<(), String
     Ok(())
 }
 
-fn strip_mcp_managed_block(existing: &str) -> String {
+fn read_optional_config(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed reading {}: {}", path.display(), e)),
+    }
+}
+
+fn escape_toml_yaml_double_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 || c == '\u{7F}' => {
+                out.push_str(&format!("\\u{:04X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn parse_toml_table_header(trimmed: &str) -> Option<&str> {
+    if !trimmed.starts_with('[') {
+        return None;
+    }
+    let rest = if let Some(inner) = trimmed.strip_prefix("[[") {
+        let end = inner.find("]]")?;
+        let after = inner[end + 2..].trim();
+        if !after.is_empty() && !after.starts_with('#') {
+            return None;
+        }
+        &inner[..end]
+    } else {
+        let inner = trimmed.strip_prefix('[')?;
+        let end = inner.find(']')?;
+        let after = inner[end + 1..].trim();
+        if !after.is_empty() && !after.starts_with('#') {
+            return None;
+        }
+        &inner[..end]
+    };
+    Some(rest.trim())
+}
+
+fn is_codex_rust_suite_table(table_header: &str) -> bool {
+    let mut parts = table_header
+        .split('.')
+        .map(|seg| seg.trim().trim_matches('"').trim_matches('\''));
+    matches!(
+        (parts.next(), parts.next()),
+        (Some("mcp_servers"), Some(RUST_SUITE_SERVER_KEY))
+    )
+}
+
+fn strip_codex_rust_suite_tables(existing: &str) -> String {
+    let mut out = String::with_capacity(existing.len());
+    let mut in_rust_suite_table = false;
+    for line in existing.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if let Some(hdr) = parse_toml_table_header(trimmed) {
+            if is_codex_rust_suite_table(hdr) {
+                in_rust_suite_table = true;
+                continue;
+            }
+            in_rust_suite_table = false;
+        }
+        if in_rust_suite_table {
+            continue;
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+fn strip_mcp_managed_block(existing: &str) -> Result<String, String> {
     let mut out = String::with_capacity(existing.len());
     let mut skipping = false;
     for line in existing.split_inclusive('\n') {
         let trimmed = line.trim();
-        if trimmed == MCP_BLOCK_START {
+        if !skipping && trimmed == MCP_BLOCK_START {
             skipping = true;
             continue;
         }
@@ -284,12 +365,16 @@ fn strip_mcp_managed_block(existing: &str) -> String {
         }
         out.push_str(line);
     }
-    out
+    if skipping {
+        return Err(format!(
+            "Malformed Rust Suite config block: found '{}' without matching '{}'.",
+            MCP_BLOCK_START, MCP_BLOCK_END
+        ));
+    }
+    Ok(out)
 }
 
-fn upsert_mcp_managed_block(path: &Path, body: &str) -> Result<(), String> {
-    let existing = fs::read_to_string(path).unwrap_or_default();
-    let mut cleaned = strip_mcp_managed_block(&existing);
+fn format_with_managed_block(mut cleaned: String, body: &str) -> String {
     while cleaned.ends_with("\n\n") {
         cleaned.pop();
     }
@@ -305,24 +390,61 @@ fn upsert_mcp_managed_block(path: &Path, body: &str) -> Result<(), String> {
     cleaned.push('\n');
     cleaned.push_str(MCP_BLOCK_END);
     cleaned.push('\n');
-    write_file_atomic(path, cleaned.as_bytes(), false)
+    cleaned
+}
+
+fn upsert_mcp_managed_block(path: &Path, body: &str) -> Result<(), String> {
+    let existing = read_optional_config(path)?.unwrap_or_default();
+    let cleaned = strip_mcp_managed_block(&existing)?;
+    let out = format_with_managed_block(cleaned, body);
+    write_file_atomic(path, out.as_bytes(), true)
         .map_err(|e| format!("Failed to update {}: {}", path.display(), e))
 }
 
 fn remove_mcp_managed_block(path: &Path) -> Result<(), String> {
-    let Ok(existing) = fs::read_to_string(path) else {
+    let Some(existing) = read_optional_config(path)? else {
         return Ok(());
     };
     if !existing.contains(MCP_BLOCK_START) {
         return Ok(());
     }
-    let cleaned = strip_mcp_managed_block(&existing);
+    let cleaned = strip_mcp_managed_block(&existing)?;
     let out = if cleaned.trim().is_empty() {
         String::new()
     } else {
         format!("{}\n", cleaned.trim_end())
     };
-    write_file_atomic(path, out.as_bytes(), false)
+    write_file_atomic(path, out.as_bytes(), true)
+        .map_err(|e| format!("Failed to update {}: {}", path.display(), e))
+}
+
+fn upsert_codex_mcp_config(path: &Path, body: &str) -> Result<(), String> {
+    let existing = read_optional_config(path)?.unwrap_or_default();
+    let without_managed = strip_mcp_managed_block(&existing)?;
+    let cleaned = strip_codex_rust_suite_tables(&without_managed);
+    let out = format_with_managed_block(cleaned, body);
+    write_file_atomic(path, out.as_bytes(), true)
+        .map_err(|e| format!("Failed to update {}: {}", path.display(), e))
+}
+
+fn remove_codex_mcp_config(path: &Path) -> Result<(), String> {
+    let Some(existing) = read_optional_config(path)? else {
+        return Ok(());
+    };
+    let has_table = existing.lines().any(|line| {
+        parse_toml_table_header(line.trim()).is_some_and(is_codex_rust_suite_table)
+    });
+    if !existing.contains(MCP_BLOCK_START) && !has_table {
+        return Ok(());
+    }
+    let without_managed = strip_mcp_managed_block(&existing)?;
+    let cleaned = strip_codex_rust_suite_tables(&without_managed);
+    let out = if cleaned.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", cleaned.trim_end())
+    };
+    write_file_atomic(path, out.as_bytes(), true)
         .map_err(|e| format!("Failed to update {}: {}", path.display(), e))
 }
 
@@ -343,17 +465,35 @@ fn extract_managed_block(existing: &str) -> Option<String> {
             out.push('\n');
         }
     }
-    if in_block {
-        Some(out)
-    } else {
-        None
-    }
+    None
 }
 
 fn unquote_value(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches(',').trim();
     if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        return inner.replace("\\\"", "\"").replace("\\\\", "\\");
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('b') => out.push('\u{08}'),
+                    Some('f') => out.push('\u{0C}'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
     }
     if let Some(inner) = trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
         return inner.to_string();
@@ -445,32 +585,79 @@ fn inspect_dsh_client(path: &Path) -> (bool, Option<String>, Option<String>) {
     (true, url, auth)
 }
 
+fn extract_codex_url_and_auth(
+    src: &str,
+    filter_to_table: bool,
+    url: &mut Option<String>,
+    auth: &mut Option<String>,
+) {
+    let mut in_table = !filter_to_table;
+    let mut in_headers_subtable = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(hdr) = parse_toml_table_header(trimmed) {
+            if is_codex_rust_suite_table(hdr) {
+                in_table = true;
+                in_headers_subtable = hdr
+                    .split('.')
+                    .nth(2)
+                    .map(|s| s.trim().trim_matches('"').trim_matches('\''))
+                    == Some("http_headers");
+            } else if filter_to_table {
+                in_table = false;
+                in_headers_subtable = false;
+            }
+            continue;
+        }
+        if !in_table {
+            continue;
+        }
+        if in_headers_subtable {
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let key = k.trim().trim_matches('"').trim_matches('\'');
+                if key.eq_ignore_ascii_case("Authorization") {
+                    *auth = Some(unquote_value(v));
+                }
+            }
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            if key == "url" {
+                *url = Some(unquote_value(v));
+            } else if key == "http_headers" {
+                if let Some(idx) = v.find("Authorization") {
+                    let after = &v[idx + "Authorization".len()..];
+                    if let Some((_, val)) = after.split_once('=') {
+                        let clean = val.trim().trim_end_matches('}').trim();
+                        *auth = Some(unquote_value(clean));
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn inspect_codex_client(path: &Path) -> (bool, Option<String>, Option<String>) {
     let Ok(raw) = fs::read_to_string(path) else {
         return (false, None, None);
     };
-    let connected = raw.contains(MCP_BLOCK_START) || raw.contains("[mcp_servers.rust-suite]");
-    if !connected {
+    let managed = extract_managed_block(&raw);
+    let has_table = raw.lines().any(|line| {
+        parse_toml_table_header(line.trim()).is_some_and(is_codex_rust_suite_table)
+    });
+    if managed.is_none() && !has_table {
         return (false, None, None);
     }
-    let scope = extract_managed_block(&raw).unwrap_or(raw);
     let mut url = None;
     let mut auth = None;
-    for line in scope.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("url") {
-            if let Some((_, val)) = rest.split_once('=') {
-                url = Some(unquote_value(val));
-            }
-        } else if trimmed.starts_with("http_headers") {
-            if let Some(idx) = trimmed.find("Authorization") {
-                let after = &trimmed[idx + "Authorization".len()..];
-                if let Some((_, val)) = after.split_once('=') {
-                    let clean = val.trim().trim_end_matches('}').trim();
-                    auth = Some(unquote_value(clean));
-                }
-            }
-        }
+    if let Some(block) = managed {
+        extract_codex_url_and_auth(&block, false, &mut url, &mut auth);
+    } else {
+        extract_codex_url_and_auth(&raw, true, &mut url, &mut auth);
     }
     (true, url, auth)
 }
@@ -487,20 +674,21 @@ fn inspect_client_config(id: &str, config_path: &Path) -> (bool, Option<String>,
     }
 }
 
-pub(crate) fn expected_mcp_target(state: &AppState) -> (String, Option<String>) {
-    let status = mcp::current_status_dto(state);
-    let profile = if status.config.default_profile == "full" {
-        "core"
-    } else {
-        status.config.default_profile.as_str()
-    };
-    let profiled_url = format!("{}?profile={}", status.endpoint_url, profile);
-    let auth_tok = if status.config.require_auth && !status.config.auth_token.is_empty() {
-        Some(status.config.auth_token)
+fn format_expected_mcp_target(endpoint_url: &str, cfg: &mcp::McpConfigDto) -> (String, Option<String>) {
+    let profile = cfg.default_profile.trim();
+    let profile = if profile.is_empty() { "core" } else { profile };
+    let profiled_url = format!("{}?profile={}", endpoint_url, profile);
+    let auth_tok = if cfg.require_auth && !cfg.auth_token.is_empty() {
+        Some(cfg.auth_token.clone())
     } else {
         None
     };
     (profiled_url, auth_tok)
+}
+
+pub(crate) fn expected_mcp_target(state: &AppState) -> (String, Option<String>) {
+    let status = mcp::current_status_dto(state);
+    format_expected_mcp_target(&status.endpoint_url, &status.config)
 }
 
 fn merge_json_mcp_server(
@@ -508,8 +696,8 @@ fn merge_json_mcp_server(
     connect: bool,
     server_entry: serde_json::Value,
 ) -> Result<(), String> {
-    let mut root = match fs::read_to_string(path) {
-        Ok(raw) if !raw.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&raw)
+    let mut root = match read_optional_config(path)? {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&raw)
             .map_err(|e| format!("Existing config {} is not valid JSON: {}", path.display(), e))?,
         _ => serde_json::json!({}),
     };
@@ -529,7 +717,7 @@ fn merge_json_mcp_server(
     }
     let formatted = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("Serialize JSON failed: {}", e))?;
-    write_file_atomic(path, format!("{}\n", formatted).as_bytes(), false)
+    write_file_atomic(path, format!("{}\n", formatted).as_bytes(), true)
         .map_err(|e| format!("Failed writing {}: {}", path.display(), e))
 }
 
@@ -538,8 +726,8 @@ fn merge_opencode_mcp_server(
     connect: bool,
     server_entry: serde_json::Value,
 ) -> Result<(), String> {
-    let mut root = match fs::read_to_string(path) {
-        Ok(raw) if !raw.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&raw)
+    let mut root = match read_optional_config(path)? {
+        Some(raw) if !raw.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&raw)
             .map_err(|e| format!("Existing config {} is not valid JSON: {}", path.display(), e))?,
         _ => serde_json::json!({}),
     };
@@ -569,7 +757,7 @@ fn merge_opencode_mcp_server(
     }
     let formatted = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("Serialize JSON failed: {}", e))?;
-    write_file_atomic(path, format!("{}\n", formatted).as_bytes(), false)
+    write_file_atomic(path, format!("{}\n", formatted).as_bytes(), true)
         .map_err(|e| format!("Failed writing {}: {}", path.display(), e))
 }
 
@@ -756,14 +944,14 @@ pub fn toggle_client_in_home(
                 let auth_block = match auth_token {
                     Some(tok) => format!(
                         "        headers:\n          Authorization: \"Bearer {}\"\n",
-                        shell_escape_double_quoted(tok)
+                        escape_toml_yaml_double_quoted(tok)
                     ),
                     None => String::new(),
                 };
                 // DSH cordis.patch.yml requires `insert` to be an array of plugin entries.
                 let yaml = format!(
                     "- insert:\n    - id: rust-suite-mcp\n      name: \"@deepseek-ai/dsh-mcp-client\"\n      config:\n        serverName: rustsuite\n        transport: streamable-http\n        url: \"{}\"\n        toolLoading: on-demand\n{}",
-                    shell_escape_double_quoted(profiled_url),
+                    escape_toml_yaml_double_quoted(profiled_url),
                     auth_block,
                 );
                 upsert_mcp_managed_block(&cfg_path, &yaml)?;
@@ -776,18 +964,18 @@ pub fn toggle_client_in_home(
                 let auth_line = match auth_token {
                     Some(tok) => format!(
                         "http_headers = {{ Authorization = \"Bearer {}\" }}\n",
-                        shell_escape_double_quoted(tok)
+                        escape_toml_yaml_double_quoted(tok)
                     ),
                     None => String::new(),
                 };
                 let toml = format!(
                     "[mcp_servers.rust-suite]\nurl = \"{}\"\n{}",
-                    shell_escape_double_quoted(profiled_url),
+                    escape_toml_yaml_double_quoted(profiled_url),
                     auth_line,
                 );
-                upsert_mcp_managed_block(&cfg_path, &toml)?;
+                upsert_codex_mcp_config(&cfg_path, &toml)?;
             } else {
-                remove_mcp_managed_block(&cfg_path)?;
+                remove_codex_mcp_config(&cfg_path)?;
             }
         }
         _ => return Err(format!("Unsupported AI client '{}'.", id)),
@@ -1006,6 +1194,73 @@ mod ai_clients_tests {
 
         let codex_after = fs::read_to_string(home.join(".codex").join("config.toml")).unwrap();
         assert_eq!(codex_after.trim(), "model = \"o3\"");
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn ai_client_hardening_owner_only_unclosed_block_unmanaged_codex_and_profile_fidelity() {
+        let home = std::env::temp_dir().join(format!(
+            "rustsuite-ai-clients-hardening-{}-{}",
+            std::process::id(),
+            crate::project::now_epoch_ms()
+        ));
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::create_dir_all(home.join(".dsh")).unwrap();
+        fs::create_dir_all(home.join(".claude")).unwrap();
+
+        // 1. P1-35: Missing MCP_BLOCK_END refuses to truncate user lines to EOF
+        let dsh_path = home.join(".dsh").join("cordis.patch.yml");
+        let corrupted = format!("{}\n- insert:\n    - id: rust-suite-mcp\n# user important config\n", MCP_BLOCK_START);
+        fs::write(&dsh_path, &corrupted).unwrap();
+        assert!(remove_mcp_managed_block(&dsh_path).is_err());
+        assert_eq!(fs::read_to_string(&dsh_path).unwrap(), corrupted);
+
+        // 2. P1-35: Non-NotFound read error propagates instead of wiping
+        let dir_as_file = home.join(".claude").join("dir_config");
+        fs::create_dir_all(&dir_as_file).unwrap();
+        assert!(merge_json_mcp_server(&dir_as_file, true, serde_json::json!({})).is_err());
+
+        // 3. P1-35: Unmanaged Codex [mcp_servers.rust-suite] table is upgraded cleanly without duplication and removed on disconnect
+        let codex_path = home.join(".codex").join("config.toml");
+        fs::write(
+            &codex_path,
+            "model = \"o3\"\n\n[mcp_servers.rust-suite]\nurl = \"http://127.0.0.1:9877/mcp\"\n\n[mcp_servers.other]\nurl = \"http://127.0.0.1:9999/mcp\"\n",
+        )
+        .unwrap();
+        let url = "http://127.0.0.1:9877/mcp?profile=full";
+        let tok_with_ctrl = "tok\nline2\t\"quoted\"";
+        let list = toggle_client_in_home(&home, "codex", true, url, Some(tok_with_ctrl)).unwrap();
+        let codex_entry = list.iter().find(|c| c.id == "codex").unwrap();
+        assert!(codex_entry.connected);
+        assert!(codex_entry.in_sync);
+        let written_codex = fs::read_to_string(&codex_path).unwrap();
+        assert_eq!(written_codex.matches("[mcp_servers.rust-suite]").count(), 1);
+        assert!(written_codex.contains("[mcp_servers.other]"));
+        assert!(written_codex.contains("\\nline2\\t\\\"quoted\\\""));
+
+        // P1-34: owner-only 0600 permissions on Unix
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&codex_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "Codex config with Bearer token must be 0600");
+        }
+
+        let after_disc = toggle_client_in_home(&home, "codex", false, url, Some(tok_with_ctrl)).unwrap();
+        assert!(!after_disc.iter().find(|c| c.id == "codex").unwrap().connected);
+        let cleaned_codex = fs::read_to_string(&codex_path).unwrap();
+        assert!(!cleaned_codex.contains("[mcp_servers.rust-suite]"));
+        assert!(cleaned_codex.contains("[mcp_servers.other]"));
+
+        // 4. P2-12: expected_mcp_target honors "full" directly without rewriting to "core"
+        let mut cfg = mcp::McpConfigDto::default();
+        cfg.default_profile = "full".to_string();
+        cfg.require_auth = true;
+        cfg.auth_token = "abc123".to_string();
+        let (target_url, target_tok) = format_expected_mcp_target("http://127.0.0.1:9877/mcp", &cfg);
+        assert_eq!(target_url, "http://127.0.0.1:9877/mcp?profile=full");
+        assert_eq!(target_tok.as_deref(), Some("abc123"));
 
         let _ = fs::remove_dir_all(&home);
     }

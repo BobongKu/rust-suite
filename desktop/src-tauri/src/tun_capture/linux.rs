@@ -1,10 +1,11 @@
-//! Linux `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`) driver + Split Route + `pkexec`/`setcap` support.
+//! Linux `/dev/net/tun` (`IFF_TUN | IFF_NO_PI`) driver + Split Route + `pkexec` elevation support.
 
 use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 
 use rustsuite_core::core::outbound_bind::{interface_index_by_name, OutboundInterface};
+use rustsuite_core::core::private_files::PrivateFiles;
 
 use super::driver::{TunDriver, TUN_LOCAL_IP, TUN_MTU};
 
@@ -32,68 +33,87 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
 }
 
 pub fn platform_install_summary() -> &'static str {
-    "Linux 내장 /dev/net/tun을 사용합니다. 설치 시 pkexec으로 CAP_NET_ADMIN·CAP_NET_RAW 권한을 부여하면 이후 비밀번호 없이 즉시 켜고 끌 수 있습니다."
+    "Linux 내장 /dev/net/tun을 사용합니다. 시작 시 pkexec으로 --tun-helper만 권한 상승해 Split Route(0.0.0.0/1, 128.0.0.0/1)와 SO_BINDTODEVICE로 동작하며, 종료/크래시 시 커널이 즉시 라우트를 원복합니다."
 }
 
 pub fn install_tun_prerequisites(runtime_dir: &Path) -> Result<String, String> {
-    std::fs::create_dir_all(runtime_dir.join("tun"))
+    PrivateFiles::ensure_directory(&runtime_dir.join("tun"))
         .map_err(|e| format!("Failed to prepare TUN directory: {}", e))?;
     if !Path::new("/dev/net/tun").exists() {
-        return Err("/dev/net/tun device not found (load the 'tun' kernel module first).".to_string());
+        return Err(
+            "/dev/net/tun device not found (load the 'tun' kernel module first).".to_string(),
+        );
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if Command::new("which")
-            .arg("pkexec")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-            && Command::new("which")
-                .arg("setcap")
+    let is_root = unsafe { libc::geteuid() == 0 };
+    if !is_root {
+        let has_pkexec = Path::new("/usr/bin/pkexec").exists()
+            || Command::new("which")
+                .arg("pkexec")
                 .output()
                 .map(|o| o.status.success())
-                .unwrap_or(false)
-        {
-            let st = Command::new("pkexec")
-                .args(["setcap", "cap_net_admin,cap_net_raw+eip"])
-                .arg(&exe)
-                .status();
-            if let Ok(s) = st {
-                if s.success() {
-                    return Ok("Linux /dev/net/tun ready with CAP_NET_ADMIN capability.".to_string());
-                }
-            }
+                .unwrap_or(false);
+        if !has_pkexec {
+            return Err(
+                "pkexec (polkit) not found. Install polkit so Rust Suite can elevate --tun-helper cleanly."
+                    .to_string(),
+            );
         }
     }
-    Ok("Linux /dev/net/tun ready (will elevate via pkexec when starting).".to_string())
+    Ok("Linux /dev/net/tun ready (will elevate --tun-helper via pkexec on start).".to_string())
 }
 
 pub fn uninstall_tun_prerequisites(runtime_dir: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(runtime_dir.join("tun"));
+    // Strip any legacy cap_net_admin/cap_net_raw file capabilities left on the main binary by older versions.
+    if let Ok(exe) = std::env::current_exe() {
+        let has_legacy_caps = Command::new("getcap")
+            .arg(&exe)
+            .output()
+            .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+            .unwrap_or(false);
+        if has_legacy_caps {
+            let stripped = Command::new("setcap")
+                .args(["-r"])
+                .arg(&exe)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if !stripped {
+                let _ = Command::new("pkexec")
+                    .args(["setcap", "-r"])
+                    .arg(&exe)
+                    .status();
+            }
+        }
+    }
     Ok(())
 }
 
-pub fn spawn_elevated_helper(exe_path: &Path, session_path: &Path) -> Result<(), String> {
-    // Try direct launch first (works passwordless if setcap cap_net_admin,cap_net_raw+eip succeeded or root)
-    let has_cap = Command::new("getcap")
-        .arg(exe_path)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains("cap_net_admin"))
-        .unwrap_or(false);
-    if has_cap {
-        Command::new(exe_path)
-            .args(["--tun-helper"])
+pub fn spawn_elevated_helper(
+    exe_path: &Path,
+    session_path: &Path,
+) -> Result<Option<Child>, String> {
+    if unsafe { libc::geteuid() == 0 } {
+        let child = Command::new(exe_path)
+            .arg("--tun-helper")
             .arg(session_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("Failed to spawn Linux TUN helper: {}", e))?;
-        return Ok(());
+        return Ok(Some(child));
     }
-    Command::new("pkexec")
+    let child = Command::new("pkexec")
         .arg(exe_path)
         .arg("--tun-helper")
         .arg(session_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("Failed to elevate Linux TUN helper via pkexec: {}", e))?;
-    Ok(())
+    Ok(Some(child))
 }
 
 #[cfg(target_os = "linux")]

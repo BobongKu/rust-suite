@@ -1151,8 +1151,6 @@ export interface TcpInterceptItemDto {
   decryptedParsed?: ProtocolInspectionDto | null;
   decryptError?: string | null;
   decryptedAlgorithm?: string | null;
-  clientPid?: number | null;
-  clientProcess?: string | null;
 }
 
 export interface TcpStatusDto {

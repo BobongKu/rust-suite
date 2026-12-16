@@ -126,6 +126,10 @@ interface ProxyViewProps {
   onOpenSettings: (page: string) => void;
   onSaveMatchReplace: (rules: MatchReplaceRuleDto[]) => void;
   onUpdateNote: (id: number, notes: string) => void;
+  onSetHighlight: (id: number, color: HighlightColor | null) => void;
+  onDeleteItem: (id: number) => void;
+  onIgnoreNoiseHost: (entry: HttpEntry) => void;
+  onUpdateWsNote: (id: number, notes: string) => void;
   makeContextActions: (entry: HttpEntry) => MessageContextActions;
   onClearHistory?: () => void;
   onAlert?: (source: string, message: string) => void;
@@ -390,6 +394,10 @@ export function ProxyView({
   onOpenSettings,
   onSaveMatchReplace,
   onUpdateNote,
+  onSetHighlight,
+  onDeleteItem,
+  onIgnoreNoiseHost,
+  onUpdateWsNote,
   makeContextActions,
   onClearHistory,
   onAlert,
@@ -428,13 +436,6 @@ export function ProxyView({
     Record<HistoryColumnKey, boolean>
   >(createDefaultVisibleColumns);
 
-  // Optimistic local row highlights and deletions
-  const [highlightOverrides, setHighlightOverrides] = React.useState<
-    Record<number, HighlightColor | null>
-  >({});
-  const [deletedIds, setDeletedIds] = React.useState<Set<number>>(
-    () => new Set(),
-  );
   const [noteDialog, setNoteDialog] = React.useState<NoteDialogDraft | null>(
     null,
   );
@@ -442,6 +443,8 @@ export function ProxyView({
   // Backend proxy options (Intercept responses + Match & replace in-scope switches)
   const [proxyOptions, setProxyOptions] =
     React.useState<ProxyOptionsDto>(DEFAULT_PROXY_OPTIONS);
+  const proxyOptionsRef = React.useRef<ProxyOptionsDto>(proxyOptions);
+  proxyOptionsRef.current = proxyOptions;
 
   // Intercept tab local editing + per-intercept notes state
   const [selectedInterceptId, setSelectedInterceptId] = React.useState<
@@ -462,7 +465,6 @@ export function ProxyView({
   const [selectedWsId, setSelectedWsId] = React.useState<number | null>(
     wsFrames[0]?.id ?? null,
   );
-  const [wsNotes, setWsNotes] = React.useState<Record<number, string>>({});
 
   // Match and replace tab state
   const [selectedHttpMrId, setSelectedHttpMrId] = React.useState<string | null>(
@@ -589,7 +591,10 @@ export function ProxyView({
     void backend
       .getProxyOptions()
       .then((opts) => {
-        if (active) setProxyOptions(opts);
+        if (active) {
+          proxyOptionsRef.current = opts;
+          setProxyOptions(opts);
+        }
       })
       .catch(() => {});
     return () => {
@@ -599,38 +604,34 @@ export function ProxyView({
 
   const updateProxyOption = React.useCallback(
     (patch: Partial<ProxyOptionsDto>, alertMsg?: string) => {
-      setProxyOptions((prev) => {
-        const next = { ...prev, ...patch };
-        void backend
-          .setProxyOptions(next)
-          .then((saved) => {
-            setProxyOptions(saved);
-            if (alertMsg) onAlert?.("proxy", alertMsg);
-          })
-          .catch(() => {});
-        return next;
-      });
+      const prev = proxyOptionsRef.current;
+      const next: ProxyOptionsDto = { ...prev, ...patch };
+      proxyOptionsRef.current = next;
+      setProxyOptions(next);
+      void backend
+        .setProxyOptions(next)
+        .then((saved) => {
+          proxyOptionsRef.current = saved;
+          setProxyOptions(saved);
+          if (alertMsg) onAlert?.("proxy", alertMsg);
+        })
+        .catch((err) => {
+          proxyOptionsRef.current = prev;
+          setProxyOptions(prev);
+          onAlert?.(
+            "proxy",
+            `Failed to update proxy option: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        });
     },
     [onAlert],
   );
 
-  const activeEntries = React.useMemo(() => {
-    return entries
-      .filter((e) => !deletedIds.has(e.id))
-      .map((e) => {
-        const hasOverride = Object.prototype.hasOwnProperty.call(
-          highlightOverrides,
-          e.id,
-        );
-        return hasOverride ? { ...e, highlight: highlightOverrides[e.id] } : e;
-      });
-  }, [entries, deletedIds, highlightOverrides]);
-
   React.useEffect(() => {
-    if (selectedId == null && activeEntries.length > 0) {
-      setSelectedId(activeEntries[0].id);
+    if (selectedId == null && entries.length > 0) {
+      setSelectedId(entries[0].id);
     }
-  }, [activeEntries, selectedId]);
+  }, [entries, selectedId]);
 
   React.useEffect(() => {
     if (selectedWsId == null && wsFrames.length > 0) {
@@ -652,74 +653,36 @@ export function ProxyView({
     }
   }, [activeIntercept?.id]);
 
-  const handleSetHighlight = React.useCallback(
-    (id: number, color: HighlightColor | null) => {
-      setHighlightOverrides((prev) => ({ ...prev, [id]: color }));
-      void backend.updateEntryHighlight(id, color).catch(() => {});
-      onAlert?.(
-        "proxy",
-        color
-          ? `Highlighted item #${id} (${color})`
-          : `Cleared highlight on item #${id}`,
-      );
-    },
-    [onAlert],
-  );
+  const handleSetHighlight = onSetHighlight;
 
   const handleDeleteItem = React.useCallback(
     (id: number) => {
-      setDeletedIds((prev) => {
-        const next = new Set(prev);
-        next.add(id);
-        return next;
-      });
       if (selectedId === id) {
         setSelectedId(null);
       }
-      void backend.deleteProxyItem(id).catch(() => {});
-      onAlert?.("proxy", `Deleted item #${id} from HTTP history`);
+      onDeleteItem(id);
     },
-    [onAlert, selectedId],
+    [onDeleteItem, selectedId],
   );
 
   const handleIgnoreNoiseHost = React.useCallback(
     (entry: HttpEntry) => {
-      const cleanHost = entry.host
-        .replace(/^https?:\/\//i, "")
-        .split("/")[0]
-        ?.split(":")[0]
-        ?.trim();
-      if (!cleanHost) return;
-      void backend.addBrowserNoiseHost(cleanHost).catch(() => {});
-      setDeletedIds((prev) => {
-        const next = new Set(prev);
-        for (const item of entries) {
-          const h = item.host
-            .replace(/^https?:\/\//i, "")
-            .split("/")[0]
-            ?.split(":")[0]
-            ?.trim();
-          if (h && h.toLowerCase() === cleanHost.toLowerCase()) {
-            next.add(item.id);
-          }
-        }
-        return next;
-      });
-      onAlert?.("proxy", t("proxy.ignoredNoiseHostFeedback", { host: cleanHost }));
+      if (selectedId === entry.id) {
+        setSelectedId(null);
+      }
+      onIgnoreNoiseHost(entry);
     },
-    [entries, onAlert, t],
+    [onIgnoreNoiseHost, selectedId],
   );
 
   const handleClearAllHistory = React.useCallback(() => {
-    setDeletedIds(new Set());
-    setHighlightOverrides({});
     setSelectedId(null);
     if (onClearHistory) {
       onClearHistory();
     } else {
       void backend.clearHistory();
+      onAlert?.("proxy", "Cleared Proxy HTTP history");
     }
-    onAlert?.("proxy", "Cleared Proxy HTTP history");
   }, [onAlert, onClearHistory]);
 
   const handleOpenResponseInBrowser = React.useCallback(
@@ -779,8 +742,8 @@ export function ProxyView({
 
   const filteredEntries = React.useMemo(() => {
     const base = filterOn
-      ? applyHttpFilter(activeEntries, httpFilter)
-      : activeEntries;
+      ? applyHttpFilter(entries, httpFilter)
+      : entries;
     const q = quickSearch.trim().toLowerCase();
     const list = q
       ? base.filter((e) =>
@@ -799,7 +762,7 @@ export function ProxyView({
       }
       return String(av ?? "").localeCompare(String(bv ?? "")) * dir;
     });
-  }, [activeEntries, filterOn, httpFilter, quickSearch, sortCol, sortDesc]);
+  }, [entries, filterOn, httpFilter, quickSearch, sortCol, sortDesc]);
 
   const selectedEntry = React.useMemo(
     () =>
@@ -1447,7 +1410,7 @@ export function ProxyView({
                 variant="secondary"
                 className="ml-auto shrink-0 tabular-nums"
               >
-                {filteredEntries.length} / {activeEntries.length}
+                {filteredEntries.length} / {entries.length}
               </Badge>
             </Button>
 
@@ -1547,7 +1510,7 @@ export function ProxyView({
                       type="button"
                       variant="outline"
                       size="xs"
-                      disabled={activeEntries.length === 0}
+                      disabled={entries.length === 0}
                       onClick={() => setClearHistoryConfirmOpen(true)}
                     >
                       <Trash2 className="h-3 w-3" aria-hidden="true" />{" "}
@@ -1568,7 +1531,7 @@ export function ProxyView({
           </div>
 
           {/* Empty Proxy History panel OR Vertical split table + MessagePair */}
-          {activeEntries.length === 0 ? (
+          {entries.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
                 <Globe className="h-5 w-5" />
@@ -2669,19 +2632,10 @@ export function ProxyView({
                           icon: <StickyNote />,
                           content: (
                             <NotesPanel
-                              notes={
-                                selectedWsFrame
-                                  ? (wsNotes[selectedWsFrame.id] ??
-                                    selectedWsFrame.notes ??
-                                    "")
-                                  : ""
-                              }
+                              notes={selectedWsFrame?.notes ?? ""}
                               onChange={(val) => {
                                 if (!selectedWsFrame) return;
-                                setWsNotes((prev) => ({
-                                  ...prev,
-                                  [selectedWsFrame.id]: val,
-                                }));
+                                onUpdateWsNote(selectedWsFrame.id, val);
                               }}
                             />
                           ),
@@ -3286,7 +3240,7 @@ export function ProxyView({
       <ConfirmDialog
         open={clearHistoryConfirmOpen}
         onOpenChange={setClearHistoryConfirmOpen}
-        title={t("confirm.clearHistoryTitle", { count: activeEntries.length })}
+        title={t("confirm.clearHistoryTitle", { count: entries.length })}
         description={t("confirm.clearHistoryDesc")}
         confirmLabel={t("proxy.clearHistory")}
         onConfirm={handleClearAllHistory}

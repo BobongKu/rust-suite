@@ -10,12 +10,12 @@ Use this workflow whenever Rust Suite is running alongside your agent to capture
 ## 1. Check Live Capture Status First
 
 Call `get_proxy_status` first. It reports:
-- `mcp.captureMode` (`off` | `cli` | `system`), `attach.proxyUrl` (`http://127.0.0.1:8080`), `attach.socks5Url` (`socks5h://127.0.0.1:1080`), `attach.caTrustedInOs`, and `attach.tcpWrapperPath` (`~/.rustsuite/bin/rustsuite-tcp`).
-- When **Terminal · AI** or **System + Terminal** capture is ON in Rust Suite, new `curl`, Python, Node, Go, and shell commands automatically inherit the proxy, public CA bundle, and LLM API bypass (`NO_PROXY`) via `~/.curlrc`, `~/.zshenv`, and `proxy-active.env` — no agent restart required.
-- If a subshell skipped `~/.zshenv`, source the active bridge explicitly before target-facing commands:
+- `mcp.captureMode` (`off` | `cli` | `system`), `mcp.caTrustedInOs`, `attach.proxyUrl` (`http://127.0.0.1:8080`), `attach.socks5Url` (`socks5h://127.0.0.1:8080` on the same unified port), `attach.caBundlePath`, and `attach.tcpWrapperPath` (`~/.rustsuite/bin/rustsuite-tcp`).
+- Rust Suite follows a **Clean Home** policy and never mutates `~/.zshenv`, `~/.curlrc`, or `~/.bashrc`. To capture CLI/agent commands cleanly when **System Proxy** and **Transparent TUN** are off, either run inside Rust Suite's **Proxy Terminal** or export `HTTP_PROXY`, `HTTPS_PROXY`, and `CURL_CA_BUNDLE` using `attach.proxyUrl` and `attach.caBundlePath` from `get_proxy_status` before target-facing commands:
   ```sh
-  [ -f "$HOME/.rustsuite/proxy-active.env" ] && . "$HOME/.rustsuite/proxy-active.env"
+  export HTTP_PROXY="<attach.proxyUrl>" HTTPS_PROXY="<attach.proxyUrl>" CURL_CA_BUNDLE="<attach.caBundlePath>"
   ```
+- When **Transparent TUN** or **System Proxy** is ON in Rust Suite's bottom status bar, browsers and OS apps route automatically with PID/process attribution and LLM API bypass.
 
 ## 2. Token-Efficient Analysis Order
 

@@ -4,6 +4,7 @@ import { usePreferences, type ToolTabsMode } from "@/lib/preferences";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import type {
   AlertItem,
+  HighlightColor,
   HttpEntry,
   InterceptItem,
   IssueItem,
@@ -85,6 +86,22 @@ function normalizeHostName(host: string): string {
     return cleaned.slice(0, lastColon);
   }
   return cleaned;
+}
+
+function extractCleanHost(host: string): string {
+  const withoutScheme = host.trim().replace(/^https?:\/\//i, "").split("/")[0] ?? "";
+  return normalizeHostName(withoutScheme).trim();
+}
+
+function maxIdSuffix(items: ReadonlyArray<{ id: string }>): number {
+  let max = items.length;
+  for (const item of items) {
+    const suffix = Number.parseInt(item.id.split("-").pop() ?? "0", 10);
+    if (Number.isFinite(suffix) && suffix > max) {
+      max = suffix;
+    }
+  }
+  return max;
 }
 
 function hostHasExplicitPort(hostWithoutScheme: string): boolean {
@@ -170,6 +187,7 @@ export default function App() {
   const [savingProject, setSavingProject] = React.useState(false);
   const [startupInfo, setStartupInfo] = React.useState<ProjectStartupInfoDto | null>(null);
   const [projectSession, setProjectSession] = React.useState<ProjectSessionDto | null>(null);
+  const [projectEpoch, setProjectEpoch] = React.useState(0);
   const [recentProjects, setRecentProjects] = React.useState<RecentProjectDto[]>([]);
 
   const cycleToolTabsMode = React.useCallback(() => {
@@ -217,7 +235,7 @@ export default function App() {
       host: "127.0.0.1",
       port: 9877,
       autoStart: false,
-      requireAuth: false,
+      requireAuth: true,
       authToken: "",
       readOnly: false,
       maxBodyBytes: 16384,
@@ -535,7 +553,7 @@ export default function App() {
       if (Array.isArray(ws.repeaterTabs) && ws.repeaterTabs.length > 0) {
         const tabs = ws.repeaterTabs as RepeaterTabModel[];
         setRepeaterTabs(tabs);
-        repSeq.current = tabs.length;
+        repSeq.current = maxIdSuffix(tabs);
         setActiveRepId(
           typeof ws.activeRepId === "string" && tabs.some((t) => t.id === ws.activeRepId)
             ? ws.activeRepId
@@ -545,7 +563,7 @@ export default function App() {
       if (Array.isArray(ws.intruderTabs) && ws.intruderTabs.length > 0) {
         const tabs = ws.intruderTabs as IntruderTabModel[];
         setIntruderTabs(tabs);
-        intSeq.current = tabs.length;
+        intSeq.current = maxIdSuffix(tabs);
         setActiveIntId(
           typeof ws.activeIntId === "string" && tabs.some((t) => t.id === ws.activeIntId)
             ? ws.activeIntId
@@ -555,7 +573,7 @@ export default function App() {
       if (Array.isArray(ws.decoderTabs) && ws.decoderTabs.length > 0) {
         const tabs = ws.decoderTabs as DecoderTabModel[];
         setDecoderTabs(tabs);
-        decSeq.current = tabs.length;
+        decSeq.current = maxIdSuffix(tabs);
         setActiveDecId(
           typeof ws.activeDecId === "string" && tabs.some((t) => t.id === ws.activeDecId)
             ? ws.activeDecId
@@ -570,7 +588,7 @@ export default function App() {
       if (Array.isArray(ws.sequencerRequests)) {
         const reqs = ws.sequencerRequests as SequencerRequestItem[];
         setSequencerRequests(reqs);
-        seqReqCounter.current = reqs.length;
+        seqReqCounter.current = maxIdSuffix(reqs);
       }
     },
     [makeDefaultRepeaterTabs, makeDefaultIntruderTabs],
@@ -670,6 +688,7 @@ export default function App() {
       backend.tunStatus(),
     ]);
     setProxyStatus(st);
+    knownEntryIdsRef.current = new Set(hist.map((e) => e.id));
     setEntries(hist);
     setWsFrames(ws);
     setInterceptQueue(q);
@@ -692,10 +711,18 @@ export default function App() {
 
   const entriesRef = React.useRef<HttpEntry[]>(entries);
   entriesRef.current = entries;
+  const knownEntryIdsRef = React.useRef<Set<number>>(new Set());
   const scopeRulesRef = React.useRef<ScopeRuleDto[]>(scopeRules);
   scopeRulesRef.current = scopeRules;
   const activeToolRef = React.useRef<ToolId>(activeTool);
   activeToolRef.current = activeTool;
+  const projectSessionRef = React.useRef<ProjectSessionDto | null>(projectSession);
+  projectSessionRef.current = projectSession;
+  const buildWorkspaceSnapshotRef = React.useRef(buildWorkspaceSnapshot);
+  buildWorkspaceSnapshotRef.current = buildWorkspaceSnapshot;
+  const savingProjectRef = React.useRef(savingProject);
+  savingProjectRef.current = savingProject;
+  const autoSaveInFlightRef = React.useRef(false);
 
   const trafficBatchRef = React.useRef<HttpEntry[]>([]);
   const trafficFlushTimerRef = React.useRef<number | null>(null);
@@ -742,18 +769,21 @@ export default function App() {
       if (disposed || trafficBatchRef.current.length === 0) return;
       const incomingRaw = trafficBatchRef.current.reverse();
       trafficBatchRef.current = [];
+      const seen = new Set<number>();
+      const dedupIncoming: HttpEntry[] = [];
       let addedCount = 0;
-      setEntries((prev) => {
-        const seen = new Set<number>();
-        const dedupIncoming: HttpEntry[] = [];
-        for (const item of incomingRaw) {
-          if (!seen.has(item.id)) {
-            seen.add(item.id);
-            dedupIncoming.push(item);
+      for (const item of incomingRaw) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          dedupIncoming.push(item);
+          if (!knownEntryIdsRef.current.has(item.id)) {
+            knownEntryIdsRef.current.add(item.id);
+            addedCount += 1;
           }
         }
+      }
+      setEntries((prev) => {
         const filteredPrev = prev.filter((e) => !seen.has(e.id));
-        addedCount = dedupIncoming.length - (prev.length - filteredPrev.length);
         const merged = [...dedupIncoming, ...filteredPrev];
         return merged.length > MAX_FRONTEND_HTTP_ENTRIES
           ? merged.slice(0, MAX_FRONTEND_HTTP_ENTRIES)
@@ -1006,27 +1036,48 @@ export default function App() {
 
   // Periodic 30-second auto-save for disk projects with unsaved changes
   React.useEffect(() => {
-    if (!sessionReady || !projectSession || projectSession.mode !== "disk" || !projectSession.autoSave) {
+    if (!sessionReady || projectSession?.mode !== "disk" || !projectSession?.autoSave) {
       return;
     }
+    let cancelled = false;
     const timer = window.setInterval(() => {
-      setProjectSession((cur) => {
-        if (cur && cur.mode === "disk" && cur.autoSave && cur.dirty) {
-          void backend
-            .projectSave(buildWorkspaceSnapshot())
-            .then((saved) => setProjectSession(saved))
-            .catch(() => {});
-        }
-        return cur;
-      });
+      const cur = projectSessionRef.current;
+      if (
+        cancelled ||
+        autoSaveInFlightRef.current ||
+        savingProjectRef.current ||
+        !cur ||
+        cur.mode !== "disk" ||
+        !cur.autoSave ||
+        !cur.dirty
+      ) {
+        return;
+      }
+      const targetPath = cur.filePath;
+      autoSaveInFlightRef.current = true;
+      void backend
+        .projectSave(buildWorkspaceSnapshotRef.current())
+        .then((saved) => {
+          if (!cancelled && projectSessionRef.current?.filePath === targetPath) {
+            setProjectSession(saved);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          autoSaveInFlightRef.current = false;
+        });
     }, 30000);
-    return () => window.clearInterval(timer);
-  }, [sessionReady, projectSession?.mode, projectSession?.autoSave, buildWorkspaceSnapshot]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [sessionReady, projectSession?.mode, projectSession?.autoSave, projectSession?.filePath]);
 
   const handleProjectOpened = React.useCallback(
     (result: ProjectOpenResultDto) => {
       resetLiveBatches();
       skipNextSyncRef.current = true;
+      setProjectEpoch((n) => n + 1);
       setProjectSession(result.session);
       setRecentProjects(result.recentProjects);
       applyWorkspaceSnapshot(result.workspaceState);
@@ -1129,13 +1180,69 @@ export default function App() {
     setInterceptQueue([]);
   };
 
-  const handleUpdateNote = (id: number, notes: string) => {
+  const handleUpdateNote = React.useCallback((id: number, notes: string) => {
     setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, notes } : e)));
-    void backend.updateEntryNote(id, notes);
-  };
+    void backend.updateEntryNote(id, notes).catch(() => {});
+    setProjectSession((prev) => (prev && prev.mode === "disk" ? { ...prev, dirty: true } : prev));
+  }, []);
+
+  const handleSetEntryHighlight = React.useCallback(
+    (id: number, color: HighlightColor | null) => {
+      setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, highlight: color } : e)));
+      void backend.updateEntryHighlight(id, color).catch(() => {});
+      setProjectSession((prev) => (prev && prev.mode === "disk" ? { ...prev, dirty: true } : prev));
+      pushAlert(
+        "proxy",
+        color ? `Highlighted item #${id} (${color})` : `Cleared highlight on item #${id}`,
+      );
+    },
+    [pushAlert],
+  );
+
+  const handleDeleteProxyItem = React.useCallback(
+    (id: number) => {
+      knownEntryIdsRef.current.delete(id);
+      setEntries((prev) => prev.filter((e) => e.id !== id));
+      void backend.deleteProxyItem(id).catch(() => {});
+      setProjectSession((prev) => (prev && prev.mode === "disk" ? { ...prev, dirty: true } : prev));
+      pushAlert("proxy", `Deleted item #${id} from HTTP history`);
+    },
+    [pushAlert],
+  );
+
+  const handleIgnoreNoiseHost = React.useCallback(
+    (entry: HttpEntry) => {
+      const cleanHost = extractCleanHost(entry.host);
+      if (!cleanHost) return;
+      const lower = cleanHost.toLowerCase();
+      void backend.addBrowserNoiseHost(cleanHost).catch(() => {});
+      const matchingIds = entriesRef.current
+        .filter((item) => extractCleanHost(item.host).toLowerCase() === lower)
+        .map((item) => item.id);
+      for (const id of matchingIds) {
+        knownEntryIdsRef.current.delete(id);
+        void backend.deleteProxyItem(id).catch(() => {});
+      }
+      setEntries((prev) =>
+        prev.filter((item) => extractCleanHost(item.host).toLowerCase() !== lower),
+      );
+      if (matchingIds.length > 0) {
+        setProjectSession((prev) =>
+          prev && prev.mode === "disk" ? { ...prev, dirty: true } : prev,
+        );
+      }
+      pushAlert("proxy", t("proxy.ignoredNoiseHostFeedback", { host: cleanHost }));
+    },
+    [pushAlert, t],
+  );
+
+  const handleUpdateWsNote = React.useCallback((id: number, notes: string) => {
+    setWsFrames((prev) => prev.map((f) => (f.id === id ? { ...f, notes } : f)));
+  }, []);
 
   const handleClearHistory = () => {
     resetLiveBatches();
+    knownEntryIdsRef.current.clear();
     setEntries([]);
     void backend.clearHistory();
     pushAlert("proxy", "Cleared HTTP history and Logger buffer");
@@ -1358,6 +1465,7 @@ export default function App() {
       >
         {activeTool === "proxy" && (
           <ProxyView
+            key={`proxy-${projectEpoch}`}
             entries={entries}
             interceptQueue={interceptQueue}
             wsFrames={wsFrames}
@@ -1373,6 +1481,10 @@ export default function App() {
               void backend.saveMatchReplace(rules);
             }}
             onUpdateNote={handleUpdateNote}
+            onSetHighlight={handleSetEntryHighlight}
+            onDeleteItem={handleDeleteProxyItem}
+            onIgnoreNoiseHost={handleIgnoreNoiseHost}
+            onUpdateWsNote={handleUpdateWsNote}
             onClearHistory={handleClearHistory}
             onAlert={pushAlert}
             makeContextActions={makeContextActions}
@@ -1651,7 +1763,10 @@ export default function App() {
         onProxyStatusChange={setProxyStatus}
         onAlert={pushAlert}
         onCharsetChanged={() => {
-          void backend.listHistory().then(setEntries);
+          void backend.listHistory().then((hist) => {
+            knownEntryIdsRef.current = new Set(hist.map((e) => e.id));
+            setEntries(hist);
+          });
         }}
       />
     </>

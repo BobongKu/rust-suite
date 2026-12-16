@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
 
 use super::ca_sha1_uppercase_hex;
-use super::dotfiles::{render_powershell_proxy_env, write_file_atomic};
+use super::dotfiles::{escape_powershell_single, render_powershell_proxy_env, write_file_atomic};
 
 const WIN_INET_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
 
@@ -306,11 +306,17 @@ pub fn launch_proxy_terminal(
     ca_bundle_path: &Path,
 ) -> Result<String, String> {
     let script_path = runtime_dir.join("proxy-terminal.ps1");
-    let mut ps1 = render_powershell_proxy_env(proxy_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
+    let mut ps1 = render_powershell_proxy_env(proxy_url, no_proxy, ca_pem_path, ca_bundle_path);
     ps1.push_str("Write-Host '============================================================'\n");
-    ps1.push_str(&format!("Write-Host ' Rust Suite Proxy Terminal  |  HTTP {}'\n", proxy_url));
+    ps1.push_str(&format!(
+        "Write-Host ' Rust Suite Proxy Terminal  |  HTTP {}'\n",
+        escape_powershell_single(proxy_url)
+    ));
     if let Some(s) = socks5_url {
-        ps1.push_str(&format!("Write-Host ' TCP / SOCKS5 Capture       |  {}'\n", s));
+        ps1.push_str(&format!(
+            "Write-Host ' TCP / SOCKS5 Capture       |  {}'\n",
+            escape_powershell_single(s)
+        ));
     }
     ps1.push_str("Write-Host ' curl, python, node, go, and AI agents route automatically.'\n");
     ps1.push_str("Write-Host ' Close this window to return to direct networking.'\n");
