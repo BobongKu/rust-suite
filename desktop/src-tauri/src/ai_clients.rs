@@ -20,6 +20,8 @@ pub struct AiClientDto {
     pub detected: bool,
     pub connected: bool,
     pub config_path: String,
+    pub configured_url: Option<String>,
+    pub in_sync: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -191,30 +193,149 @@ fn remove_mcp_managed_block(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to update {}: {}", path.display(), e))
 }
 
-fn is_json_client_connected(path: &Path) -> bool {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return false;
-    };
-    val.get("mcpServers")
-        .and_then(|s| s.as_object())
-        .map(|map| map.contains_key(RUST_SUITE_SERVER_KEY))
-        .unwrap_or(false)
+fn extract_managed_block(existing: &str) -> Option<String> {
+    let mut in_block = false;
+    let mut out = String::new();
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if trimmed == MCP_BLOCK_START {
+            in_block = true;
+            continue;
+        }
+        if in_block {
+            if trimmed == MCP_BLOCK_END {
+                return Some(out);
+            }
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if in_block {
+        Some(out)
+    } else {
+        None
+    }
 }
 
-fn is_client_connected(id: &str, config_path: &Path) -> bool {
-    match id {
-        "claude-code" | "cursor" | "gemini" | "windsurf" => is_json_client_connected(config_path),
-        "dsh" => fs::read_to_string(config_path)
-            .map(|s| s.contains(MCP_BLOCK_START) || s.contains("id: rust-suite-mcp") || s.contains("\"id\":\"rust-suite-mcp\""))
-            .unwrap_or(false),
-        "codex" => fs::read_to_string(config_path)
-            .map(|s| s.contains(MCP_BLOCK_START) || s.contains("[mcp_servers.rust-suite]"))
-            .unwrap_or(false),
-        _ => false,
+fn unquote_value(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches(',').trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.replace("\\\"", "\"").replace("\\\\", "\\");
     }
+    if let Some(inner) = trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return inner.to_string();
+    }
+    trimmed.to_string()
+}
+
+fn inspect_json_client(path: &Path, url_key: &str) -> (bool, Option<String>, Option<String>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (false, None, None);
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (false, None, None);
+    };
+    let Some(entry) = val
+        .get("mcpServers")
+        .and_then(|s| s.as_object())
+        .and_then(|map| map.get(RUST_SUITE_SERVER_KEY))
+    else {
+        return (false, None, None);
+    };
+    let url = entry
+        .get(url_key)
+        .or_else(|| entry.get("url"))
+        .or_else(|| entry.get("httpUrl"))
+        .or_else(|| entry.get("serverUrl"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let auth = entry
+        .get("headers")
+        .and_then(|h| h.get("Authorization"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    (true, url, auth)
+}
+
+fn inspect_dsh_client(path: &Path) -> (bool, Option<String>, Option<String>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (false, None, None);
+    };
+    let connected = raw.contains(MCP_BLOCK_START)
+        || raw.contains("id: rust-suite-mcp")
+        || raw.contains("\"id\":\"rust-suite-mcp\"");
+    if !connected {
+        return (false, None, None);
+    }
+    let scope = extract_managed_block(&raw).unwrap_or(raw);
+    let mut url = None;
+    let mut auth = None;
+    for line in scope.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("url:") {
+            url = Some(unquote_value(rest));
+        } else if let Some(rest) = trimmed.strip_prefix("Authorization:") {
+            auth = Some(unquote_value(rest));
+        }
+    }
+    (true, url, auth)
+}
+
+fn inspect_codex_client(path: &Path) -> (bool, Option<String>, Option<String>) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return (false, None, None);
+    };
+    let connected = raw.contains(MCP_BLOCK_START) || raw.contains("[mcp_servers.rust-suite]");
+    if !connected {
+        return (false, None, None);
+    }
+    let scope = extract_managed_block(&raw).unwrap_or(raw);
+    let mut url = None;
+    let mut auth = None;
+    for line in scope.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("url") {
+            if let Some((_, val)) = rest.split_once('=') {
+                url = Some(unquote_value(val));
+            }
+        } else if trimmed.starts_with("http_headers") {
+            if let Some(idx) = trimmed.find("Authorization") {
+                let after = &trimmed[idx + "Authorization".len()..];
+                if let Some((_, val)) = after.split_once('=') {
+                    let clean = val.trim().trim_end_matches('}').trim();
+                    auth = Some(unquote_value(clean));
+                }
+            }
+        }
+    }
+    (true, url, auth)
+}
+
+fn inspect_client_config(id: &str, config_path: &Path) -> (bool, Option<String>, Option<String>) {
+    match id {
+        "claude-code" | "cursor" => inspect_json_client(config_path, "url"),
+        "gemini" => inspect_json_client(config_path, "httpUrl"),
+        "windsurf" => inspect_json_client(config_path, "serverUrl"),
+        "dsh" => inspect_dsh_client(config_path),
+        "codex" => inspect_codex_client(config_path),
+        _ => (false, None, None),
+    }
+}
+
+pub(crate) fn expected_mcp_target(state: &AppState) -> (String, Option<String>) {
+    let status = mcp::current_status_dto(state);
+    let profile = if status.config.default_profile == "full" {
+        "core"
+    } else {
+        status.config.default_profile.as_str()
+    };
+    let profiled_url = format!("{}?profile={}", status.endpoint_url, profile);
+    let auth_tok = if status.config.require_auth && !status.config.auth_token.is_empty() {
+        Some(status.config.auth_token)
+    } else {
+        None
+    };
+    (profiled_url, auth_tok)
 }
 
 fn merge_json_mcp_server(
@@ -247,24 +368,75 @@ fn merge_json_mcp_server(
         .map_err(|e| format!("Failed writing {}: {}", path.display(), e))
 }
 
-pub fn list_clients_in_home(home: &Path) -> Vec<AiClientDto> {
+pub fn list_clients_in_home(
+    home: &Path,
+    expected_url: Option<&str>,
+    expected_auth_token: Option<&str>,
+) -> Vec<AiClientDto> {
+    let expected_auth_hdr = expected_auth_token.map(|t| format!("Bearer {}", t));
     let mut out = Vec::with_capacity(CLIENT_SPECS.len());
     for spec in CLIENT_SPECS {
         if let Some((cfg_path, probes)) = client_paths(spec.id, home) {
-            let connected = is_client_connected(spec.id, &cfg_path);
+            let (connected, configured_url, configured_auth) =
+                inspect_client_config(spec.id, &cfg_path);
             let detected = connected || probes.iter().any(|p| p.exists());
+            let in_sync = if !connected {
+                true
+            } else if let Some(exp_url) = expected_url {
+                configured_url.as_deref() == Some(exp_url)
+                    && configured_auth == expected_auth_hdr
+            } else {
+                true
+            };
             out.push(AiClientDto {
                 id: spec.id.to_string(),
                 name: spec.name.to_string(),
                 detected,
                 connected,
                 config_path: cfg_path.to_string_lossy().to_string(),
+                configured_url,
+                in_sync,
             });
         }
     }
     // Sort: connected first, then detected, then remaining in default order
     out.sort_by_key(|c| (!c.connected, !c.detected));
     out
+}
+
+pub fn sync_connected_clients_in_home(
+    home: &Path,
+    profiled_url: &str,
+    auth_token: Option<&str>,
+) -> Vec<String> {
+    let current = list_clients_in_home(home, Some(profiled_url), auth_token);
+    let mut updated = Vec::new();
+    for c in current {
+        if c.connected && !c.in_sync {
+            if toggle_client_in_home(home, &c.id, true, profiled_url, auth_token).is_ok() {
+                updated.push(c.name);
+            }
+        }
+    }
+    updated
+}
+
+/// Immediately updates every installed AI plugin config file whenever the MCP server's
+/// host, port, profile, or bearer token changes, and pushes `"ai-clients-changed"` to the UI.
+pub fn sync_connected_clients(state: &AppState) -> Vec<String> {
+    let Some(home) = crate::platform_proxy::live_home_for_dotfiles(state) else {
+        return Vec::new();
+    };
+    let (profiled_url, auth_tok) = expected_mcp_target(state);
+    let updated = sync_connected_clients_in_home(&home, &profiled_url, auth_tok.as_deref());
+    let clients = list_clients_in_home(&home, Some(&profiled_url), auth_tok.as_deref());
+    state.mcp.emit_event("ai-clients-changed", clients);
+    updated
+}
+
+pub fn list_clients_for_state(state: &AppState) -> Vec<AiClientDto> {
+    let (profiled_url, auth_tok) = expected_mcp_target(state);
+    list_clients_in_home(&user_home(), Some(&profiled_url), auth_tok.as_deref())
 }
 
 pub fn toggle_client_in_home(
@@ -365,12 +537,22 @@ pub fn toggle_client_in_home(
         _ => return Err(format!("Unsupported AI client '{}'.", id)),
     }
 
-    Ok(list_clients_in_home(home))
+    Ok(list_clients_in_home(home, Some(profiled_url), auth_token))
 }
 
 #[tauri::command]
-pub fn ai_clients_list() -> Vec<AiClientDto> {
-    list_clients_in_home(&user_home())
+pub fn ai_clients_list(state: State<'_, Arc<AppState>>) -> Vec<AiClientDto> {
+    list_clients_for_state(&state)
+}
+
+#[tauri::command]
+pub fn ai_clients_sync_all(state: State<'_, Arc<AppState>>) -> Result<Vec<AiClientDto>, String> {
+    let (profiled_url, auth_tok) = expected_mcp_target(&state);
+    let home = user_home();
+    let _ = sync_connected_clients_in_home(&home, &profiled_url, auth_tok.as_deref());
+    let clients = list_clients_in_home(&home, Some(&profiled_url), auth_tok.as_deref());
+    state.mcp.emit_event("ai-clients-changed", clients.clone());
+    Ok(clients)
 }
 
 #[tauri::command]
@@ -394,20 +576,9 @@ pub fn ai_client_toggle(
         }
     }
 
-    let status = mcp::current_status_dto(&state);
-    let profile = if status.config.default_profile == "full" {
-        "core"
-    } else {
-        status.config.default_profile.as_str()
-    };
-    let profiled_url = format!("{}?profile={}", status.endpoint_url, profile);
-    let auth_tok = if status.config.require_auth && !status.config.auth_token.is_empty() {
-        Some(status.config.auth_token.as_str())
-    } else {
-        None
-    };
-
-    let clients = toggle_client_in_home(&user_home(), &id, connect, &profiled_url, auth_tok)?;
+    let (profiled_url, auth_tok) = expected_mcp_target(&state);
+    let clients = toggle_client_in_home(&user_home(), &id, connect, &profiled_url, auth_tok.as_deref())?;
+    state.mcp.emit_event("ai-clients-changed", clients.clone());
     let next_status = mcp::current_status_dto(&state);
     Ok(AiClientToggleResultDto {
         clients,
@@ -448,7 +619,7 @@ mod ai_clients_tests {
         )
         .unwrap();
 
-        let initial = list_clients_in_home(&home);
+        let initial = list_clients_in_home(&home, None, None);
         assert!(initial.iter().find(|c| c.id == "claude-code").unwrap().detected);
         assert!(!initial.iter().find(|c| c.id == "claude-code").unwrap().connected);
 
@@ -457,11 +628,10 @@ mod ai_clients_tests {
         // Connect Claude Code, DSH, Codex, Cursor
         for cid in ["claude-code", "dsh", "codex", "cursor"] {
             let list = toggle_client_in_home(&home, cid, true, url, None).unwrap();
-            assert!(
-                list.iter().find(|c| c.id == cid).unwrap().connected,
-                "{} must be connected",
-                cid
-            );
+            let entry = list.iter().find(|c| c.id == cid).unwrap();
+            assert!(entry.connected, "{} must be connected", cid);
+            assert!(entry.in_sync, "{} must be in sync immediately after install", cid);
+            assert_eq!(entry.configured_url.as_deref(), Some(url));
         }
 
         // Verify existing keys preserved
@@ -479,9 +649,46 @@ mod ai_clients_tests {
         assert!(codex_toml.contains("model = \"o3\""));
         assert!(codex_toml.contains("[mcp_servers.rust-suite]"));
 
+        // Port & auth token change must be detected as out-of-sync and auto-synced cleanly
+        let new_url = "http://127.0.0.1:9911/mcp?profile=core";
+        let drifted = list_clients_in_home(&home, Some(new_url), Some("secret-tok-123"));
+        for cid in ["claude-code", "dsh", "codex", "cursor"] {
+            let entry = drifted.iter().find(|c| c.id == cid).unwrap();
+            assert!(entry.connected);
+            assert!(!entry.in_sync, "{} must report drift after port/token change", cid);
+            assert_eq!(entry.configured_url.as_deref(), Some(url));
+        }
+
+        let updated = sync_connected_clients_in_home(&home, new_url, Some("secret-tok-123"));
+        assert_eq!(updated.len(), 4);
+
+        let synced = list_clients_in_home(&home, Some(new_url), Some("secret-tok-123"));
+        for cid in ["claude-code", "dsh", "codex", "cursor"] {
+            let entry = synced.iter().find(|c| c.id == cid).unwrap();
+            assert!(entry.connected);
+            assert!(entry.in_sync, "{} must be in sync after auto-sync", cid);
+            assert_eq!(entry.configured_url.as_deref(), Some(new_url));
+        }
+        let claude_synced: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        assert_eq!(claude_synced["theme"], "dark");
+        assert_eq!(claude_synced["mcpServers"]["rust-suite"]["url"], new_url);
+        assert_eq!(
+            claude_synced["mcpServers"]["rust-suite"]["headers"]["Authorization"],
+            "Bearer secret-tok-123"
+        );
+        let dsh_synced = fs::read_to_string(home.join(".dsh").join("cordis.patch.yml")).unwrap();
+        assert!(dsh_synced.contains("existing-plugin"));
+        assert!(dsh_synced.contains(new_url));
+        assert!(dsh_synced.contains("Bearer secret-tok-123"));
+        let codex_synced = fs::read_to_string(home.join(".codex").join("config.toml")).unwrap();
+        assert!(codex_synced.contains("model = \"o3\""));
+        assert!(codex_synced.contains(new_url));
+        assert!(codex_synced.contains("Bearer secret-tok-123"));
+
         // Disconnect all 4 and verify clean restoration
         for cid in ["claude-code", "dsh", "codex", "cursor"] {
-            let list = toggle_client_in_home(&home, cid, false, url, None).unwrap();
+            let list = toggle_client_in_home(&home, cid, false, new_url, Some("secret-tok-123")).unwrap();
             assert!(
                 !list.iter().find(|c| c.id == cid).unwrap().connected,
                 "{} must be disconnected",

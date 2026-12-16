@@ -334,6 +334,9 @@ pub fn render_posix_proxy_env(
         shell_escape_double_quoted(&ca_pem_s)
     ));
     sh.push_str("  export NODE_USE_ENV_PROXY=\"1\"\n");
+    sh.push_str("  if [ -d \"$HOME/.rustsuite/bin\" ]; then\n");
+    sh.push_str("    case \":$PATH:\" in *\":$HOME/.rustsuite/bin:\"*) ;; *) export PATH=\"$HOME/.rustsuite/bin:$PATH\" ;; esac\n");
+    sh.push_str("  fi\n");
     sh.push_str("  if [ -z \"${_RUSTSUITE_HOOK_INSTALLED:-}\" ]; then\n");
     sh.push_str("    case \"$-\" in\n");
     sh.push_str("      *i*)\n");
@@ -411,6 +414,98 @@ pub fn render_cmd_proxy_env(
     cmd
 }
 
+pub fn parse_socks5_host_port(socks5_url: &str) -> Option<(String, u16)> {
+    let rest = socks5_url
+        .trim()
+        .strip_prefix("socks5h://")
+        .or_else(|| socks5_url.trim().strip_prefix("socks5://"))?;
+    let (host, port_s) = rest.rsplit_once(':')?;
+    let port = port_s.parse::<u16>().ok()?;
+    Some((host.to_string(), port))
+}
+
+pub fn sync_tcp_helper_files(
+    runtime_dir: &Path,
+    socks5_url: Option<&str>,
+    ca_pem_path: &Path,
+    ca_bundle_path: &Path,
+) {
+    let pc_path = runtime_dir.join("proxychains.conf");
+    let wrapper_path = runtime_dir.join("bin").join("rustsuite-tcp");
+
+    if let Some(s_url) = socks5_url {
+        if let Some((host, port)) = parse_socks5_host_port(s_url) {
+            let pc_host = if host == "localhost" || host == "0.0.0.0" {
+                "127.0.0.1"
+            } else {
+                host.as_str()
+            };
+            let pc_conf = format!(
+                "# Managed live by Rust Suite TCP Capture (SOCKS5)\n\
+                 strict_chain\n\
+                 proxy_dns\n\
+                 quiet_mode\n\
+                 tcp_read_time_out 15000\n\
+                 tcp_connect_time_out 8000\n\
+                 [ProxyList]\n\
+                 socks5 {} {}\n",
+                pc_host, port
+            );
+            let _ = write_file_atomic(&pc_path, pc_conf.as_bytes(), false);
+
+            #[cfg(unix)]
+            {
+                let ca_pem_s = ca_pem_path.to_string_lossy();
+                let ca_bundle_s = ca_bundle_path.to_string_lossy();
+                let pc_path_s = pc_path.to_string_lossy();
+                let script = format!(
+                    "#!/bin/sh\n\
+                     # Managed live by Rust Suite TCP Capture\n\
+                     if [ \"$#\" -eq 0 ]; then\n\
+                       echo \"Usage: rustsuite-tcp <command> [args...]\"\n\
+                       echo \"Routes raw TCP tools through Rust Suite SOCKS5 ({})\"\n\
+                       exit 1\n\
+                     fi\n\
+                     export ALL_PROXY=\"{}\"\n\
+                     export all_proxy=\"{}\"\n\
+                     export SSL_CERT_FILE=\"{}\"\n\
+                     export REQUESTS_CA_BUNDLE=\"{}\"\n\
+                     export CURL_CA_BUNDLE=\"{}\"\n\
+                     export NODE_EXTRA_CA_CERTS=\"{}\"\n\
+                     if command -v proxychains4 >/dev/null 2>&1; then\n\
+                       exec proxychains4 -q -f \"{}\" \"$@\"\n\
+                     elif command -v proxychains >/dev/null 2>&1; then\n\
+                       exec proxychains -q -f \"{}\" \"$@\"\n\
+                     else\n\
+                       exec \"$@\"\n\
+                     fi\n",
+                    s_url,
+                    shell_escape_double_quoted(s_url),
+                    shell_escape_double_quoted(s_url),
+                    shell_escape_double_quoted(&ca_bundle_s),
+                    shell_escape_double_quoted(&ca_bundle_s),
+                    shell_escape_double_quoted(&ca_bundle_s),
+                    shell_escape_double_quoted(&ca_pem_s),
+                    shell_escape_double_quoted(&pc_path_s),
+                    shell_escape_double_quoted(&pc_path_s),
+                );
+                if write_file_atomic(&wrapper_path, script.as_bytes(), false).is_ok() {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&wrapper_path, fs::Permissions::from_mode(0o755));
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = (&ca_pem_path, &ca_bundle_path, &wrapper_path);
+            }
+            return;
+        }
+    }
+
+    let _ = fs::remove_file(&pc_path);
+    let _ = fs::remove_file(&wrapper_path);
+}
+
 pub fn sync_cli_bridge_files(
     runtime_dir: &Path,
     home: Option<&Path>,
@@ -427,6 +522,9 @@ pub fn sync_cli_bridge_files(
     let ps1_path = runtime_dir.join("proxy-active.ps1");
     let cmd_path = runtime_dir.join("proxy-active.cmd");
     let bash_env_path = runtime_dir.join("bash-env.sh");
+
+    // Always keep proxychains.conf + bin/rustsuite-tcp synced with active SOCKS5 listener
+    sync_tcp_helper_files(runtime_dir, socks5_url, ca_pem_path, ca_bundle_path);
 
     if enabled {
         if let Some(p_url) = proxy_url {
@@ -468,6 +566,8 @@ pub fn cleanup_cli_bridge_files(
     let _ = fs::remove_file(runtime_dir.join("proxy-active.ps1"));
     let _ = fs::remove_file(runtime_dir.join("proxy-active.cmd"));
     let _ = fs::remove_file(runtime_dir.join("bash-env.sh"));
+    let _ = fs::remove_file(runtime_dir.join("proxychains.conf"));
+    let _ = fs::remove_file(runtime_dir.join("bin").join("rustsuite-tcp"));
     for p in managed_dotfiles {
         let _ = remove_managed_block(p);
     }

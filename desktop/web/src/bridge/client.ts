@@ -4402,6 +4402,13 @@ export const backend = {
       port: Math.max(1024, Math.min(65535, Math.round(config.port || 9877))),
       maxBodyBytes: Math.max(1024, Math.min(2 * 1024 * 1024, Math.round(config.maxBodyBytes || 16384))),
     };
+    const nextProfile =
+      previewMcpConfig.defaultProfile === "full" ? "core" : previewMcpConfig.defaultProfile;
+    const syncedUrl = `http://${previewMcpConfig.host}:${previewMcpConfig.port}/mcp?profile=${nextProfile}`;
+    previewAiClients = previewAiClients.map((c) =>
+      c.connected ? { ...c, configuredUrl: syncedUrl, inSync: true } : c,
+    );
+    emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     const st = buildPreviewMcpStatus();
     emitLocal("mcp-status-changed", st);
     return st;
@@ -4443,6 +4450,49 @@ export const backend = {
     return st;
   },
 
+  async proxyCaptureSetTcp(enabled: boolean): Promise<McpStatusDto> {
+    if (isTauri()) return tauriInvoke("proxy_capture_set_tcp", { enabled });
+    previewMcpConfig = {
+      ...previewMcpConfig,
+      tcpCaptureEnabled: enabled,
+    };
+    const managedIdx = previewTcpListeners.findIndex(
+      (l) => l.mode === "socks5" && l.name === "Managed SOCKS5 Capture",
+    );
+    if (enabled) {
+      if (managedIdx >= 0) {
+        previewTcpListeners[managedIdx] = { ...previewTcpListeners[managedIdx], running: true };
+      } else if (!previewTcpListeners.some((l) => l.running && l.mode === "socks5")) {
+        previewTcpListeners.push({
+          id: previewTcpListenerSeq++,
+          name: "Managed SOCKS5 Capture",
+          mode: "socks5",
+          bindHost: "127.0.0.1",
+          listenPort: 1080,
+          targetHost: "",
+          targetPort: 0,
+          clientTls: true,
+          upstreamTls: false,
+          protocol: "auto",
+          framing: "auto",
+          running: true,
+          activeConnections: 0,
+          totalPackets: 0,
+          lastError: null,
+          codec: createDefaultTcpCodec(),
+          codecSummary: "Off",
+        });
+      }
+    } else if (managedIdx >= 0) {
+      previewTcpListeners[managedIdx] = { ...previewTcpListeners[managedIdx], running: false };
+    }
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
+    const st = buildPreviewMcpStatus();
+    emitLocal("mcp-status-changed", st);
+    return st;
+  },
+
   async proxyLaunchTerminal(): Promise<string> {
     if (isTauri()) return tauriInvoke("proxy_launch_terminal");
     return "Terminal (preview)";
@@ -4455,8 +4505,14 @@ export const backend = {
       : previewMcpConfig.agentProxyEnabled
         ? "cli"
         : "off";
+    const activeSocks = previewTcpListeners.find((l) => l.running && l.mode === "socks5");
+    const socksListening = Boolean(activeSocks) || previewMcpConfig.tcpCaptureEnabled;
+    const socksPort = activeSocks?.listenPort ?? (previewMcpConfig.tcpCaptureEnabled ? 1080 : null);
+    const socksUrl = socksPort ? `socks5h://127.0.0.1:${socksPort}` : null;
+    const connected = previewAiClients.filter((c) => c.connected);
+    const drifted = connected.filter((c) => !c.inSync);
     return {
-      ok: true,
+      ok: drifted.length === 0,
       captureMode: mode,
       proxyListening: true,
       proxyUrl: "http://127.0.0.1:8080",
@@ -4467,11 +4523,21 @@ export const backend = {
       osCaTrustSupported: true,
       cliBridgeActive: mode !== "off",
       systemProxyActive: mode === "system",
+      systemSocksActive: mode === "system" && socksListening,
       watchdogActive: mode !== "off",
       curlTlsBackend: "OpenSSL / LibreSSL (CA bundle)",
       autoBypassedHosts: [...previewAutoBypassedHosts],
       liveProbeOk: true,
-      liveProbeDetail: "Proxy listener 127.0.0.1:8080 responded 200 OK (/cert/spki)",
+      liveProbeDetail: "HTTP proxy 127.0.0.1:8080 responded 200 OK (/cert/spki)",
+      socks5Listening: socksListening,
+      socks5Url: socksUrl,
+      socks5ProbeOk: socksListening,
+      socks5ProbeDetail: socksPort
+        ? `SOCKS5 127.0.0.1:${socksPort} relayed TCP roundtrip (19B echo OK)`
+        : "TCP (SOCKS5) capture is OFF — enable TCP capture to route raw TCP/gRPC/MQTT/DB traffic.",
+      pluginsConnectedCount: connected.length,
+      pluginsOutOfSyncCount: drifted.length,
+      pluginsOutOfSyncNames: drifted.map((c) => c.name),
       hints:
         mode === "system" && !previewCaTrustedInOs
           ? ["System + CLI mode is active, but Rust Suite CA is not yet trusted by the OS."]
@@ -4484,15 +4550,39 @@ export const backend = {
     return previewAiClients.map((c) => ({ ...c }));
   },
 
+  async aiClientsSyncAll(): Promise<AiClientDto[]> {
+    if (isTauri()) return tauriInvoke("ai_clients_sync_all");
+    const nextProfile =
+      previewMcpConfig.defaultProfile === "full" ? "core" : previewMcpConfig.defaultProfile;
+    const syncedUrl = `http://${previewMcpConfig.host}:${previewMcpConfig.port}/mcp?profile=${nextProfile}`;
+    previewAiClients = previewAiClients.map((c) =>
+      c.connected ? { ...c, configuredUrl: syncedUrl, inSync: true } : c,
+    );
+    emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
+    return previewAiClients.map((c) => ({ ...c }));
+  },
+
   async aiClientToggle(id: string, connect: boolean): Promise<AiClientToggleResultDto> {
     if (isTauri()) return tauriInvoke("ai_client_toggle", { id, connect });
     if (connect) {
       previewMcpRunning = true;
       previewMcpConfig = { ...previewMcpConfig, autoStart: true };
     }
+    const nextProfile =
+      previewMcpConfig.defaultProfile === "full" ? "core" : previewMcpConfig.defaultProfile;
+    const syncedUrl = `http://${previewMcpConfig.host}:${previewMcpConfig.port}/mcp?profile=${nextProfile}`;
     previewAiClients = previewAiClients.map((c) =>
-      c.id === id ? { ...c, connected: connect, detected: connect ? true : c.detected } : c,
+      c.id === id
+        ? {
+            ...c,
+            connected: connect,
+            detected: connect ? true : c.detected,
+            configuredUrl: connect ? syncedUrl : null,
+            inSync: true,
+          }
+        : c,
     );
+    emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     const st = buildPreviewMcpStatus();
     emitLocal("mcp-status-changed", st);
     return {
@@ -4507,6 +4597,13 @@ export const backend = {
       ...previewMcpConfig,
       authToken: randomPreviewMcpToken(),
     };
+    const nextProfile =
+      previewMcpConfig.defaultProfile === "full" ? "core" : previewMcpConfig.defaultProfile;
+    const syncedUrl = `http://${previewMcpConfig.host}:${previewMcpConfig.port}/mcp?profile=${nextProfile}`;
+    previewAiClients = previewAiClients.map((c) =>
+      c.connected ? { ...c, configuredUrl: syncedUrl, inSync: true } : c,
+    );
+    emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     const st = buildPreviewMcpStatus();
     emitLocal("mcp-status-changed", st);
     return st;
@@ -6484,12 +6581,12 @@ let previewSystemProxyEnabled = false;
 let previewCaTrustedInOs = false;
 let previewAutoBypassedHosts: string[] = [];
 let previewAiClients: AiClientDto[] = [
-  { id: "claude-code", name: "Claude Code", detected: true, connected: false, configPath: "~/.claude.json" },
-  { id: "dsh", name: "DSH (DeepSeek)", detected: true, connected: false, configPath: "~/.dsh/cordis.patch.yml" },
-  { id: "gemini", name: "Gemini / Antigravity", detected: true, connected: false, configPath: "~/.gemini/settings.json" },
-  { id: "cursor", name: "Cursor", detected: false, connected: false, configPath: "~/.cursor/mcp.json" },
-  { id: "codex", name: "Codex CLI", detected: false, connected: false, configPath: "~/.codex/config.toml" },
-  { id: "windsurf", name: "Windsurf", detected: false, connected: false, configPath: "~/.codeium/windsurf/mcp_config.json" },
+  { id: "claude-code", name: "Claude Code", detected: true, connected: false, configPath: "~/.claude.json", configuredUrl: null, inSync: true },
+  { id: "dsh", name: "DSH (DeepSeek)", detected: true, connected: false, configPath: "~/.dsh/cordis.patch.yml", configuredUrl: null, inSync: true },
+  { id: "gemini", name: "Gemini / Antigravity", detected: true, connected: false, configPath: "~/.gemini/settings.json", configuredUrl: null, inSync: true },
+  { id: "cursor", name: "Cursor", detected: false, connected: false, configPath: "~/.cursor/mcp.json", configuredUrl: null, inSync: true },
+  { id: "codex", name: "Codex CLI", detected: false, connected: false, configPath: "~/.codex/config.toml", configuredUrl: null, inSync: true },
+  { id: "windsurf", name: "Windsurf", detected: false, connected: false, configPath: "~/.codeium/windsurf/mcp_config.json", configuredUrl: null, inSync: true },
 ];
 let previewMcpConfig: McpConfigDto = {
   host: "127.0.0.1",
@@ -6505,10 +6602,14 @@ let previewMcpConfig: McpConfigDto = {
   redactSecrets: true,
   enforceScopeForActive: false,
   agentProxyEnabled: false,
+  tcpCaptureEnabled: false,
 };
 
 function buildPreviewMcpStatus(): McpStatusDto {
   const addr = `${previewMcpConfig.host}:${previewMcpConfig.port}`;
+  const activeSocks = previewTcpListeners.find((l) => l.running && l.mode === "socks5");
+  const socksPort = activeSocks?.listenPort ?? (previewMcpConfig.tcpCaptureEnabled ? 1080 : null);
+  const socksUrl = socksPort ? `socks5h://127.0.0.1:${socksPort}` : null;
   const tools: McpToolInfoDto[] = PREVIEW_MCP_TOOLS.map((spec) => ({
     name: spec.name,
     risk: spec.risk,
@@ -6535,7 +6636,12 @@ function buildPreviewMcpStatus(): McpStatusDto {
     },
     tools,
     proxyUrl: "http://127.0.0.1:8080",
-    socks5Url: null,
+    socks5Url: socksUrl,
+    socks5Port: socksPort,
+    tcpCaptureEnabled: previewMcpConfig.tcpCaptureEnabled || socksPort !== null,
+    systemSocksEnabled: previewSystemProxyEnabled && socksPort !== null,
+    proxychainsConfPath: "~/.rustsuite/proxychains.conf",
+    tcpWrapperPath: "~/.rustsuite/bin/rustsuite-tcp",
     caPemPath: "~/.rustsuite/ca/public/ca.pem",
     caBundlePath: "~/.rustsuite/ca/public/ca-bundle.pem",
     caSpki: "preview-spki-fingerprint",

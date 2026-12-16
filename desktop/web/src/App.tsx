@@ -226,10 +226,16 @@ export default function App() {
       redactSecrets: true,
       enforceScopeForActive: false,
       agentProxyEnabled: false,
+      tcpCaptureEnabled: false,
     },
     tools: [],
     proxyUrl: "http://127.0.0.1:8080",
     socks5Url: null,
+    socks5Port: null,
+    tcpCaptureEnabled: false,
+    systemSocksEnabled: false,
+    proxychainsConfPath: "",
+    tcpWrapperPath: "",
     caPemPath: "",
     caBundlePath: "",
     caSpki: "",
@@ -1365,6 +1371,25 @@ export default function App() {
             onInterceptQueueChange={setTcpInterceptQueue}
             onCodecChange={setTcpCodec}
             onProfilesChange={setTcpCodecProfiles}
+            socks5Port={mcpStatus.socks5Port}
+            tcpCaptureEnabled={mcpStatus.tcpCaptureEnabled}
+            onToggleTcpCapture={async (enabled) => {
+              try {
+                const next = await backend.proxyCaptureSetTcp(enabled);
+                setMcpStatus(next);
+                const list = await backend.tcpListenersList();
+                setTcpListeners(list);
+              } catch (err) {
+                pushAlert("tcp", err instanceof Error ? err.message : String(err));
+              }
+            }}
+            onLaunchProxyTerminal={async () => {
+              try {
+                await backend.proxyLaunchTerminal();
+              } catch (err) {
+                pushAlert("tcp", err instanceof Error ? err.message : String(err));
+              }
+            }}
             onNotifyError={(msg) => pushAlert("tcp", msg)}
           />
         )}

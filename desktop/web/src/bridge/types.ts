@@ -701,6 +701,8 @@ export interface AiClientDto {
   detected: boolean;
   connected: boolean;
   configPath: string;
+  configuredUrl: string | null;
+  inSync: boolean;
 }
 
 export interface AiClientToggleResultDto {
@@ -720,11 +722,19 @@ export interface CaptureDiagnoseDto {
   osCaTrustSupported: boolean;
   cliBridgeActive: boolean;
   systemProxyActive: boolean;
+  systemSocksActive: boolean;
   watchdogActive: boolean;
   curlTlsBackend: string;
   autoBypassedHosts: string[];
   liveProbeOk: boolean;
   liveProbeDetail: string;
+  socks5Listening: boolean;
+  socks5Url: string | null;
+  socks5ProbeOk: boolean;
+  socks5ProbeDetail: string;
+  pluginsConnectedCount: number;
+  pluginsOutOfSyncCount: number;
+  pluginsOutOfSyncNames: string[];
   hints: string[];
 }
 
@@ -742,6 +752,7 @@ export interface McpConfigDto {
   redactSecrets: boolean;
   enforceScopeForActive: boolean;
   agentProxyEnabled: boolean;
+  tcpCaptureEnabled: boolean;
 }
 
 export interface McpToolInfoDto {
@@ -782,6 +793,11 @@ export interface McpStatusDto {
   tools: McpToolInfoDto[];
   proxyUrl: string | null;
   socks5Url: string | null;
+  socks5Port: number | null;
+  tcpCaptureEnabled: boolean;
+  systemSocksEnabled: boolean;
+  proxychainsConfPath: string;
+  tcpWrapperPath: string;
   caPemPath: string;
   caBundlePath: string;
   caSpki: string;

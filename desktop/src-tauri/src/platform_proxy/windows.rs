@@ -72,13 +72,22 @@ fn reg_query_value(name: &str) -> Option<String> {
     None
 }
 
+fn is_our_win_proxy_server(raw: &str, our_ports: &[i32]) -> bool {
+    let trimmed = raw.trim();
+    our_ports.iter().any(|p| {
+        let bare = format!("127.0.0.1:{}", p);
+        let typed = format!("http=127.0.0.1:{};https=127.0.0.1:{}", p, p);
+        trimmed == bare || trimmed.starts_with(&typed)
+    })
+}
+
 pub fn capture_current_backup(our_ports: &[i32]) -> WinProxyBackup {
     let raw_enable = reg_query_value("ProxyEnable");
     let raw_server = reg_query_value("ProxyServer");
     let raw_override = reg_query_value("ProxyOverride");
     let is_ours = raw_server
         .as_deref()
-        .map(|s| our_ports.iter().any(|p| s.trim() == format!("127.0.0.1:{}", p)))
+        .map(|s| is_our_win_proxy_server(s, our_ports))
         .unwrap_or(false);
     WinProxyBackup {
         proxy_enable: if is_ours {
@@ -94,13 +103,20 @@ pub fn capture_current_backup(our_ports: &[i32]) -> WinProxyBackup {
 pub fn apply_system_proxy(
     backup: &WinProxyBackup,
     proxy_port: i32,
+    socks_port: Option<u16>,
     bypass_llm_apis: bool,
 ) -> Result<(), String> {
     let mut overrides: Vec<&str> = vec!["localhost", "127.0.0.1", "<local>"];
     if bypass_llm_apis {
         overrides.extend_from_slice(TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS);
     }
-    let server = format!("127.0.0.1:{}", proxy_port);
+    let server = match socks_port {
+        Some(sp) => format!(
+            "http=127.0.0.1:{};https=127.0.0.1:{};socks=127.0.0.1:{}",
+            proxy_port, proxy_port, sp
+        ),
+        None => format!("127.0.0.1:{}", proxy_port),
+    };
     let override_str = overrides.join(";");
     let st1 = Command::new("reg")
         .args([
@@ -226,7 +242,7 @@ pub fn recover_orphaned_system_proxy(our_ports: &[i32]) -> bool {
     if en.as_deref() == Some("0x1")
         && srv
             .as_deref()
-            .map(|s| our_ports.iter().any(|p| s.trim() == format!("127.0.0.1:{}", p)))
+            .map(|s| is_our_win_proxy_server(s, our_ports))
             .unwrap_or(false)
     {
         restore_system_proxy(None);
@@ -292,7 +308,10 @@ pub fn launch_proxy_terminal(
     let script_path = runtime_dir.join("proxy-terminal.ps1");
     let mut ps1 = render_powershell_proxy_env(proxy_url, socks5_url, no_proxy, ca_pem_path, ca_bundle_path);
     ps1.push_str("Write-Host '============================================================'\n");
-    ps1.push_str(&format!("Write-Host ' Rust Suite Proxy Terminal  |  {}'\n", proxy_url));
+    ps1.push_str(&format!("Write-Host ' Rust Suite Proxy Terminal  |  HTTP {}'\n", proxy_url));
+    if let Some(s) = socks5_url {
+        ps1.push_str(&format!("Write-Host ' TCP / SOCKS5 Capture       |  {}'\n", s));
+    }
     ps1.push_str("Write-Host ' curl, python, node, go, and AI agents route automatically.'\n");
     ps1.push_str("Write-Host ' Close this window to return to direct networking.'\n");
     ps1.push_str("Write-Host '============================================================'\n");

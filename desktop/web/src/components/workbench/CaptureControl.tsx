@@ -38,6 +38,7 @@ export function CaptureControl({
   const [open, setOpen] = React.useState(false);
   const [showOptions, setShowOptions] = React.useState(false);
   const [modeBusy, setModeBusy] = React.useState(false);
+  const [tcpBusy, setTcpBusy] = React.useState(false);
   const [caBusy, setCaBusy] = React.useState(false);
   const [clearBusy, setClearBusy] = React.useState(false);
   const [diagBusy, setDiagBusy] = React.useState(false);
@@ -94,6 +95,24 @@ export function CaptureControl({
       }
     },
     [mode, modeBusy, onStatusChange, reportError],
+  );
+
+  const handleToggleTcp = React.useCallback(
+    async (checked: boolean) => {
+      if (tcpBusy) return;
+      setTcpBusy(true);
+      setLocalError(null);
+      setDiag(null);
+      try {
+        const next = await backend.proxyCaptureSetTcp(checked);
+        onStatusChange(next);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setTcpBusy(false);
+      }
+    },
+    [tcpBusy, onStatusChange, reportError],
   );
 
   const handleToggleBypassLlm = React.useCallback(
@@ -399,6 +418,25 @@ export function CaptureControl({
                 <label className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2">
                   <div className="min-w-0">
                     <div className="text-xs font-medium text-foreground">
+                      {t("capture.tcpToggleLabel")}
+                    </div>
+                    <div className="truncate text-[11px] font-mono text-muted-foreground">
+                      {status.socks5Port
+                        ? `127.0.0.1:${status.socks5Port}`
+                        : t("capture.tcpToggleShort")}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={Boolean(status.socks5Url || status.tcpCaptureEnabled)}
+                    disabled={tcpBusy}
+                    onCheckedChange={(checked) => void handleToggleTcp(checked)}
+                    aria-label={t("capture.tcpToggleLabel")}
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground">
                       {t("capture.bypassLlmLabel")}
                     </div>
                     <div className="truncate text-[11px] text-muted-foreground">
@@ -473,6 +511,11 @@ export function CaptureControl({
                       <div className="font-mono text-muted-foreground break-all">
                         {diag.liveProbeDetail}
                       </div>
+                      {diag.socks5Listening && (
+                        <div className="font-mono text-muted-foreground break-all">
+                          {diag.socks5ProbeDetail}
+                        </div>
+                      )}
                       {diag.hints.map((hint, idx) => (
                         <div key={idx} className="text-[var(--warn-fg)] leading-snug">
                           • {hint}

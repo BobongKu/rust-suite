@@ -42,6 +42,8 @@ pub struct McpConfigDto {
     pub enforce_scope_for_active: bool,
     #[serde(default)]
     pub agent_proxy_enabled: bool,
+    #[serde(default)]
+    pub tcp_capture_enabled: bool,
 }
 
 const DEFAULT_DISABLED_MCP_TOOLS: &[&str] = &["browser_eval_js"];
@@ -69,6 +71,7 @@ impl Default for McpConfigDto {
             redact_secrets: true,
             enforce_scope_for_active: false,
             agent_proxy_enabled: false,
+            tcp_capture_enabled: false,
         }
     }
 }
@@ -117,6 +120,11 @@ pub struct McpStatusDto {
     pub tools: Vec<McpToolInfoDto>,
     pub proxy_url: Option<String>,
     pub socks5_url: Option<String>,
+    pub socks5_port: Option<u16>,
+    pub tcp_capture_enabled: bool,
+    pub system_socks_enabled: bool,
+    pub proxychains_conf_path: String,
+    pub tcp_wrapper_path: String,
     pub ca_pem_path: String,
     pub ca_bundle_path: String,
     pub ca_spki: String,
@@ -1310,10 +1318,16 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
     let active_sse = state.mcp.sse_sessions.lock().unwrap().len();
     let base = crate::platform_proxy::runtime_base_dir(state);
     let proxy_url = active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p));
-    let socks5_url = crate::tcp_proxy::list_tcp_listeners(state)
+    let socks5_listener = crate::tcp_proxy::list_tcp_listeners(state)
         .into_iter()
-        .find(|l| l.running && l.mode == "socks5")
+        .find(|l| l.running && l.mode == "socks5");
+    let socks5_port = socks5_listener.as_ref().map(|l| l.listen_port);
+    let socks5_url = socks5_listener
         .map(|l| format!("socks5h://{}:{}", l.bind_host, l.listen_port));
+    let tcp_capture_enabled = cfg.tcp_capture_enabled || socks5_port.is_some();
+    let system_socks_enabled = state.mcp.capture.system_socks_enabled();
+    let proxychains_conf_path = base.join("proxychains.conf").to_string_lossy().to_string();
+    let tcp_wrapper_path = base.join("bin").join("rustsuite-tcp").to_string_lossy().to_string();
     let ca_pem_path = state.proxy.ca().public_ca_pem_path().to_string_lossy().to_string();
     let ca_bundle_path = state.proxy.ca().public_ca_bundle_path().to_string_lossy().to_string();
     let ca_spki = state.proxy.ca().spki_fingerprint().unwrap_or_default();
@@ -1337,6 +1351,11 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
         tools,
         proxy_url,
         socks5_url,
+        socks5_port,
+        tcp_capture_enabled,
+        system_socks_enabled,
+        proxychains_conf_path,
+        tcp_wrapper_path,
         ca_pem_path,
         ca_bundle_path,
         ca_spki,
@@ -4941,6 +4960,7 @@ pub fn start_server(state: &Arc<AppState>) -> Result<McpStatusDto, String> {
         join: Some(join),
     });
     sync_live_agent_files(state);
+    let _ = crate::ai_clients::sync_connected_clients(state);
     let st = current_status_dto(state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     Ok(st)
@@ -5025,6 +5045,7 @@ pub fn mcp_config_save(
         let _ = stop_server(&state);
         return start_server(&state);
     }
+    let _ = crate::ai_clients::sync_connected_clients(&state);
     let st = current_status_dto(&state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     Ok(st)
@@ -5070,6 +5091,7 @@ pub fn mcp_rotate_token(state: State<'_, Arc<AppState>>) -> McpStatusDto {
     drop(cfg);
     persist_mcp_config(&state, &cloned);
     sync_live_agent_files(&state);
+    let _ = crate::ai_clients::sync_connected_clients(&state);
     let st = current_status_dto(&state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     st

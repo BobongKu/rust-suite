@@ -15,6 +15,8 @@ pub const CAPTURE_STATE_FILE: &str = "capture-state.json";
 pub struct PersistedCaptureState {
     pub pid: u32,
     pub proxy_port: i32,
+    #[serde(default)]
+    pub socks_port: Option<u16>,
     pub runtime_dir: PathBuf,
     pub home_dir: Option<PathBuf>,
     #[serde(default)]
@@ -49,7 +51,11 @@ pub fn restore_from_persisted_state(state: &PersistedCaptureState, state_file_pa
             if !state.mac_backups.is_empty() {
                 super::macos::restore_system_proxy(&state.mac_backups);
             } else {
-                let _ = super::macos::recover_orphaned_system_proxy(&[state.proxy_port, 8080]);
+                let socks_ports = [state.socks_port.map(|p| p as i32).unwrap_or(1080), 1080];
+                let _ = super::macos::recover_orphaned_system_proxy(
+                    &[state.proxy_port, 8080],
+                    &socks_ports,
+                );
             }
         }
         #[cfg(target_os = "windows")]

@@ -14,6 +14,7 @@ import {
   Search,
   Send,
   Shield,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -74,6 +75,10 @@ interface TcpViewProps {
   onInterceptQueueChange: (next: TcpInterceptItemDto[]) => void;
   onCodecChange: (next: TcpCodecConfigDto) => void;
   onProfilesChange: (next: TcpCodecProfileDto[]) => void;
+  socks5Port?: number | null;
+  tcpCaptureEnabled?: boolean;
+  onToggleTcpCapture?: (enabled: boolean) => Promise<void>;
+  onLaunchProxyTerminal?: () => Promise<void>;
   onNotifyError?: (message: string) => void;
 }
 
@@ -562,9 +567,14 @@ export function TcpView({
   onInterceptQueueChange,
   onCodecChange,
   onProfilesChange,
+  socks5Port,
+  tcpCaptureEnabled,
+  onToggleTcpCapture,
+  onLaunchProxyTerminal,
   onNotifyError,
 }: TcpViewProps) {
   const { t } = useI18n();
+  const [socksBusy, setSocksBusy] = React.useState(false);
   const [subTab, setSubTab] = React.useState<TcpSubTab>("history");
   const [localError, setLocalError] = React.useState<string | null>(null);
   const [clearHistoryConfirmOpen, setClearHistoryConfirmOpen] = React.useState(false);
@@ -1191,6 +1201,50 @@ export function TcpView({
         onSelect={(id) => setSubTab(id as TcpSubTab)}
         rightSlot={
           <div className="flex items-center gap-2">
+            {onToggleTcpCapture && (
+              <Button
+                type="button"
+                size="xs"
+                variant={socks5Port || tcpCaptureEnabled ? "outline" : "default"}
+                disabled={socksBusy}
+                onClick={async () => {
+                  setSocksBusy(true);
+                  try {
+                    await onToggleTcpCapture(!(socks5Port || tcpCaptureEnabled));
+                  } finally {
+                    setSocksBusy(false);
+                  }
+                }}
+                className="gap-1.5 tabular-nums"
+              >
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    socks5Port ? "bg-[var(--ok-fg)]" : "bg-current opacity-65",
+                  )}
+                  aria-hidden="true"
+                />
+                <span>
+                  {socks5Port
+                    ? `SOCKS5 :${socks5Port}`
+                    : t("capture.tcpStartBtn")}
+                </span>
+              </Button>
+            )}
+
+            {socks5Port && onLaunchProxyTerminal && (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() => void onLaunchProxyTerminal()}
+                className="gap-1.5"
+              >
+                <Terminal className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                <span>{t("capture.openTerminal")}</span>
+              </Button>
+            )}
+
             <span
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none tabular-nums",

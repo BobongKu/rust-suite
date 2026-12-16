@@ -10,10 +10,11 @@ pub mod windows;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -77,17 +78,26 @@ pub struct CaptureDiagnoseDto {
     pub os_ca_trust_supported: bool,
     pub cli_bridge_active: bool,
     pub system_proxy_active: bool,
+    pub system_socks_active: bool,
     pub watchdog_active: bool,
     pub curl_tls_backend: String,
     pub auto_bypassed_hosts: Vec<String>,
     pub live_probe_ok: bool,
     pub live_probe_detail: String,
+    pub socks5_listening: bool,
+    pub socks5_url: Option<String>,
+    pub socks5_probe_ok: bool,
+    pub socks5_probe_detail: String,
+    pub plugins_connected_count: usize,
+    pub plugins_out_of_sync_count: usize,
+    pub plugins_out_of_sync_names: Vec<String>,
     pub hints: Vec<String>,
 }
 
 #[derive(Default)]
 struct CaptureRuntimeState {
     system_proxy_enabled: bool,
+    system_socks_enabled: bool,
     last_error: Option<String>,
     managed_dotfiles: Vec<PathBuf>,
     watchdog: Option<WatchdogHandle>,
@@ -123,6 +133,10 @@ impl CaptureBridgeManager {
     pub fn system_proxy_status(&self) -> (bool, Option<String>) {
         let g = self.inner.lock().unwrap();
         (g.system_proxy_enabled, g.last_error.clone())
+    }
+
+    pub fn system_socks_enabled(&self) -> bool {
+        self.inner.lock().unwrap().system_socks_enabled
     }
 
     pub fn watchdog_active(&self) -> bool {
@@ -216,11 +230,30 @@ fn known_proxy_listener_ports(state: &AppState) -> Vec<i32> {
     ports
 }
 
+pub(crate) fn active_socks5_listener_port(state: &AppState) -> Option<u16> {
+    crate::tcp_proxy::list_tcp_listeners(state)
+        .into_iter()
+        .find(|l| l.running && l.mode == "socks5")
+        .map(|l| l.listen_port)
+}
+
 pub(crate) fn active_socks5_listener_url(state: &AppState) -> Option<String> {
     crate::tcp_proxy::list_tcp_listeners(state)
         .into_iter()
         .find(|l| l.running && l.mode == "socks5")
         .map(|l| format!("socks5h://{}:{}", l.bind_host, l.listen_port))
+}
+
+fn known_socks_listener_ports(state: &AppState) -> Vec<i32> {
+    let mut ports: Vec<i32> = crate::tcp_proxy::list_tcp_listeners(state)
+        .into_iter()
+        .filter(|l| l.mode == "socks5")
+        .map(|l| l.listen_port as i32)
+        .collect();
+    if !ports.contains(&1080) {
+        ports.push(1080);
+    }
+    ports
 }
 
 pub fn current_capture_mode(state: &AppState) -> CaptureMode {
@@ -326,10 +359,12 @@ fn build_persisted_state_locked(
     g: &CaptureRuntimeState,
     state: &AppState,
     proxy_port: i32,
+    socks_port: Option<u16>,
 ) -> PersistedCaptureState {
     PersistedCaptureState {
         pid: std::process::id(),
         proxy_port,
+        socks_port,
         runtime_dir: runtime_base_dir(state),
         home_dir: live_home_for_dotfiles(state),
         managed_dotfiles: g.managed_dotfiles.clone(),
@@ -343,13 +378,18 @@ fn build_persisted_state_locked(
     }
 }
 
-fn sync_watchdog_locked(g: &mut CaptureRuntimeState, state: &AppState, proxy_port: i32) {
+fn sync_watchdog_locked(
+    g: &mut CaptureRuntimeState,
+    state: &AppState,
+    proxy_port: i32,
+    socks_port: Option<u16>,
+) {
     let state_path = capture_state_path(state);
     let any_external_state = g.system_proxy_enabled || !g.managed_dotfiles.is_empty();
     let is_live = live_home_for_dotfiles(state).is_some();
 
     if any_external_state && is_live {
-        let persisted = build_persisted_state_locked(g, state, proxy_port);
+        let persisted = build_persisted_state_locked(g, state, proxy_port, socks_port);
         let _ = save_capture_state(&state_path, &persisted);
         let need_spawn = match g.watchdog.as_mut() {
             Some(w) => !w.is_alive(),
@@ -399,10 +439,15 @@ pub fn sync_live_agent_files(state: &AppState) {
         curl_backend,
     );
 
-    let (sys_proxy_on, capture_mode, watchdog_active) = {
+    let (sys_proxy_on, sys_socks_on, capture_mode, watchdog_active) = {
         let mut g = state.mcp.capture.inner.lock().unwrap();
         g.managed_dotfiles = touched;
-        sync_watchdog_locked(&mut g, state, proxy_port.unwrap_or(8080));
+        sync_watchdog_locked(
+            &mut g,
+            state,
+            proxy_port.unwrap_or(8080),
+            active_socks5_listener_port(state),
+        );
         let mode = if g.system_proxy_enabled {
             CaptureMode::System
         } else if cfg.agent_proxy_enabled && proxy_url.is_some() {
@@ -411,7 +456,7 @@ pub fn sync_live_agent_files(state: &AppState) {
             CaptureMode::Off
         };
         let wd = g.watchdog.as_mut().map(|w| w.is_alive()).unwrap_or(false);
-        (g.system_proxy_enabled, mode, wd)
+        (g.system_proxy_enabled, g.system_socks_enabled, mode, wd)
     };
 
     let runtime = serde_json::json!({
@@ -424,7 +469,9 @@ pub fn sync_live_agent_files(state: &AppState) {
         "socks5Url": socks5_url,
         "captureMode": capture_mode.as_str(),
         "agentProxyEnabled": cfg.agent_proxy_enabled,
+        "tcpCaptureEnabled": cfg.tcp_capture_enabled || socks5_url.is_some(),
         "systemProxyEnabled": sys_proxy_on,
+        "systemSocksEnabled": sys_socks_on,
         "watchdogActive": watchdog_active,
         "caTrustedInOs": state.mcp.capture.ca_trusted_cached(),
         "bypassLlmApis": cfg.bypass_llm_apis,
@@ -436,6 +483,8 @@ pub fn sync_live_agent_files(state: &AppState) {
         "caBundlePath": ca_bundle_path.to_string_lossy(),
         "caSpki": ca_spki,
         "proxyEnvPath": env_path.to_string_lossy(),
+        "proxychainsConfPath": base.join("proxychains.conf").to_string_lossy(),
+        "tcpWrapperPath": base.join("bin").join("rustsuite-tcp").to_string_lossy(),
         "tokenPath": token_path.to_string_lossy(),
     });
     if let Ok(bytes) = serde_json::to_vec_pretty(&runtime) {
@@ -461,6 +510,12 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
 
     let bypass_llm = state.mcp.config.read().unwrap().bypass_llm_apis;
     let our_ports = known_proxy_listener_ports(state);
+    let our_socks_ports = known_socks_listener_ports(state);
+    let socks_port = if enabled {
+        active_socks5_listener_port(state)
+    } else {
+        None
+    };
     let state_path = capture_state_path(state);
     let is_live = live_home_for_dotfiles(state).is_some();
 
@@ -469,6 +524,7 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
         if !is_live {
             // Isolated unit-test environment: never mutate host OS network settings
             g.system_proxy_enabled = enabled;
+            g.system_socks_enabled = enabled && socks_port.is_some();
             g.last_error = None;
             Ok(())
         } else if enabled {
@@ -476,31 +532,40 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
                 #[cfg(target_os = "macos")]
                 {
                     if g.mac_backups.is_empty() {
-                        g.mac_backups = macos::capture_current_backups(&our_ports)?;
+                        g.mac_backups = macos::capture_current_backups(&our_ports, &our_socks_ports)?;
                     }
                     // Persist backup + arm watchdog BEFORE modifying OS settings
                     g.system_proxy_enabled = true;
-                    sync_watchdog_locked(&mut g, state, proxy_port);
-                    if let Err(e) = macos::apply_system_proxy(&g.mac_backups, proxy_port, bypass_llm) {
+                    g.system_socks_enabled = socks_port.is_some();
+                    sync_watchdog_locked(&mut g, state, proxy_port, socks_port);
+                    if let Err(e) =
+                        macos::apply_system_proxy(&g.mac_backups, proxy_port, socks_port, bypass_llm)
+                    {
                         g.system_proxy_enabled = false;
+                        g.system_socks_enabled = false;
                         g.mac_backups.clear();
-                        sync_watchdog_locked(&mut g, state, proxy_port);
+                        sync_watchdog_locked(&mut g, state, proxy_port, None);
                         return Err(e);
                     }
                     Ok(())
                 }
                 #[cfg(target_os = "windows")]
                 {
+                    let _ = &our_socks_ports;
                     if g.win_backup.is_none() {
                         g.win_backup = Some(windows::capture_current_backup(&our_ports));
                     }
                     g.system_proxy_enabled = true;
-                    sync_watchdog_locked(&mut g, state, proxy_port);
+                    g.system_socks_enabled = socks_port.is_some();
+                    sync_watchdog_locked(&mut g, state, proxy_port, socks_port);
                     if let Some(ref b) = g.win_backup {
-                        if let Err(e) = windows::apply_system_proxy(b, proxy_port, bypass_llm) {
+                        if let Err(e) =
+                            windows::apply_system_proxy(b, proxy_port, socks_port, bypass_llm)
+                        {
                             g.system_proxy_enabled = false;
+                            g.system_socks_enabled = false;
                             g.win_backup = None;
-                            sync_watchdog_locked(&mut g, state, proxy_port);
+                            sync_watchdog_locked(&mut g, state, proxy_port, None);
                             return Err(e);
                         }
                     }
@@ -508,16 +573,21 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
                 }
                 #[cfg(target_os = "linux")]
                 {
+                    let _ = &our_socks_ports;
                     if g.linux_backup.is_none() {
                         g.linux_backup = Some(linux::capture_current_backup(&our_ports)?);
                     }
                     g.system_proxy_enabled = true;
-                    sync_watchdog_locked(&mut g, state, proxy_port);
+                    g.system_socks_enabled = socks_port.is_some();
+                    sync_watchdog_locked(&mut g, state, proxy_port, socks_port);
                     if let Some(ref b) = g.linux_backup {
-                        if let Err(e) = linux::apply_system_proxy(b, proxy_port, bypass_llm) {
+                        if let Err(e) =
+                            linux::apply_system_proxy(b, proxy_port, socks_port, bypass_llm)
+                        {
                             g.system_proxy_enabled = false;
+                            g.system_socks_enabled = false;
                             g.linux_backup = None;
-                            sync_watchdog_locked(&mut g, state, proxy_port);
+                            sync_watchdog_locked(&mut g, state, proxy_port, None);
                             return Err(e);
                         }
                     }
@@ -525,7 +595,7 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
                 }
                 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
                 {
-                    let _ = (&our_ports, proxy_port, bypass_llm);
+                    let _ = (&our_ports, &our_socks_ports, proxy_port, socks_port, bypass_llm);
                     Err("Automatic OS system proxy is not supported on this platform.".to_string())
                 }
             })();
@@ -548,11 +618,12 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
                 if !backups.is_empty() {
                     macos::restore_system_proxy(&backups);
                 } else if g.system_proxy_enabled {
-                    let _ = macos::recover_orphaned_system_proxy(&our_ports);
+                    let _ = macos::recover_orphaned_system_proxy(&our_ports, &our_socks_ports);
                 }
             }
             #[cfg(target_os = "windows")]
             {
+                let _ = &our_socks_ports;
                 let backup = g
                     .win_backup
                     .take()
@@ -563,6 +634,7 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
             }
             #[cfg(target_os = "linux")]
             {
+                let _ = &our_socks_ports;
                 let backup = g
                     .linux_backup
                     .take()
@@ -574,6 +646,7 @@ pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<crate:
                 }
             }
             g.system_proxy_enabled = false;
+            g.system_socks_enabled = false;
             g.last_error = None;
             Ok(())
         }
@@ -604,13 +677,18 @@ pub fn set_capture_mode(
 
     let want_cli = matches!(mode, CaptureMode::Cli | CaptureMode::System);
     let want_sys = matches!(mode, CaptureMode::System);
-
-    {
+    let want_tcp = {
         let mut cfg = state.mcp.config.write().unwrap();
         cfg.agent_proxy_enabled = want_cli;
+        let tcp_en = cfg.tcp_capture_enabled;
         let cloned = cfg.clone();
         drop(cfg);
         crate::mcp::persist_mcp_config(state, &cloned);
+        tcp_en
+    };
+
+    if want_cli && want_tcp {
+        let _ = crate::tcp_proxy::ensure_managed_socks5_listener(state);
     }
 
     // Apply OS system proxy transition first; if enabling system proxy fails, keep CLI state clean
@@ -622,6 +700,29 @@ pub fn set_capture_mode(
     let st = crate::mcp::current_status_dto(state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     Ok(st)
+}
+
+/// One-click toggle for turnkey TCP (SOCKS5) traffic capture:
+/// starts/stops the managed `127.0.0.1:1080` SOCKS5 listener (Auto-TLS MITM + LLM bypass)
+/// and immediately syncs `ALL_PROXY`, `proxychains.conf`, `rustsuite-tcp`, and OS System SOCKS5 proxy.
+pub fn set_tcp_capture_enabled(
+    state: &Arc<AppState>,
+    enabled: bool,
+) -> Result<crate::mcp::McpStatusDto, String> {
+    if enabled {
+        crate::tcp_proxy::ensure_managed_socks5_listener(state)?;
+    } else {
+        crate::tcp_proxy::stop_managed_socks5_listener(state);
+    }
+    {
+        let mut cfg = state.mcp.config.write().unwrap();
+        cfg.tcp_capture_enabled = enabled;
+        let cloned = cfg.clone();
+        drop(cfg);
+        crate::mcp::persist_mcp_config(state, &cloned);
+    }
+    crate::mcp::notify_proxy_topology_changed(state);
+    Ok(crate::mcp::current_status_dto(state))
 }
 
 pub fn recover_stale_proxy_state_on_startup(state: &Arc<AppState>) {
@@ -639,21 +740,24 @@ pub fn recover_stale_proxy_state_on_startup(state: &Arc<AppState>) {
             let _ = fs::remove_file(&legacy_backup_path);
         }
         let our_ports = known_proxy_listener_ports(state);
+        let our_socks_ports = known_socks_listener_ports(state);
         #[cfg(target_os = "macos")]
         {
-            macos::recover_orphaned_system_proxy(&our_ports)
+            macos::recover_orphaned_system_proxy(&our_ports, &our_socks_ports)
         }
         #[cfg(target_os = "windows")]
         {
+            let _ = our_socks_ports;
             windows::recover_orphaned_system_proxy(&our_ports)
         }
         #[cfg(target_os = "linux")]
         {
+            let _ = our_socks_ports;
             linux::recover_orphaned_system_proxy(&our_ports)
         }
         #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
-            let _ = our_ports;
+            let _ = (our_ports, our_socks_ports);
             false
         }
     };
@@ -741,10 +845,90 @@ pub fn launch_proxy_terminal(state: &AppState) -> Result<String, String> {
     }
 }
 
+fn probe_socks5_roundtrip(socks_port: u16) -> (bool, String) {
+    let echo_listener = match TcpListener::bind("127.0.0.1:0") {
+        Ok(l) => l,
+        Err(e) => return (false, format!("Failed to bind local echo probe: {}", e)),
+    };
+    let echo_port = match echo_listener.local_addr() {
+        Ok(a) => a.port(),
+        Err(e) => return (false, format!("Failed to read echo port: {}", e)),
+    };
+    let _ = echo_listener.set_nonblocking(false);
+    let echo_thread = thread::spawn(move || {
+        if let Ok((mut s, _)) = echo_listener.accept() {
+            let _ = s.set_read_timeout(Some(Duration::from_millis(800)));
+            let mut buf = [0u8; 64];
+            if let Ok(n) = s.read(&mut buf) {
+                let _ = s.write_all(&buf[..n]);
+            }
+        }
+    });
+
+    let addr = format!("127.0.0.1:{}", socks_port);
+    let res = (|| -> Result<String, String> {
+        let mut c = TcpStream::connect_timeout(
+            &addr.parse().map_err(|e| format!("Invalid SOCKS5 addr: {}", e))?,
+            Duration::from_millis(800),
+        )
+        .map_err(|e| format!("Could not connect to SOCKS5 {}: {}", addr, e))?;
+        let _ = c.set_read_timeout(Some(Duration::from_millis(900)));
+        let _ = c.set_write_timeout(Some(Duration::from_millis(900)));
+        // RFC 1928 greeting (NO AUTH)
+        c.write_all(&[0x05, 0x01, 0x00])
+            .map_err(|e| format!("SOCKS5 greeting failed: {}", e))?;
+        let mut r1 = [0u8; 2];
+        c.read_exact(&mut r1)
+            .map_err(|e| format!("SOCKS5 greeting reply failed: {}", e))?;
+        if r1 != [0x05, 0x00] {
+            return Err(format!("Unexpected SOCKS5 auth reply {:02x?}", r1));
+        }
+        // RFC 1928 CONNECT 127.0.0.1:echo_port
+        let pb = echo_port.to_be_bytes();
+        c.write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, pb[0], pb[1]])
+            .map_err(|e| format!("SOCKS5 CONNECT failed: {}", e))?;
+        let mut r2 = [0u8; 10];
+        c.read_exact(&mut r2)
+            .map_err(|e| format!("SOCKS5 CONNECT reply failed: {}", e))?;
+        if r2[0] != 0x05 || r2[1] != 0x00 {
+            return Err(format!("SOCKS5 CONNECT refused (REP=0x{:02x})", r2[1]));
+        }
+        let payload = b"RUSTSUITE-TCP-PROBE";
+        c.write_all(payload)
+            .map_err(|e| format!("SOCKS5 payload write failed: {}", e))?;
+        let mut echoed = vec![0u8; payload.len()];
+        c.read_exact(&mut echoed)
+            .map_err(|e| format!("SOCKS5 echo read failed: {}", e))?;
+        if echoed != payload {
+            return Err("SOCKS5 roundtrip payload mismatch".to_string());
+        }
+        Ok(format!(
+            "SOCKS5 {} relayed TCP roundtrip ({}B echo OK)",
+            addr,
+            payload.len()
+        ))
+    })();
+    // Wake echo thread if connect failed before reaching it
+    if res.is_err() {
+        let _ = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], echo_port)),
+            Duration::from_millis(100),
+        );
+    }
+    let _ = echo_thread.join();
+    match res {
+        Ok(msg) => (true, msg),
+        Err(err) => (false, err),
+    }
+}
+
 pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
     let port = active_proxy_listener_port(state);
     let proxy_listening = port.is_some();
     let proxy_url = port.map(|p| format!("http://127.0.0.1:{}", p));
+    let socks5_port = active_socks5_listener_port(state);
+    let socks5_listening = socks5_port.is_some();
+    let socks5_url = active_socks5_listener_url(state);
     let mode = current_capture_mode(state);
     let intercept_active = state.proxy.intercept_requests.load(Ordering::SeqCst)
         || state.proxy.intercept_responses.load(Ordering::SeqCst);
@@ -755,6 +939,7 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
     let ca_trusted = refresh_os_ca_trust(state);
     let cli_bridge_active = runtime_base_dir(state).join("proxy-active.env").exists();
     let system_proxy_active = state.mcp.capture.system_proxy_status().0;
+    let system_socks_active = state.mcp.capture.system_socks_enabled();
     let watchdog_active = state.mcp.capture.watchdog_active();
     let auto_bypassed_hosts = compute_auto_bypassed_hosts(state);
     let curl_backend = detect_curl_tls_backend();
@@ -763,6 +948,7 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
         CurlTlsBackend::OpenSslOrLibreSsl => "OpenSSL / LibreSSL (CA bundle)".to_string(),
     };
 
+    // 1. Live HTTP Proxy probe
     let (live_probe_ok, live_probe_detail) = if let Some(p) = port {
         let addr = format!("127.0.0.1:{}", p);
         match TcpStream::connect_timeout(
@@ -779,7 +965,7 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
                     let mut resp = String::new();
                     let _ = stream.read_to_string(&mut resp);
                     if resp.starts_with("HTTP/1.1 200") {
-                        (true, format!("Proxy listener {} responded 200 OK (/cert/spki)", addr))
+                        (true, format!("HTTP proxy {} responded 200 OK (/cert/spki)", addr))
                     } else {
                         (false, format!("Unexpected response from {}: {}", addr, resp.lines().next().unwrap_or("")))
                     }
@@ -792,6 +978,30 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
     } else {
         (false, "No HTTP proxy listener running.".to_string())
     };
+
+    // 2. Live TCP / SOCKS5 roundtrip probe
+    let (socks5_probe_ok, socks5_probe_detail) = if let Some(sp) = socks5_port {
+        probe_socks5_roundtrip(sp)
+    } else {
+        (
+            false,
+            "TCP (SOCKS5) capture is OFF — enable TCP capture to route raw TCP/gRPC/MQTT/DB traffic.".to_string(),
+        )
+    };
+
+    // 3. Installed AI plugins config file sync check
+    let ai_clients = if live_home_for_dotfiles(state).is_some() {
+        crate::ai_clients::list_clients_for_state(state)
+    } else {
+        Vec::new()
+    };
+    let plugins_connected_count = ai_clients.iter().filter(|c| c.connected).count();
+    let plugins_out_of_sync_names: Vec<String> = ai_clients
+        .iter()
+        .filter(|c| c.connected && !c.in_sync)
+        .map(|c| c.name.clone())
+        .collect();
+    let plugins_out_of_sync_count = plugins_out_of_sync_names.len();
 
     let mut hints = Vec::new();
     if !proxy_listening {
@@ -806,6 +1016,15 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
     if mode == CaptureMode::Cli && curl_backend == CurlTlsBackend::WindowsSchannel && !ca_trusted {
         hints.push("Windows built-in curl.exe uses Schannel (Windows Root Store). Click Trust CA so curl.exe verifies HTTPS cleanly.".to_string());
     }
+    if socks5_listening && !socks5_probe_ok {
+        hints.push(format!("SOCKS5 TCP probe failed: {}", socks5_probe_detail));
+    }
+    if plugins_out_of_sync_count > 0 {
+        hints.push(format!(
+            "Plugin config out of sync for {} — click Sync in Plugins tab to update port/token.",
+            plugins_out_of_sync_names.join(", ")
+        ));
+    }
     if !auto_bypassed_hosts.is_empty() {
         hints.push(format!(
             "{} host(s) were auto-bypassed after TLS handshake failures; click Clear & re-capture if any target is missing.",
@@ -813,7 +1032,12 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
         ));
     }
 
-    let ok = proxy_listening && live_probe_ok && ca_pem_exists && ca_bundle_exists;
+    let ok = proxy_listening
+        && live_probe_ok
+        && ca_pem_exists
+        && ca_bundle_exists
+        && (!socks5_listening || socks5_probe_ok)
+        && plugins_out_of_sync_count == 0;
 
     CaptureDiagnoseDto {
         ok,
@@ -827,11 +1051,19 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
         os_ca_trust_supported: os_ca_trust_supported(),
         cli_bridge_active,
         system_proxy_active,
+        system_socks_active,
         watchdog_active,
         curl_tls_backend: curl_backend_label,
         auto_bypassed_hosts,
         live_probe_ok,
         live_probe_detail,
+        socks5_listening,
+        socks5_url,
+        socks5_probe_ok,
+        socks5_probe_detail,
+        plugins_connected_count,
+        plugins_out_of_sync_count,
+        plugins_out_of_sync_names,
         hints,
     }
 }
@@ -845,6 +1077,14 @@ pub fn proxy_capture_set_mode(
 ) -> Result<crate::mcp::McpStatusDto, String> {
     let parsed = CaptureMode::parse(&mode)?;
     set_capture_mode(&state, parsed)
+}
+
+#[tauri::command]
+pub fn proxy_capture_set_tcp(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<crate::mcp::McpStatusDto, String> {
+    set_tcp_capture_enabled(&state, enabled)
 }
 
 #[tauri::command]
@@ -905,6 +1145,7 @@ mod platform_proxy_tests {
         let persisted = PersistedCaptureState {
             pid: std::process::id(),
             proxy_port: 8080,
+            socks_port: Some(1080),
             runtime_dir: runtime_dir.clone(),
             home_dir: Some(home_dir.clone()),
             managed_dotfiles: managed,
@@ -970,6 +1211,36 @@ mod platform_proxy_tests {
         );
         let openssl_txt = fs::read_to_string(&curlrc).unwrap();
         assert!(openssl_txt.contains("cacert ="), "OpenSSL .curlrc must include cacert: {}", openssl_txt);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn tcp_helper_files_generated_and_cleaned_with_socks5_lifecycle() {
+        let base = std::env::temp_dir().join(format!(
+            "rustsuite-tcp-helper-test-{}-{}",
+            std::process::id(),
+            crate::project::now_epoch_ms()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let pem = base.join("ca.pem");
+        let bundle = base.join("ca-bundle.pem");
+        fs::write(&pem, "CERT").unwrap();
+        fs::write(&bundle, "BUNDLE").unwrap();
+
+        dotfiles::sync_tcp_helper_files(&base, Some("socks5h://127.0.0.1:1089"), &pem, &bundle);
+        let pc = fs::read_to_string(base.join("proxychains.conf")).unwrap();
+        assert!(pc.contains("socks5 127.0.0.1 1089"));
+        #[cfg(unix)]
+        {
+            let wrapper = fs::read_to_string(base.join("bin").join("rustsuite-tcp")).unwrap();
+            assert!(wrapper.contains("socks5h://127.0.0.1:1089"));
+            assert!(wrapper.contains("proxychains4"));
+        }
+
+        dotfiles::sync_tcp_helper_files(&base, None, &pem, &bundle);
+        assert!(!base.join("proxychains.conf").exists());
+        assert!(!base.join("bin").join("rustsuite-tcp").exists());
 
         let _ = fs::remove_dir_all(&base);
     }

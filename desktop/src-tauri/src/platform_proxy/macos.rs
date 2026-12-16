@@ -18,6 +18,12 @@ pub struct MacProxyBackup {
     pub secure_enabled: bool,
     pub secure_server: String,
     pub secure_port: String,
+    #[serde(default)]
+    pub socks_enabled: bool,
+    #[serde(default)]
+    pub socks_server: String,
+    #[serde(default)]
+    pub socks_port: String,
     pub bypass_domains: Vec<String>,
 }
 
@@ -83,7 +89,10 @@ fn is_loopback_proxy_to_ports(enabled: bool, server: &str, port: &str, our_ports
         .unwrap_or(false)
 }
 
-pub fn capture_current_backups(our_ports: &[i32]) -> Result<Vec<MacProxyBackup>, String> {
+pub fn capture_current_backups(
+    our_ports: &[i32],
+    our_socks_ports: &[i32],
+) -> Result<Vec<MacProxyBackup>, String> {
     let services = list_active_services()?;
     if services.is_empty() {
         return Err("No active macOS network services found.".to_string());
@@ -98,6 +107,12 @@ pub fn capture_current_backups(our_ports: &[i32]) -> Result<Vec<MacProxyBackup>,
             .unwrap_or_default();
         let sec_s = Command::new("networksetup")
             .args(["-getsecurewebproxy", svc])
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default();
+        let socks_s = Command::new("networksetup")
+            .args(["-getsocksfirewallproxy", svc])
             .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
@@ -121,10 +136,19 @@ pub fn capture_current_backups(our_ports: &[i32]) -> Result<Vec<MacProxyBackup>,
         let raw_sec_en = parse_networksetup_kv(&sec_s, "Enabled").eq_ignore_ascii_case("yes");
         let raw_sec_srv = parse_networksetup_kv(&sec_s, "Server");
         let raw_sec_port = parse_networksetup_kv(&sec_s, "Port");
+        let raw_socks_en = parse_networksetup_kv(&socks_s, "Enabled").eq_ignore_ascii_case("yes");
+        let raw_socks_srv = parse_networksetup_kv(&socks_s, "Server");
+        let raw_socks_port = parse_networksetup_kv(&socks_s, "Port");
 
         // Never back up our own loopback proxy as the user's pre-existing proxy
         let web_is_ours = is_loopback_proxy_to_ports(raw_web_en, &raw_web_srv, &raw_web_port, our_ports);
         let sec_is_ours = is_loopback_proxy_to_ports(raw_sec_en, &raw_sec_srv, &raw_sec_port, our_ports);
+        let socks_is_ours = is_loopback_proxy_to_ports(
+            raw_socks_en,
+            &raw_socks_srv,
+            &raw_socks_port,
+            our_socks_ports,
+        );
         let bypass_is_ours = byp_list
             .iter()
             .any(|d| d == "api.deepseek.com" || d == "api.openai.com");
@@ -137,6 +161,9 @@ pub fn capture_current_backups(our_ports: &[i32]) -> Result<Vec<MacProxyBackup>,
             secure_enabled: if sec_is_ours { false } else { raw_sec_en },
             secure_server: if sec_is_ours { String::new() } else { raw_sec_srv },
             secure_port: if sec_is_ours { String::new() } else { raw_sec_port },
+            socks_enabled: if socks_is_ours { false } else { raw_socks_en },
+            socks_server: if socks_is_ours { String::new() } else { raw_socks_srv },
+            socks_port: if socks_is_ours { String::new() } else { raw_socks_port },
             bypass_domains: if web_is_ours && bypass_is_ours {
                 Vec::new()
             } else {
@@ -150,6 +177,7 @@ pub fn capture_current_backups(our_ports: &[i32]) -> Result<Vec<MacProxyBackup>,
 pub fn apply_system_proxy(
     backups: &[MacProxyBackup],
     proxy_port: i32,
+    socks_port: Option<u16>,
     bypass_llm_apis: bool,
 ) -> Result<(), String> {
     let mut bypass_domains: Vec<String> = vec![
@@ -181,6 +209,33 @@ pub fn apply_system_proxy(
             restore_system_proxy(backups);
             return Err(format!("Failed to enable HTTPS system proxy on '{}'.", b.service));
         }
+        if let Some(sp) = socks_port {
+            let sp_s = sp.to_string();
+            let st3 = Command::new("networksetup")
+                .args(["-setsocksfirewallproxy", &b.service, "127.0.0.1", &sp_s])
+                .status()
+                .map_err(|e| format!("networksetup -setsocksfirewallproxy failed: {}", e))?;
+            if !st3.success() {
+                restore_system_proxy(backups);
+                return Err(format!(
+                    "Failed to enable SOCKS5 system proxy on '{}'.",
+                    b.service
+                ));
+            }
+        } else if b.socks_enabled && !b.socks_server.is_empty() && !b.socks_port.is_empty() {
+            let _ = Command::new("networksetup")
+                .args([
+                    "-setsocksfirewallproxy",
+                    &b.service,
+                    &b.socks_server,
+                    &b.socks_port,
+                ])
+                .status();
+        } else {
+            let _ = Command::new("networksetup")
+                .args(["-setsocksfirewallproxystate", &b.service, "off"])
+                .status();
+        }
         let mut byp_args: Vec<&str> = vec!["-setproxybypassdomains", &b.service];
         for d in &bypass_domains {
             byp_args.push(d.as_str());
@@ -210,6 +265,20 @@ pub fn restore_system_proxy(backups: &[MacProxyBackup]) {
                 .args(["-setsecurewebproxystate", &b.service, "off"])
                 .status();
         }
+        if b.socks_enabled && !b.socks_server.is_empty() && !b.socks_port.is_empty() {
+            let _ = Command::new("networksetup")
+                .args([
+                    "-setsocksfirewallproxy",
+                    &b.service,
+                    &b.socks_server,
+                    &b.socks_port,
+                ])
+                .status();
+        } else {
+            let _ = Command::new("networksetup")
+                .args(["-setsocksfirewallproxystate", &b.service, "off"])
+                .status();
+        }
         if b.bypass_domains.is_empty() {
             let _ = Command::new("networksetup")
                 .args(["-setproxybypassdomains", &b.service, "Empty"])
@@ -224,7 +293,7 @@ pub fn restore_system_proxy(backups: &[MacProxyBackup]) {
     }
 }
 
-pub fn recover_orphaned_system_proxy(our_ports: &[i32]) -> bool {
+pub fn recover_orphaned_system_proxy(our_ports: &[i32], our_socks_ports: &[i32]) -> bool {
     let mut recovered = false;
     if let Ok(services) = list_active_services() {
         for svc in services {
@@ -236,6 +305,12 @@ pub fn recover_orphaned_system_proxy(our_ports: &[i32]) -> bool {
                 .unwrap_or_default();
             let sec_s = Command::new("networksetup")
                 .args(["-getsecurewebproxy", &svc])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            let socks_s = Command::new("networksetup")
+                .args(["-getsocksfirewallproxy", &svc])
                 .output()
                 .ok()
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
@@ -252,6 +327,12 @@ pub fn recover_orphaned_system_proxy(our_ports: &[i32]) -> bool {
                 &parse_networksetup_kv(&sec_s, "Port"),
                 our_ports,
             );
+            let socks_ours = is_loopback_proxy_to_ports(
+                parse_networksetup_kv(&socks_s, "Enabled").eq_ignore_ascii_case("yes"),
+                &parse_networksetup_kv(&socks_s, "Server"),
+                &parse_networksetup_kv(&socks_s, "Port"),
+                our_socks_ports,
+            );
             if web_ours {
                 let _ = Command::new("networksetup")
                     .args(["-setwebproxystate", &svc, "off"])
@@ -264,7 +345,13 @@ pub fn recover_orphaned_system_proxy(our_ports: &[i32]) -> bool {
                     .status();
                 recovered = true;
             }
-            if web_ours || sec_ours {
+            if socks_ours {
+                let _ = Command::new("networksetup")
+                    .args(["-setsocksfirewallproxystate", &svc, "off"])
+                    .status();
+                recovered = true;
+            }
+            if web_ours || sec_ours || socks_ours {
                 let byp_s = Command::new("networksetup")
                     .args(["-getproxybypassdomains", &svc])
                     .output()
@@ -382,9 +469,19 @@ pub fn launch_proxy_terminal(
     script.push_str(&format!("export CURL_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
     script.push_str(&format!("export NODE_EXTRA_CA_CERTS=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
     script.push_str("export NODE_USE_ENV_PROXY=\"1\"\n");
+    let bin_dir = runtime_dir.join("bin");
+    script.push_str(&format!(
+        "case \":$PATH:\" in *\":{}:\"*) ;; *) export PATH=\"{}:$PATH\" ;; esac\n",
+        shell_escape_double_quoted(&bin_dir.to_string_lossy()),
+        shell_escape_double_quoted(&bin_dir.to_string_lossy())
+    ));
     script.push_str("clear\n");
     script.push_str("echo \"============================================================\"\n");
-    script.push_str(&format!("echo \" Rust Suite Proxy Terminal  |  {}\"\n", proxy_url));
+    script.push_str(&format!("echo \" Rust Suite Proxy Terminal  |  HTTP {}\"\n", proxy_url));
+    if let Some(s) = socks5_url {
+        script.push_str(&format!("echo \" TCP / SOCKS5 Capture       |  {}\"\n", s));
+        script.push_str("echo \" Raw TCP helper: rustsuite-tcp <command>\"\n");
+    }
     script.push_str("echo \" curl, python, node, go, and AI agents route automatically.\"\n");
     script.push_str("echo \" Close this window to return to direct networking.\"\n");
     script.push_str("echo \"============================================================\"\n");

@@ -11851,6 +11851,9 @@ fn main() {
     });
     sync_effective_tls_passthrough(&state);
     mcp::recover_stale_proxy_state_on_startup(&state);
+    if state.mcp.config.read().unwrap().tcp_capture_enabled {
+        let _ = tcp_proxy::ensure_managed_socks5_listener(&state);
+    }
     mcp::sync_live_agent_files(&state);
 
     let state_for_exit = Arc::clone(&state);
@@ -12010,9 +12013,11 @@ fn main() {
             mcp::mcp_set_os_ca_trust,
             mcp::mcp_clear_auto_bypassed_hosts,
             platform_proxy::proxy_capture_set_mode,
+            platform_proxy::proxy_capture_set_tcp,
             platform_proxy::proxy_launch_terminal,
             platform_proxy::proxy_capture_diagnose,
             ai_clients::ai_clients_list,
+            ai_clients::ai_clients_sync_all,
             ai_clients::ai_client_toggle,
             mcp::mcp_rotate_token,
             mcp::mcp_logs_list,

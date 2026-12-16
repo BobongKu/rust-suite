@@ -14,6 +14,8 @@ use std::sync::Condvar;
 const MAX_TCP_HISTORY: usize = 2000;
 const TCP_CODEC_KEY: &str = "tcp.codec.v2.json";
 const TCP_CODEC_PROFILES_KEY: &str = "tcp.codec.profiles.v1.json";
+pub const MANAGED_SOCKS5_NAME: &str = "Managed SOCKS5 Capture";
+pub const DEFAULT_SOCKS5_PORT: u16 = 1080;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1064,7 +1066,8 @@ fn accept_client_tls(
 ) -> io::Result<(StreamEndpoint, String)> {
     let _ = sock.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = sock.set_write_timeout(Some(Duration::from_secs(5)));
-    let mut peek_buf = [0u8; 512];
+    // Peek up to 2048 bytes so post-quantum TLS 1.3 ClientHellos (e.g. X25519MLKEM768) still yield SNI.
+    let mut peek_buf = [0u8; 2048];
     let sni = match sock.peek(&mut peek_buf) {
         Ok(n) if n > 5 => protocols::extract_tls_sni(&peek_buf[..n]),
         _ => None,
@@ -1092,6 +1095,7 @@ fn connect_upstream(
     host: &str,
     port: u16,
     use_tls: bool,
+    tls_sni_override: Option<&str>,
     timeout_ms: u64,
 ) -> io::Result<StreamEndpoint> {
     let addr_str = format!("{}:{}", host, port);
@@ -1106,12 +1110,16 @@ fn connect_upstream(
     }
     let _ = sock.set_read_timeout(Some(Duration::from_millis(timeout_ms)));
     let _ = sock.set_write_timeout(Some(Duration::from_millis(timeout_ms)));
-    let cli_cfg = network_config::context(host, &[])?;
-    let server_name = if let Ok(ip) = host.parse::<IpAddr>() {
+    let sni_host = tls_sni_override
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(host);
+    let cli_cfg = network_config::context(sni_host, &[])?;
+    let server_name = if let Ok(ip) = sni_host.parse::<IpAddr>() {
         ServerName::IpAddress(ip.into())
     } else {
-        ServerName::try_from(host.to_string())
-            .map_err(|e| io::Error::other(format!("Invalid TLS server name '{}': {}", host, e)))?
+        ServerName::try_from(sni_host.to_string())
+            .map_err(|e| io::Error::other(format!("Invalid TLS server name '{}': {}", sni_host, e)))?
     };
     let mut conn = rustls::ClientConnection::new(cli_cfg, server_name)
         .map_err(|e| io::Error::other(format!("TLS client init failed: {}", e)))?;
@@ -1194,49 +1202,78 @@ fn handle_tcp_connection(
 
     let result: io::Result<()> = (|| {
         let mut passthrough_bypass = false;
-        let (target_host, target_port, is_tls_client, is_tls_upstream) = if cfg.mode == "socks5" {
-            let (h, p) = perform_socks5_handshake(&mut client_raw)?;
-            let pt_entries = TlsPassThrough::entries(&state.ctx.settings());
-            if TlsPassThrough::matches(&pt_entries, &h, p as i32) {
-                passthrough_bypass = true;
-                (h, p, false, false)
-            } else {
-                // Auto-detect TLS ClientHello if MITM TLS is enabled on SOCKS5 listener
-                let mut auto_tls = false;
-                if cfg.client_tls {
-                    let _ = client_raw.set_read_timeout(Some(Duration::from_millis(300)));
-                    let mut peek = [0u8; 3];
-                    if let Ok(n) = client_raw.peek(&mut peek) {
-                        if n >= 2 && peek[0] == 0x16 && peek[1] == 0x03 {
-                            auto_tls = true;
+        let (target_host, target_port, is_tls_client, is_tls_upstream, peeked_sni) =
+            if cfg.mode == "socks5" {
+                let (h, p) = perform_socks5_handshake(&mut client_raw)?;
+                let pt_entries = TlsPassThrough::entries(&state.ctx.settings());
+                if TlsPassThrough::matches(&pt_entries, &h, p as i32) {
+                    passthrough_bypass = true;
+                    (h, p, false, false, None)
+                } else {
+                    // Rama PeekRouter pattern: peek up to 2048 bytes to detect TLS ClientHello and
+                    // extract SNI BEFORE deciding MITM vs blind passthrough (covers IP-based TLS).
+                    let mut auto_tls = false;
+                    let mut sni: Option<String> = None;
+                    if cfg.client_tls {
+                        let _ = client_raw.set_read_timeout(Some(Duration::from_millis(250)));
+                        let mut peek = [0u8; 2048];
+                        if let Ok(n) = client_raw.peek(&mut peek) {
+                            if n >= 2 && peek[0] == 0x16 && peek[1] == 0x03 {
+                                auto_tls = true;
+                                if n > 5 {
+                                    sni = protocols::extract_tls_sni(&peek[..n]);
+                                }
+                            }
+                        }
+                        let _ = client_raw.set_read_timeout(None);
+                    }
+                    if let Some(ref sni_name) = sni {
+                        if TlsPassThrough::matches(&pt_entries, sni_name, p as i32) {
+                            passthrough_bypass = true;
+                            auto_tls = false;
                         }
                     }
-                    let _ = client_raw.set_read_timeout(None);
+                    let up_tls = !passthrough_bypass && (auto_tls || cfg.upstream_tls);
+                    (h, p, auto_tls, up_tls, sni)
                 }
-                (h, p, auto_tls, auto_tls || cfg.upstream_tls)
-            }
-        } else {
-            (
-                cfg.target_host.clone(),
-                cfg.target_port,
-                cfg.client_tls,
-                cfg.upstream_tls,
-            )
-        };
+            } else {
+                (
+                    cfg.target_host.clone(),
+                    cfg.target_port,
+                    cfg.client_tls,
+                    cfg.upstream_tls,
+                    None,
+                )
+            };
 
-        let target_label = format!("{}:{}", target_host, target_port);
+        let display_host = peeked_sni
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&target_host);
+        let target_label = format!("{}:{}", display_host, target_port);
         let (mut client_ep, sni_host) = if is_tls_client {
-            accept_client_tls(&state, client_raw, &target_host)?
+            accept_client_tls(&state, client_raw, display_host)?
         } else {
-            (StreamEndpoint::Plain(client_raw), target_host.clone())
+            (StreamEndpoint::Plain(client_raw), display_host.to_string())
         };
 
-        let upstream_host = if !target_host.is_empty() {
+        let upstream_dial_host = if !target_host.is_empty() {
             target_host.clone()
         } else {
-            sni_host
+            sni_host.clone()
         };
-        let mut upstream_ep = connect_upstream(&upstream_host, target_port, is_tls_upstream, 8000)?;
+        let upstream_sni = if !sni_host.trim().is_empty() && sni_host.parse::<IpAddr>().is_err() {
+            Some(sni_host.as_str())
+        } else {
+            peeked_sni.as_deref()
+        };
+        let mut upstream_ep = connect_upstream(
+            &upstream_dial_host,
+            target_port,
+            is_tls_upstream,
+            upstream_sni,
+            8000,
+        )?;
 
         client_ep.set_nonblocking(true)?;
         upstream_ep.set_nonblocking(true)?;
@@ -1743,6 +1780,123 @@ pub fn restore_tcp_session(state: &AppState, saved: &SavedTcpSessionDto) {
         .emit_event("tcp-status-changed", current_tcp_status(state));
 }
 
+pub fn pick_free_loopback_port(preferred: u16) -> u16 {
+    let start = if preferred == 0 {
+        DEFAULT_SOCKS5_PORT
+    } else {
+        preferred
+    };
+    let end = start.saturating_add(50);
+    for port in start..=end {
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+    0 // fall back to OS ephemeral port
+}
+
+/// Ensures at least one SOCKS5 TCP capture listener is running (auto-creating a managed
+/// `127.0.0.1:1080` listener with auto-TLS MITM if none exists).
+pub fn ensure_managed_socks5_listener(state: &Arc<AppState>) -> Result<TcpListenerDto, String> {
+    let existing = list_tcp_listeners(state);
+    if let Some(running) = existing.iter().find(|l| l.running && l.mode == "socks5") {
+        return Ok(running.clone());
+    }
+
+    // Re-start an existing stopped managed/custom SOCKS5 listener if present
+    if let Some(stopped) = existing
+        .iter()
+        .find(|l| l.mode == "socks5" && l.name == MANAGED_SOCKS5_NAME)
+        .or_else(|| existing.iter().find(|l| l.mode == "socks5"))
+    {
+        let id = stopped.id;
+        let (cfg, ac, pc) = {
+            let list = state.tcp.listeners.lock().unwrap();
+            let entry = list
+                .iter()
+                .find(|l| l.id == id)
+                .ok_or_else(|| "SOCKS5 listener vanished".to_string())?;
+            (
+                entry.config.clone(),
+                Arc::clone(&entry.active_connections),
+                Arc::clone(&entry.total_packets),
+            )
+        };
+        let mut start_cfg = cfg;
+        if start_cfg.listen_port > 0
+            && TcpListener::bind((start_cfg.bind_host.as_str(), start_cfg.listen_port)).is_err()
+        {
+            start_cfg.listen_port = pick_free_loopback_port(DEFAULT_SOCKS5_PORT);
+        }
+        let (sf, actual_port) = spawn_listener_thread(Arc::clone(state), id, start_cfg, ac, pc)?;
+        {
+            let mut list = state.tcp.listeners.lock().unwrap();
+            if let Some(entry) = list.iter_mut().find(|l| l.id == id) {
+                entry.config.listen_port = actual_port;
+                entry.stop_flag = Some(sf);
+                entry.running = true;
+                entry.last_error = None;
+            }
+        }
+        let updated = list_tcp_listeners(state);
+        state.tcp.emit_event("tcp-listeners-updated", updated.clone());
+        state.tcp.emit_event("tcp-status-changed", current_tcp_status(state));
+        return updated
+            .into_iter()
+            .find(|l| l.id == id)
+            .ok_or_else(|| "Managed SOCKS5 listener missing after start".to_string());
+    }
+
+    let port = pick_free_loopback_port(DEFAULT_SOCKS5_PORT);
+    let created = add_and_start_listener(
+        state,
+        TcpListenerConfigDto {
+            name: MANAGED_SOCKS5_NAME.to_string(),
+            mode: "socks5".to_string(),
+            bind_host: "127.0.0.1".to_string(),
+            listen_port: port,
+            target_host: String::new(),
+            target_port: 0,
+            client_tls: true,
+            upstream_tls: false,
+            protocol: "auto".to_string(),
+            framing: "auto".to_string(),
+            codec: TcpCodecConfigDto::default(),
+        },
+        true,
+    )?;
+    state
+        .tcp
+        .emit_event("tcp-listeners-updated", list_tcp_listeners(state));
+    Ok(created)
+}
+
+/// Stops any running managed SOCKS5 listener created by Agent/TCP Capture.
+pub fn stop_managed_socks5_listener(state: &Arc<AppState>) {
+    let mut changed = false;
+    {
+        let mut list = state.tcp.listeners.lock().unwrap();
+        for l in list.iter_mut() {
+            if l.running && l.config.mode == "socks5" && l.config.name == MANAGED_SOCKS5_NAME {
+                if let Some(sf) = l.stop_flag.take() {
+                    sf.store(true, Ordering::SeqCst);
+                }
+                l.running = false;
+                l.last_error = None;
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        state
+            .tcp
+            .emit_event("tcp-listeners-updated", list_tcp_listeners(state));
+        state
+            .tcp
+            .emit_event("tcp-status-changed", current_tcp_status(state));
+    }
+}
+
 pub fn stop_all_tcp_listeners(state: &AppState) {
     let mut list = state.tcp.listeners.lock().unwrap();
     for l in list.iter_mut() {
@@ -1826,7 +1980,7 @@ pub fn execute_tcp_repeater(
     let timeout_ms = req.read_timeout_ms.unwrap_or(1500).clamp(150, 15_000);
     let max_read = req.max_read_bytes.unwrap_or(256 * 1024).clamp(1024, 4 * 1024 * 1024);
 
-    let mut ep = match connect_upstream(req.host.trim(), req.port, req.tls, 5000) {
+    let mut ep = match connect_upstream(req.host.trim(), req.port, req.tls, None, 5000) {
         Ok(ep) => ep,
         Err(e) => {
             return TcpRepeaterResponseDto {
@@ -2605,6 +2759,43 @@ mod tcp_proxy_tests {
                 .grpc
                 .as_ref()
                 .is_some_and(|g| g.fields[0].string_value.as_deref() == Some("hello-grpc"))));
+
+        stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn managed_socks5_listener_starts_reuses_and_stops_cleanly() {
+        let state = make_tcp_test_state();
+        let first = ensure_managed_socks5_listener(&state).expect("ensure managed socks5");
+        assert!(first.running);
+        assert_eq!(first.mode, "socks5");
+        assert!(first.client_tls);
+        assert!(first.listen_port > 0);
+
+        // Calling ensure again reuses the running listener without creating duplicates
+        let second = ensure_managed_socks5_listener(&state).expect("reuse managed socks5");
+        assert_eq!(first.id, second.id);
+        assert_eq!(list_tcp_listeners(&state).len(), 1);
+
+        stop_managed_socks5_listener(&state);
+        let after_stop = list_tcp_listeners(&state);
+        assert_eq!(after_stop.len(), 1);
+        assert!(!after_stop[0].running);
+
+        // Starting again restarts the same managed listener
+        let restarted = ensure_managed_socks5_listener(&state).expect("restart managed socks5");
+        assert_eq!(restarted.id, first.id);
+        assert!(restarted.running);
+
+        // Live 3-point capture diagnostics must verify real RFC 1928 SOCKS5 TCP roundtrip
+        let diag = crate::platform_proxy::diagnose_capture(&state);
+        assert!(diag.socks5_listening);
+        assert!(
+            diag.socks5_probe_ok,
+            "SOCKS5 roundtrip probe must pass: {}",
+            diag.socks5_probe_detail
+        );
+        assert!(diag.socks5_probe_detail.contains("relayed TCP roundtrip"));
 
         stop_all_tcp_listeners(&state);
     }
