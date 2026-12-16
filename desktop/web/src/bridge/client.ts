@@ -1,4 +1,6 @@
 import type {
+  AiClientDto,
+  AiClientToggleResultDto,
   AlertItem,
   AttackSurfaceSnapshotDto,
   BrowserEngineInfoDto,
@@ -4477,6 +4479,28 @@ export const backend = {
     };
   },
 
+  async aiClientsList(): Promise<AiClientDto[]> {
+    if (isTauri()) return tauriInvoke("ai_clients_list");
+    return previewAiClients.map((c) => ({ ...c }));
+  },
+
+  async aiClientToggle(id: string, connect: boolean): Promise<AiClientToggleResultDto> {
+    if (isTauri()) return tauriInvoke("ai_client_toggle", { id, connect });
+    if (connect) {
+      previewMcpRunning = true;
+      previewMcpConfig = { ...previewMcpConfig, autoStart: true };
+    }
+    previewAiClients = previewAiClients.map((c) =>
+      c.id === id ? { ...c, connected: connect, detected: connect ? true : c.detected } : c,
+    );
+    const st = buildPreviewMcpStatus();
+    emitLocal("mcp-status-changed", st);
+    return {
+      clients: previewAiClients.map((c) => ({ ...c })),
+      mcpStatus: st,
+    };
+  },
+
   async mcpRotateToken(): Promise<McpStatusDto> {
     if (isTauri()) return tauriInvoke("mcp_rotate_token");
     previewMcpConfig = {
@@ -6459,6 +6483,14 @@ let previewMcpLogs: McpLogEntryDto[] = [
 let previewSystemProxyEnabled = false;
 let previewCaTrustedInOs = false;
 let previewAutoBypassedHosts: string[] = [];
+let previewAiClients: AiClientDto[] = [
+  { id: "claude-code", name: "Claude Code", detected: true, connected: false, configPath: "~/.claude.json" },
+  { id: "dsh", name: "DSH (DeepSeek)", detected: true, connected: false, configPath: "~/.dsh/cordis.patch.yml" },
+  { id: "gemini", name: "Gemini / Antigravity", detected: true, connected: false, configPath: "~/.gemini/settings.json" },
+  { id: "cursor", name: "Cursor", detected: false, connected: false, configPath: "~/.cursor/mcp.json" },
+  { id: "codex", name: "Codex CLI", detected: false, connected: false, configPath: "~/.codex/config.toml" },
+  { id: "windsurf", name: "Windsurf", detected: false, connected: false, configPath: "~/.codeium/windsurf/mcp_config.json" },
+];
 let previewMcpConfig: McpConfigDto = {
   host: "127.0.0.1",
   port: 9877,

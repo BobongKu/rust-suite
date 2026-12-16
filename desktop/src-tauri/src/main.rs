@@ -48,6 +48,7 @@ use rustsuite_core::proxy::proxy_rule::ProxyRule;
 use rustsuite_core::proxy::proxy_server::{Observer as ProxyObserver, ProxyServer};
 use rustsuite_core::proxy::tls_pass_through::TlsPassThrough;
 
+mod ai_clients;
 mod attack_surface;
 mod browser_cdp;
 mod browser_home;
@@ -12011,6 +12012,8 @@ fn main() {
             platform_proxy::proxy_capture_set_mode,
             platform_proxy::proxy_launch_terminal,
             platform_proxy::proxy_capture_diagnose,
+            ai_clients::ai_clients_list,
+            ai_clients::ai_client_toggle,
             mcp::mcp_rotate_token,
             mcp::mcp_logs_list,
             mcp::mcp_logs_clear,

@@ -695,6 +695,19 @@ export type McpRiskLevel = "read" | "write" | "active";
 export type McpProfileId = "core" | "surface" | "web" | "tcp" | "browser" | "full";
 export type CaptureMode = "off" | "cli" | "system";
 
+export interface AiClientDto {
+  id: string;
+  name: string;
+  detected: boolean;
+  connected: boolean;
+  configPath: string;
+}
+
+export interface AiClientToggleResultDto {
+  clients: AiClientDto[];
+  mcpStatus: McpStatusDto;
+}
+
 export interface CaptureDiagnoseDto {
   ok: boolean;
   captureMode: CaptureMode;

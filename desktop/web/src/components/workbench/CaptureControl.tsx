@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
+  ChevronRight,
   Globe,
   ShieldCheck,
   Terminal,
@@ -35,6 +36,7 @@ export function CaptureControl({
 }: CaptureControlProps) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
+  const [showOptions, setShowOptions] = React.useState(false);
   const [modeBusy, setModeBusy] = React.useState(false);
   const [caBusy, setCaBusy] = React.useState(false);
   const [clearBusy, setClearBusy] = React.useState(false);
@@ -43,13 +45,13 @@ export function CaptureControl({
   const [terminalNote, setTerminalNote] = React.useState<string | null>(null);
   const [localError, setLocalError] = React.useState<string | null>(null);
 
-  const mode: CaptureMode = status.captureMode ?? (
-    status.systemProxyEnabled
+  const mode: CaptureMode =
+    status.captureMode ??
+    (status.systemProxyEnabled
       ? "system"
       : status.config.agentProxyEnabled
         ? "cli"
-        : "off"
-  );
+        : "off");
 
   const isActive = mode !== "off";
   const needsAttention =
@@ -65,7 +67,6 @@ export function CaptureControl({
     [onNotifyError],
   );
 
-  // Refresh live OS CA trust & status when popover opens
   const handleOpenChange = React.useCallback(
     (nextOpen: boolean) => {
       setOpen(nextOpen);
@@ -145,7 +146,7 @@ export function CaptureControl({
     try {
       const app = await backend.proxyLaunchTerminal();
       setTerminalNote(t("capture.terminalLaunched", { app }));
-      window.setTimeout(() => setTerminalNote(null), 3200);
+      window.setTimeout(() => setTerminalNote(null), 3000);
     } catch (err) {
       reportError(err);
     }
@@ -225,36 +226,36 @@ export function CaptureControl({
             )}
             aria-hidden="true"
           />
-          <span className="max-w-[120px] truncate">{pillLabel}</span>
+          <span className="max-w-[116px] truncate">{pillLabel}</span>
           <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent align="end" className="w-[360px] p-0">
+      <PopoverContent align="end" className="w-[316px] p-0">
         <div className="divide-y divide-border">
-          {/* Header */}
-          <div className="flex items-center justify-between gap-2 bg-[var(--chrome)] px-3.5 py-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-semibold text-foreground">
-                {t("capture.title")}
-              </span>
+          {/* 1. Compact Header */}
+          <div className="flex items-center justify-between gap-2 bg-[var(--chrome)] px-3 py-2">
+            <span className="text-xs font-semibold text-foreground">
+              {t("capture.title")}
+            </span>
+            <div className="flex items-center gap-1.5">
               {status.watchdogActive && (
-                <span className="inline-flex items-center gap-1 rounded-sm border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
                   <ShieldCheck className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
                   <span>{t("capture.watchdogOn")}</span>
                 </span>
               )}
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                {status.proxyUrl ? status.proxyUrl.replace(/^http:\/\//, "") : t("shell.stopped")}
+              </span>
             </div>
-            <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-              {status.proxyUrl ? status.proxyUrl.replace(/^http:\/\//, "") : t("shell.stopped")}
-            </span>
           </div>
 
-          {/* 3-Mode Radio Group */}
+          {/* 2. Clean 3-Mode Selector */}
           <div
             role="radiogroup"
             aria-label={t("capture.modeGroupLabel")}
-            className="space-y-1 p-2"
+            className="space-y-0.5 p-1.5"
           >
             {modes.map((opt) => {
               const selected = mode === opt.id;
@@ -283,18 +284,18 @@ export function CaptureControl({
                   >
                     {selected && <span className="h-1.5 w-1.5 rounded-full bg-foreground" />}
                   </span>
-                  <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
                       <span className="text-xs font-medium text-foreground">
                         {opt.title}
                       </span>
                       {opt.badge && (
-                        <span className="rounded-sm border border-border bg-background px-1.5 py-0.2 text-[10px] font-medium text-muted-foreground">
+                        <span className="rounded-sm border border-border bg-background px-1.5 text-[10px] font-medium text-muted-foreground">
                           {opt.badge}
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
                       {opt.desc}
                     </p>
                   </div>
@@ -303,7 +304,7 @@ export function CaptureControl({
             })}
           </div>
 
-          {/* Isolated 100%-Guaranteed Launchers */}
+          {/* 3. One-Click Isolated Launchers */}
           <div className="space-y-1.5 px-3 py-2.5">
             <div className="grid grid-cols-2 gap-2">
               <Button
@@ -344,118 +345,150 @@ export function CaptureControl({
             )}
           </div>
 
-          {/* Trust, LLM Protection & Live Self-Check */}
-          <div className="divide-y divide-border bg-[var(--chrome)]/40 text-xs">
-            {/* OS CA Trust */}
-            {status.osCaTrustSupported && (
-              <div className="flex items-center justify-between gap-2 px-3.5 py-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 shrink-0 rounded-full",
-                      status.caTrustedInOs ? "bg-[var(--ok-fg)]" : "bg-[var(--warn-fg)]",
+          {/* 4. Quiet 1-Line Footer + Progressive Disclosure Options */}
+          <div className="bg-[var(--chrome)]/40">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {status.osCaTrustSupported && (
+                  <>
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        status.caTrustedInOs ? "bg-[var(--ok-fg)]" : "bg-[var(--warn-fg)]",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate text-[11px] text-muted-foreground">
+                      {status.caTrustedInOs
+                        ? t("capture.caReadyShort")
+                        : t("capture.caMissingShort")}
+                    </span>
+                    {!status.caTrustedInOs && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={caBusy}
+                        onClick={() => void handleToggleOsCaTrust(true)}
+                        className="ml-1 h-5 px-1.5 text-[11px]"
+                      >
+                        {caBusy ? t("mcp.caTrustBusy") : t("mcp.caTrustBtn")}
+                      </Button>
                     )}
-                    aria-hidden="true"
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                aria-expanded={showOptions}
+                onClick={() => setShowOptions((v) => !v)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span>{t("capture.optionsToggle")}</span>
+                {showOptions ? (
+                  <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+
+            {showOptions && (
+              <div className="divide-y divide-border border-t border-border text-xs">
+                <label className="flex cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-foreground">
+                      {t("capture.bypassLlmLabel")}
+                    </div>
+                    <div className="truncate text-[11px] text-muted-foreground">
+                      {t("capture.bypassLlmShort")}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={status.config.bypassLlmApis}
+                    onCheckedChange={(checked) => void handleToggleBypassLlm(checked)}
+                    aria-label={t("capture.bypassLlmLabel")}
                   />
-                  <span className="truncate font-medium text-foreground">
-                    {status.caTrustedInOs
-                      ? t("mcp.caTrustedBadge")
-                      : t("mcp.caUntrustedBadge")}
-                  </span>
+                </label>
+
+                {status.osCaTrustSupported && status.caTrustedInOs && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2">
+                    <span className="text-xs text-muted-foreground">
+                      {t("mcp.caTrustedBadge")}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      disabled={caBusy}
+                      onClick={() => void handleToggleOsCaTrust(false)}
+                      className="h-6 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      {caBusy ? t("mcp.caTrustBusy") : t("mcp.caUntrustBtn")}
+                    </Button>
+                  </div>
+                )}
+
+                <div className="space-y-2 px-3 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <Activity className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>{t("capture.diagnoseLabel")}</span>
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={diagBusy}
+                      onClick={() => void handleRunDiagnose()}
+                      className="h-6 px-2 text-xs"
+                    >
+                      {diagBusy ? t("capture.diagnoseRunning") : t("capture.diagnoseBtn")}
+                    </Button>
+                  </div>
+                  {diag && (
+                    <div className="space-y-1 rounded-md border border-border bg-background p-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full",
+                              diag.ok && diag.hints.length === 0
+                                ? "bg-[var(--ok-fg)]"
+                                : "bg-[var(--warn-fg)]",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {diag.ok && diag.hints.length === 0
+                              ? t("capture.diagnoseOk")
+                              : t("capture.diagnoseWarn")}
+                          </span>
+                        </span>
+                        <span className="font-mono text-muted-foreground">
+                          {diag.curlTlsBackend}
+                        </span>
+                      </div>
+                      <div className="font-mono text-muted-foreground break-all">
+                        {diag.liveProbeDetail}
+                      </div>
+                      {diag.hints.map((hint, idx) => (
+                        <div key={idx} className="text-[var(--warn-fg)] leading-snug">
+                          • {hint}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={caBusy}
-                  onClick={() => void handleToggleOsCaTrust(!status.caTrustedInOs)}
-                  className="h-6 shrink-0 px-2 text-xs"
-                >
-                  {caBusy
-                    ? t("mcp.caTrustBusy")
-                    : status.caTrustedInOs
-                      ? t("mcp.caUntrustBtn")
-                      : t("mcp.caTrustBtn")}
-                </Button>
               </div>
             )}
-
-            {/* Bypass LLM APIs */}
-            <label className="flex cursor-pointer items-center justify-between gap-3 px-3.5 py-2">
-              <div className="min-w-0">
-                <div className="font-medium text-foreground">
-                  {t("capture.bypassLlmLabel")}
-                </div>
-                <div className="truncate text-[11px] text-muted-foreground">
-                  {t("capture.bypassLlmShort")}
-                </div>
-              </div>
-              <Switch
-                checked={status.config.bypassLlmApis}
-                onCheckedChange={(checked) => void handleToggleBypassLlm(checked)}
-                aria-label={t("capture.bypassLlmLabel")}
-              />
-            </label>
-
-            {/* Live Self-Check */}
-            <div className="px-3.5 py-2 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 font-medium text-foreground">
-                  <Activity className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                  <span>{t("capture.diagnoseLabel")}</span>
-                </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  disabled={diagBusy}
-                  onClick={() => void handleRunDiagnose()}
-                  className="h-6 px-2 text-xs"
-                >
-                  {diagBusy ? t("capture.diagnoseRunning") : t("capture.diagnoseBtn")}
-                </Button>
-              </div>
-
-              {diag && (
-                <div className="space-y-1.5 rounded-md border border-border bg-background p-2 text-[11px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          diag.ok && diag.hints.length === 0
-                            ? "bg-[var(--ok-fg)]"
-                            : "bg-[var(--warn-fg)]",
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {diag.ok && diag.hints.length === 0
-                          ? t("capture.diagnoseOk")
-                          : t("capture.diagnoseWarn")}
-                      </span>
-                    </span>
-                    <span className="font-mono text-muted-foreground">
-                      {diag.curlTlsBackend}
-                    </span>
-                  </div>
-                  <div className="font-mono text-muted-foreground break-all">
-                    {diag.liveProbeDetail}
-                  </div>
-                  {diag.hints.map((hint, idx) => (
-                    <div key={idx} className="text-[var(--warn-fg)] leading-relaxed">
-                      • {hint}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
 
           {/* Conditional Auto-Bypassed Warning */}
           {status.autoBypassedHosts.length > 0 && (
-            <div className="flex items-center justify-between gap-2 bg-[var(--warn-bg)] px-3.5 py-2 text-xs text-[var(--warn-fg)]">
-              <div className="flex min-w-0 items-start gap-2">
+            <div className="flex items-center justify-between gap-2 bg-[var(--warn-bg)] px-3 py-2 text-xs text-[var(--warn-fg)]">
+              <div className="flex min-w-0 items-start gap-1.5">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <div className="min-w-0">
                   <div className="font-semibold">
@@ -465,9 +498,9 @@ export function CaptureControl({
                     className="truncate font-mono text-[11px]"
                     title={status.autoBypassedHosts.join(", ")}
                   >
-                    {status.autoBypassedHosts.slice(0, 3).join(", ")}
-                    {status.autoBypassedHosts.length > 3
-                      ? ` +${status.autoBypassedHosts.length - 3}`
+                    {status.autoBypassedHosts.slice(0, 2).join(", ")}
+                    {status.autoBypassedHosts.length > 2
+                      ? ` +${status.autoBypassedHosts.length - 2}`
                       : ""}
                   </div>
                 </div>
@@ -489,7 +522,7 @@ export function CaptureControl({
           {activeError && (
             <div
               role="alert"
-              className="flex items-start gap-2 bg-[var(--err-bg)] px-3.5 py-2 text-xs text-[var(--err-fg)]"
+              className="flex items-start gap-1.5 bg-[var(--err-bg)] px-3 py-2 text-xs text-[var(--err-fg)]"
             >
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="break-all font-mono text-[11px]">{activeError}</span>

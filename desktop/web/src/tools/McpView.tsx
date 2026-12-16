@@ -4,22 +4,23 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Link2,
   Play,
-  Radio,
   RefreshCw,
   Search,
+  Settings2,
   Shield,
   Square,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { backend } from "@/bridge/client";
 import type {
-  CaptureMode,
+  AiClientDto,
   McpConfigDto,
   McpLogEntryDto,
   McpProfileId,
@@ -29,7 +30,13 @@ import type {
 } from "@/bridge/types";
 import { SubTabStrip } from "@/components/workbench/SubTabStrip";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/dialog";
+import {
+  ConfirmDialog,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -60,7 +67,8 @@ interface McpViewProps {
   onNotifyError?: (message: string) => void;
 }
 
-type McpSubTab = "activity" | "connect" | "permissions";
+type McpSubTab = "connect" | "activity";
+type AdvancedModalTab = "engine" | "tools";
 type ClientSnippetTab = "plugin" | "claude-code" | "dsh" | "live-proxy" | "sse";
 type RiskFilter = "all" | McpRiskLevel;
 type HistoryFilter = "all" | McpRiskLevel | "blocked";
@@ -759,9 +767,26 @@ export function McpView({
   onNotifyError,
 }: McpViewProps) {
   const { t } = useI18n();
-  const [subTab, setSubTab] = React.useState<McpSubTab>("activity");
+  const [subTab, setSubTab] = React.useState<McpSubTab>("connect");
   const [busy, setBusy] = React.useState(false);
   const [localError, setLocalError] = React.useState<string | null>(null);
+
+  // Auto-detected local AI clients for one-click connect
+  const [aiClients, setAiClients] = React.useState<AiClientDto[]>([]);
+  const [clientBusyId, setClientBusyId] = React.useState<string | null>(null);
+  const [clientNotice, setClientNotice] = React.useState<string | null>(null);
+  const [manualSetupOpen, setManualSetupOpen] = React.useState(false);
+
+  // Advanced settings modal (power-user engine & per-tool permissions)
+  const [advancedOpen, setAdvancedOpen] = React.useState(false);
+  const [advancedTab, setAdvancedTab] = React.useState<AdvancedModalTab>("engine");
+
+  React.useEffect(() => {
+    void backend
+      .aiClientsList()
+      .then(setAiClients)
+      .catch(() => {});
+  }, []);
 
   // Connection form drafts synced when server config changes
   const [hostDraft, setHostDraft] = React.useState(status.config.host);
@@ -786,11 +811,9 @@ export function McpView({
     }, 1600);
   }, []);
 
-  // Client setup tab & snippet profile
+  // Client setup tab & snippet profile (inside collapsed Manual setup)
   const [snippetTab, setSnippetTab] = React.useState<ClientSnippetTab>("plugin");
   const [snippetProfile, setSnippetProfile] = React.useState<McpProfileId>("core");
-  const [captureModeBusy, setCaptureModeBusy] = React.useState(false);
-  const [clearBypassBusy, setClearBypassBusy] = React.useState(false);
 
   // Activity history filters & inspector state
   const [historySearch, setHistorySearch] = React.useState("");
@@ -888,43 +911,29 @@ export function McpView({
     });
   }, [hostDraft, portDraft, maxBodyDraft, saveConfigPatch]);
 
-  const handleSetCaptureMode = React.useCallback(
-    async (mode: CaptureMode) => {
-      setCaptureModeBusy(true);
+  const handleToggleAiClient = React.useCallback(
+    async (client: AiClientDto) => {
+      setClientBusyId(client.id);
       setLocalError(null);
+      setClientNotice(null);
+      const nextConnect = !client.connected;
       try {
-        const next = await backend.proxyCaptureSetMode(mode);
-        onStatusChange(next);
+        const res = await backend.aiClientToggle(client.id, nextConnect);
+        setAiClients(res.clients);
+        onStatusChange(res.mcpStatus);
+        setClientNotice(
+          nextConnect
+            ? t("ai.connectedNote", { name: client.name })
+            : t("ai.disconnectedNote", { name: client.name }),
+        );
       } catch (err) {
         reportError(err);
       } finally {
-        setCaptureModeBusy(false);
+        setClientBusyId(null);
       }
     },
-    [onStatusChange, reportError],
+    [onStatusChange, reportError, t],
   );
-
-  const handleOpenProxyTerminal = React.useCallback(async () => {
-    setLocalError(null);
-    try {
-      await backend.proxyLaunchTerminal();
-    } catch (err) {
-      reportError(err);
-    }
-  }, [reportError]);
-
-  const handleClearAutoBypassed = React.useCallback(async () => {
-    setClearBypassBusy(true);
-    setLocalError(null);
-    try {
-      const next = await backend.mcpClearAutoBypassedHosts();
-      onStatusChange(next);
-    } catch (err) {
-      reportError(err);
-    } finally {
-      setClearBypassBusy(false);
-    }
-  }, [onStatusChange, reportError]);
 
   const handleRotateToken = React.useCallback(async () => {
     setLocalError(null);
@@ -1072,33 +1081,31 @@ export function McpView({
   const showNonLoopbackWarn =
     !isLoopbackHost(status.config.host) && !status.config.requireAuth;
 
-  const activeError = localError || status.lastError || status.systemProxyError;
-  const captureMode: CaptureMode =
-    status.captureMode ??
-    (status.systemProxyEnabled
-      ? "system"
-      : status.config.agentProxyEnabled
-        ? "cli"
-        : "off");
-  const anyLiveProxyActive = captureMode !== "off";
+  const activeError = localError || status.lastError;
+  const connectedClientCount = React.useMemo(
+    () => aiClients.filter((c) => c.connected).length,
+    [aiClients],
+  );
 
   const subTabs = React.useMemo(
     () => [
       {
+        id: "connect",
+        label:
+          connectedClientCount > 0
+            ? `${t("ai.tabConnect")} (${connectedClientCount})`
+            : t("ai.tabConnect"),
+      },
+      {
         id: "activity",
         label:
           actionCounts.meaningful > 0
-            ? `${t("mcp.tabActivity")} (${actionCounts.meaningful})`
-            : t("mcp.tabActivity"),
+            ? `${t("ai.tabActivity")} (${actionCounts.meaningful})`
+            : t("ai.tabActivity"),
         dot: actionCounts.meaningful > 0,
       },
-      { id: "connect", label: t("mcp.tabConnect") },
-      {
-        id: "permissions",
-        label: `${t("mcp.tabPermissions")} (${enabledToolCount}/${status.tools.length})`,
-      },
     ],
-    [t, actionCounts.meaningful, enabledToolCount, status.tools.length],
+    [t, connectedClientCount, actionCounts.meaningful],
   );
 
   const jumpDest = selectedItem?.row.toolName
@@ -1116,72 +1123,26 @@ export function McpView({
         onSelect={(id) => setSubTab(id as McpSubTab)}
         rightSlot={
           <div className="flex items-center gap-2">
-            {anyLiveProxyActive && (
-              <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-0.5 text-xs font-medium leading-none text-foreground">
-                <span
-                  className="h-1.5 w-1.5 rounded-full bg-[var(--ok-fg)]"
-                  aria-hidden="true"
-                />
-                <span>{t("mcp.proxyActiveBadge")}</span>
-              </span>
-            )}
-            <span
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none",
-                status.running
-                  ? "border-border bg-background text-foreground"
-                  : "border-border bg-secondary text-muted-foreground",
-              )}
-            >
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
               <span
                 className={cn(
                   "h-1.5 w-1.5 rounded-full",
-                  status.running ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
+                  status.running ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
                 )}
                 aria-hidden="true"
               />
-              <span>{status.running ? t("mcp.statusRunning") : t("mcp.statusStopped")}</span>
-              {status.running && (
-                <span className="ml-1 font-mono text-xs tabular-nums">{status.boundAddress}</span>
-              )}
+              <span>{status.running ? t("ai.readyBadge") : t("ai.standbyBadge")}</span>
             </span>
-
-            {status.running && (
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                onClick={() => copyText("top-url", status.endpointUrl)}
-                aria-label={t("mcp.copyUrl")}
-                title={status.endpointUrl}
-              >
-                {copiedKey === "top-url" ? (
-                  <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-              </Button>
-            )}
 
             <Button
               type="button"
               size="xs"
-              variant={status.running ? "outline" : "default"}
-              disabled={busy}
-              onClick={() => void handleToggleServer()}
-              className="gap-1.5"
+              variant="ghost"
+              onClick={() => setAdvancedOpen(true)}
+              className="gap-1.5 text-muted-foreground hover:text-foreground"
             >
-              {status.running ? (
-                <>
-                  <Square className="h-3 w-3" />
-                  <span>{busy ? t("mcp.stopping") : t("mcp.stopServer")}</span>
-                </>
-              ) : (
-                <>
-                  <Play className="h-3 w-3" />
-                  <span>{busy ? t("mcp.starting") : t("mcp.startServer")}</span>
-                </>
-              )}
+              <Settings2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t("ai.advancedBtn")}</span>
             </Button>
           </div>
         }
@@ -2007,237 +1968,318 @@ export function McpView({
         </div>
       )}
 
-      {/* 2. CONNECTION (Connection & Client Setup Only) */}
+      {/* 2. ONE-CLICK CONNECT HUB (2026 Zero-Config AI Onboarding) */}
       {subTab === "connect" && (
-        <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          <div className="mx-auto flex max-w-[1280px] flex-col gap-4">
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
+          <div className="mx-auto flex max-w-2xl flex-col gap-5">
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-foreground">
+                {t("ai.connectTitle")}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {t("ai.connectSubtitle")}
+              </p>
+            </div>
+
             {showNonLoopbackWarn && (
               <div
                 role="status"
                 className="flex items-center gap-2 rounded-md border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-2 text-xs text-[var(--warn-fg)]"
               >
-                <Shield className="h-4 w-4 shrink-0" />
+                <Shield className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{t("mcp.nonLoopbackWarn")}</span>
               </div>
             )}
 
-            {/* Endpoint Strip */}
-            <div className="grid grid-cols-1 divide-y divide-border rounded-lg border border-border bg-[var(--chrome)] md:grid-cols-12 md:divide-x md:divide-y-0">
-              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 md:col-span-4">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-muted-foreground">
-                    {t("mcp.endpoint")}
-                  </div>
-                  <div className="truncate font-mono text-xs font-medium text-foreground">
-                    {status.endpointUrl}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => copyText("endpoint", status.endpointUrl)}
-                  aria-label={t("mcp.copyUrl")}
-                  title={t("mcp.copyUrl")}
-                >
-                  {copiedKey === "endpoint" ? (
-                    <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </Button>
+            {clientNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-md border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-2 text-xs text-[var(--ok-fg)]"
+              >
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{clientNotice}</span>
               </div>
+            )}
 
-              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 md:col-span-4">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-muted-foreground">
-                    {t("mcp.sseEndpoint")}
-                  </div>
-                  <div className="truncate font-mono text-xs font-medium text-foreground">
-                    {status.sseUrl}
-                  </div>
-                </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  onClick={() => copyText("sse", status.sseUrl)}
-                  aria-label={t("mcp.copyUrl")}
-                  title={t("mcp.copyUrl")}
-                >
-                  {copiedKey === "sse" ? (
-                    <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </Button>
-              </div>
-
-              <div className="px-3.5 py-2.5 md:col-span-2">
-                <div className="text-xs font-medium text-muted-foreground">
-                  {t("mcp.protocol")}
-                </div>
-                <div className="font-mono text-xs font-medium text-foreground tabular-nums">
-                  {status.protocolVersion}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 md:col-span-2">
-                <div>
-                  <div className="text-xs font-medium text-muted-foreground">
-                    {t("mcp.calls")}
-                  </div>
-                  <div className="font-mono text-xs font-semibold text-foreground tabular-nums">
-                    {status.totalCalls}
-                  </div>
-                </div>
-                <div className="text-right">
-                  <div className="text-xs font-medium text-muted-foreground">
-                    {t("mcp.sseClients")}
-                  </div>
-                  <div className="font-mono text-xs font-semibold text-foreground tabular-nums">
-                    {status.activeSseSessions}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Unified Traffic Capture Summary Strip (controlled globally from TopBar) */}
-            <section className="overflow-hidden rounded-lg border border-border bg-card">
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Radio className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-xs font-semibold text-foreground">
-                        {t("capture.summaryTitle")}
-                      </h3>
-                      <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 text-xs font-medium text-foreground">
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            anyLiveProxyActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {captureMode === "system"
-                            ? t("capture.pillSystem")
-                            : captureMode === "cli"
-                              ? t("capture.pillCli")
-                              : t("capture.pillOff")}
-                        </span>
-                      </span>
-                      {status.proxyUrl && (
-                        <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                          {status.proxyUrl}
-                          {status.socks5Url ? ` · ${status.socks5Url}` : ""}
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {t("capture.summaryManageHint")}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {/* One-Click Auto-Detected AI Clients List */}
+            <section className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
+              {aiClients.map((client) => {
+                const isBusy = clientBusyId === client.id;
+                return (
                   <div
-                    role="group"
-                    aria-label={t("capture.modeGroupLabel")}
-                    className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+                    key={client.id}
+                    className="flex items-center justify-between gap-4 px-4 py-3"
                   >
-                    {(
-                      [
-                        ["off", t("capture.pillOff"), false],
-                        ["cli", t("capture.pillCli"), false],
-                        ["system", t("capture.pillSystem"), !status.systemProxySupported],
-                      ] as [CaptureMode, string, boolean][]
-                    ).map(([id, label, disabled]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        aria-pressed={captureMode === id}
-                        disabled={captureModeBusy || disabled}
-                        onClick={() => void handleSetCaptureMode(id)}
-                        className={cn(
-                          "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                          captureMode === id
-                            ? "bg-background text-foreground shadow-2xs"
-                            : "text-muted-foreground hover:text-foreground",
-                          (captureModeBusy || disabled) && "cursor-not-allowed opacity-50",
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-foreground">
+                          {client.name}
+                        </span>
+                        {client.connected ? (
+                          <span className="inline-flex items-center gap-1 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ok-fg)]">
+                            <span
+                              className="h-1.5 w-1.5 rounded-full bg-[var(--ok-fg)]"
+                              aria-hidden="true"
+                            />
+                            <span>{t("ai.connectedBadge")}</span>
+                          </span>
+                        ) : client.detected ? (
+                          <span className="rounded-sm border border-border bg-[var(--chrome)] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                            {t("ai.detectedBadge")}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-muted-foreground/70">
+                            {t("ai.notInstalledBadge")}
+                          </span>
                         )}
+                      </div>
+                      <div
+                        className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground"
+                        title={client.configPath}
                       >
-                        {label}
-                      </button>
-                    ))}
+                        {client.configPath}
+                      </div>
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={client.connected ? "outline" : client.detected ? "default" : "outline"}
+                      disabled={isBusy}
+                      onClick={() => void handleToggleAiClient(client)}
+                      className="h-7 shrink-0 px-3 text-xs"
+                    >
+                      {isBusy
+                        ? t("ai.connectingBtn")
+                        : client.connected
+                          ? t("ai.disconnectBtn")
+                          : t("ai.connectBtn")}
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    disabled={!status.proxyUrl}
-                    onClick={() => void handleOpenProxyTerminal()}
-                    className="h-7 gap-1.5 px-2.5 text-xs"
-                  >
-                    <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span>{t("capture.openTerminal")}</span>
-                  </Button>
-                </div>
+                );
+              })}
+            </section>
+
+            {/* Collapsed Manual Setup Disclosure (Zero JSON noise by default) */}
+            <section className="overflow-hidden rounded-lg border border-border bg-[var(--chrome)]/40">
+              <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                <button
+                  type="button"
+                  aria-expanded={manualSetupOpen}
+                  onClick={() => setManualSetupOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm"
+                >
+                  {manualSetupOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{t("ai.manualSetupToggle")}</span>
+                </button>
+
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="ghost"
+                  onClick={() =>
+                    copyText("quick-url", buildEndpointWithProfile(status.endpointUrl, "core"))
+                  }
+                  className="h-6 gap-1.5 px-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  {copiedKey === "quick-url" ? (
+                    <>
+                      <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
+                      <span>{t("mcp.copied")}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <span>{t("ai.copyEndpointUrl")}</span>
+                    </>
+                  )}
+                </Button>
               </div>
 
-              {status.autoBypassedHosts.length > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--warn-border)] bg-[var(--warn-bg)] px-4 py-2 text-xs text-[var(--warn-fg)]">
-                  <div className="flex min-w-0 flex-1 items-start gap-2">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold">
-                          {t("mcp.autoBypassedTitle", {
-                            count: status.autoBypassedHosts.length,
-                          })}
-                        </span>
-                        <span
-                          className="truncate font-mono"
-                          title={status.autoBypassedHosts.join(", ")}
+              {manualSetupOpen && (
+                <div className="space-y-3 border-t border-border bg-card p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div
+                      role="group"
+                      aria-label={t("mcp.clientSetup")}
+                      className="inline-flex flex-wrap items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+                    >
+                      {(
+                        [
+                          ["plugin", t("mcp.clientPlugin")],
+                          ["claude-code", t("mcp.clientClaudeCode")],
+                          ["dsh", t("mcp.clientDsh")],
+                          ["live-proxy", t("mcp.clientLiveProxy")],
+                          ["sse", t("mcp.clientSse")],
+                        ] as [ClientSnippetTab, string][]
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          aria-pressed={snippetTab === id}
+                          onClick={() => setSnippetTab(id)}
+                          className={cn(
+                            "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            snippetTab === id
+                              ? "bg-background text-foreground shadow-2xs"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
                         >
-                          {status.autoBypassedHosts.slice(0, 4).join(", ")}
-                          {status.autoBypassedHosts.length > 4
-                            ? ` +${status.autoBypassedHosts.length - 4}`
-                            : ""}
-                        </span>
-                      </div>
-                      <div className="opacity-90">{t("mcp.autoBypassedHint")}</div>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      {snippetTab !== "live-proxy" && snippetTab !== "sse" && (
+                        <Select
+                          value={snippetProfile}
+                          onValueChange={(v) => setSnippetProfile(v as McpProfileId)}
+                        >
+                          <SelectTrigger
+                            aria-label={t("mcp.defaultProfile")}
+                            className="h-6 w-auto min-w-[92px] px-2 font-mono text-xs"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="core">core (12)</SelectItem>
+                            <SelectItem value="surface">surface (9)</SelectItem>
+                            <SelectItem value="web">web (18)</SelectItem>
+                            <SelectItem value="tcp">tcp (13)</SelectItem>
+                            <SelectItem value="browser">browser (13)</SelectItem>
+                            <SelectItem value="full">full (all)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        onClick={() => copyText("snippet", snippetText)}
+                        className="h-6 gap-1.5 px-2 text-xs"
+                      >
+                        {copiedKey === "snippet" ? (
+                          <>
+                            <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                            <span>{t("mcp.copied")}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            <span>{t("mcp.copySnippet")}</span>
+                          </>
+                        )}
+                      </Button>
                     </div>
                   </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    disabled={clearBypassBusy}
-                    onClick={() => void handleClearAutoBypassed()}
-                    className="h-6 shrink-0 border-[var(--warn-border)] bg-background px-2 text-xs text-foreground"
+
+                  <pre
+                    tabIndex={0}
+                    aria-label={t("mcp.clientSetup")}
+                    className="overflow-x-auto rounded-md border border-border bg-[var(--chrome)] px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    {t("mcp.autoBypassedClear")}
-                  </Button>
+                    {snippetText}
+                  </pre>
                 </div>
               )}
             </section>
+          </div>
+        </div>
+      )}
 
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-              {/* Left: Connection & Security Settings */}
-              <section className="rounded-lg border border-border bg-card xl:col-span-5">
-                <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-                  <h3 className="text-xs font-semibold text-foreground">
-                    {t("mcp.serverSettings")}
-                  </h3>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {status.serverName} v{status.serverVersion}
-                  </span>
+      {/* ADVANCED SETTINGS DIALOG (Power-user engine knobs & 47-tool permissions tucked cleanly away) */}
+      <Dialog open={advancedOpen} onOpenChange={setAdvancedOpen}>
+        <DialogContent className="flex max-h-[82vh] max-w-4xl flex-col overflow-hidden p-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-[var(--chrome)] px-5 py-3 pr-12">
+            <div>
+              <DialogTitle>{t("ai.advancedTitle")}</DialogTitle>
+              <DialogDescription className="mt-1">{t("ai.advancedDesc")}</DialogDescription>
+            </div>
+            <div
+              role="group"
+              aria-label={t("ai.advancedTitle")}
+              className="inline-flex items-center rounded-md border border-border bg-background p-0.5"
+            >
+              {(
+                [
+                  ["engine", t("ai.advancedEngineTab")],
+                  ["tools", `${t("ai.advancedToolsTab")} (${enabledToolCount}/${status.tools.length})`],
+                ] as [AdvancedModalTab, string][]
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={advancedTab === id}
+                  onClick={() => setAdvancedTab(id)}
+                  className={cn(
+                    "h-6 rounded-sm px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    advancedTab === id
+                      ? "bg-secondary text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {advancedTab === "engine" ? (
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-5">
+              <div className="space-y-4">
+                {/* Server status + start/stop + endpoints */}
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-[var(--chrome)]/50 px-4 py-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          "h-2 w-2 rounded-full",
+                          status.running ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="text-xs font-semibold text-foreground">
+                        {status.running ? t("mcp.statusRunning") : t("mcp.statusStopped")}
+                      </span>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {status.serverName} v{status.serverVersion} · {status.protocolVersion}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-xs text-muted-foreground">
+                      {status.endpointUrl} · {status.sseUrl}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant={status.running ? "outline" : "default"}
+                    disabled={busy}
+                    onClick={() => void handleToggleServer()}
+                    className="gap-1.5"
+                  >
+                    {status.running ? (
+                      <>
+                        <Square className="h-3 w-3" />
+                        <span>{busy ? t("mcp.stopping") : t("mcp.stopServer")}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3 w-3" />
+                        <span>{busy ? t("mcp.starting") : t("mcp.startServer")}</span>
+                      </>
+                    )}
+                  </Button>
                 </div>
 
-                <div className="space-y-4 p-4">
-                  <div className="space-y-3">
+                {/* Network & profile */}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="space-y-3 rounded-lg border border-border p-4">
                     <div className="grid grid-cols-12 items-end gap-2.5">
                       <div className="col-span-8 space-y-1">
                         <label
@@ -2326,10 +2368,53 @@ export function McpView({
                         </SelectContent>
                       </Select>
                     </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-medium text-muted-foreground">
+                          {t("mcp.authToken")}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => copyText("token", status.config.authToken)}
+                            className="h-6 gap-1 px-2 text-xs"
+                          >
+                            {copiedKey === "token" ? (
+                              <>
+                                <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                                <span>{t("mcp.copied")}</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>{t("common.copy")}</span>
+                              </>
+                            )}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => setConfirmRotateTokenOpen(true)}
+                            className="h-6 gap-1 px-2 text-xs"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            <span>{t("mcp.rotateToken")}</span>
+                          </Button>
+                        </div>
+                      </div>
+                      <div className="truncate rounded-md border border-border bg-[var(--chrome)] px-2.5 py-1.5 font-mono text-xs text-foreground">
+                        {status.config.authToken}
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="divide-y divide-border rounded-md border border-border">
-                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                  {/* Safety switches */}
+                  <div className="divide-y divide-border rounded-lg border border-border">
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5">
                       <span className="text-xs font-medium text-foreground">
                         {t("mcp.autoStart")}
                       </span>
@@ -2341,8 +2426,7 @@ export function McpView({
                         aria-label={t("mcp.autoStart")}
                       />
                     </label>
-
-                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-foreground">
                           {t("mcp.readOnly")}
@@ -2359,8 +2443,7 @@ export function McpView({
                         aria-label={t("mcp.readOnly")}
                       />
                     </label>
-
-                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-foreground">
                           {t("mcp.requireAuth")}
@@ -2377,8 +2460,7 @@ export function McpView({
                         aria-label={t("mcp.requireAuth")}
                       />
                     </label>
-
-                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-foreground">
                           {t("mcp.redactSecrets")}
@@ -2395,8 +2477,7 @@ export function McpView({
                         aria-label={t("mcp.redactSecrets")}
                       />
                     </label>
-
-                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3.5 py-2.5">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-foreground">
                           {t("mcp.enforceScopeActive")}
@@ -2414,288 +2495,135 @@ export function McpView({
                       />
                     </label>
                   </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {t("mcp.authToken")}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => copyText("token", status.config.authToken)}
-                          className="h-6 gap-1 px-2 text-xs"
-                        >
-                          {copiedKey === "token" ? (
-                            <>
-                              <Check className="h-3 w-3 text-[var(--ok-fg)]" />
-                              <span>{t("mcp.copied")}</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3" />
-                              <span>{t("common.copy")}</span>
-                            </>
-                          )}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => setConfirmRotateTokenOpen(true)}
-                          className="h-6 gap-1 px-2 text-xs"
-                        >
-                          <RefreshCw className="h-3 w-3" />
-                          <span>{t("mcp.rotateToken")}</span>
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="truncate rounded-md border border-border bg-[var(--chrome)] px-2.5 py-1.5 font-mono text-xs text-foreground">
-                      {status.config.authToken}
-                    </div>
-                  </div>
                 </div>
-              </section>
-
-              {/* Right: Plugin & Agent Setup */}
-              <section className="flex flex-col overflow-hidden rounded-lg border border-border bg-card xl:col-span-7">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-xs font-semibold text-foreground">
-                      {t("mcp.clientSetup")}
-                    </h3>
-                    <div
-                      role="group"
-                      aria-label={t("mcp.clientSetup")}
-                      className="inline-flex flex-wrap items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
-                    >
-                      {(
-                        [
-                          ["plugin", t("mcp.clientPlugin")],
-                          ["claude-code", t("mcp.clientClaudeCode")],
-                          ["dsh", t("mcp.clientDsh")],
-                          ["live-proxy", t("mcp.clientLiveProxy")],
-                          ["sse", t("mcp.clientSse")],
-                        ] as [ClientSnippetTab, string][]
-                      ).map(([id, label]) => (
-                        <button
-                          key={id}
-                          type="button"
-                          aria-pressed={snippetTab === id}
-                          onClick={() => setSnippetTab(id)}
-                          className={cn(
-                            "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            snippetTab === id
-                              ? "bg-background text-foreground shadow-xs"
-                              : "text-muted-foreground hover:text-foreground",
-                          )}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
+              </div>
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-2">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  <div className="relative min-w-[200px] flex-1 max-w-xs">
+                    <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      type="search"
+                      value={toolSearch}
+                      onChange={(e) => setToolSearch(e.target.value)}
+                      placeholder={t("mcp.searchTools")}
+                      aria-label={t("mcp.searchTools")}
+                      className="h-7 pl-8 text-xs"
+                    />
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    {snippetTab !== "live-proxy" && snippetTab !== "sse" && (
-                      <Select
-                        value={snippetProfile}
-                        onValueChange={(v) => setSnippetProfile(v as McpProfileId)}
+                  <div
+                    role="group"
+                    aria-label={t("mcp.colRisk")}
+                    className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+                  >
+                    {(
+                      [
+                        ["all", t("common.all")],
+                        ["read", t("mcp.riskRead")],
+                        ["write", t("mcp.riskWrite")],
+                        ["active", t("mcp.riskActive")],
+                      ] as [RiskFilter, string][]
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={riskFilter === id}
+                        onClick={() => setRiskFilter(id)}
+                        className={cn(
+                          "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          riskFilter === id
+                            ? "bg-background text-foreground shadow-2xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
                       >
-                        <SelectTrigger
-                          aria-label={t("mcp.defaultProfile")}
-                          className="h-6 w-auto min-w-[92px] px-2 text-xs font-mono"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="core">core (12)</SelectItem>
-                          <SelectItem value="surface">surface (9)</SelectItem>
-                          <SelectItem value="web">web (18)</SelectItem>
-                          <SelectItem value="tcp">tcp (13)</SelectItem>
-                          <SelectItem value="browser">browser (13)</SelectItem>
-                          <SelectItem value="full">full (all)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    )}
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => copyText("snippet", snippetText)}
-                      className="gap-1.5"
-                    >
-                      {copiedKey === "snippet" ? (
-                        <>
-                          <Check className="h-3 w-3 text-[var(--ok-fg)]" />
-                          <span>{t("mcp.copied")}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" />
-                          <span>{t("mcp.copySnippet")}</span>
-                        </>
-                      )}
-                    </Button>
+                        {label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <div className="flex flex-1 flex-col gap-3 p-4">
-                  <p className="text-xs text-muted-foreground">{t("mcp.clientSetupHint")}</p>
-                  <pre
-                    tabIndex={0}
-                    aria-label={t("mcp.clientSetup")}
-                    className="flex-1 overflow-x-auto rounded-md border border-border bg-[var(--chrome)] px-3.5 py-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    {snippetText}
-                  </pre>
-                </div>
-              </section>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 3. TOOL PERMISSIONS (Clean Permission Editor, Zero Debug Runner) */}
-      {subTab === "permissions" && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
-            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-              <div className="relative min-w-[240px] flex-1 max-w-sm">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  type="search"
-                  value={toolSearch}
-                  onChange={(e) => setToolSearch(e.target.value)}
-                  placeholder={t("mcp.searchTools")}
-                  aria-label={t("mcp.searchTools")}
-                  className="h-7 pl-8 text-xs"
-                />
-              </div>
-
-              <div
-                role="group"
-                aria-label={t("mcp.colRisk")}
-                className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
-              >
-                {(
-                  [
-                    ["all", t("common.all")],
-                    ["read", t("mcp.riskRead")],
-                    ["write", t("mcp.riskWrite")],
-                    ["active", t("mcp.riskActive")],
-                  ] as [RiskFilter, string][]
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
+                <div className="flex items-center gap-1.5">
+                  <Button
                     type="button"
-                    aria-pressed={riskFilter === id}
-                    onClick={() => setRiskFilter(id)}
-                    className={cn(
-                      "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      riskFilter === id
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void handleApplyPreset("all")}
                   >
-                    {label}
-                  </button>
-                ))}
+                    {t("mcp.presetAll")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void handleApplyPreset("readonly")}
+                  >
+                    {t("mcp.presetReadOnly")}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => void handleApplyPreset("none")}
+                  >
+                    {t("mcp.presetDisableAll")}
+                  </Button>
+                </div>
               </div>
 
-              <span className="text-xs text-muted-foreground tabular-nums">
-                {t("mcp.toolsSummary", {
-                  enabled: enabledToolCount,
-                  total: status.tools.length,
-                })}
-              </span>
-
-              {status.config.readOnly && (
-                <span className="rounded-sm border border-[var(--warn-border)] bg-[var(--warn-bg)] px-2 py-0.5 text-xs font-medium text-[var(--warn-fg)]">
-                  {t("mcp.toolsReadOnlyActive")}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => void handleApplyPreset("all")}
-              >
-                {t("mcp.presetAll")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => void handleApplyPreset("readonly")}
-              >
-                {t("mcp.presetReadOnly")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => void handleApplyPreset("none")}
-              >
-                {t("mcp.presetDisableAll")}
-              </Button>
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-auto overscroll-contain scroll-pt-8">
-            <table className="rs-grid w-full text-left text-xs">
-              <thead>
-                <tr>
-                  <th className="w-16 px-2.5 py-1.5 text-center">{t("mcp.colEnabled")}</th>
-                  <th className="w-72 px-2.5 py-1.5">{t("mcp.colTool")}</th>
-                  <th className="w-36 px-2.5 py-1.5">{t("mcp.colRisk")}</th>
-                  <th className="px-2.5 py-1.5">{t("mcp.colDescription")}</th>
-                  <th className="w-20 px-2.5 py-1.5 text-right">{t("mcp.colCalls")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredTools.map((tool) => {
-                  const actionTitle = TOOL_ACTION_KEYS[tool.name]
-                    ? t(TOOL_ACTION_KEYS[tool.name])
-                    : tool.name;
-                  return (
-                    <tr key={tool.name}>
-                      <td className="px-2.5 text-center">
-                        <div className="inline-flex h-6 items-center justify-center">
-                          <Switch
-                            checked={tool.enabled}
-                            onCheckedChange={(checked) => void handleToggleTool(tool.name, checked)}
-                            aria-label={`Toggle ${tool.name}`}
-                          />
-                        </div>
-                      </td>
-                      <td className="px-2.5">
-                        <div className="flex flex-col gap-0.5">
-                          <span className="font-medium text-foreground">{actionTitle}</span>
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {tool.name}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-2.5">
-                        <CategoryPill category={tool.risk} blocked={tool.blockedByReadOnly} />
-                      </td>
-                      <td className="px-2.5 text-muted-foreground">{tool.description}</td>
-                      <td className="px-2.5 text-right font-mono tabular-nums text-foreground">
-                        {tool.callCount}
-                      </td>
+              <div className="min-h-0 flex-1 overflow-auto overscroll-contain scroll-pt-8">
+                <table className="rs-grid w-full text-left text-xs">
+                  <thead>
+                    <tr>
+                      <th className="w-16 px-2.5 py-1.5 text-center">{t("mcp.colEnabled")}</th>
+                      <th className="w-64 px-2.5 py-1.5">{t("mcp.colTool")}</th>
+                      <th className="w-28 px-2.5 py-1.5">{t("mcp.colRisk")}</th>
+                      <th className="px-2.5 py-1.5">{t("mcp.colDescription")}</th>
+                      <th className="w-16 px-2.5 py-1.5 text-right">{t("mcp.colCalls")}</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
+                  </thead>
+                  <tbody>
+                    {filteredTools.map((tool) => {
+                      const actionTitle = TOOL_ACTION_KEYS[tool.name]
+                        ? t(TOOL_ACTION_KEYS[tool.name])
+                        : tool.name;
+                      return (
+                        <tr key={tool.name}>
+                          <td className="px-2.5 text-center">
+                            <div className="inline-flex h-6 items-center justify-center">
+                              <Switch
+                                checked={tool.enabled}
+                                onCheckedChange={(checked) => void handleToggleTool(tool.name, checked)}
+                                aria-label={`Toggle ${tool.name}`}
+                              />
+                            </div>
+                          </td>
+                          <td className="px-2.5">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="font-medium text-foreground">{actionTitle}</span>
+                              <span className="font-mono text-xs text-muted-foreground">
+                                {tool.name}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="px-2.5">
+                            <CategoryPill category={tool.risk} blocked={tool.blockedByReadOnly} />
+                          </td>
+                          <td className="px-2.5 text-muted-foreground">{tool.description}</td>
+                          <td className="px-2.5 text-right font-mono tabular-nums text-foreground">
+                            {tool.callCount}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDialog
         open={confirmClearLogsOpen}
