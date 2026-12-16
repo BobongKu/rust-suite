@@ -2,7 +2,7 @@
 
 [package]
 name = "rustsuite_core"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 autotests = false
@@ -118,7 +118,6 @@ rcgen = "0.12"
 rustls-pemfile = "2"
 hmac = "0.12"
 aes = "0.8"
-cfb-mode = "0.8"
 ctr = "0.9"
 rsa = "0.9"
 p12-keystore = "0.4"

@@ -1,4 +1,4 @@
-name: Release Rust Suite Desktop (macOS, Windows & Linux)
+name: Release Rust Suite Desktop (macOS & Windows)
 
 on:
   push:
@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. v0.2.1)"
+        description: "Release tag name (e.g. v0.3.0)"
         required: true
-        default: "v0.2.1"
+        default: "v0.3.0"
       draft:
-        description: "Create as draft release"
+        description: "Keep release as draft (manual publish)"
         type: boolean
         default: false
       only_platform:
@@ -22,7 +22,6 @@ on:
           - all
           - macos
           - windows
-          - linux
       macos_runner:
         description: "GitHub-hosted macOS runner pool"
         type: choice
@@ -40,7 +39,15 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      release_id: ${{ steps.create-release.outputs.release_id }}
+      tag_name: ${{ steps.create-release.outputs.tag_name }}
+      keep_draft: ${{ steps.create-release.outputs.keep_draft }}
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
       - id: set-matrix
         shell: bash
         env:
@@ -66,17 +73,96 @@ jobs:
               args: "--target x86_64-pc-windows-msvc --bundles msi",
               label: "Windows (x64 MSI)",
             },
-            {
-              os_key: "linux",
-              platform: "ubuntu-22.04",
-              target: "x86_64-unknown-linux-gnu",
-              args: "--target x86_64-unknown-linux-gnu --bundles appimage,deb",
-              label: "Linux (x64 AppImage & deb)",
-            },
           ];
           const include = only === "all" ? all : all.filter((item) => item.os_key === only);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
           JS
+
+      - name: Extract release notes from CHANGELOG.md
+        id: changelog
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          node - <<'JS'
+          const fs = require("node:fs");
+          const rawTag = process.env.RELEASE_TAG || "";
+          const ver = rawTag.replace(/^v/, "");
+          const changelog = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
+          const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const headerMatch = changelog.match(new RegExp(`^## \\[${escaped}\\][^\\n]*\\n`, "m"));
+          let notes = `Changes in Rust Suite v${ver}.`;
+          if (headerMatch && headerMatch.index !== undefined) {
+            const after = changelog.slice(headerMatch.index + headerMatch[0].length);
+            const nextIdx = after.search(/^## \[/m);
+            notes = (nextIdx >= 0 ? after.slice(0, nextIdx) : after).trim();
+          }
+          const body = [
+            `## What's Changed in v${ver}`,
+            "",
+            notes,
+            "",
+            "### Installation Notes",
+            "- **macOS (Apple Silicon `arm64`)**: Drag `Rust Suite.app` to Applications. Because early releases are ad-hoc signed without paid Apple Notarization, macOS Gatekeeper may show *\"Rust Suite.app is damaged and can't be opened\"* on browser downloads. Clear the quarantine flag once:",
+            "  ```sh",
+            '  xattr -cr "/Applications/Rust Suite.app"',
+            "  ```",
+            "- **Windows (`x64`)**: If SmartScreen prompts, click **More info -> Run anyway**.",
+            "",
+            "---",
+            "Licensed under **GNU AGPL-3.0-or-later**. See `CHANGELOG.md` for full version history.",
+          ].join("\n");
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `body<<EOF_RELEASE_NOTES\n${body}\nEOF_RELEASE_NOTES\n`,
+          );
+          JS
+
+      - name: Create or reuse single draft GitHub Release
+        id: create-release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          RELEASE_BODY: ${{ steps.changelog.outputs.body }}
+          KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+        with:
+          script: |
+            const tag = process.env.RELEASE_TAG;
+            const body = process.env.RELEASE_BODY;
+            const keepDraft = process.env.KEEP_DRAFT === "true";
+            const { owner, repo } = context.repo;
+
+            // Search existing releases (including drafts) to make re-runs idempotent and avoid races.
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
+            let release = releases.find((r) => r.tag_name === tag);
+            if (release) {
+              const updated = await github.rest.repos.updateRelease({
+                owner,
+                repo,
+                release_id: release.id,
+                name: `Rust Suite ${tag}`,
+                body,
+              });
+              release = updated.data;
+            } else {
+              const created = await github.rest.repos.createRelease({
+                owner,
+                repo,
+                tag_name: tag,
+                name: `Rust Suite ${tag}`,
+                body,
+                draft: true,
+                prerelease: false,
+              });
+              release = created.data;
+            }
+            core.setOutput("release_id", String(release.id));
+            core.setOutput("tag_name", tag);
+            core.setOutput("keep_draft", keepDraft ? "true" : "false");
 
   build-and-release:
     needs: prepare
@@ -91,12 +177,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
-
-      - name: Install Linux Tauri system libraries
-        if: matrix.os_key == 'linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -115,6 +195,7 @@ jobs:
         with:
           workspaces: |
             desktop/src-tauri -> target
+            core -> target
 
       - name: Install frontend dependencies & verify TypeScript
         working-directory: desktop/web
@@ -122,7 +203,10 @@ jobs:
           npm ci
           npx tsc --noEmit
 
-      - name: Run Rust backend unit tests
+      - name: Run core crate tests
+        run: cargo test --manifest-path core/Cargo.toml
+
+      - name: Run desktop backend unit tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 
       - name: Configure macOS code signing & notarization
@@ -174,61 +258,17 @@ jobs:
             echo "macOS signing mode: Ad-hoc bundle signing (APPLE_CERTIFICATE not configured)"
           fi
 
-      - name: Extract release notes from CHANGELOG.md
-        id: changelog
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-        run: |
-          node - <<'JS'
-          const fs = require("node:fs");
-          const rawTag = process.env.RELEASE_TAG || "";
-          const ver = rawTag.replace(/^v/, "");
-          const changelog = fs.readFileSync("CHANGELOG.md", "utf8").replace(/\r\n/g, "\n");
-          const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          const headerMatch = changelog.match(new RegExp(`^## \\[${escaped}\\][^\\n]*\\n`, "m"));
-          let notes = `Changes in Rust Suite v${ver}.`;
-          if (headerMatch && headerMatch.index !== undefined) {
-            const after = changelog.slice(headerMatch.index + headerMatch[0].length);
-            const nextIdx = after.search(/^## \[/m);
-            notes = (nextIdx >= 0 ? after.slice(0, nextIdx) : after).trim();
-          }
-          const body = [
-            `## What's Changed in v${ver}`,
-            "",
-            notes,
-            "",
-            "### Installation Notes",
-            "- **macOS (Apple Silicon `arm64`)**: Drag `Rust Suite.app` to Applications. Because early releases are ad-hoc signed without paid Apple Notarization, macOS Gatekeeper may show *\"Rust Suite.app is damaged and can't be opened\"* on browser downloads. Clear the quarantine flag once:",
-            "  ```sh",
-            '  xattr -cr "/Applications/Rust Suite.app"',
-            "  ```",
-            "- **Windows (`x64`)**: If SmartScreen prompts, click **More info -> Run anyway**.",
-            "- **Linux (`x64`)**: Run the `.AppImage` (`chmod +x *.AppImage && ./*.AppImage`) or install the `.deb` package (`sudo apt install ./Rust\\ Suite_*.deb`).",
-            "",
-            "---",
-            "Licensed under **GNU AGPL-3.0-or-later**. See `CHANGELOG.md` for full version history.",
-          ].join("\n");
-          fs.appendFileSync(
-            process.env.GITHUB_OUTPUT,
-            `body<<EOF_RELEASE_NOTES\n${body}\nEOF_RELEASE_NOTES\n`,
-          );
-          JS
-
-      - name: Build Tauri v2 Desktop installers & attach to Release
+      - name: Build Tauri v2 Desktop installers & upload to draft Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           projectPath: desktop/src-tauri
-          tagName: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-          releaseName: "Rust Suite ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
-          releaseBody: ${{ steps.changelog.outputs.body }}
-          releaseDraft: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
-          prerelease: false
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          tagName: ${{ needs.prepare.outputs.tag_name }}
           args: ${{ matrix.args }}
 
-      - name: Verify macOS bundle code signature
+      - name: Verify macOS bundle code signature (gates publish)
         if: matrix.os_key == 'macos'
         run: |
           APP="desktop/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Rust Suite.app"
@@ -237,3 +277,22 @@ jobs:
           if [ -n "$APPLE_CERTIFICATE" ] && { [ -n "$APPLE_ID" ] || [ -n "$APPLE_API_KEY" ]; }; then
             spctl --assess --type execute --verbose=4 "$APP"
           fi
+
+  publish:
+    needs: [prepare, build-and-release]
+    if: needs.prepare.outputs.keep_draft != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish verified GitHub Release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            await github.rest.repos.updateRelease({
+              owner,
+              repo,
+              release_id: Number(process.env.RELEASE_ID),
+              draft: false,
+            });

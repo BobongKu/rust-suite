@@ -8,8 +8,8 @@
 
 **English** | [한국어](README.ko.md)
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64%20%7C%20Linux%20x64-1f2937?style=flat-square)](#download)
-[![Rust](https://img.shields.io/badge/rust-1.80%2B-1f2937?style=flat-square)](#build-from-source)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#download)
+[![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#build-from-source)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
 [Download](#download) · [In Action](#in-action) · [Architecture](#architecture) · [Capabilities](#capabilities) · [MCP](#mcp-integration) · [Build](#build-from-source)
@@ -34,7 +34,6 @@ Prebuilt desktop installers are published on [GitHub Releases](../../releases):
 |---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
 | **Windows** | 64-bit (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
-| **Linux** | 64-bit (`x64`) | `Rust Suite_<version>_amd64.AppImage` / `.deb` |
 
 > **macOS first-launch note (unnotarized open-source build):** Early releases are ad-hoc signed without a paid Apple Developer ID notarization ticket, so macOS Gatekeeper on Apple Silicon may show *"Rust Suite.app is damaged and can't be opened"* when downloaded via a browser. After dragging `Rust Suite.app` to `/Applications`, clear the quarantine attribute once:
 > ```sh

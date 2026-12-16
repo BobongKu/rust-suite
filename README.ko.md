@@ -8,8 +8,8 @@
 
 [English](README.md) | **한국어**
 
-[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64%20%7C%20Linux%20x64-1f2937?style=flat-square)](#다운로드)
-[![Rust](https://img.shields.io/badge/rust-1.80%2B-1f2937?style=flat-square)](#소스에서-빌드)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#다운로드)
+[![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#소스에서-빌드)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
 [다운로드](#다운로드) · [사용 예시](#사용-예시) · [아키텍처](#아키텍처) · [주요 기능](#주요-기능) · [MCP 연동](#mcp-연동) · [소스 빌드](#소스에서-빌드)
@@ -34,7 +34,6 @@
 |---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
 | **Windows** | 64비트 (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
-| **Linux** | 64비트 (`x64`) | `Rust Suite_<version>_amd64.AppImage` / `.deb` |
 
 > **macOS 첫 실행 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증(Notarization) 없이 ad-hoc 번들 서명만 적용되어 있어, 브라우저로 다운로드 시 Apple Silicon macOS Gatekeeper가 *"Rust Suite.app은(는) 손상되었기 때문에 열 수 없습니다"* 경고를 띄울 수 있습니다. `/Applications`에 복사한 뒤 터미널에서 아래 명령어를 한 번만 실행하면 정상 실행됩니다:
 > ```sh

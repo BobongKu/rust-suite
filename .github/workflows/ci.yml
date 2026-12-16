@@ -75,5 +75,5 @@ jobs:
       - name: Verify custom-protocol desktop build
         run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --features custom-protocol
 
-      - name: Verify core crate compilation and tests
-        run: cargo check --manifest-path core/Cargo.toml --tests
+      - name: Run core crate unit and integration tests
+        run: cargo test --manifest-path core/Cargo.toml

@@ -3,9 +3,9 @@
 [package]
 name = "rust-suite-desktop-app"
 description = "Rust Suite Desktop (Tauri v2 + React shadcn/ui security proxy workbench)"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.95"
 license = "AGPL-3.0-or-later"
 
 [[bin]]
@@ -51,6 +51,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }
