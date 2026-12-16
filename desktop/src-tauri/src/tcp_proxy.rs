@@ -1193,21 +1193,28 @@ fn handle_tcp_connection(
     let _ = client_raw.set_nodelay(true);
 
     let result: io::Result<()> = (|| {
+        let mut passthrough_bypass = false;
         let (target_host, target_port, is_tls_client, is_tls_upstream) = if cfg.mode == "socks5" {
             let (h, p) = perform_socks5_handshake(&mut client_raw)?;
-            // Auto-detect TLS ClientHello if MITM TLS is enabled on SOCKS5 listener
-            let mut auto_tls = false;
-            if cfg.client_tls {
-                let _ = client_raw.set_read_timeout(Some(Duration::from_millis(300)));
-                let mut peek = [0u8; 3];
-                if let Ok(n) = client_raw.peek(&mut peek) {
-                    if n >= 2 && peek[0] == 0x16 && peek[1] == 0x03 {
-                        auto_tls = true;
+            let pt_entries = TlsPassThrough::entries(&state.ctx.settings());
+            if TlsPassThrough::matches(&pt_entries, &h, p as i32) {
+                passthrough_bypass = true;
+                (h, p, false, false)
+            } else {
+                // Auto-detect TLS ClientHello if MITM TLS is enabled on SOCKS5 listener
+                let mut auto_tls = false;
+                if cfg.client_tls {
+                    let _ = client_raw.set_read_timeout(Some(Duration::from_millis(300)));
+                    let mut peek = [0u8; 3];
+                    if let Ok(n) = client_raw.peek(&mut peek) {
+                        if n >= 2 && peek[0] == 0x16 && peek[1] == 0x03 {
+                            auto_tls = true;
+                        }
                     }
+                    let _ = client_raw.set_read_timeout(None);
                 }
-                let _ = client_raw.set_read_timeout(None);
+                (h, p, auto_tls, auto_tls || cfg.upstream_tls)
             }
-            (h, p, auto_tls, auto_tls || cfg.upstream_tls)
         } else {
             (
                 cfg.target_host.clone(),
@@ -1233,6 +1240,50 @@ fn handle_tcp_connection(
 
         client_ep.set_nonblocking(true)?;
         upstream_ep.set_nonblocking(true)?;
+
+        if passthrough_bypass {
+            let mut tmp = [0u8; 16 * 1024];
+            let mut client_eof = false;
+            let mut upstream_eof = false;
+            while !stop_flag.load(Ordering::SeqCst) {
+                let mut progressed = false;
+                if !client_eof {
+                    match client_ep.try_read(&mut tmp) {
+                        Ok(0) => client_eof = true,
+                        Ok(n) => {
+                            progressed = true;
+                            if upstream_ep.write_all_reliable(&tmp[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(_) => client_eof = true,
+                    }
+                }
+                if !upstream_eof {
+                    match upstream_ep.try_read(&mut tmp) {
+                        Ok(0) => upstream_eof = true,
+                        Ok(n) => {
+                            progressed = true;
+                            if client_ep.write_all_reliable(&tmp[..n]).is_err() {
+                                break;
+                            }
+                        }
+                        Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(_) => upstream_eof = true,
+                    }
+                }
+                if client_eof && upstream_eof {
+                    break;
+                }
+                if !progressed {
+                    thread::sleep(Duration::from_millis(8));
+                }
+            }
+            client_ep.shutdown();
+            upstream_ep.shutdown();
+            return Ok(());
+        }
 
         let mut c2s_buf: Vec<u8> = Vec::new();
         let mut s2c_buf: Vec<u8> = Vec::new();
@@ -1932,7 +1983,11 @@ pub fn tcp_listener_add(
     config: TcpListenerConfigDto,
     start_now: Option<bool>,
 ) -> Result<TcpListenerDto, String> {
-    add_and_start_listener(&state, config, start_now.unwrap_or(true))
+    let res = add_and_start_listener(&state, config, start_now.unwrap_or(true));
+    if res.is_ok() {
+        crate::mcp::notify_proxy_topology_changed(&state);
+    }
+    res
 }
 
 #[tauri::command]
@@ -1957,6 +2012,7 @@ pub fn tcp_listener_toggle(
             state
                 .tcp
                 .emit_event("tcp-status-changed", current_tcp_status(&state));
+            crate::mcp::notify_proxy_topology_changed(&state);
             return list_tcp_listeners(&state)
                 .into_iter()
                 .find(|l| l.id == id)
@@ -1989,6 +2045,7 @@ pub fn tcp_listener_toggle(
             state
                 .tcp
                 .emit_event("tcp-status-changed", current_tcp_status(&state));
+            crate::mcp::notify_proxy_topology_changed(&state);
             list_tcp_listeners(&state)
                 .into_iter()
                 .find(|l| l.id == id)
@@ -2018,6 +2075,7 @@ pub fn tcp_listener_delete(state: State<'_, Arc<AppState>>, id: u64) -> Vec<TcpL
     state
         .tcp
         .emit_event("tcp-status-changed", current_tcp_status(&state));
+    crate::mcp::notify_proxy_topology_changed(&state);
     list_tcp_listeners(&state)
 }
 

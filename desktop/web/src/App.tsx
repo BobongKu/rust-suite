@@ -206,9 +206,9 @@ export default function App() {
     boundAddress: "127.0.0.1:9877",
     endpointUrl: "http://127.0.0.1:9877/mcp",
     sseUrl: "http://127.0.0.1:9877/sse",
-    protocolVersion: "2025-03-26",
+    protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.1.2",
+    serverVersion: "0.2.1",
     totalCalls: 0,
     activeSseSessions: 0,
     lastError: null,
@@ -219,10 +219,26 @@ export default function App() {
       requireAuth: false,
       authToken: "",
       readOnly: false,
-      maxBodyBytes: 32768,
+      maxBodyBytes: 16384,
       disabledTools: [],
+      defaultProfile: "full",
+      bypassLlmApis: true,
+      redactSecrets: true,
+      enforceScopeForActive: false,
+      agentProxyEnabled: false,
     },
     tools: [],
+    proxyUrl: "http://127.0.0.1:8080",
+    socks5Url: null,
+    caPemPath: "",
+    caBundlePath: "",
+    caSpki: "",
+    proxyEnvPath: "",
+    runtimeJsonPath: "",
+    systemProxyEnabled: false,
+    systemProxySupported: false,
+    systemProxyError: null,
+    llmBypassHosts: [],
   });
   const [mcpLogs, setMcpLogs] = React.useState<McpLogEntryDto[]>([]);
   const [tcpStatus, setTcpStatus] = React.useState<TcpStatusDto>({
@@ -1278,7 +1294,11 @@ export default function App() {
         proxyStatus={proxyStatus}
         tcpRunning={tcpStatus.runningListeners > 0}
         tcpInterceptActive={tcpStatus.interceptEnabled || tcpInterceptQueue.length > 0}
-        mcpRunning={mcpStatus.running}
+        mcpRunning={
+          mcpStatus.running ||
+          mcpStatus.config.agentProxyEnabled ||
+          mcpStatus.systemProxyEnabled
+        }
         memory={memory}
         alerts={alerts}
         issues={issues}

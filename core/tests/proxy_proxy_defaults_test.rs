@@ -1,6 +1,9 @@
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Mutex;
 
 use rustsuite_core::core::bytes;
+use rustsuite_core::core::suite_context::SuiteContext;
 use rustsuite_core::proxy::local_addresses::LocalAddresses;
 use rustsuite_core::proxy::proxy_listener::{Bind, ProxyListener};
 use rustsuite_core::proxy::proxy_server::ProxyServer;
@@ -143,4 +146,67 @@ fn the_status_line_says_plainly_when_nothing_is_listening() {
         "no proxy listeners are running - add one on the options tab",
         "status line"
     );
+}
+
+#[test]
+fn public_ca_pem_and_bundle_files_and_http_cert_endpoints_work_without_leaking_keys() {
+    let dir = std::env::temp_dir().join(format!(
+        "rustsuite-ca-pub-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let ctx = SuiteContext::new();
+    let srv = ProxyServer::new(ctx, &dir).expect("proxy server init");
+
+    // Public CA PEM and bundle files exist inside public/ and contain no private key
+    let ca_pem_path = srv.ca().public_ca_pem_path();
+    let ca_bundle_path = srv.ca().public_ca_bundle_path();
+    assert!(ca_pem_path.exists(), "ca.pem should be exported");
+    assert!(ca_bundle_path.exists(), "ca-bundle.pem should be exported");
+    let pem = std::fs::read_to_string(&ca_pem_path).unwrap();
+    let bundle = std::fs::read_to_string(&ca_bundle_path).unwrap();
+    assert!(pem.contains("-----BEGIN CERTIFICATE-----"));
+    assert!(!pem.contains("PRIVATE KEY"));
+    assert!(bundle.contains(&pem));
+    assert!(!bundle.contains("PRIVATE KEY"));
+
+    // Pick an available ephemeral loopback port and test /cert/pem, /cert/bundle.pem, /cert/spki
+    let free_port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port() as i32
+    };
+    let mut cfg = ProxyListener::new();
+    cfg.port = free_port;
+    let handle = std::sync::Arc::new(std::sync::Mutex::new(cfg));
+    srv.listeners().lock().unwrap().push(std::sync::Arc::clone(&handle));
+    assert!(srv.start(&handle));
+    let port = free_port;
+
+    let fetch = |path: &str| -> String {
+        let mut s = TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+        let req = format!(
+            "GET {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+            path, port
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+
+    let r_pem = fetch("/cert/pem");
+    assert!(r_pem.starts_with("HTTP/1.1 200 OK"), "{}", r_pem);
+    assert!(r_pem.contains(&pem));
+
+    let r_bundle = fetch("/cert/bundle.pem");
+    assert!(r_bundle.starts_with("HTTP/1.1 200 OK"), "{}", r_bundle);
+    assert!(r_bundle.contains(&pem));
+
+    let r_spki = fetch("/cert/spki");
+    assert!(r_spki.starts_with("HTTP/1.1 200 OK"), "{}", r_spki);
+    let expected_spki = srv.ca().spki_fingerprint().unwrap();
+    assert!(r_spki.ends_with(&expected_spki));
+
+    srv.stop_all();
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -334,11 +334,40 @@ impl CertificateAuthority {
         Ok(base64::engine::general_purpose::STANDARD.encode(hash))
     }
 
+    /// Public-only directory containing `ca.pem` and `ca-bundle.pem` (never stores `ca.p12` private key).
+    pub fn public_dir(&self) -> PathBuf {
+        self.store_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("public")
+    }
+
+    /// Disk path to the public-only CA certificate PEM (`ca.pem`).
+    pub fn public_ca_pem_path(&self) -> PathBuf {
+        self.public_dir().join("ca.pem")
+    }
+
+    /// Disk path to the combined system-root + Rust Suite CA PEM bundle (`ca-bundle.pem`)
+    /// safe for `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `CURL_CA_BUNDLE`.
+    pub fn public_ca_bundle_path(&self) -> PathBuf {
+        self.public_dir().join("ca-bundle.pem")
+    }
+
+    /// Combined PEM bundle: OS root CAs (when available) + this installation's public CA cert.
+    pub fn ca_bundle_pem(&self) -> io::Result<String> {
+        let ca_pem = self.ca_certificate_pem()?;
+        Ok(Self::build_ca_bundle_pem(&ca_pem))
+    }
+
     pub fn ca_certificate_pem(&self) -> io::Result<String> {
         let der = self.ca_certificate_der()?;
+        Ok(Self::encode_cert_der_as_pem(&der))
+    }
+
+    fn encode_cert_der_as_pem(der: &[u8]) -> String {
         // Note: Base64.getMimeEncoder(64, {'\n'}) wraps at 64 characters with '\n' between
         // lines; the base64 crate has no line-wrapping encoder.
-        let encoded = base64::engine::general_purpose::STANDARD.encode(&der);
+        let encoded = base64::engine::general_purpose::STANDARD.encode(der);
         let mut wrapped = String::with_capacity(encoded.len() + encoded.len() / 64);
         for (index, chunk) in encoded.as_bytes().chunks(64).enumerate() {
             if index > 0 {
@@ -346,10 +375,81 @@ impl CertificateAuthority {
             }
             wrapped.push_str(std::str::from_utf8(chunk).unwrap());
         }
-        Ok(format!(
+        format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             wrapped
-        ))
+        )
+    }
+
+    fn read_system_ca_bundle_pem() -> Option<String> {
+        const CANDIDATES: &[&str] = &[
+            "/etc/ssl/cert.pem",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/etc/pki/tls/certs/ca-bundle.crt",
+            "/etc/ssl/ca-bundle.pem",
+            "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+        ];
+        for path in CANDIDATES {
+            if let Ok(content) = fs::read_to_string(path) {
+                if content.contains("-----BEGIN CERTIFICATE-----") {
+                    return Some(content);
+                }
+            }
+        }
+        None
+    }
+
+    fn build_ca_bundle_pem(ca_pem: &str) -> String {
+        match Self::read_system_ca_bundle_pem() {
+            Some(mut sys) => {
+                if !sys.ends_with('\n') {
+                    sys.push('\n');
+                }
+                sys.push_str("\n# Rust Suite Local Proxy CA\n");
+                sys.push_str(ca_pem);
+                sys
+            }
+            None => ca_pem.to_string(),
+        }
+    }
+
+    fn write_public_file_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension(format!(
+            "tmp.{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let res = (|| -> io::Result<()> {
+            fs::write(&tmp, content)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644));
+            }
+            fs::rename(&tmp, path)?;
+            Ok(())
+        })();
+        let _ = fs::remove_file(&tmp);
+        res
+    }
+
+    /// Exports only the public X.509 certificate (`ca.pem`) and system-combined bundle
+    /// (`ca-bundle.pem`) into `<ca_dir>/public/`. Private keys are never written here.
+    fn export_public_files_from_der(&self, cert_der: &[u8]) -> io::Result<()> {
+        let public_dir = self.public_dir();
+        fs::create_dir_all(&public_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&public_dir, fs::Permissions::from_mode(0o755));
+        }
+        let ca_pem = Self::encode_cert_der_as_pem(cert_der);
+        let bundle_pem = Self::build_ca_bundle_pem(&ca_pem);
+        Self::write_public_file_atomic(&self.public_ca_pem_path(), ca_pem.as_bytes())?;
+        Self::write_public_file_atomic(&self.public_ca_bundle_path(), bundle_pem.as_bytes())?;
+        Ok(())
     }
 
     fn load_ca(&self) -> io::Result<()> {
@@ -384,6 +484,9 @@ impl CertificateAuthority {
             self.save_ca(&state)?;
         } else {
             PrivateFiles::restrict_file(&self.store_path);
+            if let Some(ref cert_der) = state.ca_cert {
+                let _ = self.export_public_files_from_der(cert_der);
+            }
         }
         Ok(())
     }
@@ -419,6 +522,9 @@ impl CertificateAuthority {
         })();
         // Java's finally clause: the half-written file never survives.
         let _ = fs::remove_file(&fresh);
+        if result.is_ok() {
+            let _ = self.export_public_files_from_der(&cert);
+        }
         result
     }
 

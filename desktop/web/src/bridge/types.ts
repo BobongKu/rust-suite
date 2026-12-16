@@ -692,6 +692,7 @@ export interface ProjectOpenResultDto {
 }
 
 export type McpRiskLevel = "read" | "write" | "active";
+export type McpProfileId = "core" | "surface" | "web" | "tcp" | "browser" | "full";
 
 export interface McpConfigDto {
   host: string;
@@ -702,6 +703,11 @@ export interface McpConfigDto {
   readOnly: boolean;
   maxBodyBytes: number;
   disabledTools: string[];
+  defaultProfile: McpProfileId;
+  bypassLlmApis: boolean;
+  redactSecrets: boolean;
+  enforceScopeForActive: boolean;
+  agentProxyEnabled: boolean;
 }
 
 export interface McpToolInfoDto {
@@ -740,6 +746,17 @@ export interface McpStatusDto {
   lastError: string | null;
   config: McpConfigDto;
   tools: McpToolInfoDto[];
+  proxyUrl: string | null;
+  socks5Url: string | null;
+  caPemPath: string;
+  caBundlePath: string;
+  caSpki: string;
+  proxyEnvPath: string;
+  runtimeJsonPath: string;
+  systemProxyEnabled: boolean;
+  systemProxySupported: boolean;
+  systemProxyError: string | null;
+  llmBypassHosts: string[];
 }
 
 export interface McpSendToRepeaterEvent {

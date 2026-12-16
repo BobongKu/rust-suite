@@ -4395,9 +4395,17 @@ export const backend = {
     previewMcpConfig = {
       ...config,
       host: config.host.trim() || "127.0.0.1",
-      port: Math.max(1024, Math.min(65535, Math.round(config.port || 9876))),
-      maxBodyBytes: Math.max(1024, Math.min(2 * 1024 * 1024, Math.round(config.maxBodyBytes || 32768))),
+      port: Math.max(1024, Math.min(65535, Math.round(config.port || 9877))),
+      maxBodyBytes: Math.max(1024, Math.min(2 * 1024 * 1024, Math.round(config.maxBodyBytes || 16384))),
     };
+    const st = buildPreviewMcpStatus();
+    emitLocal("mcp-status-changed", st);
+    return st;
+  },
+
+  async mcpSetSystemProxy(enabled: boolean): Promise<McpStatusDto> {
+    if (isTauri()) return tauriInvoke("mcp_set_system_proxy", { enabled });
+    previewSystemProxyEnabled = enabled;
     const st = buildPreviewMcpStatus();
     emitLocal("mcp-status-changed", st);
     return st;
@@ -6026,6 +6034,12 @@ const PREVIEW_MCP_TOOLS: PreviewMcpToolDef[] = [
     description: "Update shared Human + AI annotations on an Attack Surface endpoint or rename an auth principal.",
     inputSchema: { type: "object", properties: { endpoint_id: { type: "string" }, coverage_status: { type: "string" }, human_priority: { type: "boolean" }, notes: { type: "string" }, add_tags: { type: "array" }, remove_tags: { type: "array" }, hypothesis: { type: "object" }, principal_id: { type: "string" }, principal_label: { type: "string" } } },
   },
+  {
+    name: "discover_tools",
+    risk: "read",
+    description: "Search all Rust Suite MCP tools by keyword or profile (core, surface, web, tcp, browser, full) without loading full schemas.",
+    inputSchema: { type: "object", properties: { query: { type: "string" }, profile: { type: "string" } } },
+  },
 ];
 
 function randomPreviewMcpToken(): string {
@@ -6376,6 +6390,7 @@ let previewMcpLogs: McpLogEntryDto[] = [
     ),
   },
 ];
+let previewSystemProxyEnabled = false;
 let previewMcpConfig: McpConfigDto = {
   host: "127.0.0.1",
   port: 9877,
@@ -6383,8 +6398,13 @@ let previewMcpConfig: McpConfigDto = {
   requireAuth: false,
   authToken: "rsmcp_8b4e2f7a1c9043d6e10b5f2a9c4d7e310a",
   readOnly: false,
-  maxBodyBytes: 32768,
+  maxBodyBytes: 16384,
   disabledTools: ["browser_eval_js"],
+  defaultProfile: "full",
+  bypassLlmApis: true,
+  redactSecrets: true,
+  enforceScopeForActive: false,
+  agentProxyEnabled: false,
 };
 
 function buildPreviewMcpStatus(): McpStatusDto {
@@ -6403,7 +6423,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     boundAddress: addr,
     endpointUrl: `http://${addr}/mcp`,
     sseUrl: `http://${addr}/sse`,
-    protocolVersion: "2025-03-26",
+    protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
     serverVersion: "0.2.1",
     totalCalls: previewMcpTotalCalls,
@@ -6414,6 +6434,23 @@ function buildPreviewMcpStatus(): McpStatusDto {
       disabledTools: [...previewMcpConfig.disabledTools],
     },
     tools,
+    proxyUrl: "http://127.0.0.1:8080",
+    socks5Url: null,
+    caPemPath: "~/.rustsuite/ca/public/ca.pem",
+    caBundlePath: "~/.rustsuite/ca/public/ca-bundle.pem",
+    caSpki: "preview-spki-fingerprint",
+    proxyEnvPath: "~/.rustsuite/proxy-active.env",
+    runtimeJsonPath: "~/.rustsuite/runtime.json",
+    systemProxyEnabled: previewSystemProxyEnabled,
+    systemProxySupported: true,
+    systemProxyError: null,
+    llmBypassHosts: [
+      "api.openai.com",
+      "api.anthropic.com",
+      "api.deepseek.com",
+      "generativelanguage.googleapis.com",
+      "openrouter.ai",
+    ],
   };
 }
 

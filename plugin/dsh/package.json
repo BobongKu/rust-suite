@@ -1,0 +1,18 @@
+{
+  "name": "@rustsuite/dsh-plugin",
+  "version": "0.2.1",
+  "description": "Zero-JS declarative DeepSeek Harness (DSH) bundle wiring Rust Suite's local Streamable HTTP MCP server with on-demand tool loading and core profile.",
+  "license": "AGPL-3.0-or-later",
+  "keywords": [
+    "dsh-plugin",
+    "rust-suite",
+    "mcp",
+    "security",
+    "proxy"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "cordis.patch.yml"
+    }
+  }
+}

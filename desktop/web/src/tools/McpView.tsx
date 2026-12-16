@@ -7,6 +7,7 @@ import {
   Copy,
   Link2,
   Play,
+  Radio,
   RefreshCw,
   Search,
   Shield,
@@ -19,6 +20,7 @@ import { backend } from "@/bridge/client";
 import type {
   McpConfigDto,
   McpLogEntryDto,
+  McpProfileId,
   McpRiskLevel,
   McpStatusDto,
   ToolId,
@@ -27,6 +29,13 @@ import { SubTabStrip } from "@/components/workbench/SubTabStrip";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
   ResizableHandle,
@@ -50,7 +59,7 @@ interface McpViewProps {
 }
 
 type McpSubTab = "activity" | "connect" | "permissions";
-type ClientSnippetTab = "antigravity" | "claude-code" | "sse";
+type ClientSnippetTab = "plugin" | "claude-code" | "dsh" | "live-proxy" | "sse";
 type RiskFilter = "all" | McpRiskLevel;
 type HistoryFilter = "all" | McpRiskLevel | "blocked";
 type DetailViewMode = "summary" | "raw";
@@ -102,6 +111,7 @@ const TOOL_RISK_MAP: Record<string, McpRiskLevel> = {
   get_auth_matrix: "read",
   get_data_flows: "read",
   annotate_attack_surface: "write",
+  discover_tools: "read",
 };
 
 const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
@@ -151,6 +161,7 @@ const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
   get_auth_matrix: "mcp.action.get_auth_matrix",
   get_data_flows: "mcp.action.get_data_flows",
   annotate_attack_surface: "mcp.action.annotate_attack_surface",
+  discover_tools: "mcp.action.discover_tools",
 };
 
 const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = {
@@ -542,11 +553,22 @@ function getRowCategory(row: McpLogEntryDto): McpRiskLevel | "system" {
   return "system";
 }
 
-function buildClientSnippet(tab: ClientSnippetTab, status: McpStatusDto): string {
+function buildEndpointWithProfile(baseUrl: string, profile: McpProfileId): string {
+  if (profile === "full") return baseUrl;
+  return `${baseUrl}?profile=${profile}`;
+}
+
+function buildClientSnippet(
+  tab: ClientSnippetTab,
+  profile: McpProfileId,
+  status: McpStatusDto,
+): string {
   const { endpointUrl, sseUrl, config } = status;
-  if (tab === "antigravity") {
+  const profiledUrl = buildEndpointWithProfile(endpointUrl, profile);
+  if (tab === "plugin") {
     const serverDef: Record<string, unknown> = {
-      url: endpointUrl,
+      type: "streamable-http",
+      url: profiledUrl,
     };
     if (config.requireAuth && config.authToken) {
       serverDef.headers = {
@@ -555,6 +577,7 @@ function buildClientSnippet(tab: ClientSnippetTab, status: McpStatusDto): string
     }
     return JSON.stringify(
       {
+        $schema: "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
         mcpServers: {
           "rust-suite": serverDef,
         },
@@ -568,7 +591,56 @@ function buildClientSnippet(tab: ClientSnippetTab, status: McpStatusDto): string
       config.requireAuth && config.authToken
         ? ` \\\n  --header "Authorization: Bearer ${config.authToken}"`
         : "";
-    return `claude mcp add --transport http rust-suite ${endpointUrl}${authFlag}`;
+    return [
+      `# 1. Direct MCP connection (${profile} profile)`,
+      `claude mcp add --transport http rust-suite "${profiledUrl}"${authFlag}`,
+      ``,
+      `# 2. Or load the bundled cross-agent plugin (skills + MCP)`,
+      `#    open-suite-rs/plugin/.claude-plugin/plugin.json`,
+    ].join("\n");
+  }
+  if (tab === "dsh") {
+    const authLines =
+      config.requireAuth && config.authToken
+        ? `      headers:\n        Authorization: !!js "'Bearer ' + (process.env.RUST_SUITE_MCP_TOKEN || '')"\n`
+        : "";
+    const tokenHint = config.requireAuth
+      ? `# Export once before launching DSH:\n# export RUST_SUITE_MCP_TOKEN="$(cat ~/.rustsuite/mcp.token)"\n`
+      : "";
+    return `${tokenHint}# Add to $DSH_HOME/profiles/web/cordis.patch.yml (or: dsh plugin add ./plugin/dsh)
+- insert:
+    id: rust-suite-mcp
+    name: "@deepseek-ai/dsh-mcp-client"
+    config:
+      serverName: rustsuite
+      transport: streamable-http
+      url: "${profiledUrl}"
+      toolLoading: on-demand
+${authLines}`;
+  }
+  if (tab === "live-proxy") {
+    const envPath = status.proxyEnvPath || "~/.rustsuite/proxy-active.env";
+    const bundlePath = status.caBundlePath || "~/.rustsuite/ca/public/ca-bundle.pem";
+    const proxyUrl = status.proxyUrl || "http://127.0.0.1:8080";
+    const proxyPort = proxyUrl.split(":").pop() || "8080";
+    return `# 1. Live toggle for already-running shell/coding agents (zero restart):
+#    Turn ON/OFF "Live agent proxy env" above — next command picks it up automatically.
+[ -f "${envPath}" ] && . "${envPath}"
+
+# 2. One-shot command with public CA bundle (LLM APIs auto-bypassed):
+HTTP_PROXY="${proxyUrl}" HTTPS_PROXY="${proxyUrl}" \\
+SSL_CERT_FILE="${bundlePath}" REQUESTS_CA_BUNDLE="${bundlePath}" \\
+NODE_EXTRA_CA_CERTS="${status.caPemPath || "~/.rustsuite/ca/public/ca.pem"}" \\
+  curl -i https://target.example
+
+# 3. Docker-isolated agent sidecar (read-only public CA only, never ca.p12):
+docker run --rm \\
+  --add-host=host.docker.internal:host-gateway \\
+  -v "${bundlePath}:/etc/rustsuite/ca-bundle.pem:ro" \\
+  -e HTTP_PROXY="http://host.docker.internal:${proxyPort}" \\
+  -e HTTPS_PROXY="http://host.docker.internal:${proxyPort}" \\
+  -e SSL_CERT_FILE="/etc/rustsuite/ca-bundle.pem" \\
+  <agent-image>`;
   }
   const sseDef: Record<string, unknown> = {
     url: sseUrl,
@@ -712,8 +784,10 @@ export function McpView({
     }, 1600);
   }, []);
 
-  // Client setup tab
-  const [snippetTab, setSnippetTab] = React.useState<ClientSnippetTab>("antigravity");
+  // Client setup tab & snippet profile
+  const [snippetTab, setSnippetTab] = React.useState<ClientSnippetTab>("plugin");
+  const [snippetProfile, setSnippetProfile] = React.useState<McpProfileId>("core");
+  const [systemProxyBusy, setSystemProxyBusy] = React.useState(false);
 
   // Activity history filters & inspector state
   const [historySearch, setHistorySearch] = React.useState("");
@@ -800,16 +874,32 @@ export function McpView({
   const handleApplyNetworkConfig = React.useCallback(async () => {
     const parsedPort = Number.parseInt(portDraft, 10);
     const parsedMax = Number.parseInt(maxBodyDraft, 10);
-    const port = Number.isFinite(parsedPort) ? Math.max(1024, Math.min(65535, parsedPort)) : 9876;
+    const port = Number.isFinite(parsedPort) ? Math.max(1024, Math.min(65535, parsedPort)) : 9877;
     const maxBodyBytes = Number.isFinite(parsedMax)
       ? Math.max(1024, Math.min(2 * 1024 * 1024, parsedMax))
-      : 32768;
+      : 16384;
     await saveConfigPatch({
       host: hostDraft.trim() || "127.0.0.1",
       port,
       maxBodyBytes,
     });
   }, [hostDraft, portDraft, maxBodyDraft, saveConfigPatch]);
+
+  const handleToggleSystemProxy = React.useCallback(
+    async (enabled: boolean) => {
+      setSystemProxyBusy(true);
+      setLocalError(null);
+      try {
+        const next = await backend.mcpSetSystemProxy(enabled);
+        onStatusChange(next);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setSystemProxyBusy(false);
+      }
+    },
+    [onStatusChange, reportError],
+  );
 
   const handleRotateToken = React.useCallback(async () => {
     setLocalError(null);
@@ -950,14 +1040,16 @@ export function McpView({
   );
 
   const snippetText = React.useMemo(
-    () => buildClientSnippet(snippetTab, status),
-    [snippetTab, status],
+    () => buildClientSnippet(snippetTab, snippetProfile, status),
+    [snippetTab, snippetProfile, status],
   );
 
   const showNonLoopbackWarn =
     !isLoopbackHost(status.config.host) && !status.config.requireAuth;
 
-  const activeError = localError || status.lastError;
+  const activeError = localError || status.lastError || status.systemProxyError;
+  const anyLiveProxyActive =
+    status.config.agentProxyEnabled || status.systemProxyEnabled;
 
   const subTabs = React.useMemo(
     () => [
@@ -993,6 +1085,15 @@ export function McpView({
         onSelect={(id) => setSubTab(id as McpSubTab)}
         rightSlot={
           <div className="flex items-center gap-2">
+            {anyLiveProxyActive && (
+              <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-background px-2 py-0.5 text-xs font-medium leading-none text-foreground">
+                <span
+                  className="h-1.5 w-1.5 rounded-full bg-[var(--ok-fg)]"
+                  aria-hidden="true"
+                />
+                <span>{t("mcp.proxyActiveBadge")}</span>
+              </span>
+            )}
             <span
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none",
@@ -1970,6 +2071,155 @@ export function McpView({
               </div>
             </div>
 
+            {/* Live Proxy Bridge (No Agent Restart) */}
+            <section className="overflow-hidden rounded-lg border border-border bg-card">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                <div className="flex items-center gap-2">
+                  <Radio className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  <h3 className="text-xs font-semibold text-foreground">
+                    {t("mcp.liveProxyTitle")}
+                  </h3>
+                  <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 text-xs font-medium text-foreground">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        anyLiveProxyActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {anyLiveProxyActive ? t("mcp.proxyActiveBadge") : t("mcp.proxyOffBadge")}
+                    </span>
+                  </span>
+                </div>
+                {status.proxyUrl && (
+                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                    {status.proxyUrl}
+                    {status.socks5Url ? ` · ${status.socks5Url}` : ""}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 divide-y divide-border lg:grid-cols-3 lg:divide-x lg:divide-y-0">
+                <label className="flex cursor-pointer items-start justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t("mcp.agentProxyToggle")}
+                    </div>
+                    <div className="text-xs leading-relaxed text-muted-foreground">
+                      {t("mcp.agentProxyHint")}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={status.config.agentProxyEnabled}
+                    onCheckedChange={(checked) =>
+                      void saveConfigPatch({ agentProxyEnabled: checked })
+                    }
+                    aria-label={t("mcp.agentProxyToggle")}
+                  />
+                </label>
+
+                <label
+                  className={cn(
+                    "flex items-start justify-between gap-3 px-4 py-3",
+                    status.systemProxySupported ? "cursor-pointer" : "opacity-65",
+                  )}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t("mcp.systemProxyToggle")}
+                    </div>
+                    <div className="text-xs leading-relaxed text-muted-foreground">
+                      {status.systemProxySupported
+                        ? t("mcp.systemProxyHint")
+                        : t("mcp.systemProxyUnsupported")}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={status.systemProxyEnabled}
+                    disabled={!status.systemProxySupported || systemProxyBusy}
+                    onCheckedChange={(checked) => void handleToggleSystemProxy(checked)}
+                    aria-label={t("mcp.systemProxyToggle")}
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-start justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-xs font-medium text-foreground">
+                      {t("mcp.bypassLlmApis")}
+                    </div>
+                    <div className="text-xs leading-relaxed text-muted-foreground">
+                      {t("mcp.bypassLlmApisHint")}
+                    </div>
+                  </div>
+                  <Switch
+                    checked={status.config.bypassLlmApis}
+                    onCheckedChange={(checked) =>
+                      void saveConfigPatch({ bypassLlmApis: checked })
+                    }
+                    aria-label={t("mcp.bypassLlmApis")}
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 divide-y divide-border border-t border-border bg-[var(--chrome)]/50 md:grid-cols-2 md:divide-x md:divide-y-0">
+                <div className="flex items-center justify-between gap-2 px-4 py-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      {t("mcp.caPublicBundle")}
+                    </div>
+                    <div className="truncate font-mono text-xs text-foreground">
+                      {status.caBundlePath || "~/.rustsuite/ca/public/ca-bundle.pem"}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() => copyText("ca-bundle", status.caBundlePath)}
+                    aria-label={t("common.copy")}
+                    title={status.caBundlePath}
+                  >
+                    {copiedKey === "ca-bundle" ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-4 py-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-muted-foreground">
+                      {t("mcp.liveEnvFile")}
+                    </div>
+                    <div className="truncate font-mono text-xs text-foreground">
+                      {status.proxyEnvPath || "~/.rustsuite/proxy-active.env"}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    onClick={() =>
+                      copyText(
+                        "proxy-env",
+                        `[ -f "${status.proxyEnvPath}" ] && . "${status.proxyEnvPath}"`,
+                      )
+                    }
+                    aria-label={t("common.copy")}
+                    title={status.proxyEnvPath}
+                  >
+                    {copiedKey === "proxy-env" ? (
+                      <Check className="h-3.5 w-3.5 text-[var(--ok-fg)]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </Button>
+                </div>
+              </div>
+            </section>
+
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
               {/* Left: Connection & Security Settings */}
               <section className="rounded-lg border border-border bg-card xl:col-span-5">
@@ -2046,6 +2296,32 @@ export function McpView({
                         {t("mcp.applyRestart")}
                       </Button>
                     </div>
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="mcp-default-profile"
+                        className="block text-xs font-medium text-muted-foreground"
+                      >
+                        {t("mcp.defaultProfile")}
+                      </label>
+                      <Select
+                        value={status.config.defaultProfile}
+                        onValueChange={(val) =>
+                          void saveConfigPatch({ defaultProfile: val as McpProfileId })
+                        }
+                      >
+                        <SelectTrigger id="mcp-default-profile" className="h-8 text-xs">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="full">{t("mcp.profileFull")}</SelectItem>
+                          <SelectItem value="core">{t("mcp.profileCore")}</SelectItem>
+                          <SelectItem value="surface">{t("mcp.profileSurface")}</SelectItem>
+                          <SelectItem value="web">{t("mcp.profileWeb")}</SelectItem>
+                          <SelectItem value="tcp">{t("mcp.profileTcp")}</SelectItem>
+                          <SelectItem value="browser">{t("mcp.profileBrowser")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
                   </div>
 
                   <div className="divide-y divide-border rounded-md border border-border">
@@ -2097,6 +2373,42 @@ export function McpView({
                         aria-label={t("mcp.requireAuth")}
                       />
                     </label>
+
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          {t("mcp.redactSecrets")}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t("mcp.redactSecretsHint")}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={status.config.redactSecrets}
+                        onCheckedChange={(checked) =>
+                          void saveConfigPatch({ redactSecrets: checked })
+                        }
+                        aria-label={t("mcp.redactSecrets")}
+                      />
+                    </label>
+
+                    <label className="flex min-h-10 cursor-pointer items-center justify-between gap-3 px-3 py-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-foreground">
+                          {t("mcp.enforceScopeActive")}
+                        </div>
+                        <div className="text-xs text-muted-foreground">
+                          {t("mcp.enforceScopeActiveHint")}
+                        </div>
+                      </div>
+                      <Switch
+                        checked={status.config.enforceScopeForActive}
+                        onCheckedChange={(checked) =>
+                          void saveConfigPatch({ enforceScopeForActive: checked })
+                        }
+                        aria-label={t("mcp.enforceScopeActive")}
+                      />
+                    </label>
                   </div>
 
                   <div className="space-y-1.5">
@@ -2143,22 +2455,24 @@ export function McpView({
                 </div>
               </section>
 
-              {/* Right: AI Client Setup */}
+              {/* Right: Plugin & Agent Setup */}
               <section className="flex flex-col overflow-hidden rounded-lg border border-border bg-card xl:col-span-7">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h3 className="text-xs font-semibold text-foreground">
                       {t("mcp.clientSetup")}
                     </h3>
                     <div
                       role="group"
                       aria-label={t("mcp.clientSetup")}
-                      className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
+                      className="inline-flex flex-wrap items-center rounded-md border border-border bg-[var(--chrome)] p-0.5"
                     >
                       {(
                         [
-                          ["antigravity", t("mcp.clientAntigravity")],
+                          ["plugin", t("mcp.clientPlugin")],
                           ["claude-code", t("mcp.clientClaudeCode")],
+                          ["dsh", t("mcp.clientDsh")],
+                          ["live-proxy", t("mcp.clientLiveProxy")],
                           ["sse", t("mcp.clientSse")],
                         ] as [ClientSnippetTab, string][]
                       ).map(([id, label]) => (
@@ -2179,25 +2493,48 @@ export function McpView({
                       ))}
                     </div>
                   </div>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    onClick={() => copyText("snippet", snippetText)}
-                    className="gap-1.5"
-                  >
-                    {copiedKey === "snippet" ? (
-                      <>
-                        <Check className="h-3 w-3 text-[var(--ok-fg)]" />
-                        <span>{t("mcp.copied")}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" />
-                        <span>{t("mcp.copySnippet")}</span>
-                      </>
+                  <div className="flex items-center gap-1.5">
+                    {snippetTab !== "live-proxy" && snippetTab !== "sse" && (
+                      <Select
+                        value={snippetProfile}
+                        onValueChange={(v) => setSnippetProfile(v as McpProfileId)}
+                      >
+                        <SelectTrigger
+                          aria-label={t("mcp.defaultProfile")}
+                          className="h-6 w-auto min-w-[92px] px-2 text-xs font-mono"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="core">core (12)</SelectItem>
+                          <SelectItem value="surface">surface (9)</SelectItem>
+                          <SelectItem value="web">web (18)</SelectItem>
+                          <SelectItem value="tcp">tcp (13)</SelectItem>
+                          <SelectItem value="browser">browser (13)</SelectItem>
+                          <SelectItem value="full">full (all)</SelectItem>
+                        </SelectContent>
+                      </Select>
                     )}
-                  </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() => copyText("snippet", snippetText)}
+                      className="gap-1.5"
+                    >
+                      {copiedKey === "snippet" ? (
+                        <>
+                          <Check className="h-3 w-3 text-[var(--ok-fg)]" />
+                          <span>{t("mcp.copied")}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>{t("mcp.copySnippet")}</span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="flex flex-1 flex-col gap-3 p-4">

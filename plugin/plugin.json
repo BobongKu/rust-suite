@@ -1,0 +1,22 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "rust-suite",
+  "version": "0.2.1",
+  "description": "Attach Rust Suite intercepting proxy, Attack Surface Intelligence, Non-HTTP TCP/gRPC/MQTT codec, and proxied Chromium CDP to any AI agent for authorized security assessments.",
+  "author": {
+    "name": "Rust Suite Contributors",
+    "url": "https://github.com/open-web-security/open-suite-rs"
+  },
+  "license": "AGPL-3.0-or-later",
+  "keywords": [
+    "security",
+    "proxy",
+    "mcp",
+    "attack-surface",
+    "tcp",
+    "grpc",
+    "mqtt",
+    "protobuf",
+    "authorized-testing"
+  ]
+}

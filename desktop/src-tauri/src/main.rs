@@ -2231,6 +2231,7 @@ fn proxy_listener_add(
     }
     let started = state.proxy.start(&handle);
     let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
+    mcp::notify_proxy_topology_changed(&state);
     if !started {
         return Err(format!("Could not bind port {}", port));
     }
@@ -2364,6 +2365,7 @@ fn proxy_listener_update(
         }
     }
     let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
+    mcp::notify_proxy_topology_changed(&state);
     Ok(list_proxy_listeners(&state))
 }
 
@@ -2391,6 +2393,7 @@ fn proxy_listener_toggle(
         state.proxy.stop(&listener);
     }
     let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
+    mcp::notify_proxy_topology_changed(&state);
     Ok(list_proxy_listeners(&state))
 }
 
@@ -2422,6 +2425,7 @@ fn proxy_listener_remove(
         state.proxy.stop(&l);
     }
     let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
+    mcp::notify_proxy_topology_changed(&state);
     list_proxy_listeners(&state)
 }
 
@@ -2473,6 +2477,7 @@ fn proxy_tls_passthrough_save(
         settings.set("proxy.tls.passthrough.rules.json", &json);
     }
     sync_effective_tls_passthrough(&state);
+    mcp::sync_live_agent_files(&state);
     TlsPassthroughConfigDto {
         rules: normalized,
         auto_add,
@@ -2517,7 +2522,9 @@ async fn proxy_ca_regenerate(
             .ca()
             .spki_fingerprint()
             .map_err(|e| e.to_string())?;
+        mcp::sync_live_agent_files(&state);
         let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
+        let _ = app.emit("mcp-status-changed", mcp::current_status_dto(&state));
         Ok(fingerprint)
     })
     .await
@@ -2967,7 +2974,7 @@ fn seed_chromium_homepage_preference(profile: &Path, home_url: &str) {
     }
 }
 
-fn sync_effective_tls_passthrough(state: &AppState) {
+pub(crate) fn sync_effective_tls_passthrough(state: &AppState) {
     let mut effective: Vec<String> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -2990,6 +2997,14 @@ fn sync_effective_tls_passthrough(state: &AppState) {
             let clean = h.trim();
             if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
                 effective.push(clean.to_string());
+            }
+        }
+    }
+
+    if state.mcp.config.read().unwrap().bypass_llm_apis {
+        for h in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
+            if seen.insert(h.to_ascii_lowercase()) {
+                effective.push((*h).to_string());
             }
         }
     }
@@ -3041,6 +3056,7 @@ fn browser_noise_config_save(
     settings.set(BROWSER_START_URL_MIGRATED_KEY, "true");
 
     sync_effective_tls_passthrough(&state);
+    mcp::sync_live_agent_files(&state);
     current_browser_noise_dto(&state)
 }
 
@@ -3058,6 +3074,7 @@ fn browser_noise_config_reset(state: State<'_, Arc<AppState>>) -> BrowserNoiseCo
     settings.set(BROWSER_START_URL_MIGRATED_KEY, "true");
 
     sync_effective_tls_passthrough(&state);
+    mcp::sync_live_agent_files(&state);
     current_browser_noise_dto(&state)
 }
 
@@ -3078,6 +3095,7 @@ fn browser_noise_add_host(
         state.browser_noise_enabled.store(true, Ordering::SeqCst);
         state.ctx.settings().set(BROWSER_NOISE_ENABLED_KEY, "true");
         sync_effective_tls_passthrough(&state);
+    mcp::sync_live_agent_files(&state);
     }
     current_browser_noise_dto(&state)
 }
@@ -11782,6 +11800,7 @@ fn main() {
         attack_surface: Arc::new(attack_surface::AttackSurfaceManager::new()),
     });
     sync_effective_tls_passthrough(&state);
+    mcp::sync_live_agent_files(&state);
 
     let proxy_for_exit = Arc::clone(&proxy);
     let ctx_for_exit = state.ctx.clone();
@@ -11924,6 +11943,7 @@ fn main() {
             mcp::mcp_start,
             mcp::mcp_stop,
             mcp::mcp_config_save,
+            mcp::mcp_set_system_proxy,
             mcp::mcp_rotate_token,
             mcp::mcp_logs_list,
             mcp::mcp_logs_clear,
@@ -11966,7 +11986,7 @@ fn main() {
         .run(move |_app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 tcp_proxy::stop_all_tcp_listeners(&state_for_exit);
-                let _ = mcp::stop_server(&state_for_exit);
+                mcp::cleanup_on_exit(&state_for_exit);
                 project::auto_save_on_exit(&state_for_exit);
                 EmbeddedBrowser::shutdown();
                 ctx_for_exit.collaborator().stop();

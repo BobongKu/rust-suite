@@ -1941,6 +1941,33 @@ impl Connection {
             );
             out.write_all(&latin1_bytes(Some(&head)))?;
             out.write_all(&der)?;
+        } else if path.starts_with("/cert/bundle.pem") {
+            let bundle = self.server.ca.ca_bundle_pem()?;
+            let b = bundle.as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-pem-file\r\nContent-Disposition: attachment; filename=\"rust-suite-ca-bundle.pem\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                b.len()
+            );
+            out.write_all(&latin1_bytes(Some(&head)))?;
+            out.write_all(b)?;
+        } else if path.starts_with("/cert/pem") {
+            let pem = self.server.ca.ca_certificate_pem()?;
+            let b = pem.as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/x-pem-file\r\nContent-Disposition: attachment; filename=\"rust-suite-ca.pem\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                b.len()
+            );
+            out.write_all(&latin1_bytes(Some(&head)))?;
+            out.write_all(b)?;
+        } else if path.starts_with("/cert/spki") {
+            let spki = self.server.ca.spki_fingerprint()?;
+            let b = spki.as_bytes();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                b.len()
+            );
+            out.write_all(&latin1_bytes(Some(&head)))?;
+            out.write_all(b)?;
         } else {
             let pem = self.server.ca.ca_certificate_pem()?;
             let body = StartPage::html(self.cfg.port, &pem);

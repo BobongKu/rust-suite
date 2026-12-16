@@ -1,14 +1,26 @@
 use super::*;
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream};
+use std::process::Command;
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+
+use rustsuite_core::core::private_files::PrivateFiles;
 
 const MCP_CONFIG_KEY: &str = "mcp.config.json";
 const MCP_SERVER_NAME: &str = "rust-suite-mcp";
 const MCP_SERVER_VERSION: &str = "0.2.1";
-const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const MAX_MCP_LOGS: usize = 500;
+const MAX_CONCURRENT_MCP_CONNS: usize = 64;
+
+fn default_profile_string() -> String {
+    "full".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +35,16 @@ pub struct McpConfigDto {
     pub disabled_tools: Vec<String>,
     #[serde(default)]
     pub seeded_disabled_defaults: Vec<String>,
+    #[serde(default = "default_profile_string")]
+    pub default_profile: String,
+    #[serde(default = "default_true")]
+    pub bypass_llm_apis: bool,
+    #[serde(default = "default_true")]
+    pub redact_secrets: bool,
+    #[serde(default)]
+    pub enforce_scope_for_active: bool,
+    #[serde(default)]
+    pub agent_proxy_enabled: bool,
 }
 
 const DEFAULT_DISABLED_MCP_TOOLS: &[&str] = &["browser_eval_js"];
@@ -36,7 +58,7 @@ impl Default for McpConfigDto {
             require_auth: false,
             auth_token: generate_auth_token(),
             read_only: false,
-            max_body_bytes: 32_768,
+            max_body_bytes: 16_384,
             disabled_tools: DEFAULT_DISABLED_MCP_TOOLS
                 .iter()
                 .map(|s| s.to_string())
@@ -45,6 +67,11 @@ impl Default for McpConfigDto {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            default_profile: default_profile_string(),
+            bypass_llm_apis: true,
+            redact_secrets: true,
+            enforce_scope_for_active: false,
+            agent_proxy_enabled: false,
         }
     }
 }
@@ -91,6 +118,48 @@ pub struct McpStatusDto {
     pub last_error: Option<String>,
     pub config: McpConfigDto,
     pub tools: Vec<McpToolInfoDto>,
+    pub proxy_url: Option<String>,
+    pub socks5_url: Option<String>,
+    pub ca_pem_path: String,
+    pub ca_bundle_path: String,
+    pub ca_spki: String,
+    pub proxy_env_path: String,
+    pub runtime_json_path: String,
+    pub system_proxy_enabled: bool,
+    pub system_proxy_supported: bool,
+    pub system_proxy_error: Option<String>,
+    pub llm_bypass_hosts: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Debug)]
+struct MacProxyBackup {
+    service: String,
+    web_enabled: bool,
+    web_server: String,
+    web_port: String,
+    secure_enabled: bool,
+    secure_server: String,
+    secure_port: String,
+    bypass_domains: Vec<String>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Clone, Debug)]
+struct WinProxyBackup {
+    proxy_enable: Option<String>,
+    proxy_server: Option<String>,
+    proxy_override: Option<String>,
+}
+
+#[derive(Default)]
+struct SystemProxyState {
+    enabled: bool,
+    last_error: Option<String>,
+    #[cfg(target_os = "macos")]
+    mac_backups: Vec<MacProxyBackup>,
+    #[cfg(target_os = "windows")]
+    win_backup: Option<WinProxyBackup>,
 }
 
 struct RunningHandle {
@@ -100,7 +169,7 @@ struct RunningHandle {
 }
 
 pub struct McpManager {
-    config: RwLock<McpConfigDto>,
+    pub(crate) config: RwLock<McpConfigDto>,
     running: Mutex<Option<RunningHandle>>,
     sse_sessions: Mutex<HashMap<String, Sender<String>>>,
     logs: Mutex<Vec<McpLogEntryDto>>,
@@ -109,6 +178,8 @@ pub struct McpManager {
     tool_counts: Mutex<HashMap<String, u64>>,
     last_error: RwLock<Option<String>>,
     app_handle: RwLock<Option<AppHandle>>,
+    active_conns: Arc<AtomicUsize>,
+    system_proxy: Mutex<SystemProxyState>,
 }
 
 impl McpManager {
@@ -123,6 +194,8 @@ impl McpManager {
             tool_counts: Mutex::new(HashMap::new()),
             last_error: RwLock::new(None),
             app_handle: RwLock::new(None),
+            active_conns: Arc::new(AtomicUsize::new(0)),
+            system_proxy: Mutex::new(SystemProxyState::default()),
         }
     }
 
@@ -153,8 +226,9 @@ pub fn load_initial_mcp_config(ctx: &SuiteContext) -> McpConfigDto {
         cfg.auth_token = generate_auth_token();
     }
     if cfg.max_body_bytes < 1024 {
-        cfg.max_body_bytes = 32_768;
+        cfg.max_body_bytes = 16_384;
     }
+    cfg.default_profile = normalize_profile(&cfg.default_profile).to_string();
     let mut migrated = false;
     for tool in DEFAULT_DISABLED_MCP_TOOLS {
         if !cfg.seeded_disabled_defaults.iter().any(|s| s == tool) {
@@ -217,7 +291,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "list_proxy_history",
             risk: "read",
-            description: "List captured HTTP requests and responses with optional filters (host, method, status range, search substring, in_scope_only, limit, offset).",
+            description: "List captured HTTP requests and responses with optional filters (host, method, status range, search substring, in_scope_only, after_id delta cursor, limit, offset).",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -227,6 +301,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
                     "status_max": { "type": "integer", "description": "Maximum HTTP status code." },
                     "search": { "type": "string", "description": "Substring to match in URL, request, response, or notes." },
                     "in_scope_only": { "type": "boolean", "description": "Only return entries matching Target scope." },
+                    "after_id": { "type": "integer", "description": "Only return entries with id > after_id (delta cursor for low-token polling)." },
                     "limit": { "type": "integer", "description": "Max entries to return (default 50, max 200)." },
                     "offset": { "type": "integer", "description": "Pagination offset (default 0)." }
                 }
@@ -513,7 +588,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "list_tcp_history",
             risk: "read",
-            description: "List captured non-HTTP TCP/TLS/SOCKS5 packets (Raw binary, MQTT, gRPC, Protobuf) with optional target, protocol, direction, and search filters.",
+            description: "List captured non-HTTP TCP/TLS/SOCKS5 packets (Raw binary, MQTT, gRPC, Protobuf) with optional target, protocol, direction, after_id cursor, and search filters.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -521,6 +596,7 @@ fn tool_catalog() -> Vec<ToolSpec> {
                     "protocol": { "type": "string", "description": "Filter by detected protocol: mqtt | grpc | protobuf | text | binary." },
                     "direction": { "type": "string", "description": "C->S or S->C." },
                     "search": { "type": "string", "description": "Substring to match in summary, text preview, or notes." },
+                    "after_id": { "type": "integer", "description": "Only return packets with id > after_id (delta cursor)." },
                     "limit": { "type": "integer", "description": "Max packets to return (default 50, max 200)." }
                 }
             }),
@@ -893,7 +969,797 @@ fn tool_catalog() -> Vec<ToolSpec> {
                 }
             }),
         },
+        ToolSpec {
+            name: "discover_tools",
+            risk: "read",
+            description: "Search all Rust Suite MCP tools by keyword or profile (core, surface, web, tcp, browser, full) without loading full schemas into context.",
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional keyword matching tool name or description (e.g. 'protobuf', 'decrypt', 'browser', 'repeater')." },
+                    "profile": { "type": "string", "description": "Optional profile filter: core | surface | web | tcp | browser | full." }
+                }
+            }),
+        },
     ]
+}
+
+pub(crate) fn normalize_profile(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "core" => "core",
+        "surface" => "surface",
+        "web" => "web",
+        "tcp" => "tcp",
+        "browser" => "browser",
+        _ => "full",
+    }
+}
+
+fn tool_in_profile(tool_name: &str, profile: &str) -> bool {
+    match normalize_profile(profile) {
+        "full" => true,
+        "core" => matches!(
+            tool_name,
+            "get_proxy_status"
+                | "get_attack_surface_overview"
+                | "query_attack_surface"
+                | "get_endpoint_dossier"
+                | "get_auth_matrix"
+                | "get_data_flows"
+                | "list_proxy_history"
+                | "get_http_message"
+                | "search_http_traffic"
+                | "list_tcp_history"
+                | "annotate_attack_surface"
+                | "discover_tools"
+        ),
+        "surface" => matches!(
+            tool_name,
+            "get_proxy_status"
+                | "get_site_map"
+                | "get_attack_surface_overview"
+                | "query_attack_surface"
+                | "get_endpoint_dossier"
+                | "get_auth_matrix"
+                | "get_data_flows"
+                | "list_issues"
+                | "discover_tools"
+        ),
+        "web" => matches!(
+            tool_name,
+            "get_proxy_status"
+                | "get_attack_surface_overview"
+                | "query_attack_surface"
+                | "get_endpoint_dossier"
+                | "get_auth_matrix"
+                | "get_data_flows"
+                | "list_proxy_history"
+                | "get_http_message"
+                | "search_http_traffic"
+                | "list_ws_history"
+                | "list_scope_rules"
+                | "send_http_request"
+                | "send_to_repeater"
+                | "decoder_smart_decode"
+                | "decoder_recipe"
+                | "annotate_attack_surface"
+                | "add_organizer_item"
+                | "discover_tools"
+        ),
+        "tcp" => matches!(
+            tool_name,
+            "get_proxy_status"
+                | "list_tcp_listeners"
+                | "list_tcp_history"
+                | "get_tcp_packet"
+                | "inspect_binary_payload"
+                | "build_protocol_packet"
+                | "get_tcp_codec"
+                | "decrypt_tcp_payload"
+                | "tcp_send_packet"
+                | "decoder_transform"
+                | "decoder_smart_decode"
+                | "decoder_analyze"
+                | "discover_tools"
+        ),
+        "browser" => matches!(
+            tool_name,
+            "get_proxy_status"
+                | "list_proxy_history"
+                | "browser_status"
+                | "browser_launch"
+                | "browser_list_tabs"
+                | "browser_manage_tabs"
+                | "browser_navigate"
+                | "browser_get_page_info"
+                | "browser_screenshot"
+                | "browser_interact"
+                | "browser_get_storage"
+                | "browser_eval_js"
+                | "discover_tools"
+        ),
+        _ => true,
+    }
+}
+
+fn tool_profiles(tool_name: &str) -> Vec<&'static str> {
+    ["core", "surface", "web", "tcp", "browser", "full"]
+        .into_iter()
+        .filter(|p| tool_in_profile(tool_name, p))
+        .collect()
+}
+
+fn tool_annotations(risk: &str) -> serde_json::Value {
+    match risk {
+        "read" => serde_json::json!({
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+        }),
+        "write" => serde_json::json!({
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false
+        }),
+        _ => serde_json::json!({
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true
+        }),
+    }
+}
+
+/// Removes invisible Unicode Tag characters (U+E0000..U+E007F) and Bidi control overrides
+/// commonly used in Indirect Prompt Injection (IPI) payloads embedded in untrusted target responses.
+fn sanitize_untrusted_text(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| {
+            let cp = c as u32;
+            !((0xE0000..=0xE007F).contains(&cp)
+                || (0x202A..=0x202E).contains(&cp)
+                || (0x2066..=0x2069).contains(&cp))
+        })
+        .collect()
+}
+
+/// Redacts sensitive HTTP header values (`Authorization`, `Cookie`, `Set-Cookie`, API keys)
+/// while keeping header names and message structure intact when `redact_secrets` is enabled.
+fn redact_http_secrets(raw: &str) -> String {
+    const SECRET_HEADERS: &[&str] = &[
+        "authorization",
+        "proxy-authorization",
+        "cookie",
+        "set-cookie",
+        "x-api-key",
+        "x-auth-token",
+        "x-session-token",
+        "x-access-token",
+    ];
+    let mut out = String::with_capacity(raw.len());
+    let mut in_headers = true;
+    for segment in raw.split_inclusive('\n') {
+        let stripped = segment.trim_end_matches(&['\r', '\n'][..]);
+        let ending = &segment[stripped.len()..];
+        if in_headers && stripped.is_empty() {
+            in_headers = false;
+            out.push_str(segment);
+            continue;
+        }
+        if in_headers {
+            if let Some((name, val)) = stripped.split_once(':') {
+                let lower = name.trim().to_ascii_lowercase();
+                if SECRET_HEADERS.contains(&lower.as_str()) {
+                    let trimmed_val = val.trim();
+                    let scheme_prefix = if lower == "authorization" || lower == "proxy-authorization" {
+                        trimmed_val
+                            .split_once(' ')
+                            .map(|(scheme, _)| format!("{} ", scheme))
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    out.push_str(name);
+                    out.push_str(": ");
+                    out.push_str(&scheme_prefix);
+                    out.push_str("[REDACTED]");
+                    out.push_str(ending);
+                    continue;
+                }
+            }
+        }
+        out.push_str(segment);
+    }
+    out
+}
+
+fn is_cloud_metadata_host(host: &str) -> bool {
+    let clean = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if matches!(
+        clean.as_str(),
+        "169.254.169.254"
+            | "169.254.170.2"
+            | "100.100.100.200"
+            | "fd00:ec2::254"
+            | "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata"
+    ) {
+        return true;
+    }
+    if let Ok(IpAddr::V4(v4)) = clean.parse::<IpAddr>() {
+        let oct = v4.octets();
+        if oct[0] == 169 && oct[1] == 254 && (oct[2] == 169 || oct[2] == 170) {
+            return true;
+        }
+    }
+    false
+}
+
+fn check_active_target_guard(
+    state: &AppState,
+    cfg: &McpConfigDto,
+    host: &str,
+    port: i32,
+    secure: bool,
+    path: Option<&str>,
+) -> Result<(), (String, bool)> {
+    if is_cloud_metadata_host(host) {
+        return Err((
+            format!(
+                "Blocked by Rust Suite SSRF guard: cloud metadata endpoint '{}' cannot be targeted by AI active tools.",
+                host
+            ),
+            true,
+        ));
+    }
+    if cfg.enforce_scope_for_active {
+        let scope = state.ctx.scope();
+        if scope.is_empty() {
+            return Err((
+                "Blocked by Target Scope guard: enforce_scope_for_active is enabled, but Target Scope has no include rules yet. Add a target host in Target > Scope first."
+                    .to_string(),
+                true,
+            ));
+        }
+        let svc = HttpService::new(host.to_string(), port, secure);
+        if !scope.is_in_scope(Some(&svc), path) {
+            return Err((
+                format!(
+                    "Blocked by Target Scope guard: '{}:{}' is outside the configured Target Scope.",
+                    host, port
+                ),
+                true,
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn runtime_base_dir(state: &AppState) -> PathBuf {
+    let store = state.proxy.ca().store_path();
+    let ca_dir = store.parent().unwrap_or_else(|| Path::new("."));
+    if ca_dir.file_name().and_then(|n| n.to_str()) == Some("ca") {
+        ca_dir.parent().unwrap_or(ca_dir).to_path_buf()
+    } else {
+        ca_dir.to_path_buf()
+    }
+}
+
+fn active_socks5_listener_url(state: &AppState) -> Option<String> {
+    crate::tcp_proxy::list_tcp_listeners(state)
+        .into_iter()
+        .find(|l| l.running && l.mode == "socks5")
+        .map(|l| format!("socks5h://{}:{}", l.bind_host, l.listen_port))
+}
+
+fn build_no_proxy_value(bypass_llm_apis: bool) -> String {
+    let mut items: Vec<&str> = vec![
+        "localhost",
+        "127.0.0.1",
+        "::1",
+        "host.docker.internal",
+        "gateway.docker.internal",
+    ];
+    if bypass_llm_apis {
+        for host in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
+            if !host.contains('*') {
+                items.push(*host);
+            }
+        }
+    }
+    items.join(",")
+}
+
+fn write_file_atomic(path: &Path, bytes: &[u8], owner_only: bool) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!(
+        "tmp.{}",
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let res = (|| -> io::Result<()> {
+        if owner_only {
+            PrivateFiles::create_owner_only_file(&tmp)?;
+        }
+        fs::write(&tmp, bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if owner_only { 0o600 } else { 0o644 };
+            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
+        }
+        fs::rename(&tmp, path)?;
+        if owner_only {
+            PrivateFiles::restrict_file(path);
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(&tmp);
+    res
+}
+
+fn shell_escape_double_quoted(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+pub fn sync_live_agent_files(state: &AppState) {
+    let base = runtime_base_dir(state);
+    let cfg = state.mcp.config.read().unwrap().clone();
+    let (mcp_running, bound_addr) = {
+        let guard = state.mcp.running.lock().unwrap();
+        match guard.as_ref() {
+            Some(h) => (true, h.bound_addr.clone()),
+            None => (false, format!("{}:{}", cfg.host, cfg.port)),
+        }
+    };
+    let proxy_url = active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p));
+    let socks5_url = active_socks5_listener_url(state);
+    let ca_pem_path = state.proxy.ca().public_ca_pem_path();
+    let ca_bundle_path = state.proxy.ca().public_ca_bundle_path();
+    let ca_spki = state.proxy.ca().spki_fingerprint().unwrap_or_default();
+    let env_path = base.join("proxy-active.env");
+    let ps1_path = base.join("proxy-active.ps1");
+    let token_path = base.join("mcp.token");
+    let runtime_path = base.join("runtime.json");
+
+    let _ = write_file_atomic(&token_path, format!("{}\n", cfg.auth_token).as_bytes(), true);
+
+    if cfg.agent_proxy_enabled {
+        if let Some(ref p_url) = proxy_url {
+            let no_proxy = build_no_proxy_value(cfg.bypass_llm_apis);
+            let ca_pem_s = ca_pem_path.to_string_lossy();
+            let ca_bundle_s = ca_bundle_path.to_string_lossy();
+            let mut sh = String::new();
+            sh.push_str("# Managed live by Rust Suite AI Proxy Bridge (auto-removed when OFF or on app exit)\n");
+            sh.push_str(&format!("export HTTP_PROXY=\"{}\"\n", shell_escape_double_quoted(p_url)));
+            sh.push_str(&format!("export http_proxy=\"{}\"\n", shell_escape_double_quoted(p_url)));
+            sh.push_str(&format!("export HTTPS_PROXY=\"{}\"\n", shell_escape_double_quoted(p_url)));
+            sh.push_str(&format!("export https_proxy=\"{}\"\n", shell_escape_double_quoted(p_url)));
+            if let Some(ref s_url) = socks5_url {
+                sh.push_str(&format!("export ALL_PROXY=\"{}\"\n", shell_escape_double_quoted(s_url)));
+                sh.push_str(&format!("export all_proxy=\"{}\"\n", shell_escape_double_quoted(s_url)));
+            }
+            sh.push_str(&format!("export NO_PROXY=\"{}\"\n", shell_escape_double_quoted(&no_proxy)));
+            sh.push_str(&format!("export no_proxy=\"{}\"\n", shell_escape_double_quoted(&no_proxy)));
+            sh.push_str(&format!("export SSL_CERT_FILE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+            sh.push_str(&format!("export REQUESTS_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+            sh.push_str(&format!("export CURL_CA_BUNDLE=\"{}\"\n", shell_escape_double_quoted(&ca_bundle_s)));
+            sh.push_str(&format!("export NODE_EXTRA_CA_CERTS=\"{}\"\n", shell_escape_double_quoted(&ca_pem_s)));
+            sh.push_str("export NODE_USE_ENV_PROXY=\"1\"\n");
+            let _ = write_file_atomic(&env_path, sh.as_bytes(), false);
+
+            let mut ps1 = String::new();
+            ps1.push_str("# Managed live by Rust Suite AI Proxy Bridge\n");
+            ps1.push_str(&format!("$env:HTTP_PROXY = \"{}\"\n", p_url));
+            ps1.push_str(&format!("$env:HTTPS_PROXY = \"{}\"\n", p_url));
+            if let Some(ref s_url) = socks5_url {
+                ps1.push_str(&format!("$env:ALL_PROXY = \"{}\"\n", s_url));
+            }
+            ps1.push_str(&format!("$env:NO_PROXY = \"{}\"\n", no_proxy));
+            ps1.push_str(&format!("$env:SSL_CERT_FILE = \"{}\"\n", ca_bundle_s));
+            ps1.push_str(&format!("$env:REQUESTS_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
+            ps1.push_str(&format!("$env:CURL_CA_BUNDLE = \"{}\"\n", ca_bundle_s));
+            ps1.push_str(&format!("$env:NODE_EXTRA_CA_CERTS = \"{}\"\n", ca_pem_s));
+            ps1.push_str("$env:NODE_USE_ENV_PROXY = \"1\"\n");
+            let _ = write_file_atomic(&ps1_path, ps1.as_bytes(), false);
+        } else {
+            // Avoid leaving a stale proxy-active.env pointing to a stopped HTTP listener
+            let _ = fs::remove_file(&env_path);
+            let _ = fs::remove_file(&ps1_path);
+        }
+    } else {
+        let _ = fs::remove_file(&env_path);
+        let _ = fs::remove_file(&ps1_path);
+    }
+
+    let sys_proxy_on = state.mcp.system_proxy.lock().unwrap().enabled;
+    let runtime = serde_json::json!({
+        "pid": std::process::id(),
+        "version": MCP_SERVER_VERSION,
+        "mcpRunning": mcp_running,
+        "mcpUrl": format!("http://{}/mcp", bound_addr),
+        "sseUrl": format!("http://{}/sse", bound_addr),
+        "proxyUrl": proxy_url,
+        "socks5Url": socks5_url,
+        "agentProxyEnabled": cfg.agent_proxy_enabled,
+        "systemProxyEnabled": sys_proxy_on,
+        "bypassLlmApis": cfg.bypass_llm_apis,
+        "defaultProfile": cfg.default_profile,
+        "requireAuth": cfg.require_auth,
+        "readOnly": cfg.read_only,
+        "redactSecrets": cfg.redact_secrets,
+        "caPemPath": ca_pem_path.to_string_lossy(),
+        "caBundlePath": ca_bundle_path.to_string_lossy(),
+        "caSpki": ca_spki,
+        "proxyEnvPath": env_path.to_string_lossy(),
+        "tokenPath": token_path.to_string_lossy(),
+    });
+    if let Ok(bytes) = serde_json::to_vec_pretty(&runtime) {
+        let _ = write_file_atomic(&runtime_path, &bytes, true);
+    }
+}
+
+pub fn cleanup_on_exit(state: &Arc<AppState>) {
+    let _ = apply_system_proxy(state, false);
+    let _ = stop_server(state);
+    let base = runtime_base_dir(state);
+    let _ = fs::remove_file(base.join("proxy-active.env"));
+    let _ = fs::remove_file(base.join("proxy-active.ps1"));
+    let runtime_path = base.join("runtime.json");
+    let _ = fs::remove_file(&runtime_path);
+}
+
+fn system_proxy_supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_networksetup_kv(output: &str, key: &str) -> String {
+    for line in output.lines() {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case(key) {
+                return v.trim().to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg(target_os = "macos")]
+fn mac_list_active_services() -> Result<Vec<String>, String> {
+    let out = Command::new("networksetup")
+        .arg("-listallnetworkservices")
+        .output()
+        .map_err(|e| format!("Failed to invoke networksetup: {}", e))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut services = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        if idx == 0 {
+            continue;
+        }
+        let s = raw.trim();
+        if s.is_empty() || s.starts_with('*') {
+            continue;
+        }
+        // Only configure services that currently have an IP or valid webproxy entry
+        if let Ok(info) = Command::new("networksetup").args(["-getinfo", s]).output() {
+            let info_s = String::from_utf8_lossy(&info.stdout);
+            let ip = parse_networksetup_kv(&info_s, "IP address");
+            if !ip.is_empty() && !ip.eq_ignore_ascii_case("none") {
+                services.push(s.to_string());
+            }
+        }
+    }
+    if services.is_empty() {
+        // Fallback to common Wi-Fi / Ethernet services if none reported an IP
+        for raw in text.lines().skip(1) {
+            let s = raw.trim();
+            if !s.is_empty() && !s.starts_with('*') {
+                services.push(s.to_string());
+            }
+        }
+    }
+    Ok(services)
+}
+
+#[cfg(target_os = "macos")]
+fn apply_system_proxy_os(
+    mgr: &mut SystemProxyState,
+    enabled: bool,
+    proxy_port: i32,
+    bypass_llm_apis: bool,
+) -> Result<(), String> {
+    if enabled {
+        let services = mac_list_active_services()?;
+        if services.is_empty() {
+            return Err("No active macOS network services found.".to_string());
+        }
+        let mut backups = Vec::new();
+        let mut bypass_domains: Vec<String> = vec![
+            "localhost".to_string(),
+            "127.0.0.1".to_string(),
+            "::1".to_string(),
+            "*.local".to_string(),
+        ];
+        if bypass_llm_apis {
+            for h in TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS {
+                bypass_domains.push((*h).to_string());
+            }
+        }
+        for svc in services {
+            let web_out = Command::new("networksetup")
+                .args(["-getwebproxy", &svc])
+                .output()
+                .ok();
+            let sec_out = Command::new("networksetup")
+                .args(["-getsecurewebproxy", &svc])
+                .output()
+                .ok();
+            let byp_out = Command::new("networksetup")
+                .args(["-getproxybypassdomains", &svc])
+                .output()
+                .ok();
+            let web_s = web_out
+                .as_ref()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            let sec_s = sec_out
+                .as_ref()
+                .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+                .unwrap_or_default();
+            let byp_list: Vec<String> = byp_out
+                .as_ref()
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty() && !l.starts_with("There aren't any"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            backups.push(MacProxyBackup {
+                service: svc.clone(),
+                web_enabled: parse_networksetup_kv(&web_s, "Enabled").eq_ignore_ascii_case("yes"),
+                web_server: parse_networksetup_kv(&web_s, "Server"),
+                web_port: parse_networksetup_kv(&web_s, "Port"),
+                secure_enabled: parse_networksetup_kv(&sec_s, "Enabled").eq_ignore_ascii_case("yes"),
+                secure_server: parse_networksetup_kv(&sec_s, "Server"),
+                secure_port: parse_networksetup_kv(&sec_s, "Port"),
+                bypass_domains: byp_list,
+            });
+            let port_s = proxy_port.to_string();
+            let st1 = Command::new("networksetup")
+                .args(["-setwebproxy", &svc, "127.0.0.1", &port_s])
+                .status()
+                .map_err(|e| format!("networksetup -setwebproxy failed: {}", e))?;
+            if !st1.success() {
+                return Err(format!("Failed to enable HTTP system proxy on '{}'.", svc));
+            }
+            let st2 = Command::new("networksetup")
+                .args(["-setsecurewebproxy", &svc, "127.0.0.1", &port_s])
+                .status()
+                .map_err(|e| format!("networksetup -setsecurewebproxy failed: {}", e))?;
+            if !st2.success() {
+                return Err(format!("Failed to enable HTTPS system proxy on '{}'.", svc));
+            }
+            let mut byp_args: Vec<&str> = vec!["-setproxybypassdomains", &svc];
+            for d in &bypass_domains {
+                byp_args.push(d.as_str());
+            }
+            let _ = Command::new("networksetup").args(&byp_args).status();
+        }
+        if mgr.mac_backups.is_empty() {
+            mgr.mac_backups = backups;
+        }
+        mgr.enabled = true;
+        mgr.last_error = None;
+        Ok(())
+    } else {
+        if !mgr.enabled && mgr.mac_backups.is_empty() {
+            return Ok(());
+        }
+        let backups = std::mem::take(&mut mgr.mac_backups);
+        for b in backups {
+            if b.web_enabled && !b.web_server.is_empty() && !b.web_port.is_empty() {
+                let _ = Command::new("networksetup")
+                    .args(["-setwebproxy", &b.service, &b.web_server, &b.web_port])
+                    .status();
+            } else {
+                let _ = Command::new("networksetup")
+                    .args(["-setwebproxystate", &b.service, "off"])
+                    .status();
+            }
+            if b.secure_enabled && !b.secure_server.is_empty() && !b.secure_port.is_empty() {
+                let _ = Command::new("networksetup")
+                    .args(["-setsecurewebproxy", &b.service, &b.secure_server, &b.secure_port])
+                    .status();
+            } else {
+                let _ = Command::new("networksetup")
+                    .args(["-setsecurewebproxystate", &b.service, "off"])
+                    .status();
+            }
+            if b.bypass_domains.is_empty() {
+                let _ = Command::new("networksetup")
+                    .args(["-setproxybypassdomains", &b.service, "Empty"])
+                    .status();
+            } else {
+                let mut args: Vec<&str> = vec!["-setproxybypassdomains", &b.service];
+                for d in &b.bypass_domains {
+                    args.push(d.as_str());
+                }
+                let _ = Command::new("networksetup").args(&args).status();
+            }
+        }
+        mgr.enabled = false;
+        mgr.last_error = None;
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn win_reg_query_value(name: &str) -> Option<String> {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let out = Command::new("reg").args(["query", key, "/v", name]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.to_ascii_lowercase().starts_with(&name.to_ascii_lowercase()) {
+            let parts: Vec<&str> = trimmed.split_whitespace().collect();
+            if parts.len() >= 3 {
+                return Some(parts[2..].join(" "));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn apply_system_proxy_os(
+    mgr: &mut SystemProxyState,
+    enabled: bool,
+    proxy_port: i32,
+    bypass_llm_apis: bool,
+) -> Result<(), String> {
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    if enabled {
+        if mgr.win_backup.is_none() {
+            mgr.win_backup = Some(WinProxyBackup {
+                proxy_enable: win_reg_query_value("ProxyEnable"),
+                proxy_server: win_reg_query_value("ProxyServer"),
+                proxy_override: win_reg_query_value("ProxyOverride"),
+            });
+        }
+        let mut overrides: Vec<&str> = vec!["localhost", "127.0.0.1", "<local>"];
+        if bypass_llm_apis {
+            overrides.extend_from_slice(TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS);
+        }
+        let server = format!("127.0.0.1:{}", proxy_port);
+        let override_str = overrides.join(";");
+        let st1 = Command::new("reg")
+            .args(["add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &server, "/f"])
+            .status()
+            .map_err(|e| format!("reg add ProxyServer failed: {}", e))?;
+        let st2 = Command::new("reg")
+            .args(["add", key, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", &override_str, "/f"])
+            .status()
+            .map_err(|e| format!("reg add ProxyOverride failed: {}", e))?;
+        let st3 = Command::new("reg")
+            .args(["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "1", "/f"])
+            .status()
+            .map_err(|e| format!("reg add ProxyEnable failed: {}", e))?;
+        if !st1.success() || !st2.success() || !st3.success() {
+            return Err("Failed to update Windows user proxy registry settings.".to_string());
+        }
+        mgr.enabled = true;
+        mgr.last_error = None;
+        Ok(())
+    } else {
+        if !mgr.enabled && mgr.win_backup.is_none() {
+            return Ok(());
+        }
+        let backup = mgr.win_backup.take();
+        if let Some(b) = backup {
+            let enable_val = if b.proxy_enable.as_deref() == Some("0x1") { "1" } else { "0" };
+            let _ = Command::new("reg")
+                .args(["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", enable_val, "/f"])
+                .status();
+            if let Some(srv) = b.proxy_server {
+                let _ = Command::new("reg")
+                    .args(["add", key, "/v", "ProxyServer", "/t", "REG_SZ", "/d", &srv, "/f"])
+                    .status();
+            }
+            if let Some(ovr) = b.proxy_override {
+                let _ = Command::new("reg")
+                    .args(["add", key, "/v", "ProxyOverride", "/t", "REG_SZ", "/d", &ovr, "/f"])
+                    .status();
+            }
+        } else {
+            let _ = Command::new("reg")
+                .args(["add", key, "/v", "ProxyEnable", "/t", "REG_DWORD", "/d", "0", "/f"])
+                .status();
+        }
+        mgr.enabled = false;
+        mgr.last_error = None;
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn apply_system_proxy_os(
+    mgr: &mut SystemProxyState,
+    enabled: bool,
+    _proxy_port: i32,
+    _bypass_llm_apis: bool,
+) -> Result<(), String> {
+    if !enabled {
+        mgr.enabled = false;
+        mgr.last_error = None;
+        return Ok(());
+    }
+    Err("Automatic OS system proxy toggle is supported on macOS and Windows. On Linux, enable Live Agent Proxy Env and source ~/.rustsuite/proxy-active.env.".to_string())
+}
+
+pub fn apply_system_proxy(state: &Arc<AppState>, enabled: bool) -> Result<McpStatusDto, String> {
+    let proxy_port = if enabled {
+        match active_proxy_listener_port(state) {
+            Some(p) => p,
+            None => {
+                let msg = "No HTTP proxy listener is currently running. Start a proxy listener in Proxy > Settings first.".to_string();
+                state.mcp.system_proxy.lock().unwrap().last_error = Some(msg.clone());
+                let st = current_status_dto(state);
+                state.mcp.emit_event("mcp-status-changed", st);
+                return Err(msg);
+            }
+        }
+    } else {
+        active_proxy_listener_port(state).unwrap_or(8080)
+    };
+    let bypass_llm = state.mcp.config.read().unwrap().bypass_llm_apis;
+    let res = {
+        let mut sp = state.mcp.system_proxy.lock().unwrap();
+        let r = apply_system_proxy_os(&mut sp, enabled, proxy_port, bypass_llm);
+        if let Err(ref e) = r {
+            sp.last_error = Some(e.clone());
+        }
+        r
+    };
+    sync_live_agent_files(state);
+    let st = current_status_dto(state);
+    state.mcp.emit_event("mcp-status-changed", st.clone());
+    res.map(|_| st)
+}
+
+/// Keeps `proxy-active.env`, `runtime.json`, OS system proxy, and the AI tab UI synchronized
+/// whenever HTTP proxy or SOCKS5 TCP listeners are added, updated, toggled, or removed.
+pub fn notify_proxy_topology_changed(state: &Arc<AppState>) {
+    let sys_on = state.mcp.system_proxy.lock().unwrap().enabled;
+    if sys_on {
+        if active_proxy_listener_port(state).is_some() {
+            let _ = apply_system_proxy(state, true);
+            return;
+        } else {
+            let _ = apply_system_proxy(state, false);
+            return;
+        }
+    }
+    sync_live_agent_files(state);
+    let st = current_status_dto(state);
+    state.mcp.emit_event("mcp-status-changed", st);
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
@@ -942,6 +1808,18 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
         })
         .collect();
     let active_sse = state.mcp.sse_sessions.lock().unwrap().len();
+    let base = runtime_base_dir(state);
+    let proxy_url = active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p));
+    let socks5_url = active_socks5_listener_url(state);
+    let ca_pem_path = state.proxy.ca().public_ca_pem_path().to_string_lossy().to_string();
+    let ca_bundle_path = state.proxy.ca().public_ca_bundle_path().to_string_lossy().to_string();
+    let ca_spki = state.proxy.ca().spki_fingerprint().unwrap_or_default();
+    let proxy_env_path = base.join("proxy-active.env").to_string_lossy().to_string();
+    let runtime_json_path = base.join("runtime.json").to_string_lossy().to_string();
+    let (sys_proxy_enabled, sys_proxy_error) = {
+        let sp = state.mcp.system_proxy.lock().unwrap();
+        (sp.enabled, sp.last_error.clone())
+    };
     McpStatusDto {
         running: is_running,
         bound_address: bound_addr.clone(),
@@ -955,6 +1833,20 @@ pub fn current_status_dto(state: &AppState) -> McpStatusDto {
         last_error: state.mcp.last_error.read().unwrap().clone(),
         config: cfg,
         tools,
+        proxy_url,
+        socks5_url,
+        ca_pem_path,
+        ca_bundle_path,
+        ca_spki,
+        proxy_env_path,
+        runtime_json_path,
+        system_proxy_enabled: sys_proxy_enabled,
+        system_proxy_supported: system_proxy_supported(),
+        system_proxy_error: sys_proxy_error,
+        llm_bypass_hosts: TlsPassThrough::DEFAULT_LLM_API_BYPASS_HOSTS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
     }
 }
 
@@ -1229,12 +2121,29 @@ pub(crate) fn execute_tool(
         "get_proxy_status" => {
             let proxy_st = current_proxy_status(&state.proxy);
             let session = project::current_session_dto(state);
+            let base = runtime_base_dir(state);
+            let sys_proxy_on = state.mcp.system_proxy.lock().unwrap().enabled;
             let out = serde_json::json!({
                 "proxy": proxy_st,
                 "project": session,
                 "mcp": {
                     "readOnly": cfg.read_only,
                     "maxBodyBytes": cfg.max_body_bytes,
+                    "defaultProfile": cfg.default_profile,
+                    "redactSecrets": cfg.redact_secrets,
+                    "enforceScopeForActive": cfg.enforce_scope_for_active,
+                    "bypassLlmApis": cfg.bypass_llm_apis,
+                    "agentProxyEnabled": cfg.agent_proxy_enabled,
+                    "systemProxyEnabled": sys_proxy_on,
+                },
+                "attach": {
+                    "proxyUrl": active_proxy_listener_port(state).map(|p| format!("http://127.0.0.1:{}", p)),
+                    "socks5Url": active_socks5_listener_url(state),
+                    "caPemPath": state.proxy.ca().public_ca_pem_path().to_string_lossy(),
+                    "caBundlePath": state.proxy.ca().public_ca_bundle_path().to_string_lossy(),
+                    "caSpki": state.proxy.ca().spki_fingerprint().unwrap_or_default(),
+                    "proxyEnvPath": base.join("proxy-active.env").to_string_lossy(),
+                    "runtimeJsonPath": base.join("runtime.json").to_string_lossy(),
                 }
             });
             Ok((out, format!("{} entries", session.entry_count)))
@@ -1247,15 +2156,27 @@ pub(crate) fn execute_tool(
             let status_max = args.get("status_max").and_then(|v| v.as_i64());
             let search_q = args.get("search").and_then(|v| v.as_str()).map(|s| s.to_lowercase());
             let in_scope_only = args.get("in_scope_only").and_then(|v| v.as_bool()).unwrap_or(false);
+            let after_id = args.get("after_id").and_then(|v| v.as_u64());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50).min(200) as usize;
             let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
 
             let deleted = state.deleted_ids.read().unwrap().clone();
             let idx = state.entry_index.lock().unwrap();
+            let max_id = idx
+                .iter()
+                .filter(|(id, _)| !deleted.contains(id))
+                .map(|(id, _)| *id)
+                .max()
+                .unwrap_or(0);
             let mut matched = Vec::new();
             for (id, e) in idx.iter().rev() {
                 if deleted.contains(id) {
                     continue;
+                }
+                if let Some(min_id) = after_id {
+                    if *id <= min_id {
+                        continue;
+                    }
                 }
                 let dto = entry_to_dto(*id, state, e);
                 if in_scope_only && !dto.in_scope {
@@ -1314,6 +2235,7 @@ pub(crate) fn execute_tool(
             Ok((
                 serde_json::json!({
                     "total": total,
+                    "maxId": max_id,
                     "offset": offset,
                     "limit": limit,
                     "entries": page
@@ -1337,8 +2259,16 @@ pub(crate) fn execute_tool(
                 .find(|(id, _)| *id == target_id)
                 .ok_or_else(|| (format!("History entry {} not found", target_id), false))?;
             let dto = entry_to_dto(target_id, state, entry);
-            let (req_text, req_trunc) = truncate_utf8(&dto.request_raw, max_body);
-            let (resp_text, resp_trunc) = truncate_utf8(&dto.response_raw, max_body);
+            let req_clean = {
+                let s = sanitize_untrusted_text(&dto.request_raw);
+                if cfg.redact_secrets { redact_http_secrets(&s) } else { s }
+            };
+            let resp_clean = {
+                let s = sanitize_untrusted_text(&dto.response_raw);
+                if cfg.redact_secrets { redact_http_secrets(&s) } else { s }
+            };
+            let (req_text, req_trunc) = truncate_utf8(&req_clean, max_body);
+            let (resp_text, resp_trunc) = truncate_utf8(&resp_clean, max_body);
             let out = serde_json::json!({
                 "id": dto.id,
                 "tool": dto.tool,
@@ -1356,6 +2286,7 @@ pub(crate) fn execute_tool(
                 "time": dto.time,
                 "highlight": dto.highlight,
                 "notes": dto.notes,
+                "secretsRedacted": cfg.redact_secrets,
                 "requestTruncated": req_trunc,
                 "responseTruncated": resp_trunc,
                 "requestRaw": req_text,
@@ -1395,7 +2326,17 @@ pub(crate) fn execute_tool(
                 }
                 let dto = entry_to_dto(*id, state, e);
                 let mut snippets = Vec::new();
-                for (where_label, blob) in [("request", &dto.request_raw), ("response", &dto.response_raw)] {
+                let req_blob = if cfg.redact_secrets {
+                    redact_http_secrets(&dto.request_raw)
+                } else {
+                    dto.request_raw.clone()
+                };
+                let resp_blob = if cfg.redact_secrets {
+                    redact_http_secrets(&dto.response_raw)
+                } else {
+                    dto.response_raw.clone()
+                };
+                for (where_label, blob) in [("request", &req_blob), ("response", &resp_blob)] {
                     for line in blob.lines() {
                         let matched = match &compiled {
                             Some(re) => re.is_match(line),
@@ -1408,7 +2349,8 @@ pub(crate) fn execute_tool(
                             }
                         };
                         if matched {
-                            let (snip, _) = truncate_utf8(line.trim(), 180);
+                            let clean_line = sanitize_untrusted_text(line.trim());
+                            let (snip, _) = truncate_utf8(&clean_line, 180);
                             snippets.push(serde_json::json!({ "part": where_label, "line": snip }));
                             if snippets.len() >= 3 {
                                 break;
@@ -2048,6 +2990,12 @@ pub(crate) fn execute_tool(
             let http2 = args.get("http2").and_then(|v| v.as_bool()).unwrap_or(false);
             let follow_redirects = args.get("follow_redirects").and_then(|v| v.as_bool()).unwrap_or(false);
 
+            let req_path = raw_request
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1));
+            check_active_target_guard(state, &cfg, host, port, secure, req_path)?;
+
             let svc = HttpService::new(host.to_string(), port, secure);
             let normalized = ensure_crlf(raw_request);
             let msg = HttpMessage::new(normalized.into_bytes());
@@ -2080,7 +3028,11 @@ pub(crate) fn execute_tool(
             project::mark_project_dirty(state);
             state.mcp.emit_event("traffic-added", dto);
 
-            let (resp_trimmed, truncated) = truncate_utf8(&resp_text, max_body);
+            let resp_clean = {
+                let s = sanitize_untrusted_text(&resp_text);
+                if cfg.redact_secrets { redact_http_secrets(&s) } else { s }
+            };
+            let (resp_trimmed, truncated) = truncate_utf8(&resp_clean, max_body);
             Ok((
                 serde_json::json!({
                     "entryId": entry_id,
@@ -2088,6 +3040,7 @@ pub(crate) fn execute_tool(
                     "elapsedMs": elapsed_ms,
                     "length": resp_bytes.len(),
                     "charset": charset,
+                    "secretsRedacted": cfg.redact_secrets,
                     "truncated": truncated,
                     "responseRaw": resp_trimmed,
                 }),
@@ -2100,13 +3053,20 @@ pub(crate) fn execute_tool(
             let proto_q = args.get("protocol").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
             let dir_q = args.get("direction").and_then(|v| v.as_str()).unwrap_or("");
             let search_q = args.get("search").and_then(|v| v.as_str()).unwrap_or("").to_lowercase();
+            let after_id = args.get("after_id").and_then(|v| v.as_u64());
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(50).clamp(1, 200) as usize;
 
             let all = crate::tcp_proxy::list_tcp_history(state);
+            let max_id = all.iter().map(|p| p.id).max().unwrap_or(0);
             let mut matched: Vec<serde_json::Value> = all
                 .into_iter()
                 .rev()
                 .filter(|p| {
+                    if let Some(min_id) = after_id {
+                        if p.id <= min_id {
+                            return false;
+                        }
+                    }
                     if !target_q.is_empty() && !p.target.to_lowercase().contains(&target_q) {
                         return false;
                     }
@@ -2133,11 +3093,11 @@ pub(crate) fn execute_tool(
                         "target": p.target,
                         "tls": p.tls,
                         "protocol": p.protocol,
-                        "summary": p.summary,
+                        "summary": sanitize_untrusted_text(&p.summary),
                         "length": p.length,
                         "edited": p.edited,
                         "decrypted": p.decrypted_base64.is_some(),
-                        "decryptedSummary": p.decrypted_parsed.as_ref().map(|d| d.summary.clone()),
+                        "decryptedSummary": p.decrypted_parsed.as_ref().map(|d| sanitize_untrusted_text(&d.summary)),
                         "notes": p.notes,
                     })
                 })
@@ -2146,7 +3106,7 @@ pub(crate) fn execute_tool(
             matched.truncate(limit);
             let n = matched.len();
             Ok((
-                serde_json::json!({ "total": total, "returned": n, "packets": matched }),
+                serde_json::json!({ "total": total, "maxId": max_id, "returned": n, "packets": matched }),
                 format!("{} TCP packets", n),
             ))
         }
@@ -2284,6 +3244,7 @@ pub(crate) fn execute_tool(
                 .ok_or_else(|| ("Missing required parameter 'data'".to_string(), false))?;
             let enc = args.get("encoding").and_then(|v| v.as_str()).unwrap_or("base64");
             let tls = args.get("tls").and_then(|v| v.as_bool()).unwrap_or(false);
+            check_active_target_guard(state, &cfg, host, port as i32, tls, None)?;
             let hint = args
                 .get("protocol_hint")
                 .and_then(|v| v.as_str())
@@ -2970,6 +3931,17 @@ pub(crate) fn execute_tool(
                 .and_then(|v| v.as_str())
                 .unwrap_or("goto");
             let url = args.get("url").and_then(|v| v.as_str());
+            if action == "goto" {
+                if let Some(u) = url {
+                    if let Ok(parsed_url) = tauri::Url::parse(u) {
+                        if let Some(h) = parsed_url.host_str() {
+                            let secure = parsed_url.scheme().eq_ignore_ascii_case("https");
+                            let p = parsed_url.port_or_known_default().unwrap_or(if secure { 443 } else { 80 }) as i32;
+                            check_active_target_guard(state, &cfg, h, p, secure, Some(parsed_url.path()))?;
+                        }
+                    }
+                }
+            }
             let req_tab = args.get("tab_id").and_then(|v| v.as_str());
             let wait_until = args
                 .get("wait_until")
@@ -3412,6 +4384,56 @@ pub(crate) fn execute_tool(
             ))
         }
 
+        "discover_tools" => {
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_lowercase();
+            let prof_filter = args
+                .get("profile")
+                .and_then(|v| v.as_str())
+                .map(normalize_profile);
+            let disabled: HashSet<String> = cfg.disabled_tools.iter().cloned().collect();
+            let items: Vec<serde_json::Value> = tool_catalog()
+                .into_iter()
+                .filter(|spec| {
+                    if let Some(pf) = prof_filter {
+                        if !tool_in_profile(spec.name, pf) {
+                            return false;
+                        }
+                    }
+                    if !q.is_empty() {
+                        let hay = format!("{} {}", spec.name, spec.description).to_lowercase();
+                        if !hay.contains(&q) {
+                            return false;
+                        }
+                    }
+                    true
+                })
+                .map(|spec| {
+                    serde_json::json!({
+                        "name": spec.name,
+                        "risk": spec.risk,
+                        "enabled": !disabled.contains(spec.name) && (!cfg.read_only || spec.risk == "read"),
+                        "profiles": tool_profiles(spec.name),
+                        "description": spec.description,
+                    })
+                })
+                .collect();
+            let n = items.len();
+            Ok((
+                serde_json::json!({
+                    "count": n,
+                    "availableProfiles": ["core", "surface", "web", "tcp", "browser", "full"],
+                    "hint": "Connect with ?profile=<name> (or Mcp-Profile header) to scope tools/list. Any enabled tool can still be invoked directly via tools/call.",
+                    "tools": items
+                }),
+                format!("discovered {} tools", n),
+            ))
+        }
+
         _ => Err((format!("Unhandled MCP tool '{}'", tool_name), false)),
     }
 }
@@ -3558,10 +4580,20 @@ fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Val
     }
 }
 
+#[allow(dead_code)]
 pub fn dispatch_jsonrpc(
     state: &Arc<AppState>,
     transport: &str,
     req: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    dispatch_jsonrpc_with_profile(state, transport, req, None)
+}
+
+pub fn dispatch_jsonrpc_with_profile(
+    state: &Arc<AppState>,
+    transport: &str,
+    req: &serde_json::Value,
+    profile_override: Option<&str>,
 ) -> Option<serde_json::Value> {
     let started = std::time::Instant::now();
     let id = req.get("id").cloned();
@@ -3597,7 +4629,7 @@ pub fn dispatch_jsonrpc(
                 .get("protocolVersion")
                 .and_then(|v| v.as_str())
                 .unwrap_or(MCP_PROTOCOL_VERSION);
-            let proto = if client_proto == "2024-11-05" || client_proto == "2025-03-26" {
+            let proto = if matches!(client_proto, "2024-11-05" | "2025-03-26" | "2025-06-18") {
                 client_proto
             } else {
                 MCP_PROTOCOL_VERSION
@@ -3619,7 +4651,7 @@ pub fn dispatch_jsonrpc(
                         "name": MCP_SERVER_NAME,
                         "version": MCP_SERVER_VERSION
                     },
-                    "instructions": "Rust Suite native security proxy & Attack Surface Intelligence MCP server. Start by calling get_attack_surface_overview -> query_attack_surface -> get_endpoint_dossier to understand normalized endpoints, schemas, auth principals, data flows, and unvisited JS routes without wasting tokens on raw history. Record hypotheses and coverage via annotate_attack_surface so changes appear live on the human analyst's visual Attack Surface Map. Use get_http_message, decoder_transform, send_to_repeater, send_http_request, and proxied Chromium CDP controls (browser_launch, browser_navigate, browser_interact, browser_get_page_info, browser_screenshot, browser_get_storage) for deep verification."
+                    "instructions": "Rust Suite native security proxy & Attack Surface Intelligence MCP server. Start by calling get_attack_surface_overview -> query_attack_surface -> get_endpoint_dossier to understand normalized endpoints, schemas, auth principals, data flows, and unvisited JS routes without wasting tokens on raw history. Record hypotheses and coverage via annotate_attack_surface so changes appear live on the human analyst's visual Attack Surface Map. Call discover_tools when running with a scoped ?profile=core connection to find specialized TCP codec, decoder, or proxied Chromium CDP tools."
                 }),
             );
             (res, None, "ok", format!("client={} protocol={}", client_name, proto))
@@ -3634,15 +4666,23 @@ pub fn dispatch_jsonrpc(
 
         "tools/list" => {
             let cfg = state.mcp.config.read().unwrap().clone();
+            let active_profile = normalize_profile(
+                profile_override.unwrap_or(cfg.default_profile.as_str()),
+            );
             let disabled: HashSet<String> = cfg.disabled_tools.iter().cloned().collect();
             let tools: Vec<serde_json::Value> = tool_catalog()
                 .into_iter()
-                .filter(|spec| !disabled.contains(spec.name) && (!cfg.read_only || spec.risk == "read"))
+                .filter(|spec| {
+                    tool_in_profile(spec.name, active_profile)
+                        && !disabled.contains(spec.name)
+                        && (!cfg.read_only || spec.risk == "read")
+                })
                 .map(|spec| {
                     serde_json::json!({
                         "name": spec.name,
                         "description": spec.description,
-                        "inputSchema": spec.input_schema
+                        "inputSchema": spec.input_schema,
+                        "annotations": tool_annotations(spec.risk)
                     })
                 })
                 .collect();
@@ -3651,7 +4691,7 @@ pub fn dispatch_jsonrpc(
                 rpc_ok(req_id, serde_json::json!({ "tools": tools })),
                 None,
                 "ok",
-                format!("listed {} enabled tools", n),
+                format!("listed {} tools (profile={})", n, active_profile),
             )
         }
 
@@ -3849,6 +4889,32 @@ fn read_http_request(stream: &mut TcpStream) -> Option<ParsedHttpRequest> {
     })
 }
 
+fn is_loopback_bind_host(host: &str) -> bool {
+    matches!(
+        host.trim().to_ascii_lowercase().as_str(),
+        "" | "127.0.0.1" | "localhost" | "::1" | "[::1]"
+    )
+}
+
+fn is_allowed_mcp_host(host_header: &str, bind_host: &str) -> bool {
+    let trimmed = host_header.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if !is_loopback_bind_host(bind_host) {
+        return true;
+    }
+    let host_only = if let Some(rest) = trimmed.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        trimmed.split(':').next().unwrap_or(trimmed)
+    };
+    matches!(
+        host_only.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
 fn is_allowed_mcp_origin(origin: &str) -> bool {
     let trimmed = origin.trim();
     if trimmed.is_empty() {
@@ -3899,7 +4965,7 @@ fn write_http_response(
     );
     if let Some(origin) = cors_origin {
         head.push_str(&format!(
-            "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Accept\r\n",
+            "Access-Control-Allow-Origin: {}\r\nVary: Origin\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, Mcp-Session-Id, Mcp-Profile, Accept\r\n",
             origin
         ));
     }
@@ -3942,11 +5008,119 @@ fn parse_query_param(target: &str, name: &str) -> Option<String> {
     None
 }
 
+struct ConnPermit {
+    counter: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnPermit {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+fn try_acquire_conn_permit(counter: &Arc<AtomicUsize>) -> Option<ConnPermit> {
+    let prev = counter.fetch_add(1, Ordering::SeqCst);
+    if prev >= MAX_CONCURRENT_MCP_CONNS {
+        counter.fetch_sub(1, Ordering::SeqCst);
+        None
+    } else {
+        Some(ConnPermit {
+            counter: Arc::clone(counter),
+        })
+    }
+}
+
 fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<AtomicBool>) {
+    let Some(_permit) = try_acquire_conn_permit(&state.mcp.active_conns) else {
+        write_http_response(
+            &mut stream,
+            503,
+            "Service Unavailable",
+            "application/json",
+            None,
+            &[],
+            b"{\"error\":\"Too many concurrent MCP connections\"}",
+        );
+        return;
+    };
+
+    let bind_host = state.mcp.config.read().unwrap().host.clone();
+    if is_loopback_bind_host(&bind_host) {
+        if let Ok(peer) = stream.peer_addr() {
+            if !peer.ip().is_loopback() {
+                write_http_response(
+                    &mut stream,
+                    403,
+                    "Forbidden",
+                    "application/json",
+                    None,
+                    &[],
+                    b"{\"error\":\"Forbidden: loopback peer required\"}",
+                );
+                return;
+            }
+        }
+    }
+
     let req = match read_http_request(&mut stream) {
         Some(r) => r,
         None => return,
     };
+
+    // Strict Host header validation (DNS rebinding & local Host-header spoofing defense)
+    if let Some(host_hdr) = req.headers.get("host") {
+        if !is_allowed_mcp_host(host_hdr, &bind_host) {
+            let err = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32003, "message": "Forbidden: invalid Host header for loopback MCP server." }
+            })
+            .to_string();
+            write_http_response(
+                &mut stream,
+                403,
+                "Forbidden",
+                "application/json",
+                None,
+                &[],
+                err.as_bytes(),
+            );
+            return;
+        }
+    } else if is_loopback_bind_host(&bind_host) {
+        write_http_response(
+            &mut stream,
+            400,
+            "Bad Request",
+            "application/json",
+            None,
+            &[],
+            b"{\"error\":\"Missing Host header\"}",
+        );
+        return;
+    }
+
+    // Block cross-site browser requests even when Origin is stripped
+    if let Some(fetch_site) = req.headers.get("sec-fetch-site") {
+        if fetch_site.trim().eq_ignore_ascii_case("cross-site") {
+            let err = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32003, "message": "Forbidden: cross-site requests are blocked." }
+            })
+            .to_string();
+            write_http_response(
+                &mut stream,
+                403,
+                "Forbidden",
+                "application/json",
+                None,
+                &[],
+                err.as_bytes(),
+            );
+            return;
+        }
+    }
 
     let validated_origin: Option<String> = match req.headers.get("origin") {
         Some(origin) if !origin.trim().is_empty() => {
@@ -3982,15 +5156,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
     }
 
     if req.method == "GET" && path == "/health" {
-        let body = serde_json::json!({
-            "status": "ok",
-            "server": MCP_SERVER_NAME,
-            "version": MCP_SERVER_VERSION,
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "tools": tool_catalog().len()
-        })
-        .to_string();
-        write_http_response(&mut stream, 200, "OK", "application/json", cors_origin, &[], body.as_bytes());
+        write_http_response(&mut stream, 200, "OK", "application/json", cors_origin, &[], b"{\"status\":\"ok\"}");
         return;
     }
 
@@ -4084,6 +5250,21 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
 
     // Streamable HTTP POST /mcp OR Legacy SSE POST /messages?sessionId=...
     if req.method == "POST" && (path == "/mcp" || path == "/" || path == "/messages") {
+        if let Some(ct) = req.headers.get("content-type") {
+            let ct_low = ct.trim().to_ascii_lowercase();
+            if !ct_low.starts_with("application/json") {
+                write_http_response(
+                    &mut stream,
+                    415,
+                    "Unsupported Media Type",
+                    "application/json",
+                    cors_origin,
+                    &[],
+                    b"{\"error\":\"Content-Type must be application/json\"}",
+                );
+                return;
+            }
+        }
         let is_legacy_sse = path == "/messages";
         let sse_tx = if is_legacy_sse {
             let tx = parse_query_param(&req.target, "sessionId").and_then(|sid| {
@@ -4119,11 +5300,15 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
         };
 
         let transport = if is_legacy_sse { "sse" } else { "http" };
+        let req_profile = parse_query_param(&req.target, "profile")
+            .or_else(|| req.headers.get("mcp-profile").cloned());
 
         let response_val: Option<serde_json::Value> = if let Some(arr) = parsed.as_array() {
             let mut responses = Vec::new();
             for item in arr {
-                if let Some(r) = dispatch_jsonrpc(&state, transport, item) {
+                if let Some(r) =
+                    dispatch_jsonrpc_with_profile(&state, transport, item, req_profile.as_deref())
+                {
                     responses.push(r);
                 }
             }
@@ -4133,7 +5318,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<AppState>, stop_flag: Arc<Ato
                 Some(serde_json::Value::Array(responses))
             }
         } else {
-            dispatch_jsonrpc(&state, transport, &parsed)
+            dispatch_jsonrpc_with_profile(&state, transport, &parsed, req_profile.as_deref())
         };
 
         if is_legacy_sse {
@@ -4244,6 +5429,7 @@ pub fn start_server(state: &Arc<AppState>) -> Result<McpStatusDto, String> {
         bound_addr: actual_addr.clone(),
         join: Some(join),
     });
+    sync_live_agent_files(state);
     let st = current_status_dto(state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     Ok(st)
@@ -4258,6 +5444,7 @@ pub fn stop_server(state: &Arc<AppState>) -> McpStatusDto {
             let _ = j.join();
         }
     }
+    sync_live_agent_files(state);
     let st = current_status_dto(state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     st
@@ -4299,8 +5486,9 @@ pub fn mcp_config_save(
     if config.max_body_bytes < 1024 {
         config.max_body_bytes = 1024;
     }
+    config.default_profile = normalize_profile(&config.default_profile).to_string();
 
-    let (was_running, addr_changed) = {
+    let (was_running, addr_changed, bypass_changed) = {
         let old = state.mcp.config.read().unwrap();
         for seeded in &old.seeded_disabled_defaults {
             if !config.seeded_disabled_defaults.iter().any(|s| s == seeded) {
@@ -4308,12 +5496,18 @@ pub fn mcp_config_save(
             }
         }
         let changed = old.host != config.host || old.port != config.port;
+        let bypass_diff = old.bypass_llm_apis != config.bypass_llm_apis;
         let running = state.mcp.running.lock().unwrap().is_some();
-        (running, changed)
+        (running, changed, bypass_diff)
     };
 
     *state.mcp.config.write().unwrap() = config.clone();
     persist_mcp_config(&state, &config);
+    sync_effective_tls_passthrough(&state);
+    if bypass_changed && state.mcp.system_proxy.lock().unwrap().enabled {
+        let _ = apply_system_proxy(&state, true);
+    }
+    sync_live_agent_files(&state);
 
     if was_running && addr_changed {
         let _ = stop_server(&state);
@@ -4325,12 +5519,21 @@ pub fn mcp_config_save(
 }
 
 #[tauri::command]
+pub fn mcp_set_system_proxy(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+) -> Result<McpStatusDto, String> {
+    apply_system_proxy(&state, enabled)
+}
+
+#[tauri::command]
 pub fn mcp_rotate_token(state: State<'_, Arc<AppState>>) -> McpStatusDto {
     let mut cfg = state.mcp.config.write().unwrap();
     cfg.auth_token = generate_auth_token();
     let cloned = cfg.clone();
     drop(cfg);
     persist_mcp_config(&state, &cloned);
+    sync_live_agent_files(&state);
     let st = current_status_dto(&state);
     state.mcp.emit_event("mcp-status-changed", st.clone());
     st
@@ -4445,7 +5648,7 @@ mod mcp_tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], MCP_SERVER_NAME);
 
-        // 2. tools/list (46 total tools, browser_eval_js disabled by default => 45 listed)
+        // 2. tools/list (47 total tools including discover_tools, browser_eval_js disabled by default => 46 listed)
         let (code, body) = http_post_json(
             &addr,
             "/mcp",
@@ -4455,7 +5658,13 @@ mod mcp_tests {
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let listed_tools = v["result"]["tools"].as_array().unwrap();
-        assert_eq!(listed_tools.len(), 45);
+        assert_eq!(listed_tools.len(), 46);
+        assert!(listed_tools.iter().any(|t| t["name"] == "discover_tools"));
+        // Every tool carries MCP standard annotations mapped from risk
+        let read_tool = listed_tools.iter().find(|t| t["name"] == "get_proxy_status").unwrap();
+        assert_eq!(read_tool["annotations"]["readOnlyHint"], true);
+        let active_tool = listed_tools.iter().find(|t| t["name"] == "send_http_request").unwrap();
+        assert_eq!(active_tool["annotations"]["destructiveHint"], true);
         assert!(listed_tools.iter().any(|t| t["name"] == "get_attack_surface_overview"));
         assert!(listed_tools.iter().any(|t| t["name"] == "get_endpoint_dossier"));
         assert!(listed_tools.iter().any(|t| t["name"] == "annotate_attack_surface"));
@@ -5245,5 +6454,177 @@ mod mcp_tests {
         assert!(is_allowed_mcp_origin("tauri://localhost"));
         assert!(!is_allowed_mcp_origin("https://evil.example.com"));
         assert!(!is_allowed_mcp_origin("http://127.0.0.1.evil.com"));
+    }
+
+    #[test]
+    fn mcp_hardening_profiles_redaction_ssrf_and_live_agent_proxy_files() {
+        let state = make_mcp_test_state();
+        state.proxy.start_all();
+        let svc = HttpService::new("api.target.test".to_string(), 443, true);
+        let req_msg = HttpMessage::new(
+            b"GET /v1/me HTTP/1.1\r\nHost: api.target.test\r\nAuthorization: Bearer super_secret_jwt_123\r\nCookie: sid=secret_cookie_val\r\n\r\n"
+                .to_vec(),
+        );
+        let hidden_tag = "\u{E0049}\u{E0047}\u{202E}hidden";
+        let resp_raw = format!(
+            "HTTP/1.1 200 OK\r\nSet-Cookie: session=abc999; HttpOnly\r\nContent-Type: application/json\r\n\r\n{{\"msg\":\"ok {}\"}}",
+            hidden_tag
+        );
+        let entry1 = LogEntry::new("Proxy".to_string(), svc.clone(), Some(req_msg));
+        entry1.set_response(Some(HttpMessage::new(resp_raw.into_bytes())));
+        state.entry_index.lock().unwrap().push((101, entry1));
+
+        let entry2 = LogEntry::new(
+            "Proxy".to_string(),
+            svc,
+            Some(HttpMessage::new(b"GET /v1/next HTTP/1.1\r\nHost: api.target.test\r\n\r\n".to_vec())),
+        );
+        entry2.set_response(Some(HttpMessage::new(b"HTTP/1.1 200 OK\r\n\r\nnext".to_vec())));
+        state.entry_index.lock().unwrap().push((102, entry2));
+
+        let status = start_server(&state).expect("start mcp");
+        let addr = status.bound_address.clone();
+
+        // 1. Strict Host header rejects DNS rebinding / spoofed Host
+        {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let raw = "GET /health HTTP/1.1\r\nHost: evil.attacker.test:9877\r\nConnection: close\r\n\r\n";
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403 "), "spoofed Host must be 403: {}", resp);
+        }
+
+        // 2. Minimal /health response leaks no version or tool metadata
+        {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let raw = format!("GET /health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", addr);
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 200 "));
+            let body = resp.split_once("\r\n\r\n").unwrap().1;
+            assert_eq!(body, "{\"status\":\"ok\"}");
+        }
+
+        // 3. Sec-Fetch-Site: cross-site is rejected
+        {
+            let mut stream = TcpStream::connect(&addr).unwrap();
+            let raw = format!(
+                "POST /mcp HTTP/1.1\r\nHost: {}\r\nSec-Fetch-Site: cross-site\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}",
+                addr
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            assert!(resp.starts_with("HTTP/1.1 403 "), "cross-site must be 403: {}", resp);
+        }
+
+        // 4. ?profile=core dramatically trims tools/list (12 tools vs 46)
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp?profile=core",
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/list","params":{}}"#,
+            None,
+        );
+        assert_eq!(code, 200);
+        let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let core_tools = v["result"]["tools"].as_array().unwrap();
+        assert_eq!(core_tools.len(), 12);
+        assert!(core_tools.iter().any(|t| t["name"] == "discover_tools"));
+        assert!(!core_tools.iter().any(|t| t["name"] == "browser_screenshot"));
+
+        // 5. discover_tools finds TCP codec tools even when connected on core profile
+        let (disc, _) = execute_tool(
+            &state,
+            "discover_tools",
+            &serde_json::json!({ "query": "decrypt" }),
+        )
+        .unwrap();
+        assert!(disc["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "decrypt_tcp_payload"));
+
+        // 6. after_id delta cursor returns only newer entries and reports maxId
+        let (hist, _) = execute_tool(
+            &state,
+            "list_proxy_history",
+            &serde_json::json!({ "after_id": 101 }),
+        )
+        .unwrap();
+        assert_eq!(hist["maxId"], 102);
+        let entries = hist["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["id"], 102);
+
+        // 7. Secret redaction + Unicode invisible tag/bidi stripping in get_http_message
+        let (msg, _) = execute_tool(&state, "get_http_message", &serde_json::json!({ "id": 101 })).unwrap();
+        assert_eq!(msg["secretsRedacted"], true);
+        let req_raw = msg["requestRaw"].as_str().unwrap();
+        assert!(req_raw.contains("Authorization: Bearer [REDACTED]"));
+        assert!(req_raw.contains("Cookie: [REDACTED]"));
+        assert!(!req_raw.contains("super_secret_jwt_123"));
+        let resp_out = msg["responseRaw"].as_str().unwrap();
+        assert!(resp_out.contains("Set-Cookie: [REDACTED]"));
+        assert!(!resp_out.contains('\u{E0049}'));
+        assert!(!resp_out.contains('\u{202E}'));
+
+        // 8. Cloud metadata SSRF hard-blocked unconditionally; Target Scope guard works when enabled
+        let ssrf_err = execute_tool(
+            &state,
+            "send_http_request",
+            &serde_json::json!({
+                "host": "169.254.169.254",
+                "port": 80,
+                "secure": false,
+                "raw_request": "GET /latest/meta-data/ HTTP/1.1\r\nHost: 169.254.169.254\r\n\r\n"
+            }),
+        )
+        .unwrap_err();
+        assert!(ssrf_err.1 && ssrf_err.0.contains("SSRF"));
+
+        state.mcp.config.write().unwrap().enforce_scope_for_active = true;
+        let scope_err = execute_tool(
+            &state,
+            "send_http_request",
+            &serde_json::json!({
+                "host": "outside.example.test",
+                "port": 443,
+                "secure": true,
+                "raw_request": "GET / HTTP/1.1\r\nHost: outside.example.test\r\n\r\n"
+            }),
+        )
+        .unwrap_err();
+        assert!(scope_err.1 && scope_err.0.contains("Scope"));
+
+        // 9. Public CA PEM + Bundle exist and never contain private keys; live proxy-active.env toggles cleanly
+        let ca_pem_path = state.proxy.ca().public_ca_pem_path();
+        let ca_bundle_path = state.proxy.ca().public_ca_bundle_path();
+        assert!(ca_pem_path.exists());
+        assert!(ca_bundle_path.exists());
+        let pem_text = fs::read_to_string(&ca_pem_path).unwrap();
+        assert!(pem_text.contains("BEGIN CERTIFICATE"));
+        assert!(!pem_text.contains("PRIVATE KEY"));
+        let bundle_text = fs::read_to_string(&ca_bundle_path).unwrap();
+        assert!(bundle_text.contains(&pem_text));
+
+        state.mcp.config.write().unwrap().agent_proxy_enabled = true;
+        sync_live_agent_files(&state);
+        let env_path = runtime_base_dir(&state).join("proxy-active.env");
+        assert!(env_path.exists());
+        let env_content = fs::read_to_string(&env_path).unwrap();
+        assert!(env_content.contains("HTTP_PROXY="));
+        assert!(env_content.contains("api.deepseek.com"));
+        assert!(env_content.contains("ca-bundle.pem"));
+        assert!(env_content.contains("NODE_EXTRA_CA_CERTS="));
+
+        state.mcp.config.write().unwrap().agent_proxy_enabled = false;
+        sync_live_agent_files(&state);
+        assert!(!env_path.exists());
+
+        cleanup_on_exit(&state);
+        state.proxy.stop_all();
     }
 }

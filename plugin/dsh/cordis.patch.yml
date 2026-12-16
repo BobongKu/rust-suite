@@ -1,0 +1,15 @@
+# Declarative DeepSeek Harness (DSH) bundle patch for Rust Suite.
+# Connects to Rust Suite's local loopback Streamable HTTP MCP server using
+# the token-lean `core` profile and on-demand tool loading.
+# If Bearer authentication is enabled in Rust Suite's AI tab, export
+# RUST_SUITE_MCP_TOKEN="$(cat ~/.rustsuite/mcp.token)" and uncomment `headers`.
+- insert:
+    id: rust-suite-mcp
+    name: "@deepseek-ai/dsh-mcp-client"
+    config:
+      serverName: rustsuite
+      transport: streamable-http
+      url: "http://127.0.0.1:9877/mcp?profile=core"
+      toolLoading: on-demand
+      # headers:
+      #   Authorization: !!js "'Bearer ' + (process.env.RUST_SUITE_MCP_TOKEN || '')"

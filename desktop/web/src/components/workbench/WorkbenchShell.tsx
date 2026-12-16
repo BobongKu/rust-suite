@@ -4,6 +4,7 @@ import {
   AlertOctagon,
   ArrowLeftRight,
   Binary,
+  Bot,
   Bug,
   Cable,
   Check,
@@ -20,7 +21,6 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
-  Plug,
   Radio,
   Repeat2,
   Save,
@@ -84,7 +84,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "comparer", labelKey: "nav.comparer", icon: <ArrowLeftRight className="h-4 w-4" /> },
   { id: "logger", labelKey: "nav.logger", icon: <ScrollText className="h-4 w-4" /> },
   { id: "organizer", labelKey: "nav.organizer", icon: <FolderKanban className="h-4 w-4" /> },
-  { id: "mcp", labelKey: "nav.mcp", icon: <Plug className="h-4 w-4" /> },
+  { id: "mcp", labelKey: "nav.mcp", icon: <Bot className="h-4 w-4" /> },
 ];
 
 type EventLevel = "Critical" | "Error" | "Info" | "Debug";

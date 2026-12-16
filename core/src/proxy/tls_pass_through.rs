@@ -14,6 +14,25 @@ impl TlsPassThrough {
     pub const LIST_KEY: &'static str = "proxy.tls.passthrough";
     /// Add a host to the list by itself when its client refuses the proxy's certificate.
     pub const AUTO_ADD_KEY: &'static str = "proxy.tls.passthrough.autoadd";
+    /// Major LLM inference & AI coding API hosts bypassed by default when AI proxy bypass is enabled,
+    /// preventing self-MITM, API key capture, and prompt-history feedback loops.
+    pub const DEFAULT_LLM_API_BYPASS_HOSTS: &'static [&'static str] = &[
+        "api.openai.com",
+        "api.anthropic.com",
+        "api.deepseek.com",
+        "generativelanguage.googleapis.com",
+        "aiplatform.googleapis.com",
+        "openrouter.ai",
+        "api.groq.com",
+        "api.mistral.ai",
+        "api.together.xyz",
+        "api.fireworks.ai",
+        "api.cohere.com",
+        "api.x.ai",
+        "api.githubcopilot.com",
+        "copilot-proxy.githubusercontent.com",
+        "bedrock-runtime.*.amazonaws.com",
+    ];
 
     pub fn entries(s: &Settings) -> Vec<String> {
         let mut out = Vec::new();
