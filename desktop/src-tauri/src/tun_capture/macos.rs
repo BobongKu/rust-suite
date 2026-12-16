@@ -13,8 +13,10 @@ use rustsuite_core::core::outbound_bind::{interface_index_by_name, OutboundInter
 
 use super::driver::{TunDriver, TUN_LOCAL_IP, TUN_MTU, TUN_PEER_IP};
 
-pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
-    let out = Command::new("route")
+/// Detects both the default IPv4 outbound physical interface and its next-hop gateway IP
+/// (e.g. `("en0", Some("10.79.52.15"))`) BEFORE adding TUN split routes.
+pub fn detect_default_route_info() -> Option<(String, Option<String>)> {
+    let out = Command::new("/sbin/route")
         .args(["-n", "get", "default"])
         .output()
         .ok()?;
@@ -22,15 +24,29 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
+    let mut iface: Option<String> = None;
+    let mut gateway: Option<String> = None;
     for line in text.lines() {
         let trimmed = line.trim();
         if let Some(rest) = trimmed.strip_prefix("interface:") {
             let name = rest.trim().to_string();
             if !name.is_empty() && !name.starts_with("utun") && name != "lo0" {
-                if let Some(index) = interface_index_by_name(&name) {
-                    return Some(OutboundInterface { name, index });
-                }
+                iface = Some(name);
             }
+        } else if let Some(rest) = trimmed.strip_prefix("gateway:") {
+            let gw = rest.trim().to_string();
+            if gw.parse::<std::net::Ipv4Addr>().is_ok() {
+                gateway = Some(gw);
+            }
+        }
+    }
+    iface.map(|name| (name, gateway))
+}
+
+pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
+    if let Some((name, _)) = detect_default_route_info() {
+        if let Some(index) = interface_index_by_name(&name) {
+            return Some(OutboundInterface { name, index });
         }
     }
     // Fallback if a utun currently holds default: scan active physical interfaces (en0..en9)
@@ -112,11 +128,12 @@ pub struct MacUtunDriver {
     fd: libc::c_int,
     name: String,
     routes_added: bool,
+    scoped_routes: Vec<(String, String, Option<String>)>,
 }
 
 #[cfg(target_os = "macos")]
 impl MacUtunDriver {
-    pub fn open_and_configure() -> io::Result<Self> {
+    pub fn open_and_configure(outbound_iface_hint: Option<&str>) -> io::Result<Self> {
         const PF_SYSTEM: libc::c_int = 32;
         const SYSPROTO_CONTROL: libc::c_int = 2;
         const AF_SYS_CONTROL: u16 = 2;
@@ -220,13 +237,55 @@ impl MacUtunDriver {
             return Err(io::Error::other(format!("ifconfig failed on {}", name)));
         }
 
-        // Add Split Routes (0.0.0.0/1 + 128.0.0.0/1) bound strictly to `-interface utunX`
-        // so the real physical `default` gateway on en0 is untouched and recovers in 0ms on exit!
+        // Detect physical outbound interface + gateway BEFORE adding utun split routes.
+        // CRITICAL (macOS XNU BSD radix tree): when global `0.0.0.0/1` & `128.0.0.0/1` point to
+        // `utunX`, sockets bound via `IP_BOUND_IF(en0)` fail with EHOSTUNREACH/ENETUNREACH unless
+        // `-ifscope en0` sibling routes exist at the same `/1` prefixes pointing to the real gateway!
+        // Even if the helper crashes or receives SIGKILL, `-ifscope en0 -> <real_gateway>` points
+        // to the user's real router and never breaks connectivity.
+        let route_info = detect_default_route_info();
+        let phys_iface = outbound_iface_hint
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string())
+            .or_else(|| route_info.as_ref().map(|(i, _)| i.clone()));
+        let phys_gw = route_info.and_then(|(_, gw)| gw);
+
         let mut driver = Self {
             fd,
             name,
             routes_added: false,
+            scoped_routes: Vec::new(),
         };
+
+        if let Some(ref iface) = phys_iface {
+            for net in ["0.0.0.0/1", "128.0.0.0/1", "default"] {
+                let mut args: Vec<&str> = vec!["-n", "add"];
+                if net != "default" {
+                    args.push("-net");
+                }
+                args.push("-ifscope");
+                args.push(iface.as_str());
+                args.push(net);
+                if let Some(ref gw) = phys_gw {
+                    args.push(gw.as_str());
+                } else {
+                    args.push("-interface");
+                    args.push(iface.as_str());
+                }
+                if let Ok(st) = Command::new("/sbin/route").args(&args).status() {
+                    if st.success() {
+                        driver.scoped_routes.push((
+                            iface.clone(),
+                            net.to_string(),
+                            phys_gw.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Add Split Routes (0.0.0.0/1 + 128.0.0.0/1) bound strictly to `-interface utunX`
+        // so the real physical `default` gateway on en0 is untouched and recovers in 0ms on exit!
         for net in ["0.0.0.0/1", "128.0.0.0/1"] {
             let r = Command::new("/sbin/route")
                 .args(["-n", "add", "-net", net, "-interface", &driver.name])
@@ -315,6 +374,22 @@ impl TunDriver for MacUtunDriver {
                     .status();
             }
             self.routes_added = false;
+        }
+        for (iface, net, gw) in self.scoped_routes.drain(..) {
+            let mut args: Vec<&str> = vec!["-n", "delete"];
+            if net != "default" {
+                args.push("-net");
+            }
+            args.push("-ifscope");
+            args.push(iface.as_str());
+            args.push(net.as_str());
+            if let Some(ref g) = gw {
+                args.push(g.as_str());
+            } else {
+                args.push("-interface");
+                args.push(iface.as_str());
+            }
+            let _ = Command::new("/sbin/route").args(&args).status();
         }
         if self.fd >= 0 {
             unsafe { libc::close(self.fd) };

@@ -551,25 +551,28 @@ pub fn maybe_run_tun_helper_from_args() -> bool {
     true
 }
 
-fn open_os_tun_driver() -> Result<Box<dyn TunDriver>, String> {
+fn open_os_tun_driver(outbound_iface_hint: Option<&str>) -> Result<Box<dyn TunDriver>, String> {
     #[cfg(target_os = "macos")]
     {
-        macos::MacUtunDriver::open_and_configure()
+        macos::MacUtunDriver::open_and_configure(outbound_iface_hint)
             .map(|d| Box::new(d) as Box<dyn TunDriver>)
             .map_err(|e| format!("Failed to open macOS utun: {}", e))
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = outbound_iface_hint;
         linux::LinuxTunDriver::open_and_configure()
             .map(|d| Box::new(d) as Box<dyn TunDriver>)
             .map_err(|e| format!("Failed to open Linux /dev/net/tun: {}", e))
     }
     #[cfg(target_os = "windows")]
     {
+        let _ = outbound_iface_hint;
         Err("Windows Wintun runtime loop requires signed wintun.dll adapter binding.".to_string())
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
+        let _ = outbound_iface_hint;
         Err("Unsupported platform for TUN driver.".to_string())
     }
 }
@@ -589,7 +592,7 @@ fn run_tun_helper(session_path: &Path) {
         Err(_) => return,
     };
 
-    let mut driver = match open_os_tun_driver() {
+    let mut driver = match open_os_tun_driver(cfg.outbound_iface_name.as_deref()) {
         Ok(d) => d,
         Err(err) => {
             let msg = serde_json::json!({ "token": cfg.handoff_token, "error": err });
