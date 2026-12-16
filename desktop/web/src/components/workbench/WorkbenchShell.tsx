@@ -1247,7 +1247,6 @@ export function WorkbenchShell({
                 tunStatus={tunStatus}
                 onTunStatusChange={onTunStatusChange}
                 onLaunchBrowser={handleTriggerLaunchBrowser}
-                onOpenCaptureTab={() => onSelectTool("mcp")}
                 onNotifyError={onCaptureNotifyError}
               />
             )}
@@ -1273,7 +1272,7 @@ export function WorkbenchShell({
                   "h-1.5 w-1.5 shrink-0 rounded-full",
                   tcpInterceptActive
                     ? "bg-[var(--warn-fg)]"
-                    : tcpRunning || Boolean(captureStatus?.socks5Port)
+                    : tcpRunning || Boolean(tunStatus?.running)
                       ? "bg-[var(--ok-fg)]"
                       : "bg-muted-foreground/60",
                 )}
@@ -1282,12 +1281,10 @@ export function WorkbenchShell({
               <span>
                 {tcpInterceptActive
                   ? t("shell.statusTcpIntercept")
-                  : tcpRunning
-                    ? t("shell.statusTcpActive")
-                    : captureStatus?.socks5Port
-                      ? captureStatus.socks5Port === proxyStatus.port
-                        ? t("shell.statusTcpAuto")
-                        : t("shell.statusTcpRunning", { port: captureStatus.socks5Port })
+                  : tunStatus?.running
+                    ? t("shell.statusTcpAuto")
+                    : tcpRunning
+                      ? t("shell.statusTcpActive")
                       : t("shell.statusTcpStandby")}
               </span>
             </Button>

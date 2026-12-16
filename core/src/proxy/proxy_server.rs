@@ -2300,9 +2300,6 @@ impl Connection {
         ingress: &'static str,
     ) -> io::Result<()> {
         let pt_entries = TlsPassThrough::entries(&self.server.ctx.settings());
-        if TlsPassThrough::matches(&pt_entries, target_host, i32::from(target_port)) {
-            return self.splice_raw_passthrough(target_host, target_port, pre_dialed);
-        }
 
         let peek = race_peek_tunnel(&self.client, pre_dialed.as_ref());
         match peek {
@@ -2383,9 +2380,10 @@ impl Connection {
                     .unwrap_or(target_host)
                     .to_string();
 
-                // Re-check TLS pass-through against sniffed SNI (handles socks5:// IP-only targets!)
-                if effective_host != target_host
-                    && TlsPassThrough::matches(&pt_entries, &effective_host, i32::from(target_port))
+                // Check TLS pass-through against BOTH target_host and sniffed SNI (never bypass plain HTTP:80!)
+                if TlsPassThrough::matches(&pt_entries, target_host, i32::from(target_port))
+                    || (effective_host != target_host
+                        && TlsPassThrough::matches(&pt_entries, &effective_host, i32::from(target_port)))
                 {
                     return self.splice_raw_passthrough(target_host, target_port, pre_dialed);
                 }

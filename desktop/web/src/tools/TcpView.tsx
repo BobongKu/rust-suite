@@ -5,8 +5,11 @@ import {
   ArrowUpRight,
   Check,
   Copy,
+  Download,
   KeyRound,
+  Loader2,
   Lock,
+  Network,
   Plus,
   Radio,
   Repeat2,
@@ -14,7 +17,6 @@ import {
   Search,
   Send,
   Shield,
-  Terminal,
   Trash2,
   X,
 } from "lucide-react";
@@ -34,9 +36,11 @@ import type {
   TcpPacketDto,
   TcpRepeaterResponseDto,
   TcpStatusDto,
+  TunStatusDto,
 } from "@/bridge/types";
 import { createDefaultTcpCodec, summarizeTcpCodec } from "@/lib/tcpCodecHelpers";
 import { TcpCodecModal } from "@/tools/TcpCodecModal";
+import { TunInstallFlowDialogs } from "@/components/workbench/CaptureControl";
 import { SubTabStrip } from "@/components/workbench/SubTabStrip";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
@@ -75,10 +79,8 @@ interface TcpViewProps {
   onInterceptQueueChange: (next: TcpInterceptItemDto[]) => void;
   onCodecChange: (next: TcpCodecConfigDto) => void;
   onProfilesChange: (next: TcpCodecProfileDto[]) => void;
-  socks5Port?: number | null;
-  tcpCaptureEnabled?: boolean;
-  onToggleTcpCapture?: (enabled: boolean) => Promise<void>;
-  onLaunchProxyTerminal?: () => Promise<void>;
+  tunStatus?: TunStatusDto;
+  onTunStatusChange?: (next: TunStatusDto) => void;
   onNotifyError?: (message: string) => void;
 }
 
@@ -771,23 +773,14 @@ export function TcpView({
   onInterceptQueueChange,
   onCodecChange,
   onProfilesChange,
-  socks5Port,
-  tcpCaptureEnabled,
-  onToggleTcpCapture,
-  onLaunchProxyTerminal,
+  tunStatus,
+  onTunStatusChange,
   onNotifyError,
 }: TcpViewProps) {
   const { t } = useI18n();
-  const [socksBusy, setSocksBusy] = React.useState(false);
+  const [tunBusy, setTunBusy] = React.useState(false);
+  const [tunInstallOpen, setTunInstallOpen] = React.useState(false);
   const [demoBusy, setDemoBusy] = React.useState(false);
-  const [quickForwardTarget, setQuickForwardTarget] = React.useState("");
-  const [quickForwardTls, setQuickForwardTls] = React.useState(false);
-  const [quickForwardBusy, setQuickForwardBusy] = React.useState(false);
-  const [quickForwardError, setQuickForwardError] = React.useState<string | null>(null);
-  const [quickForwardReady, setQuickForwardReady] = React.useState<{
-    localPort: number;
-    target: string;
-  } | null>(null);
   const [subTab, setSubTab] = React.useState<TcpSubTab>("history");
   const [localError, setLocalError] = React.useState<string | null>(null);
   const [clearHistoryConfirmOpen, setClearHistoryConfirmOpen] = React.useState(false);
@@ -813,68 +806,29 @@ export function TcpView({
     }, 1500);
   }, []);
 
-  const activeSocksPort = React.useMemo(() => {
-    if (socks5Port) return socks5Port;
-    const runningSocks = listeners.find((l) => l.running && l.mode === "socks5");
-    return runningSocks?.listenPort ?? null;
-  }, [socks5Port, listeners]);
+  const tunRunning = Boolean(tunStatus?.running);
+  const tunInstalled = Boolean(tunStatus?.installed);
 
-  const handleQuickForward = React.useCallback(async () => {
-    const raw = quickForwardTarget.trim();
-    const lastColon = raw.lastIndexOf(":");
-    const host = lastColon > 0 ? raw.slice(0, lastColon).trim().replace(/^\[|\]$/g, "") : "";
-    const port = lastColon > 0 ? Number.parseInt(raw.slice(lastColon + 1).trim(), 10) : NaN;
-    if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
-      setQuickForwardError(t("tcp.quickForwardInvalid"));
+  const handleTunPrimaryAction = React.useCallback(async () => {
+    if (!tunStatus) return;
+    if (!tunStatus.installed) {
+      setTunInstallOpen(true);
       return;
     }
-    setQuickForwardBusy(true);
-    setQuickForwardError(null);
+    if (tunBusy) return;
+    setTunBusy(true);
     setLocalError(null);
     try {
-      const created = await backend.tcpListenerAdd(
-        {
-          name: `${host}:${port}`,
-          mode: "forward",
-          bindHost: "127.0.0.1",
-          listenPort: 0,
-          targetHost: host,
-          targetPort: port,
-          clientTls: quickForwardTls,
-          upstreamTls: quickForwardTls,
-          protocol: "auto",
-          framing: "auto",
-          codec: createDefaultTcpCodec(),
-        },
-        true,
-      );
-      const [nextListeners, nextStatus] = await Promise.all([
-        backend.tcpListenersList(),
-        backend.tcpStatus(),
-      ]);
-      onListenersChange(nextListeners);
-      onStatusChange(nextStatus);
-      setQuickForwardReady({
-        localPort: created.listenPort,
-        target: `${host}:${port}`,
-      });
-      setQuickForwardTarget("");
+      const next = tunStatus.running ? await backend.tunStop() : await backend.tunStart();
+      onTunStatusChange?.(next);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setQuickForwardError(msg);
       setLocalError(msg);
       onNotifyError?.(msg);
     } finally {
-      setQuickForwardBusy(false);
+      setTunBusy(false);
     }
-  }, [
-    quickForwardTarget,
-    quickForwardTls,
-    t,
-    onListenersChange,
-    onStatusChange,
-    onNotifyError,
-  ]);
+  }, [tunStatus, tunBusy, onTunStatusChange, onNotifyError]);
 
   const handleSendDemoPacket = React.useCallback(async () => {
     if (demoBusy) return;
@@ -1541,47 +1495,37 @@ export function TcpView({
         onSelect={(id) => setSubTab(id as TcpSubTab)}
         rightSlot={
           <div className="flex items-center gap-2">
-            {onToggleTcpCapture && (
+            {tunStatus && (
               <Button
                 type="button"
                 size="xs"
-                variant={socks5Port || tcpCaptureEnabled ? "outline" : "default"}
-                disabled={socksBusy}
-                onClick={async () => {
-                  setSocksBusy(true);
-                  try {
-                    await onToggleTcpCapture(!(socks5Port || tcpCaptureEnabled));
-                  } finally {
-                    setSocksBusy(false);
-                  }
-                }}
+                variant={tunRunning ? "outline" : "default"}
+                disabled={tunBusy || (!tunInstalled && !tunStatus.supported)}
+                onClick={() => void handleTunPrimaryAction()}
                 className="gap-1.5 tabular-nums"
               >
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full",
-                    socks5Port ? "bg-[var(--ok-fg)]" : "bg-current opacity-65",
-                  )}
-                  aria-hidden="true"
-                />
+                {tunBusy ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                ) : (
+                  <span
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      tunRunning ? "bg-[var(--ok-fg)]" : "bg-current opacity-70",
+                    )}
+                    aria-hidden="true"
+                  />
+                )}
                 <span>
-                  {socks5Port
-                    ? `SOCKS5 :${socks5Port}`
-                    : t("capture.tcpStartBtn")}
+                  {tunRunning
+                    ? t("tcp.tunHeaderRunning", {
+                        iface: tunStatus.interfaceName ?? "utun",
+                      })
+                    : tunInstalled
+                      ? tunBusy
+                        ? t("tcp.tunEnablingBtn")
+                        : t("tcp.tunHeaderEnable")
+                      : t("tcp.tunHeaderInstall")}
                 </span>
-              </Button>
-            )}
-
-            {socks5Port && onLaunchProxyTerminal && (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                onClick={() => void onLaunchProxyTerminal()}
-                className="gap-1.5"
-              >
-                <Terminal className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-                <span>{t("capture.openTerminal")}</span>
               </Button>
             )}
 
@@ -1641,6 +1585,33 @@ export function TcpView({
             className="shrink-0 text-[var(--err-fg)] hover:bg-[var(--err-bg)] hover:text-[var(--err-fg)]"
           >
             <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      )}
+
+      {/* Compact TUN activation notice when TUN is off and viewing captured history / intercept */}
+      {tunStatus && !tunRunning && (packets.length > 0 || subTab === "intercept") && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-1.5 text-xs text-[var(--warn-fg)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t("tcp.tunBannerText")}</span>
+          </div>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={tunBusy || (!tunInstalled && !tunStatus.supported)}
+            onClick={() => void handleTunPrimaryAction()}
+            className="h-6 shrink-0 gap-1.5 border-[var(--warn-border)] bg-background px-2.5 text-xs text-foreground"
+          >
+            {tunBusy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+            <span>
+              {tunInstalled
+                ? tunBusy
+                  ? t("tcp.tunEnablingBtn")
+                  : t("tcp.tunEnableBtn")
+                : t("tcp.tunInstallBtn")}
+            </span>
           </Button>
         </div>
       )}
@@ -1737,260 +1708,93 @@ export function TcpView({
 
           <div className="min-h-0 flex-1">
             {packets.length === 0 ? (
-              <div className="h-full overflow-y-auto px-6 py-7">
-                <div className="mx-auto flex max-w-3xl flex-col gap-5">
-                  <div>
-                    <h2 className="text-base font-semibold tracking-tight text-foreground">
-                      {t("tcp.quickStartTitle")}
-                    </h2>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                      {t("tcp.quickStartSubtitle")}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                    {/* Method 1: Automatic SOCKS5 Capture */}
-                    <section className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4">
-                      <div className="space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <h3 className="text-xs font-semibold text-foreground">
-                            {t("tcp.quickSocksTitle")}
-                          </h3>
-                          <span className="rounded-sm border border-border bg-[var(--chrome)] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                            {t("tcp.quickSocksBadge")}
-                          </span>
+              <div className="flex h-full items-center justify-center overflow-y-auto px-6 py-8">
+                <div className="w-full max-w-lg space-y-5 rounded-lg border border-border bg-card p-6">
+                  {!tunRunning ? (
+                    <>
+                      <div className="space-y-2">
+                        <div className="inline-flex h-9 w-9 items-center justify-center rounded-md border border-border bg-[var(--chrome)] text-foreground">
+                          <Network className="h-4 w-4" aria-hidden="true" />
                         </div>
+                        <h2 className="text-sm font-semibold tracking-tight text-foreground">
+                          {tunInstalled ? t("tcp.tunRequiredTitle") : t("tcp.tunInstallTitle")}
+                        </h2>
                         <p className="break-keep text-xs leading-relaxed text-muted-foreground">
-                          {t("tcp.quickSocksDesc")}
+                          {t("tcp.tunRequiredDesc")}
                         </p>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          {activeSocksPort ? (
-                            <>
-                              <span className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2 py-1 font-mono text-xs text-[var(--ok-fg)] tabular-nums">
-                                <span
-                                  className="h-1.5 w-1.5 rounded-full bg-[var(--ok-fg)]"
-                                  aria-hidden="true"
-                                />
-                                <span>
-                                  {t("tcp.quickSocksRunning", { port: activeSocksPort })}
-                                </span>
-                              </span>
-                              {onLaunchProxyTerminal && (
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  onClick={() => void onLaunchProxyTerminal()}
-                                  className="h-7 gap-1.5 px-2.5 text-xs"
-                                >
-                                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                                  <span>{t("capture.openTerminal")}</span>
-                                </Button>
-                              )}
-                            </>
-                          ) : (
-                            onToggleTcpCapture && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="default"
-                                disabled={socksBusy}
-                                onClick={async () => {
-                                  setSocksBusy(true);
-                                  try {
-                                    await onToggleTcpCapture(true);
-                                  } finally {
-                                    setSocksBusy(false);
-                                  }
-                                }}
-                                className="h-7 gap-1.5 px-3 text-xs"
-                              >
-                                <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                                <span>{t("capture.tcpStartBtn")}</span>
-                              </Button>
-                            )
-                          )}
-                        </div>
                       </div>
 
-                      <div className="space-y-2 border-t border-border pt-3">
-                        {(
-                          [
-                            {
-                              key: "nc",
-                              label: t("tcp.quickSocksExampleNc"),
-                              cmd: `nc -X 5 -x 127.0.0.1:${activeSocksPort ?? 8080} 127.0.0.1 6379`,
-                            },
-                            {
-                              key: "wrap",
-                              label: t("tcp.quickSocksExampleWrap"),
-                              cmd: "rustsuite-tcp redis-cli -h 127.0.0.1 -p 6379",
-                            },
-                          ] as const
-                        ).map((item) => (
-                          <div key={item.key} className="space-y-1">
-                            <div className="text-[11px] text-muted-foreground">{item.label}</div>
-                            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)]/60 px-2.5 py-1.5">
-                              <code className="truncate font-mono text-[11px] text-foreground">
-                                {item.cmd}
-                              </code>
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={t("common.copy")}
-                                onClick={() => copyText(`tcp-ex-${item.key}`, item.cmd)}
-                                className="h-5 w-5 shrink-0"
-                              >
-                                {copiedKey === `tcp-ex-${item.key}` ? (
-                                  <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
-                                ) : (
-                                  <Copy className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-                                )}
-                              </Button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </section>
-
-                    {/* Method 2: 1-Line Port Forward */}
-                    <section className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4">
-                      <div className="space-y-3">
-                        <h3 className="text-xs font-semibold text-foreground">
-                          {t("tcp.quickForwardTitle")}
-                        </h3>
-                        <p className="break-keep text-xs leading-relaxed text-muted-foreground">
-                          {t("tcp.quickForwardDesc")}
-                        </p>
-
-                        <form
-                          className="space-y-2.5"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            void handleQuickForward();
-                          }}
-                        >
-                          <div className="flex items-center gap-2">
-                            <Input
-                              value={quickForwardTarget}
-                              onChange={(e) => {
-                                setQuickForwardTarget(e.target.value);
-                                if (quickForwardError) setQuickForwardError(null);
-                              }}
-                              aria-invalid={Boolean(quickForwardError)}
-                              placeholder={t("tcp.quickForwardPlaceholder")}
-                              aria-label={t("tcp.quickForwardPlaceholder")}
-                              className={cn(
-                                "h-8 flex-1 font-mono text-xs",
-                                quickForwardError && "border-[var(--err-border)] focus-visible:ring-[var(--err-fg)]",
-                              )}
-                            />
-                            <Button
-                              type="submit"
-                              size="xs"
-                              variant="outline"
-                              disabled={quickForwardBusy || !quickForwardTarget.trim()}
-                              className="h-8 shrink-0 px-3 text-xs"
-                            >
-                              {t("tcp.quickForwardBtn")}
-                            </Button>
-                          </div>
-                          {quickForwardError && (
-                            <div
-                              role="alert"
-                              className="flex items-center gap-1.5 text-[11px] text-[var(--err-fg)]"
-                            >
-                              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                              <span>{quickForwardError}</span>
-                            </div>
-                          )}
-                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-                            <Switch
-                              checked={quickForwardTls}
-                              onCheckedChange={setQuickForwardTls}
-                              aria-label={t("tcp.quickForwardTls")}
-                            />
-                            <span>{t("tcp.quickForwardTls")}</span>
-                          </label>
-                        </form>
-
-                        {(() => {
-                          const activeFwd =
-                            quickForwardReady ??
-                            (() => {
-                              const found = [...listeners]
-                                .reverse()
-                                .find((l) => l.running && l.mode === "forward");
-                              return found
-                                ? {
-                                    localPort: found.listenPort,
-                                    target: `${found.targetHost}:${found.targetPort}`,
-                                  }
-                                : null;
-                            })();
-                          if (!activeFwd) return null;
-                          return (
-                            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2.5 py-2 text-xs text-[var(--ok-fg)]">
-                              <span
-                                className="truncate font-mono text-[11px]"
-                                title={`127.0.0.1:${activeFwd.localPort} -> ${activeFwd.target}`}
-                              >
-                                {t("tcp.quickForwardReady", {
-                                  local: activeFwd.localPort,
-                                  target: activeFwd.target,
-                                })}
-                              </span>
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={t("common.copy")}
-                                onClick={() =>
-                                  copyText(
-                                    "tcp-fwd-addr",
-                                    `127.0.0.1:${activeFwd.localPort}`,
-                                  )
-                                }
-                                className="h-5 w-5 shrink-0 text-[var(--ok-fg)]"
-                              >
-                                {copiedKey === "tcp-fwd-addr" ? (
-                                  <Check className="h-3 w-3" aria-hidden="true" />
-                                ) : (
-                                  <Copy className="h-3 w-3" aria-hidden="true" />
-                                )}
-                              </Button>
-                            </div>
-                          );
-                        })()}
-                      </div>
-
-                      <div className="flex items-center justify-end border-t border-border pt-3">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Button
                           type="button"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => setSubTab("listeners")}
-                          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                          size="sm"
+                          disabled={tunBusy || (Boolean(tunStatus) && !tunInstalled && !tunStatus?.supported)}
+                          onClick={() => void handleTunPrimaryAction()}
+                          className="gap-1.5"
                         >
-                          <span>{t("tcp.goListeners")}</span>
-                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                          {tunBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          ) : tunInstalled ? (
+                            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          )}
+                          <span>
+                            {tunInstalled
+                              ? tunBusy
+                                ? t("tcp.tunEnablingBtn")
+                                : t("tcp.tunEnableBtn")
+                              : t("tcp.tunInstallBtn")}
+                          </span>
                         </Button>
                       </div>
-                    </section>
-                  </div>
+                    </>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="inline-flex items-center gap-2 rounded-full border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2.5 py-1 text-xs font-medium text-[var(--ok-fg)]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--ok-fg)]" aria-hidden="true" />
+                        <span>
+                          {t("tcp.tunActiveTitle", {
+                            iface: tunStatus?.interfaceName ?? "utun",
+                          })}
+                        </span>
+                      </div>
+                      <p className="break-keep text-xs leading-relaxed text-muted-foreground">
+                        {t("tcp.tunActiveDesc")}
+                      </p>
+                    </div>
+                  )}
 
-                  {/* 1-Click Live Demo Packet Strip */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-[var(--chrome)]/45 px-4 py-3 text-xs">
-                    <span className="text-muted-foreground">{t("tcp.quickDemoPrompt")}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-xs">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setSubTab("repeater")}
+                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        <Repeat2 className="h-3 w-3" aria-hidden="true" />
+                        <span>{t("tcp.openRepeaterLink")}</span>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => setSubTab("listeners")}
+                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        <span>{t("tcp.goListeners")}</span>
+                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                      </Button>
+                    </div>
                     <Button
                       type="button"
                       size="xs"
                       variant="outline"
                       disabled={demoBusy}
                       onClick={() => void handleSendDemoPacket()}
-                      className="h-7 gap-1.5 px-3 text-xs"
+                      className="h-7 gap-1.5 px-2.5 text-xs"
                     >
                       <Send className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
                       <span>
@@ -2735,7 +2539,7 @@ export function TcpView({
                     ))}
                   </SelectContent>
                 </Select>
-                <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 text-xs text-foreground">
+                <label className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-sm border border-border bg-[var(--chrome)] px-2 text-xs text-foreground">
                   <Switch
                     checked={repAutoEncrypt}
                     onCheckedChange={setRepAutoEncrypt}
@@ -3563,6 +3367,13 @@ export function TcpView({
           if (!listenerToDelete) return;
           await handleDeleteListener(listenerToDelete.id);
         }}
+      />
+      <TunInstallFlowDialogs
+        tunStatus={tunStatus}
+        installOpen={tunInstallOpen}
+        onInstallOpenChange={setTunInstallOpen}
+        onTunStatusChange={onTunStatusChange}
+        onNotifyError={onNotifyError}
       />
     </div>
   );

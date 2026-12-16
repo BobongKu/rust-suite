@@ -1335,11 +1335,7 @@ export default function App() {
         onCaptureNotifyError={(msg) => pushAlert("proxy", msg)}
         tcpRunning={tcpStatus.runningListeners > 0}
         tcpInterceptActive={tcpStatus.interceptEnabled || tcpInterceptQueue.length > 0}
-        mcpRunning={
-          mcpStatus.running ||
-          mcpStatus.config.agentProxyEnabled ||
-          mcpStatus.systemProxyEnabled
-        }
+        mcpRunning={mcpStatus.running}
         memory={memory}
         alerts={alerts}
         issues={issues}
@@ -1398,25 +1394,8 @@ export default function App() {
             onInterceptQueueChange={setTcpInterceptQueue}
             onCodecChange={setTcpCodec}
             onProfilesChange={setTcpCodecProfiles}
-            socks5Port={mcpStatus.socks5Port}
-            tcpCaptureEnabled={mcpStatus.tcpCaptureEnabled}
-            onToggleTcpCapture={async (enabled) => {
-              try {
-                const next = await backend.proxyCaptureSetTcp(enabled);
-                setMcpStatus(next);
-                const list = await backend.tcpListenersList();
-                setTcpListeners(list);
-              } catch (err) {
-                pushAlert("tcp", err instanceof Error ? err.message : String(err));
-              }
-            }}
-            onLaunchProxyTerminal={async () => {
-              try {
-                await backend.proxyLaunchTerminal();
-              } catch (err) {
-                pushAlert("tcp", err instanceof Error ? err.message : String(err));
-              }
-            }}
+            tunStatus={tunStatus}
+            onTunStatusChange={setTunStatus}
             onNotifyError={(msg) => pushAlert("tcp", msg)}
           />
         )}
@@ -1615,7 +1594,6 @@ export default function App() {
             onStatusChange={setMcpStatus}
             onLogsCleared={() => setMcpLogs([])}
             onJumpToTool={selectTool}
-            onLaunchBrowser={handleLaunchBrowser}
             onNotifyError={(msg) => pushAlert("mcp", msg)}
           />
         )}

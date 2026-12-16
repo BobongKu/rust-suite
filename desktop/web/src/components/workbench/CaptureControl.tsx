@@ -2,7 +2,6 @@ import * as React from "react";
 import {
   Activity,
   AlertTriangle,
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -40,9 +39,206 @@ interface CaptureControlProps {
   tunStatus?: TunStatusDto;
   onTunStatusChange?: (next: TunStatusDto) => void;
   onLaunchBrowser: () => void;
-  onOpenCaptureTab?: () => void;
   onNotifyError?: (message: string) => void;
   variant?: "topbar" | "statusBar";
+}
+
+export interface TunInstallFlowDialogsProps {
+  tunStatus?: TunStatusDto;
+  installOpen: boolean;
+  onInstallOpenChange: (open: boolean) => void;
+  onTunStatusChange?: (next: TunStatusDto) => void;
+  onNotifyError?: (message: string) => void;
+}
+
+/**
+ * Reusable 2-step Opt-In Transparent TUN installation & immediate-run confirmation dialogs:
+ * Step 1: "투명 캡처 (TUN) 기능을 설치할까요?"
+ * Step 2: "설치가 완료되었습니다. 지금 바로 실행할까요?"
+ */
+export function TunInstallFlowDialogs({
+  tunStatus,
+  installOpen,
+  onInstallOpenChange,
+  onTunStatusChange,
+  onNotifyError,
+}: TunInstallFlowDialogsProps) {
+  const { t } = useI18n();
+  const [runOpen, setRunOpen] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [dialogError, setDialogError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (installOpen) {
+      setDialogError(null);
+    }
+  }, [installOpen]);
+
+  const handleConfirmInstall = React.useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setDialogError(null);
+    try {
+      const next = await backend.tunInstall();
+      onTunStatusChange?.(next);
+      onInstallOpenChange(false);
+      setRunOpen(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setDialogError(msg);
+      onNotifyError?.(msg);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, onTunStatusChange, onInstallOpenChange, onNotifyError]);
+
+  const handleConfirmRun = React.useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    setDialogError(null);
+    try {
+      const next = await backend.tunStart();
+      onTunStatusChange?.(next);
+      setRunOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setDialogError(msg);
+      onNotifyError?.(msg);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, onTunStatusChange, onNotifyError]);
+
+  return (
+    <>
+      <Dialog
+        open={installOpen}
+        onOpenChange={(next) => {
+          if (!busy) {
+            onInstallOpenChange(next);
+            if (!next) setDialogError(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md p-0 overflow-hidden">
+          <div className="border-b border-border bg-[var(--chrome)] px-5 py-3 pr-10">
+            <DialogTitle>{t("tun.installDialogTitle")}</DialogTitle>
+          </div>
+          <div className="space-y-3 px-5 py-4 text-xs">
+            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+              {t("tun.installDialogDesc")}
+            </DialogDescription>
+            {tunStatus && (
+              <div className="rounded-md border border-border bg-secondary/40 p-3 space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-foreground">
+                  {t("tun.installDialogPlatformLabel", {
+                    platform: tunStatus.platform.toUpperCase(),
+                  })}
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {tunStatus.platform === "macos"
+                    ? t("tun.platformSummaryMacos")
+                    : tunStatus.platform === "linux"
+                      ? t("tun.platformSummaryLinux")
+                      : tunStatus.platform === "windows"
+                        ? t("tun.platformSummaryWindows")
+                        : tunStatus.installSummary}
+                </p>
+              </div>
+            )}
+            <div className="flex items-start gap-2 rounded-md border border-border bg-background p-2.5 text-[11px] leading-relaxed text-muted-foreground">
+              <ShieldCheck
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ok-fg)]"
+                aria-hidden="true"
+              />
+              <span>{t("tun.installDialogSafety")}</span>
+            </div>
+            {dialogError && (
+              <div
+                role="alert"
+                className="flex items-start gap-1.5 rounded-md bg-[var(--err-bg)] p-2.5 text-xs text-[var(--err-fg)]"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="break-all font-mono text-[11px]">{dialogError}</span>
+              </div>
+            )}
+          </div>
+          <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)]/50 px-5 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => onInstallOpenChange(false)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleConfirmInstall()}
+              className="gap-1.5"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              <span>{busy ? t("tun.installingBtn") : t("tun.installConfirmBtn")}</span>
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={runOpen}
+        onOpenChange={(next) => {
+          if (!busy) {
+            setRunOpen(next);
+            if (!next) setDialogError(null);
+          }
+        }}
+      >
+        <DialogContent className="max-w-md p-0 overflow-hidden">
+          <div className="border-b border-border bg-[var(--chrome)] px-5 py-3 pr-10">
+            <DialogTitle>{t("tun.runDialogTitle")}</DialogTitle>
+          </div>
+          <div className="space-y-3 px-5 py-4 text-xs">
+            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
+              {t("tun.runDialogDesc")}
+            </DialogDescription>
+            {dialogError && (
+              <div
+                role="alert"
+                className="flex items-start gap-1.5 rounded-md bg-[var(--err-bg)] p-2.5 text-xs text-[var(--err-fg)]"
+              >
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="break-all font-mono text-[11px]">{dialogError}</span>
+              </div>
+            )}
+          </div>
+          <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)]/50 px-5 py-3">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => setRunOpen(false)}
+            >
+              {t("tun.runLaterBtn")}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() => void handleConfirmRun()}
+              className="gap-1.5"
+            >
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              <span>{busy ? t("tun.startingBtn") : t("tun.runNowBtn")}</span>
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
 }
 
 export function CaptureControl({
@@ -51,7 +247,6 @@ export function CaptureControl({
   tunStatus,
   onTunStatusChange,
   onLaunchBrowser,
-  onOpenCaptureTab,
   onNotifyError,
   variant = "statusBar",
 }: CaptureControlProps) {
@@ -68,9 +263,7 @@ export function CaptureControl({
 
   // Opt-in 2-step Transparent TUN Install -> Run dialogs
   const [installDialogOpen, setInstallDialogOpen] = React.useState(false);
-  const [runDialogOpen, setRunDialogOpen] = React.useState(false);
   const [tunBusy, setTunBusy] = React.useState(false);
-  const [tunDialogError, setTunDialogError] = React.useState<string | null>(null);
 
   const systemProxyOn = Boolean(status.systemProxyEnabled || status.captureMode === "system");
   const isActive = systemProxyOn || Boolean(tunStatus?.running);
@@ -187,41 +380,6 @@ export function CaptureControl({
       setDiagBusy(false);
     }
   }, [reportError]);
-
-  const handleConfirmInstallTun = React.useCallback(async () => {
-    if (tunBusy) return;
-    setTunBusy(true);
-    setTunDialogError(null);
-    try {
-      const next = await backend.tunInstall();
-      onTunStatusChange?.(next);
-      setInstallDialogOpen(false);
-      setRunDialogOpen(true);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setTunDialogError(msg);
-      onNotifyError?.(msg);
-    } finally {
-      setTunBusy(false);
-    }
-  }, [tunBusy, onTunStatusChange, onNotifyError]);
-
-  const handleConfirmRunTun = React.useCallback(async () => {
-    if (tunBusy) return;
-    setTunBusy(true);
-    setTunDialogError(null);
-    try {
-      const next = await backend.tunStart();
-      onTunStatusChange?.(next);
-      setRunDialogOpen(false);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setTunDialogError(msg);
-      onNotifyError?.(msg);
-    } finally {
-      setTunBusy(false);
-    }
-  }, [tunBusy, onTunStatusChange, onNotifyError]);
 
   const handleToggleTunInline = React.useCallback(
     async (checked: boolean) => {
@@ -391,7 +549,6 @@ export function CaptureControl({
                     disabled={!tunStatus.supported}
                     onClick={() => {
                       setOpen(false);
-                      setTunDialogError(null);
                       setInstallDialogOpen(true);
                     }}
                     className={cn(
@@ -651,22 +808,6 @@ export function CaptureControl({
                       </div>
                     )}
                   </div>
-
-                  {onOpenCaptureTab && (
-                    <div className="px-3 py-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpen(false);
-                          onOpenCaptureTab();
-                        }}
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-                      >
-                        <span>{t("capture.openCaptureTab")}</span>
-                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -718,134 +859,13 @@ export function CaptureControl({
         </PopoverContent>
       </Popover>
 
-      {/* Step 1 Modal: "이 기능을 설치할까요?" */}
-      <Dialog
-        open={installDialogOpen}
-        onOpenChange={(next) => {
-          if (!tunBusy) {
-            setInstallDialogOpen(next);
-            if (!next) setTunDialogError(null);
-          }
-        }}
-      >
-        <DialogContent className="max-w-md p-0 overflow-hidden">
-          <div className="border-b border-border bg-[var(--chrome)] px-5 py-3 pr-10">
-            <DialogTitle>{t("tun.installDialogTitle")}</DialogTitle>
-          </div>
-          <div className="space-y-3 px-5 py-4 text-xs">
-            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-              {t("tun.installDialogDesc")}
-            </DialogDescription>
-            {tunStatus && (
-              <div className="rounded-md border border-border bg-secondary/40 p-3 space-y-1">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-foreground">
-                  {t("tun.installDialogPlatformLabel", {
-                    platform: tunStatus.platform.toUpperCase(),
-                  })}
-                </div>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {tunStatus.platform === "macos"
-                    ? t("tun.platformSummaryMacos")
-                    : tunStatus.platform === "linux"
-                      ? t("tun.platformSummaryLinux")
-                      : tunStatus.platform === "windows"
-                        ? t("tun.platformSummaryWindows")
-                        : tunStatus.installSummary}
-                </p>
-              </div>
-            )}
-            <div className="flex items-start gap-2 rounded-md border border-border bg-background p-2.5 text-[11px] leading-relaxed text-muted-foreground">
-              <ShieldCheck
-                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--ok-fg)]"
-                aria-hidden="true"
-              />
-              <span>{t("tun.installDialogSafety")}</span>
-            </div>
-            {tunDialogError && (
-              <div
-                role="alert"
-                className="flex items-start gap-1.5 rounded-md bg-[var(--err-bg)] p-2.5 text-xs text-[var(--err-fg)]"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="break-all font-mono text-[11px]">{tunDialogError}</span>
-              </div>
-            )}
-          </div>
-          <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)]/50 px-5 py-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={tunBusy}
-              onClick={() => setInstallDialogOpen(false)}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={tunBusy}
-              onClick={() => void handleConfirmInstallTun()}
-              className="gap-1.5"
-            >
-              {tunBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-              <span>{tunBusy ? t("tun.installingBtn") : t("tun.installConfirmBtn")}</span>
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* Step 2 Modal: "설치가 완료되었습니다. 지금 바로 실행할까요?" */}
-      <Dialog
-        open={runDialogOpen}
-        onOpenChange={(next) => {
-          if (!tunBusy) {
-            setRunDialogOpen(next);
-            if (!next) setTunDialogError(null);
-          }
-        }}
-      >
-        <DialogContent className="max-w-md p-0 overflow-hidden">
-          <div className="border-b border-border bg-[var(--chrome)] px-5 py-3 pr-10">
-            <DialogTitle>{t("tun.runDialogTitle")}</DialogTitle>
-          </div>
-          <div className="space-y-3 px-5 py-4 text-xs">
-            <DialogDescription className="text-xs leading-relaxed text-muted-foreground">
-              {t("tun.runDialogDesc")}
-            </DialogDescription>
-            {tunDialogError && (
-              <div
-                role="alert"
-                className="flex items-start gap-1.5 rounded-md bg-[var(--err-bg)] p-2.5 text-xs text-[var(--err-fg)]"
-              >
-                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="break-all font-mono text-[11px]">{tunDialogError}</span>
-              </div>
-            )}
-          </div>
-          <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)]/50 px-5 py-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={tunBusy}
-              onClick={() => setRunDialogOpen(false)}
-            >
-              {t("tun.runLaterBtn")}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={tunBusy}
-              onClick={() => void handleConfirmRunTun()}
-              className="gap-1.5"
-            >
-              {tunBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
-              <span>{tunBusy ? t("tun.startingBtn") : t("tun.runNowBtn")}</span>
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <TunInstallFlowDialogs
+        tunStatus={tunStatus}
+        installOpen={installDialogOpen}
+        onInstallOpenChange={setInstallDialogOpen}
+        onTunStatusChange={onTunStatusChange}
+        onNotifyError={onNotifyError}
+      />
     </>
   );
 }

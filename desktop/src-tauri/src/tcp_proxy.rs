@@ -4309,16 +4309,19 @@ mod tcp_proxy_tests {
         }
 
         // 4. Authenticated RS-TUN/1 HTTP handoff with synthetic PID + base64 process name ("Google Chrome")
+        //    Also add `localhost` to TlsPassThrough to prove plain HTTP:80/plain over TUN is STILL captured!
+        let prev_pt = state.ctx.settings().get(TlsPassThrough::LIST_KEY, "");
+        TlsPassThrough::add(&state.ctx.settings(), "localhost");
         let proc_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("Google Chrome");
         {
             let mut tun_http = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
             let header = format!(
-                "RS-TUN/1 {} 127.0.0.1 {} 42424 {}\r\n",
+                "RS-TUN/1 {} localhost {} 42424 {}\r\n",
                 token, http_up_port, proc_b64
             );
             tun_http.write_all(header.as_bytes()).unwrap();
             let req = format!(
-                "GET /via-tun HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n",
+                "GET /via-tun HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n",
                 http_up_port
             );
             tun_http.write_all(req.as_bytes()).unwrap();
@@ -4326,6 +4329,7 @@ mod tcp_proxy_tests {
             let _ = tun_http.read_to_string(&mut resp);
             assert!(resp.contains("PONG"), "RS-TUN/1 HTTP response: {}", resp);
         }
+        state.ctx.settings().set(TlsPassThrough::LIST_KEY, &prev_pt);
 
         // 5. Authenticated RS-TUN/1 non-HTTP TCP handoff (Redis RESP) -> preserves PID & process in TCP History!
         let cli_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("redis-cli");
