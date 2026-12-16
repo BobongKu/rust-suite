@@ -4382,6 +4382,8 @@ export const backend = {
     previewMcpRunning = true;
     previewMcpLastError = null;
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4390,6 +4392,8 @@ export const backend = {
     if (isTauri()) return tauriInvoke("mcp_stop");
     previewMcpRunning = false;
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4412,6 +4416,8 @@ export const backend = {
     );
     emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4420,6 +4426,8 @@ export const backend = {
     if (isTauri()) return tauriInvoke("mcp_set_system_proxy", { enabled });
     previewSystemProxyEnabled = enabled;
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4428,6 +4436,8 @@ export const backend = {
     if (isTauri()) return tauriInvoke("mcp_set_os_ca_trust", { trusted });
     previewCaTrustedInOs = trusted;
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4436,6 +4446,8 @@ export const backend = {
     if (isTauri()) return tauriInvoke("mcp_clear_auto_bypassed_hosts");
     previewAutoBypassedHosts = [];
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4448,6 +4460,8 @@ export const backend = {
     };
     previewSystemProxyEnabled = mode === "system";
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4491,6 +4505,8 @@ export const backend = {
     emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
     emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },
@@ -4612,6 +4628,8 @@ export const backend = {
     );
     emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     const st = buildPreviewMcpStatus();
+    emitLocal("tcp-listeners-updated", [...previewTcpListeners]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     emitLocal("mcp-status-changed", st);
     return st;
   },

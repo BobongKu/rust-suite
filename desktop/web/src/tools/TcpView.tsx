@@ -579,6 +579,7 @@ export function TcpView({
   const [quickForwardTarget, setQuickForwardTarget] = React.useState("");
   const [quickForwardTls, setQuickForwardTls] = React.useState(false);
   const [quickForwardBusy, setQuickForwardBusy] = React.useState(false);
+  const [quickForwardError, setQuickForwardError] = React.useState<string | null>(null);
   const [quickForwardReady, setQuickForwardReady] = React.useState<{
     localPort: number;
     target: string;
@@ -620,10 +621,11 @@ export function TcpView({
     const host = lastColon > 0 ? raw.slice(0, lastColon).trim().replace(/^\[|\]$/g, "") : "";
     const port = lastColon > 0 ? Number.parseInt(raw.slice(lastColon + 1).trim(), 10) : NaN;
     if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
-      setLocalError(t("tcp.quickForwardInvalid"));
+      setQuickForwardError(t("tcp.quickForwardInvalid"));
       return;
     }
     setQuickForwardBusy(true);
+    setQuickForwardError(null);
     setLocalError(null);
     try {
       const created = await backend.tcpListenerAdd(
@@ -655,6 +657,7 @@ export function TcpView({
       setQuickForwardTarget("");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      setQuickForwardError(msg);
       setLocalError(msg);
       onNotifyError?.(msg);
     } finally {
@@ -1400,6 +1403,7 @@ export function TcpView({
       {/* 1. STREAM HISTORY */}
       {subTab === "history" && (
         <div className="flex min-h-0 flex-1 flex-col">
+          {packets.length > 0 && (
           <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative w-64">
@@ -1480,6 +1484,7 @@ export function TcpView({
               <span>{t("tcp.clearHistory")}</span>
             </Button>
           </div>
+          )}
 
           <div className="min-h-0 flex-1">
             {packets.length === 0 ? (
@@ -1621,10 +1626,17 @@ export function TcpView({
                           <div className="flex items-center gap-2">
                             <Input
                               value={quickForwardTarget}
-                              onChange={(e) => setQuickForwardTarget(e.target.value)}
+                              onChange={(e) => {
+                                setQuickForwardTarget(e.target.value);
+                                if (quickForwardError) setQuickForwardError(null);
+                              }}
+                              aria-invalid={Boolean(quickForwardError)}
                               placeholder={t("tcp.quickForwardPlaceholder")}
                               aria-label={t("tcp.quickForwardPlaceholder")}
-                              className="h-8 flex-1 font-mono text-xs"
+                              className={cn(
+                                "h-8 flex-1 font-mono text-xs",
+                                quickForwardError && "border-[var(--err-border)] focus-visible:ring-[var(--err-fg)]",
+                              )}
                             />
                             <Button
                               type="submit"
@@ -1636,6 +1648,15 @@ export function TcpView({
                               {t("tcp.quickForwardBtn")}
                             </Button>
                           </div>
+                          {quickForwardError && (
+                            <div
+                              role="alert"
+                              className="flex items-center gap-1.5 text-[11px] text-[var(--err-fg)]"
+                            >
+                              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              <span>{quickForwardError}</span>
+                            </div>
+                          )}
                           <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                             <Switch
                               checked={quickForwardTls}
@@ -2418,8 +2439,11 @@ export function TcpView({
                     </SelectItem>
                     {listeners.map((l) => (
                       <SelectItem key={l.id} value={`listener:${l.id}`}>
-                        {l.name}
-                        {l.codecSummary ? ` (${l.codecSummary})` : ""}
+                        {l.name} (:{l.listenPort} ·{" "}
+                        {l.codec?.enabled && l.codecSummary
+                          ? l.codecSummary
+                          : t("tcp.codecNoneShort")}
+                        )
                       </SelectItem>
                     ))}
                   </SelectContent>

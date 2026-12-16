@@ -2,9 +2,11 @@ import * as React from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   Globe,
   ShieldCheck,
   Terminal,
@@ -25,14 +27,18 @@ interface CaptureControlProps {
   status: McpStatusDto;
   onStatusChange: (next: McpStatusDto) => void;
   onLaunchBrowser: () => void;
+  onOpenCaptureTab?: () => void;
   onNotifyError?: (message: string) => void;
+  variant?: "topbar" | "statusBar";
 }
 
 export function CaptureControl({
   status,
   onStatusChange,
   onLaunchBrowser,
+  onOpenCaptureTab,
   onNotifyError,
+  variant = "statusBar",
 }: CaptureControlProps) {
   const { t } = useI18n();
   const [open, setOpen] = React.useState(false);
@@ -221,17 +227,23 @@ export function CaptureControl({
     },
   ];
 
+  const isStatusBar = variant === "statusBar";
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           type="button"
-          variant="outline"
+          variant={isStatusBar ? "ghost" : "outline"}
           size="xs"
           aria-label={t("capture.ariaLabel")}
+          title={`${t("capture.title")} — ${t("capture.subtitle")}`}
           className={cn(
-            "h-7 gap-1.5 rounded-full border-border/80 bg-background/90 px-2.5 text-xs font-medium text-foreground shadow-2xs hover:bg-background",
-            isActive && "border-foreground/25",
+            isStatusBar
+              ? "h-6 gap-1.5 rounded-sm px-2 text-xs font-medium text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
+              : "h-7 gap-1.5 rounded-full border-border/80 bg-background/90 px-2.5 text-xs font-medium text-foreground shadow-2xs hover:bg-background",
+            !isStatusBar && isActive && "border-foreground/25",
+            isStatusBar && open && "bg-sidebar-accent text-foreground",
           )}
         >
           <span
@@ -245,29 +257,43 @@ export function CaptureControl({
             )}
             aria-hidden="true"
           />
-          <span className="max-w-[116px] truncate">{pillLabel}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <span className="max-w-[144px] truncate">{pillLabel}</span>
+          {isStatusBar ? (
+            <ChevronUp className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
         </Button>
       </PopoverTrigger>
 
-      <PopoverContent align="end" className="w-[316px] p-0">
+      <PopoverContent
+        side={isStatusBar ? "top" : "bottom"}
+        align={isStatusBar ? "center" : "end"}
+        sideOffset={6}
+        className="w-[332px] p-0"
+      >
         <div className="divide-y divide-border">
-          {/* 1. Compact Header */}
-          <div className="flex items-center justify-between gap-2 bg-[var(--chrome)] px-3 py-2">
-            <span className="text-xs font-semibold text-foreground">
-              {t("capture.title")}
-            </span>
-            <div className="flex items-center gap-1.5">
-              {status.watchdogActive && (
-                <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
-                  <ShieldCheck className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
-                  <span>{t("capture.watchdogOn")}</span>
-                </span>
-              )}
-              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-                {status.proxyUrl ? status.proxyUrl.replace(/^http:\/\//, "") : t("shell.stopped")}
+          {/* 1. Compact Header with 1-line explanation */}
+          <div className="bg-[var(--chrome)] px-3 py-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                {t("capture.title")}
               </span>
+              <div className="flex items-center gap-1.5">
+                {status.watchdogActive && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                    <ShieldCheck className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
+                    <span>{t("capture.watchdogOn")}</span>
+                  </span>
+                )}
+                <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                  {status.proxyUrl ? status.proxyUrl.replace(/^http:\/\//, "") : t("shell.stopped")}
+                </span>
+              </div>
             </div>
+            <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+              {t("capture.subtitle")}
+            </p>
           </div>
 
           {/* 2. Clean 3-Mode Selector */}
@@ -486,7 +512,7 @@ export function CaptureControl({
                     </Button>
                   </div>
                   {diag && (
-                    <div className="space-y-1 rounded-md border border-border bg-background p-2 text-[11px]">
+                    <div className="space-y-1.5 rounded-md border border-border bg-background p-2 text-[11px]">
                       <div className="flex items-center justify-between gap-2">
                         <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
                           <span
@@ -508,14 +534,82 @@ export function CaptureControl({
                           {diag.curlTlsBackend}
                         </span>
                       </div>
-                      <div className="font-mono text-muted-foreground break-all">
-                        {diag.liveProbeDetail}
-                      </div>
-                      {diag.socks5Listening && (
-                        <div className="font-mono text-muted-foreground break-all">
-                          {diag.socks5ProbeDetail}
+                      <div className="space-y-1 border-t border-border/60 pt-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 shrink-0 rounded-full",
+                              diag.liveProbeOk ? "bg-[var(--ok-fg)]" : "bg-[var(--err-fg)]",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="font-medium text-foreground">
+                            {t("capture.diagnoseHttpLabel")}:
+                          </span>
+                          <span className="truncate text-muted-foreground">
+                            {diag.liveProbeOk
+                              ? t("capture.diagnoseHttpOk", {
+                                  addr: diag.proxyUrl?.replace(/^http:\/\//, "") ?? "127.0.0.1:8080",
+                                })
+                              : t("capture.diagnoseHttpFail")}
+                          </span>
                         </div>
-                      )}
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 shrink-0 rounded-full",
+                              !diag.socks5Listening
+                                ? "bg-muted-foreground/60"
+                                : diag.socks5ProbeOk
+                                  ? "bg-[var(--ok-fg)]"
+                                  : "bg-[var(--err-fg)]",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="font-medium text-foreground">
+                            {t("capture.diagnoseTcpLabel")}:
+                          </span>
+                          <span className="truncate text-muted-foreground">
+                            {!diag.socks5Listening
+                              ? t("capture.diagnoseTcpOff")
+                              : diag.socks5ProbeOk
+                                ? t("capture.diagnoseTcpOk", {
+                                    addr:
+                                      diag.socks5Url?.replace(/^socks5h?:\/\//, "") ??
+                                      "127.0.0.1:1080",
+                                  })
+                                : t("capture.diagnoseTcpFail")}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 shrink-0 rounded-full",
+                              diag.pluginsOutOfSyncCount > 0
+                                ? "bg-[var(--warn-fg)]"
+                                : diag.pluginsConnectedCount > 0
+                                  ? "bg-[var(--ok-fg)]"
+                                  : "bg-muted-foreground/60",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="font-medium text-foreground">
+                            {t("capture.diagnosePluginsLabel")}:
+                          </span>
+                          <span className="truncate text-muted-foreground">
+                            {diag.pluginsOutOfSyncCount > 0
+                              ? t("capture.diagnosePluginsDrift", {
+                                  count: diag.pluginsOutOfSyncCount,
+                                  names: diag.pluginsOutOfSyncNames.join(", "),
+                                })
+                              : diag.pluginsConnectedCount > 0
+                                ? t("capture.diagnosePluginsOk", {
+                                    count: diag.pluginsConnectedCount,
+                                  })
+                                : t("capture.diagnosePluginsNone")}
+                          </span>
+                        </div>
+                      </div>
                       {diag.hints.map((hint, idx) => (
                         <div key={idx} className="text-[var(--warn-fg)] leading-snug">
                           • {hint}
@@ -524,6 +618,21 @@ export function CaptureControl({
                     </div>
                   )}
                 </div>
+                {onOpenCaptureTab && (
+                  <div className="px-3 py-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false);
+                        onOpenCaptureTab();
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      <span>{t("capture.openCaptureTab")}</span>
+                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

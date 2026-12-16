@@ -639,11 +639,7 @@ export function ProjectStartupScreen({
                             className="hidden sm:inline font-mono"
                             title={t("project.entriesCount", { count: item.entryCount })}
                           >
-                            {item.entryCount}
-                            <span className="sr-only">
-                              {" "}
-                              {t("project.entriesCount", { count: item.entryCount })}
-                            </span>
+                            {t("project.entriesCount", { count: item.entryCount })}
                           </span>
                           <span className="inline-flex items-center gap-1 whitespace-nowrap">
                             <Clock className="h-3 w-3" aria-hidden="true" />

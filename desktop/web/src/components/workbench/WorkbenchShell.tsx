@@ -266,6 +266,23 @@ export function WorkbenchShell({
   const [selectedAlertId, setSelectedAlertId] = React.useState<number | null>(null);
   const [hiddenAlertIds, setHiddenAlertIds] = React.useState<Set<number>>(() => new Set());
   const [issueSearch, setIssueSearch] = React.useState("");
+  const [browserFlash, setBrowserFlash] = React.useState(false);
+
+  const handleTriggerLaunchBrowser = React.useCallback(() => {
+    onLaunchBrowser();
+    setBrowserFlash(true);
+    window.setTimeout(() => setBrowserFlash(false), 1800);
+  }, [onLaunchBrowser]);
+
+  const mcpPort = React.useMemo(() => {
+    const addr = captureStatus?.boundAddress ?? "";
+    const idx = addr.lastIndexOf(":");
+    if (idx > 0) {
+      const parsed = Number.parseInt(addr.slice(idx + 1), 10);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return captureStatus?.config.port || 9877;
+  }, [captureStatus?.boundAddress, captureStatus?.config.port]);
 
   const drawer = controlledDrawer !== undefined ? controlledDrawer : internalDrawer;
   const setDrawer = React.useCallback(
@@ -518,19 +535,6 @@ export function WorkbenchShell({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <Badge
-            variant="outline"
-            className="hidden sm:inline-flex gap-1.5 rounded-full border-border/80 bg-background/90 px-2 py-0.5 font-mono text-xs font-medium tabular-nums shadow-2xs"
-          >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full shrink-0",
-                proxyStatus.listening ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
-              )}
-              aria-hidden="true"
-            />
-            {proxyStatus.listening ? proxyStatus.address : t("shell.stopped")}
-          </Badge>
         </div>
 
         {/* Centered Global Command Trigger (Cmd+K) */}
@@ -558,22 +562,18 @@ export function WorkbenchShell({
         {/* Top-Right Action Icons + Integrated OS Window Controls */}
         <div className="flex items-center shrink-0">
           <div className="flex items-center gap-1 shrink-0">
-          {captureStatus && onCaptureStatusChange && (
-            <CaptureControl
-              status={captureStatus}
-              onStatusChange={onCaptureStatusChange}
-              onLaunchBrowser={onLaunchBrowser}
-              onNotifyError={onCaptureNotifyError}
-            />
-          )}
           <Button
             variant="ghost"
             size="icon"
-            onClick={onLaunchBrowser}
+            onClick={handleTriggerLaunchBrowser}
             aria-label={t("shell.openBrowser")}
-            title={t("shell.openBrowser")}
+            title={browserFlash ? t("shell.browserLaunched") : t("shell.openBrowser")}
           >
-            <Globe className="h-4 w-4" aria-hidden="true" />
+            {browserFlash ? (
+              <Check className="h-4 w-4 text-[var(--ok-fg)]" aria-hidden="true" />
+            ) : (
+              <Globe className="h-4 w-4" aria-hidden="true" />
+            )}
           </Button>
           <Button
             type="button"
@@ -1164,9 +1164,9 @@ export function WorkbenchShell({
         </div>
       </div>
 
-      {/* 3. Seamless Bottom Status Bar (28px) */}
-      <footer className="flex h-7 shrink-0 items-center justify-between bg-sidebar px-3 text-xs text-muted-foreground">
-        <div className="flex items-center gap-2">
+      {/* 3. VS Code-style Seamless Bottom Monitoring Status Bar (28px) */}
+      <footer className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-sidebar px-2.5 text-xs text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1">
           <Button
             type="button"
             variant="ghost"
@@ -1207,6 +1207,98 @@ export function WorkbenchShell({
               </span>
             )}
           </Button>
+
+          <span className="mx-1 hidden h-3.5 w-px bg-border sm:inline-block" aria-hidden="true" />
+
+          {/* Live Engine Monitoring Items (VS Code-style clickable indicators) */}
+          <div className="hidden sm:flex items-center gap-0.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onOpenSettings("tools.proxy")}
+              title={t("shell.statusHttpTitle", { addr: proxyStatus.address })}
+              className="h-6 gap-1.5 px-2 font-mono text-xs font-medium tabular-nums text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  proxyStatus.listening ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {proxyStatus.listening
+                  ? t("shell.statusHttpListening", { port: proxyStatus.port })
+                  : t("shell.statusHttpStopped")}
+              </span>
+            </Button>
+
+            {captureStatus && onCaptureStatusChange && (
+              <CaptureControl
+                variant="statusBar"
+                status={captureStatus}
+                onStatusChange={onCaptureStatusChange}
+                onLaunchBrowser={handleTriggerLaunchBrowser}
+                onOpenCaptureTab={() => onSelectTool("mcp")}
+                onNotifyError={onCaptureNotifyError}
+              />
+            )}
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onSelectTool("tcp")}
+              title={t("shell.statusTcpTitle")}
+              className="h-6 gap-1.5 px-2 font-mono text-xs font-medium tabular-nums text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  tcpInterceptActive
+                    ? "bg-[var(--warn-fg)]"
+                    : tcpRunning || Boolean(captureStatus?.socks5Port)
+                      ? "bg-[var(--ok-fg)]"
+                      : "bg-muted-foreground/60",
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {tcpInterceptActive
+                  ? t("shell.statusTcpIntercept")
+                  : captureStatus?.socks5Port
+                    ? t("shell.statusTcpRunning", { port: captureStatus.socks5Port })
+                    : tcpRunning
+                      ? t("shell.statusTcpActive")
+                      : t("shell.statusTcpStandby")}
+              </span>
+            </Button>
+
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onSelectTool("mcp")}
+              title={t("shell.statusMcpTitle", {
+                addr: captureStatus?.boundAddress ?? `127.0.0.1:${mcpPort}`,
+              })}
+              className="h-6 gap-1.5 px-2 font-mono text-xs font-medium tabular-nums text-foreground/85 hover:bg-sidebar-accent/60 hover:text-foreground"
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  mcpRunning ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {mcpRunning
+                  ? t("shell.statusMcpRunning", { port: mcpPort })
+                  : t("shell.statusMcpStandby")}
+              </span>
+            </Button>
+          </div>
         </div>
 
         <div className="flex items-center gap-2.5">

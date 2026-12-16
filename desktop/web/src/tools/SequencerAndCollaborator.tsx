@@ -1516,7 +1516,7 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
       if (next.payloadHost) setCurrentPayload(next.payloadHost);
       const list = await backend.collaboratorInteractions();
       setInteractions(list);
-      setNotice("Collaborator session started.");
+      setNotice(t("collab.sessionStarted"));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1531,7 +1531,7 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
     try {
       const next = await backend.collaboratorStop();
       setStatusDto(next);
-      setNotice("Collaborator session stopped.");
+      setNotice(t("collab.sessionStopped"));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {

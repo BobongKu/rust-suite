@@ -2257,7 +2257,11 @@ export function McpView({
                     variant="outline"
                     size="xs"
                     disabled={!status.proxyUrl}
-                    onClick={onLaunchBrowser}
+                    onClick={() => {
+                      onLaunchBrowser();
+                      setTerminalNotice(t("capture.browserLaunched"));
+                      window.setTimeout(() => setTerminalNotice(null), 3200);
+                    }}
                     className="h-8 gap-1.5 px-3 text-xs"
                   >
                     <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
@@ -2631,6 +2635,11 @@ export function McpView({
                         <span className="text-xs font-medium text-foreground">
                           {client.name}
                         </span>
+                        <span className="rounded-sm border border-border/70 bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {client.id === "dsh"
+                            ? t("ai.formatDshCordis")
+                            : t("ai.formatMcpSkills")}
+                        </span>
                         {isDrifted ? (
                           <span className="inline-flex items-center gap-1 rounded-sm border border-[var(--warn-border)] bg-[var(--warn-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--warn-fg)]">
                             <span
@@ -2710,10 +2719,16 @@ export function McpView({
               })}
             </section>
 
-            {/* Included Built-In MCP Prompts Summary (Quiet 1-line strip) */}
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px] text-muted-foreground">
-              <span className="font-medium text-foreground">{t("ai.promptsCaption")}:</span>
-              <span className="font-mono">{t("ai.promptsList")}</span>
+            {/* Included Skills & Built-In MCP Prompts Summary (Transparent 2-line strip) */}
+            <div className="space-y-1 px-1 text-[11px] text-muted-foreground">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-medium text-foreground">{t("ai.skillsCaption")}:</span>
+                <span className="font-mono">{t("ai.skillsList")}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-medium text-foreground">{t("ai.promptsCaption")}:</span>
+                <span className="font-mono">{t("ai.promptsList")}</span>
+              </div>
             </div>
 
             {/* Collapsed Manual Setup Disclosure (Zero JSON noise by default) */}
