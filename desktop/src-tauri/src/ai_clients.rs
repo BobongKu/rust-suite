@@ -12,6 +12,21 @@ const RUST_SUITE_SERVER_KEY: &str = "rust-suite";
 const MCP_BLOCK_START: &str = "# >>> rust-suite-mcp >>>";
 const MCP_BLOCK_END: &str = "# <<< rust-suite-mcp <<<";
 
+const BUNDLED_SKILLS: &[(&str, &str)] = &[
+    (
+        "rust-suite-triage",
+        include_str!("../../../plugin/skills/rust-suite-triage/SKILL.md"),
+    ),
+    (
+        "rust-suite-tcp-codec",
+        include_str!("../../../plugin/skills/rust-suite-tcp-codec/SKILL.md"),
+    ),
+    (
+        "rust-suite-browser-verify",
+        include_str!("../../../plugin/skills/rust-suite-browser-verify/SKILL.md"),
+    ),
+];
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiClientDto {
@@ -22,6 +37,8 @@ pub struct AiClientDto {
     pub config_path: String,
     pub configured_url: Option<String>,
     pub in_sync: bool,
+    pub skills_installed: usize,
+    pub skills_total: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -132,6 +149,69 @@ fn client_paths(id: &str, home: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
         }
         _ => None,
     }
+}
+
+fn client_skills_dir(id: &str, home: &Path) -> Option<PathBuf> {
+    match id {
+        "claude-code" => Some(home.join(".claude").join("skills")),
+        "dsh" => Some(dsh_home_dir(home).join("skills")),
+        "cursor" => Some(home.join(".cursor").join("skills")),
+        "gemini" => Some(home.join(".gemini").join("skills")),
+        "codex" => Some(home.join(".codex").join("skills")),
+        "windsurf" => {
+            let base = if cfg!(target_os = "windows") {
+                app_data_dir(home).join("codeium").join("windsurf")
+            } else {
+                home.join(".codeium").join("windsurf")
+            };
+            Some(base.join("skills"))
+        }
+        _ => None,
+    }
+}
+
+fn count_installed_skills(id: &str, home: &Path) -> (usize, bool) {
+    let Some(dir) = client_skills_dir(id, home) else {
+        return (0, true);
+    };
+    let mut present = 0usize;
+    let mut all_match = true;
+    for (name, expected) in BUNDLED_SKILLS {
+        let p = dir.join(name).join("SKILL.md");
+        match fs::read_to_string(&p) {
+            Ok(actual) => {
+                present += 1;
+                if actual != *expected {
+                    all_match = false;
+                }
+            }
+            Err(_) => {
+                all_match = false;
+            }
+        }
+    }
+    (present, all_match && present == BUNDLED_SKILLS.len())
+}
+
+fn sync_client_skills(id: &str, home: &Path, install: bool) -> Result<(), String> {
+    let Some(dir) = client_skills_dir(id, home) else {
+        return Ok(());
+    };
+    if install {
+        for (name, content) in BUNDLED_SKILLS {
+            let p = dir.join(name).join("SKILL.md");
+            write_file_atomic(&p, content.as_bytes(), false)
+                .map_err(|e| format!("Failed installing skill {}: {}", p.display(), e))?;
+        }
+    } else {
+        for (name, _) in BUNDLED_SKILLS {
+            let skill_dir = dir.join(name);
+            if skill_dir.exists() {
+                let _ = fs::remove_dir_all(&skill_dir);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn strip_mcp_managed_block(existing: &str) -> String {
@@ -380,13 +460,15 @@ pub fn list_clients_in_home(
             let (connected, configured_url, configured_auth) =
                 inspect_client_config(spec.id, &cfg_path);
             let detected = connected || probes.iter().any(|p| p.exists());
+            let (skills_installed, skills_match) = count_installed_skills(spec.id, home);
             let in_sync = if !connected {
                 true
             } else if let Some(exp_url) = expected_url {
                 configured_url.as_deref() == Some(exp_url)
                     && configured_auth == expected_auth_hdr
+                    && skills_match
             } else {
-                true
+                skills_match
             };
             out.push(AiClientDto {
                 id: spec.id.to_string(),
@@ -396,6 +478,8 @@ pub fn list_clients_in_home(
                 config_path: cfg_path.to_string_lossy().to_string(),
                 configured_url,
                 in_sync,
+                skills_installed,
+                skills_total: BUNDLED_SKILLS.len(),
             });
         }
     }
@@ -537,6 +621,8 @@ pub fn toggle_client_in_home(
         _ => return Err(format!("Unsupported AI client '{}'.", id)),
     }
 
+    sync_client_skills(id, home, connect)?;
+
     Ok(list_clients_in_home(home, Some(profiled_url), auth_token))
 }
 
@@ -631,8 +717,13 @@ mod ai_clients_tests {
             let entry = list.iter().find(|c| c.id == cid).unwrap();
             assert!(entry.connected, "{} must be connected", cid);
             assert!(entry.in_sync, "{} must be in sync immediately after install", cid);
+            assert_eq!(entry.skills_installed, 3, "{} must install 3 bundled skills", cid);
+            assert_eq!(entry.skills_total, 3);
             assert_eq!(entry.configured_url.as_deref(), Some(url));
         }
+        assert!(home.join(".claude/skills/rust-suite-triage/SKILL.md").exists());
+        assert!(home.join(".dsh/skills/rust-suite-tcp-codec/SKILL.md").exists());
+        assert!(home.join(".codex/skills/rust-suite-browser-verify/SKILL.md").exists());
 
         // Verify existing keys preserved
         let claude_json: serde_json::Value =
@@ -686,15 +777,15 @@ mod ai_clients_tests {
         assert!(codex_synced.contains(new_url));
         assert!(codex_synced.contains("Bearer secret-tok-123"));
 
-        // Disconnect all 4 and verify clean restoration
+        // Disconnect all 4 and verify clean restoration (including bundled skills removal)
         for cid in ["claude-code", "dsh", "codex", "cursor"] {
             let list = toggle_client_in_home(&home, cid, false, new_url, Some("secret-tok-123")).unwrap();
-            assert!(
-                !list.iter().find(|c| c.id == cid).unwrap().connected,
-                "{} must be disconnected",
-                cid
-            );
+            let entry = list.iter().find(|c| c.id == cid).unwrap();
+            assert!(!entry.connected, "{} must be disconnected", cid);
+            assert_eq!(entry.skills_installed, 0, "{} skills must be cleaned up on remove", cid);
         }
+        assert!(!home.join(".claude/skills/rust-suite-triage").exists());
+        assert!(!home.join(".dsh/skills/rust-suite-tcp-codec").exists());
         let claude_after: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert!(claude_after["mcpServers"]["existing"].is_object());

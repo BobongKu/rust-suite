@@ -4406,7 +4406,9 @@ export const backend = {
       previewMcpConfig.defaultProfile === "full" ? "core" : previewMcpConfig.defaultProfile;
     const syncedUrl = `http://${previewMcpConfig.host}:${previewMcpConfig.port}/mcp?profile=${nextProfile}`;
     previewAiClients = previewAiClients.map((c) =>
-      c.connected ? { ...c, configuredUrl: syncedUrl, inSync: true } : c,
+      c.connected
+        ? { ...c, configuredUrl: syncedUrl, inSync: true, skillsInstalled: c.skillsTotal }
+        : c,
     );
     emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     const st = buildPreviewMcpStatus();
@@ -4556,7 +4558,9 @@ export const backend = {
       previewMcpConfig.defaultProfile === "full" ? "core" : previewMcpConfig.defaultProfile;
     const syncedUrl = `http://${previewMcpConfig.host}:${previewMcpConfig.port}/mcp?profile=${nextProfile}`;
     previewAiClients = previewAiClients.map((c) =>
-      c.connected ? { ...c, configuredUrl: syncedUrl, inSync: true } : c,
+      c.connected
+        ? { ...c, configuredUrl: syncedUrl, inSync: true, skillsInstalled: c.skillsTotal }
+        : c,
     );
     emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     return previewAiClients.map((c) => ({ ...c }));
@@ -4579,6 +4583,7 @@ export const backend = {
             detected: connect ? true : c.detected,
             configuredUrl: connect ? syncedUrl : null,
             inSync: true,
+            skillsInstalled: connect ? c.skillsTotal : 0,
           }
         : c,
     );
@@ -4601,7 +4606,9 @@ export const backend = {
       previewMcpConfig.defaultProfile === "full" ? "core" : previewMcpConfig.defaultProfile;
     const syncedUrl = `http://${previewMcpConfig.host}:${previewMcpConfig.port}/mcp?profile=${nextProfile}`;
     previewAiClients = previewAiClients.map((c) =>
-      c.connected ? { ...c, configuredUrl: syncedUrl, inSync: true } : c,
+      c.connected
+        ? { ...c, configuredUrl: syncedUrl, inSync: true, skillsInstalled: c.skillsTotal }
+        : c,
     );
     emitLocal("ai-clients-changed", previewAiClients.map((c) => ({ ...c })));
     const st = buildPreviewMcpStatus();
@@ -4638,6 +4645,7 @@ export const backend = {
     if (isTauri()) return tauriInvoke("tcp_listener_add", { config, startNow });
     const created: TcpListenerDto = {
       ...config,
+      listenPort: config.listenPort > 0 ? config.listenPort : 19000 + previewTcpListenerSeq,
       id: previewTcpListenerSeq++,
       running: startNow,
       activeConnections: 0,
@@ -4668,6 +4676,94 @@ export const backend = {
     previewTcpListeners = previewTcpListeners.filter((l) => l.id !== id);
     emitLocal("tcp-status-changed", buildPreviewTcpStatus());
     return [...previewTcpListeners];
+  },
+
+  async tcpSendDemoPacket(): Promise<TcpPacketDto[]> {
+    if (isTauri()) return tauriInvoke("tcp_send_demo_packet");
+    await this.proxyCaptureSetTcp(true);
+    const socks = previewTcpListeners.find((l) => l.running && l.mode === "socks5");
+    const lid = socks?.id ?? 1;
+    const now = new Date().toTimeString().slice(0, 8);
+    const connId = previewTcpPacketSeq + 100;
+    const reqJson = JSON.stringify({ hello: "rust-suite-tcp", transport: "socks5" });
+    const ackJson = JSON.stringify({ status: "captured", from: "echo-server" });
+    const reqB64 = btoa(reqJson);
+    const ackB64 = btoa(ackJson);
+    const p1: TcpPacketDto = {
+      id: previewTcpPacketSeq++,
+      listenerId: lid,
+      connectionId: connId,
+      packetSeq: 1,
+      listenerName: socks?.name ?? "Managed SOCKS5 Capture",
+      time: now,
+      direction: "C->S",
+      target: "127.0.0.1:1883",
+      tls: false,
+      protocol: "mqtt",
+      summary: "MQTT PUBLISH rustsuite/demo/ping (47 B)",
+      length: reqJson.length,
+      edited: false,
+      rawBase64: reqB64,
+      hexPreview: "30 43 00 13 72 75 73 74 73 75 69 74 65 2f 64 65",
+      textPreview: `rustsuite/demo/ping ${reqJson}`,
+      notes: "",
+      highlight: null,
+      parsed: {
+        detectedProtocol: "mqtt",
+        summary: "MQTT PUBLISH rustsuite/demo/ping (47 B)",
+        byteLen: reqJson.length,
+        hexPreview: "30 43 00 13 72 75 73 74",
+        textUtf8: `rustsuite/demo/ping ${reqJson}`,
+        textEuckr: `rustsuite/demo/ping ${reqJson}`,
+        mqtt: {
+          packetType: "PUBLISH",
+          packetTypeCode: 3,
+          dup: false,
+          qos: 0,
+          retain: false,
+          remainingLength: reqJson.length,
+          totalLength: reqJson.length + 2,
+          topic: "rustsuite/demo/ping",
+          topics: [],
+          payloadUtf8: reqJson,
+          payloadLen: reqJson.length,
+          payloadIsJson: true,
+        },
+        grpc: null,
+        protobuf: null,
+      },
+      decryptedBase64: null,
+      decryptedParsed: null,
+      decryptError: null,
+      decryptedAlgorithm: null,
+    };
+    const p2: TcpPacketDto = {
+      ...p1,
+      id: previewTcpPacketSeq++,
+      packetSeq: 2,
+      direction: "S->C",
+      summary: "MQTT PUBLISH rustsuite/demo/ack (44 B)",
+      length: ackJson.length,
+      rawBase64: ackB64,
+      textPreview: `rustsuite/demo/ack ${ackJson}`,
+      parsed: {
+        ...p1.parsed,
+        summary: "MQTT PUBLISH rustsuite/demo/ack (44 B)",
+        byteLen: ackJson.length,
+        textUtf8: `rustsuite/demo/ack ${ackJson}`,
+        textEuckr: `rustsuite/demo/ack ${ackJson}`,
+        mqtt: {
+          ...p1.parsed.mqtt!,
+          topic: "rustsuite/demo/ack",
+          payloadUtf8: ackJson,
+          payloadLen: ackJson.length,
+        },
+      },
+    };
+    previewTcpPackets = [...previewTcpPackets, p1, p2];
+    emitLocal("tcp-history-updated", [...previewTcpPackets]);
+    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
+    return [...previewTcpPackets];
   },
 
   async tcpSetIntercept(
@@ -6581,12 +6677,12 @@ let previewSystemProxyEnabled = false;
 let previewCaTrustedInOs = false;
 let previewAutoBypassedHosts: string[] = [];
 let previewAiClients: AiClientDto[] = [
-  { id: "claude-code", name: "Claude Code", detected: true, connected: false, configPath: "~/.claude.json", configuredUrl: null, inSync: true },
-  { id: "dsh", name: "DSH (DeepSeek)", detected: true, connected: false, configPath: "~/.dsh/cordis.patch.yml", configuredUrl: null, inSync: true },
-  { id: "gemini", name: "Gemini / Antigravity", detected: true, connected: false, configPath: "~/.gemini/settings.json", configuredUrl: null, inSync: true },
-  { id: "cursor", name: "Cursor", detected: false, connected: false, configPath: "~/.cursor/mcp.json", configuredUrl: null, inSync: true },
-  { id: "codex", name: "Codex CLI", detected: false, connected: false, configPath: "~/.codex/config.toml", configuredUrl: null, inSync: true },
-  { id: "windsurf", name: "Windsurf", detected: false, connected: false, configPath: "~/.codeium/windsurf/mcp_config.json", configuredUrl: null, inSync: true },
+  { id: "claude-code", name: "Claude Code", detected: true, connected: false, configPath: "~/.claude.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "dsh", name: "DSH (DeepSeek)", detected: true, connected: false, configPath: "~/.dsh/cordis.patch.yml", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "gemini", name: "Gemini / Antigravity", detected: true, connected: false, configPath: "~/.gemini/settings.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "cursor", name: "Cursor", detected: false, connected: false, configPath: "~/.cursor/mcp.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "codex", name: "Codex CLI", detected: false, connected: false, configPath: "~/.codex/config.toml", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
+  { id: "windsurf", name: "Windsurf", detected: false, connected: false, configPath: "~/.codeium/windsurf/mcp_config.json", configuredUrl: null, inSync: true, skillsInstalled: 0, skillsTotal: 3 },
 ];
 let previewMcpConfig: McpConfigDto = {
   host: "127.0.0.1",

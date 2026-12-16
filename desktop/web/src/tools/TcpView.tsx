@@ -575,6 +575,14 @@ export function TcpView({
 }: TcpViewProps) {
   const { t } = useI18n();
   const [socksBusy, setSocksBusy] = React.useState(false);
+  const [demoBusy, setDemoBusy] = React.useState(false);
+  const [quickForwardTarget, setQuickForwardTarget] = React.useState("");
+  const [quickForwardTls, setQuickForwardTls] = React.useState(false);
+  const [quickForwardBusy, setQuickForwardBusy] = React.useState(false);
+  const [quickForwardReady, setQuickForwardReady] = React.useState<{
+    localPort: number;
+    target: string;
+  } | null>(null);
   const [subTab, setSubTab] = React.useState<TcpSubTab>("history");
   const [localError, setLocalError] = React.useState<string | null>(null);
   const [clearHistoryConfirmOpen, setClearHistoryConfirmOpen] = React.useState(false);
@@ -599,6 +607,92 @@ export function TcpView({
       setCopiedKey((prev) => (prev === key ? null : prev));
     }, 1500);
   }, []);
+
+  const activeSocksPort = React.useMemo(() => {
+    if (socks5Port) return socks5Port;
+    const runningSocks = listeners.find((l) => l.running && l.mode === "socks5");
+    return runningSocks?.listenPort ?? null;
+  }, [socks5Port, listeners]);
+
+  const handleQuickForward = React.useCallback(async () => {
+    const raw = quickForwardTarget.trim();
+    const lastColon = raw.lastIndexOf(":");
+    const host = lastColon > 0 ? raw.slice(0, lastColon).trim().replace(/^\[|\]$/g, "") : "";
+    const port = lastColon > 0 ? Number.parseInt(raw.slice(lastColon + 1).trim(), 10) : NaN;
+    if (!host || !Number.isFinite(port) || port < 1 || port > 65535) {
+      setLocalError(t("tcp.quickForwardInvalid"));
+      return;
+    }
+    setQuickForwardBusy(true);
+    setLocalError(null);
+    try {
+      const created = await backend.tcpListenerAdd(
+        {
+          name: `${host}:${port}`,
+          mode: "forward",
+          bindHost: "127.0.0.1",
+          listenPort: 0,
+          targetHost: host,
+          targetPort: port,
+          clientTls: quickForwardTls,
+          upstreamTls: quickForwardTls,
+          protocol: "auto",
+          framing: "auto",
+          codec: createDefaultTcpCodec(),
+        },
+        true,
+      );
+      const [nextListeners, nextStatus] = await Promise.all([
+        backend.tcpListenersList(),
+        backend.tcpStatus(),
+      ]);
+      onListenersChange(nextListeners);
+      onStatusChange(nextStatus);
+      setQuickForwardReady({
+        localPort: created.listenPort,
+        target: `${host}:${port}`,
+      });
+      setQuickForwardTarget("");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLocalError(msg);
+      onNotifyError?.(msg);
+    } finally {
+      setQuickForwardBusy(false);
+    }
+  }, [
+    quickForwardTarget,
+    quickForwardTls,
+    t,
+    onListenersChange,
+    onStatusChange,
+    onNotifyError,
+  ]);
+
+  const handleSendDemoPacket = React.useCallback(async () => {
+    if (demoBusy) return;
+    setDemoBusy(true);
+    setLocalError(null);
+    try {
+      const nextPackets = await backend.tcpSendDemoPacket();
+      const [nextListeners, nextStatus] = await Promise.all([
+        backend.tcpListenersList(),
+        backend.tcpStatus(),
+      ]);
+      onPacketsChange(nextPackets);
+      onListenersChange(nextListeners);
+      onStatusChange(nextStatus);
+      if (nextPackets.length > 0) {
+        setSelectedPacketId(nextPackets[nextPackets.length - 1].id);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setLocalError(msg);
+      onNotifyError?.(msg);
+    } finally {
+      setDemoBusy(false);
+    }
+  }, [demoBusy, onPacketsChange, onListenersChange, onStatusChange, onNotifyError]);
 
   // History filters & inspector
   const [search, setSearch] = React.useState("");
@@ -1389,26 +1483,252 @@ export function TcpView({
 
           <div className="min-h-0 flex-1">
             {packets.length === 0 ? (
-              <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-[var(--chrome)] text-muted-foreground">
-                  <Radio className="h-5 w-5" aria-hidden="true" />
+              <div className="h-full overflow-y-auto px-6 py-7">
+                <div className="mx-auto flex max-w-3xl flex-col gap-5">
+                  <div>
+                    <h2 className="text-base font-semibold tracking-tight text-foreground">
+                      {t("tcp.quickStartTitle")}
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      {t("tcp.quickStartSubtitle")}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    {/* Method 1: Automatic SOCKS5 Capture */}
+                    <section className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4">
+                      <div className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="text-xs font-semibold text-foreground">
+                            {t("tcp.quickSocksTitle")}
+                          </h3>
+                          <span className="rounded-sm border border-border bg-[var(--chrome)] px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {t("tcp.quickSocksBadge")}
+                          </span>
+                        </div>
+                        <p className="break-keep text-xs leading-relaxed text-muted-foreground">
+                          {t("tcp.quickSocksDesc")}
+                        </p>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {activeSocksPort ? (
+                            <>
+                              <span className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2 py-1 font-mono text-xs text-[var(--ok-fg)] tabular-nums">
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full bg-[var(--ok-fg)]"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {t("tcp.quickSocksRunning", { port: activeSocksPort })}
+                                </span>
+                              </span>
+                              {onLaunchProxyTerminal && (
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="outline"
+                                  onClick={() => void onLaunchProxyTerminal()}
+                                  className="h-7 gap-1.5 px-2.5 text-xs"
+                                >
+                                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                                  <span>{t("capture.openTerminal")}</span>
+                                </Button>
+                              )}
+                            </>
+                          ) : (
+                            onToggleTcpCapture && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="default"
+                                disabled={socksBusy}
+                                onClick={async () => {
+                                  setSocksBusy(true);
+                                  try {
+                                    await onToggleTcpCapture(true);
+                                  } finally {
+                                    setSocksBusy(false);
+                                  }
+                                }}
+                                className="h-7 gap-1.5 px-3 text-xs"
+                              >
+                                <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{t("capture.tcpStartBtn")}</span>
+                              </Button>
+                            )
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 border-t border-border pt-3">
+                        {(
+                          [
+                            {
+                              key: "nc",
+                              label: t("tcp.quickSocksExampleNc"),
+                              cmd: `nc -X 5 -x 127.0.0.1:${activeSocksPort ?? 1080} example.com 80`,
+                            },
+                            {
+                              key: "wrap",
+                              label: t("tcp.quickSocksExampleWrap"),
+                              cmd: "rustsuite-tcp redis-cli -h 127.0.0.1 -p 6379",
+                            },
+                          ] as const
+                        ).map((item) => (
+                          <div key={item.key} className="space-y-1">
+                            <div className="text-[11px] text-muted-foreground">{item.label}</div>
+                            <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)]/60 px-2.5 py-1.5">
+                              <code className="truncate font-mono text-[11px] text-foreground">
+                                {item.cmd}
+                              </code>
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={t("common.copy")}
+                                onClick={() => copyText(`tcp-ex-${item.key}`, item.cmd)}
+                                className="h-5 w-5 shrink-0"
+                              >
+                                {copiedKey === `tcp-ex-${item.key}` ? (
+                                  <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
+                                ) : (
+                                  <Copy className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                                )}
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+
+                    {/* Method 2: 1-Line Port Forward */}
+                    <section className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4">
+                      <div className="space-y-3">
+                        <h3 className="text-xs font-semibold text-foreground">
+                          {t("tcp.quickForwardTitle")}
+                        </h3>
+                        <p className="break-keep text-xs leading-relaxed text-muted-foreground">
+                          {t("tcp.quickForwardDesc")}
+                        </p>
+
+                        <form
+                          className="space-y-2.5"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleQuickForward();
+                          }}
+                        >
+                          <div className="flex items-center gap-2">
+                            <Input
+                              value={quickForwardTarget}
+                              onChange={(e) => setQuickForwardTarget(e.target.value)}
+                              placeholder={t("tcp.quickForwardPlaceholder")}
+                              aria-label={t("tcp.quickForwardPlaceholder")}
+                              className="h-8 flex-1 font-mono text-xs"
+                            />
+                            <Button
+                              type="submit"
+                              size="xs"
+                              variant="outline"
+                              disabled={quickForwardBusy || !quickForwardTarget.trim()}
+                              className="h-8 shrink-0 px-3 text-xs"
+                            >
+                              {t("tcp.quickForwardBtn")}
+                            </Button>
+                          </div>
+                          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                            <Switch
+                              checked={quickForwardTls}
+                              onCheckedChange={setQuickForwardTls}
+                              aria-label={t("tcp.quickForwardTls")}
+                            />
+                            <span>{t("tcp.quickForwardTls")}</span>
+                          </label>
+                        </form>
+
+                        {(() => {
+                          const activeFwd =
+                            quickForwardReady ??
+                            (() => {
+                              const found = [...listeners]
+                                .reverse()
+                                .find((l) => l.running && l.mode === "forward");
+                              return found
+                                ? {
+                                    localPort: found.listenPort,
+                                    target: `${found.targetHost}:${found.targetPort}`,
+                                  }
+                                : null;
+                            })();
+                          if (!activeFwd) return null;
+                          return (
+                            <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--ok-border)] bg-[var(--ok-bg)] px-2.5 py-2 text-xs text-[var(--ok-fg)]">
+                              <span
+                                className="truncate font-mono text-[11px]"
+                                title={`127.0.0.1:${activeFwd.localPort} -> ${activeFwd.target}`}
+                              >
+                                {t("tcp.quickForwardReady", {
+                                  local: activeFwd.localPort,
+                                  target: activeFwd.target,
+                                })}
+                              </span>
+                              <Button
+                                type="button"
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={t("common.copy")}
+                                onClick={() =>
+                                  copyText(
+                                    "tcp-fwd-addr",
+                                    `127.0.0.1:${activeFwd.localPort}`,
+                                  )
+                                }
+                                className="h-5 w-5 shrink-0 text-[var(--ok-fg)]"
+                              >
+                                {copiedKey === "tcp-fwd-addr" ? (
+                                  <Check className="h-3 w-3" aria-hidden="true" />
+                                ) : (
+                                  <Copy className="h-3 w-3" aria-hidden="true" />
+                                )}
+                              </Button>
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      <div className="flex items-center justify-end border-t border-border pt-3">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => setSubTab("listeners")}
+                          className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                        >
+                          <span>{t("tcp.goListeners")}</span>
+                          <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </section>
+                  </div>
+
+                  {/* 1-Click Live Demo Packet Strip */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-[var(--chrome)]/45 px-4 py-3 text-xs">
+                    <span className="text-muted-foreground">{t("tcp.quickDemoPrompt")}</span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={demoBusy}
+                      onClick={() => void handleSendDemoPacket()}
+                      className="h-7 gap-1.5 px-3 text-xs"
+                    >
+                      <Send className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
+                      <span>
+                        {demoBusy ? t("tcp.quickDemoSending") : t("tcp.quickDemoBtn")}
+                      </span>
+                    </Button>
+                  </div>
                 </div>
-                <div className="max-w-md space-y-1">
-                  <h2 className="text-sm font-semibold text-foreground">
-                    {t("tcp.emptyHistoryTitle")}
-                  </h2>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {t("tcp.emptyHistoryBody")}
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setSubTab("listeners")}
-                >
-                  {t("tcp.goListeners")}
-                </Button>
               </div>
             ) : filteredPackets.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">

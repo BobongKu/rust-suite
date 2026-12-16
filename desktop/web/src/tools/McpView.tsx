@@ -14,7 +14,6 @@ import {
   Search,
   Settings2,
   Shield,
-  ShieldCheck,
   Square,
   Terminal,
   Trash2,
@@ -98,6 +97,7 @@ const TOOL_RISK_MAP: Record<string, McpRiskLevel> = {
   get_tcp_packet: "read",
   inspect_binary_payload: "read",
   list_tcp_listeners: "read",
+  manage_tcp_listener: "write",
   build_protocol_packet: "read",
   get_tcp_codec: "read",
   decrypt_tcp_payload: "read",
@@ -148,6 +148,7 @@ const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
   get_tcp_packet: "mcp.action.get_tcp_packet",
   inspect_binary_payload: "mcp.action.inspect_binary_payload",
   list_tcp_listeners: "mcp.action.list_tcp_listeners",
+  manage_tcp_listener: "mcp.action.manage_tcp_listener",
   build_protocol_packet: "mcp.action.build_protocol_packet",
   get_tcp_codec: "mcp.action.get_tcp_codec",
   decrypt_tcp_payload: "mcp.action.decrypt_tcp_payload",
@@ -205,6 +206,7 @@ const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = 
   get_tcp_packet: { tool: "tcp", navKey: "nav.tcp" },
   inspect_binary_payload: { tool: "tcp", navKey: "nav.tcp" },
   list_tcp_listeners: { tool: "tcp", navKey: "nav.tcp" },
+  manage_tcp_listener: { tool: "tcp", navKey: "nav.tcp" },
   build_protocol_packet: { tool: "tcp", navKey: "nav.tcp" },
   tcp_send_packet: { tool: "tcp", navKey: "nav.tcp" },
   get_tcp_codec: { tool: "tcp", navKey: "nav.tcp" },
@@ -785,6 +787,7 @@ export function McpView({
   const [clearBypassBusy, setClearBypassBusy] = React.useState(false);
   const [diagBusy, setDiagBusy] = React.useState(false);
   const [diagResult, setDiagResult] = React.useState<CaptureDiagnoseDto | null>(null);
+  const [diagDetailsOpen, setDiagDetailsOpen] = React.useState(false);
   const [terminalNotice, setTerminalNotice] = React.useState<string | null>(null);
 
   // Auto-detected local AI clients for one-click plugin install
@@ -2138,50 +2141,17 @@ export function McpView({
       {subTab === "capture" && (
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-7">
           <div className="mx-auto flex max-w-3xl flex-col gap-5">
-            {/* Hero Header */}
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="text-base font-semibold tracking-tight text-foreground">
-                  {t("ai.captureHeroTitle")}
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                  {t("ai.captureHeroSubtitle")}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-[var(--chrome)] px-2.5 py-1 font-mono text-xs text-foreground tabular-nums">
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      isCaptureActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    HTTP{" "}
-                    {status.proxyUrl
-                      ? status.proxyUrl.replace(/^http:\/\//, "")
-                      : t("shell.stopped")}
-                  </span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-[var(--chrome)] px-2.5 py-1 font-mono text-xs text-foreground tabular-nums">
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      status.socks5Url ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {status.socks5Port
-                      ? `TCP 127.0.0.1:${status.socks5Port}`
-                      : t("capture.tcpOffPill")}
-                  </span>
-                </span>
-              </div>
+            {/* Hero Header (Clean — proxy port & mode already live in TopBar) */}
+            <div>
+              <h2 className="text-base font-semibold tracking-tight text-foreground">
+                {t("ai.captureHeroTitle")}
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                {t("ai.captureHeroSubtitle")}
+              </p>
             </div>
 
-            {/* 3 Prominent Mode Selection Cards */}
+            {/* 1. 3 Prominent Mode Selection Cards */}
             <div
               role="radiogroup"
               aria-label={t("capture.modeGroupLabel")}
@@ -2267,337 +2237,228 @@ export function McpView({
               })}
             </div>
 
-            {/* Live Status Line */}
-            <div className="flex items-center gap-2 rounded-md border border-border bg-[var(--chrome)]/60 px-3.5 py-2 text-xs text-muted-foreground">
-              <span
-                className={cn(
-                  "h-1.5 w-1.5 shrink-0 rounded-full",
-                  isCaptureActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
-                )}
-                aria-hidden="true"
-              />
-              <span>
-                {captureMode === "system"
-                  ? t("ai.captureSystemNotice", {
-                      proxy: status.proxyUrl ?? "127.0.0.1:8080",
-                    })
-                  : captureMode === "cli"
-                    ? t("ai.captureActiveNotice", {
-                        proxy: status.proxyUrl ?? "127.0.0.1:8080",
-                      })
-                    : t("ai.captureOffNotice")}
-              </span>
-            </div>
-
-            {/* Single Hairline Control Container (Launchers + Trust/Watchdog/Diagnose + LLM Protection) */}
-            <section className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
-              {/* Row 1: 100%-Guaranteed Isolated Launchers */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-foreground">
-                    {t("ai.captureLaunchLabel")}
-                  </div>
-                  <div className="text-xs text-muted-foreground">
-                    {t("ai.captureLaunchHint")}
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
+            {/* 2. Quick Actions Bar (Terminal · Browser · Connection Check) */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={!status.proxyUrl}
+                  onClick={() => void handleLaunchProxyTerminal()}
+                  className="h-8 gap-1.5 px-3 text-xs"
+                >
+                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>{t("capture.openTerminal")}</span>
+                </Button>
+                {onLaunchBrowser && (
                   <Button
                     type="button"
                     variant="outline"
                     size="xs"
                     disabled={!status.proxyUrl}
-                    onClick={() => void handleLaunchProxyTerminal()}
-                    className="h-7 gap-1.5 px-3 text-xs"
+                    onClick={onLaunchBrowser}
+                    className="h-8 gap-1.5 px-3 text-xs"
                   >
-                    <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                    <span>{t("capture.openTerminal")}</span>
+                    <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>{t("capture.openBrowser")}</span>
                   </Button>
-                  {onLaunchBrowser && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={!status.proxyUrl}
-                      onClick={onLaunchBrowser}
-                      className="h-7 gap-1.5 px-3 text-xs"
-                    >
-                      <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                      <span>{t("capture.openBrowser")}</span>
-                    </Button>
-                  )}
-                </div>
+                )}
               </div>
 
-              {terminalNotice && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="flex items-center gap-2 bg-[var(--ok-bg)] px-4 py-2 text-xs text-[var(--ok-fg)]"
-                >
-                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{terminalNotice}</span>
-                </div>
-              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={diagBusy}
+                onClick={() => void handleRunCaptureDiagnose()}
+                className="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+              >
+                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {diagBusy ? t("capture.diagnoseRunning") : t("capture.diagnoseLabel")}
+                </span>
+              </Button>
+            </div>
 
-              {/* Row 2: OS CA Trust + Crash-Safe Watchdog + Live Self-Check */}
-              <div className="space-y-2.5 px-4 py-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
-                    {status.osCaTrustSupported && (
-                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            status.caTrustedInOs ? "bg-[var(--ok-fg)]" : "bg-[var(--warn-fg)]",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {status.caTrustedInOs
-                            ? t("mcp.caTrustedBadge")
-                            : t("mcp.caUntrustedBadge")}
-                        </span>
-                      </span>
+            {terminalNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-2 rounded-md border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-2 text-xs text-[var(--ok-fg)]"
+              >
+                <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{terminalNotice}</span>
+              </div>
+            )}
+
+            {/* Conditional OS CA Trust Prompt (Hidden once trusted!) */}
+            {status.osCaTrustSupported && !status.caTrustedInOs && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--warn-border)] bg-[var(--warn-bg)] px-4 py-2.5 text-xs text-[var(--warn-fg)]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t("capture.caMissingBanner")}</span>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={caBusy}
+                  onClick={() => void handleToggleOsCaTrust(true)}
+                  className="h-7 shrink-0 border-[var(--warn-border)] bg-background px-2.5 text-xs text-foreground"
+                >
+                  {caBusy ? t("mcp.caTrustBusy") : t("mcp.caTrustBtn")}
+                </Button>
+              </div>
+            )}
+
+            {/* Clean Localized 3-Line Diagnostics Summary (shown on demand) */}
+            {diagResult && (
+              <section className="space-y-2 rounded-lg border border-border bg-[var(--chrome)]/50 px-4 py-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        diagResult.ok && diagResult.hints.length === 0
+                          ? "bg-[var(--ok-fg)]"
+                          : "bg-[var(--warn-fg)]",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      {diagResult.ok && diagResult.hints.length === 0
+                        ? t("capture.diagnoseOk")
+                        : t("capture.diagnoseWarn")}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    aria-expanded={diagDetailsOpen}
+                    onClick={() => setDiagDetailsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    <span>{t("capture.diagnoseDetailsToggle")}</span>
+                    {diagDetailsOpen ? (
+                      <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3" aria-hidden="true" />
                     )}
-                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                      <ShieldCheck
-                        className={cn(
-                          "h-3.5 w-3.5",
-                          status.watchdogActive ? "text-[var(--ok-fg)]" : "text-muted-foreground/70",
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {status.watchdogActive
-                          ? t("capture.watchdogOn")
-                          : t("ai.captureWatchdogStandby")}
-                      </span>
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 border-t border-border/70 pt-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        diagResult.liveProbeOk ? "bg-[var(--ok-fg)]" : "bg-[var(--err-fg)]",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="font-medium text-foreground">
+                      {t("capture.diagnoseHttpLabel")}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {diagResult.liveProbeOk
+                        ? t("capture.diagnoseHttpOk", {
+                            addr: diagResult.proxyUrl?.replace(/^http:\/\//, "") ?? "127.0.0.1:8080",
+                          })
+                        : t("capture.diagnoseHttpFail")}
                     </span>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {status.osCaTrustSupported && (
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 shrink-0 rounded-full",
+                        !diagResult.socks5Listening
+                          ? "bg-muted-foreground/60"
+                          : diagResult.socks5ProbeOk
+                            ? "bg-[var(--ok-fg)]"
+                            : "bg-[var(--err-fg)]",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="font-medium text-foreground">
+                      {t("capture.diagnoseTcpLabel")}
+                    </span>
+                    <span className="text-muted-foreground">
+                      {!diagResult.socks5Listening
+                        ? t("capture.diagnoseTcpOff")
+                        : diagResult.socks5ProbeOk
+                          ? t("capture.diagnoseTcpOk", {
+                              addr:
+                                diagResult.socks5Url?.replace(/^socks5h?:\/\//, "") ??
+                                "127.0.0.1:1080",
+                            })
+                          : t("capture.diagnoseTcpFail")}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                          diagResult.pluginsOutOfSyncCount > 0
+                            ? "bg-[var(--warn-fg)]"
+                            : diagResult.pluginsConnectedCount > 0
+                              ? "bg-[var(--ok-fg)]"
+                              : "bg-muted-foreground/60",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="font-medium text-foreground">
+                        {t("capture.diagnosePluginsLabel")}
+                      </span>
+                      <span className="text-muted-foreground">
+                        {diagResult.pluginsOutOfSyncCount > 0
+                          ? t("capture.diagnosePluginsDrift", {
+                              count: diagResult.pluginsOutOfSyncCount,
+                              names: diagResult.pluginsOutOfSyncNames.join(", "),
+                            })
+                          : diagResult.pluginsConnectedCount > 0
+                            ? t("capture.diagnosePluginsOk", {
+                                count: diagResult.pluginsConnectedCount,
+                              })
+                            : t("capture.diagnosePluginsNone")}
+                      </span>
+                    </div>
+                    {diagResult.pluginsOutOfSyncCount > 0 && (
                       <Button
                         type="button"
-                        variant={status.caTrustedInOs ? "ghost" : "outline"}
                         size="xs"
-                        disabled={caBusy}
-                        onClick={() => void handleToggleOsCaTrust(!status.caTrustedInOs)}
-                        className="h-7 px-2.5 text-xs"
+                        variant="outline"
+                        disabled={syncAllBusy}
+                        onClick={() => void handleSyncAllClients()}
+                        className="h-6 px-2 text-[11px]"
                       >
-                        {caBusy
-                          ? t("mcp.caTrustBusy")
-                          : status.caTrustedInOs
-                            ? t("mcp.caUntrustBtn")
-                            : t("mcp.caTrustBtn")}
+                        {t("ai.syncAllBtn")}
                       </Button>
                     )}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={diagBusy}
-                      onClick={() => void handleRunCaptureDiagnose()}
-                      className="h-7 gap-1.5 px-2.5 text-xs"
-                    >
-                      <Activity className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-                      <span>
-                        {diagBusy ? t("capture.diagnoseRunning") : t("capture.diagnoseLabel")}
-                      </span>
-                    </Button>
                   </div>
                 </div>
 
-                {diagResult && (
-                  <div className="space-y-2 rounded-md border border-border bg-[var(--chrome)]/60 px-3 py-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full",
-                            diagResult.ok && diagResult.hints.length === 0
-                              ? "bg-[var(--ok-fg)]"
-                              : "bg-[var(--warn-fg)]",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span>
-                          {diagResult.ok && diagResult.hints.length === 0
-                            ? t("capture.diagnoseOk")
-                            : t("capture.diagnoseWarn")}
-                        </span>
-                      </span>
-                      <span className="font-mono text-[11px] text-muted-foreground">
-                        {diagResult.curlTlsBackend}
-                      </span>
-                    </div>
-
-                    <div className="space-y-1.5 border-t border-border/70 pt-2">
-                      <div className="flex items-start gap-2">
-                        <span
-                          className={cn(
-                            "mt-1 h-1.5 w-1.5 shrink-0 rounded-full",
-                            diagResult.liveProbeOk ? "bg-[var(--ok-fg)]" : "bg-[var(--err-fg)]",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <span className="font-medium text-foreground">
-                            {t("capture.diagnoseHttpLabel")}:{" "}
-                          </span>
-                          <span className="font-mono text-[11px] text-muted-foreground break-all">
-                            {diagResult.liveProbeDetail}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-start gap-2">
-                        <span
-                          className={cn(
-                            "mt-1 h-1.5 w-1.5 shrink-0 rounded-full",
-                            !diagResult.socks5Listening
-                              ? "bg-muted-foreground/60"
-                              : diagResult.socks5ProbeOk
-                                ? "bg-[var(--ok-fg)]"
-                                : "bg-[var(--err-fg)]",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0">
-                          <span className="font-medium text-foreground">
-                            {t("capture.diagnoseTcpLabel")}:{" "}
-                          </span>
-                          <span className="font-mono text-[11px] text-muted-foreground break-all">
-                            {diagResult.socks5ProbeDetail}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-start gap-2 min-w-0">
-                          <span
-                            className={cn(
-                              "mt-1 h-1.5 w-1.5 shrink-0 rounded-full",
-                              diagResult.pluginsOutOfSyncCount > 0
-                                ? "bg-[var(--warn-fg)]"
-                                : diagResult.pluginsConnectedCount > 0
-                                  ? "bg-[var(--ok-fg)]"
-                                  : "bg-muted-foreground/60",
-                            )}
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0">
-                            <span className="font-medium text-foreground">
-                              {t("capture.diagnosePluginsLabel")}:{" "}
-                            </span>
-                            <span className="text-[11px] text-muted-foreground">
-                              {diagResult.pluginsOutOfSyncCount > 0
-                                ? t("capture.diagnosePluginsDrift", {
-                                    count: diagResult.pluginsOutOfSyncCount,
-                                    names: diagResult.pluginsOutOfSyncNames.join(", "),
-                                  })
-                                : diagResult.pluginsConnectedCount > 0
-                                  ? t("capture.diagnosePluginsOk", {
-                                      count: diagResult.pluginsConnectedCount,
-                                    })
-                                  : t("capture.diagnosePluginsNone")}
-                            </span>
-                          </div>
-                        </div>
-                        {diagResult.pluginsOutOfSyncCount > 0 && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="outline"
-                            disabled={syncAllBusy}
-                            onClick={() => void handleSyncAllClients()}
-                            className="h-6 px-2 text-[11px]"
-                          >
-                            {t("ai.syncAllBtn")}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-
-                    {diagResult.hints.map((hint, idx) => (
-                      <div key={idx} className="text-[11px] text-[var(--warn-fg)]">
-                        • {hint}
-                      </div>
-                    ))}
+                {diagDetailsOpen && (
+                  <div className="space-y-1 border-t border-border/70 pt-2 font-mono text-[11px] text-muted-foreground">
+                    <div>{diagResult.liveProbeDetail}</div>
+                    <div>{diagResult.socks5ProbeDetail}</div>
+                    <div>TLS: {diagResult.curlTlsBackend}</div>
                   </div>
                 )}
-              </div>
 
-              {/* Row 3: Turnkey TCP (SOCKS5) Capture */}
-              <div className="space-y-2 px-4 py-3">
-                <label className="flex cursor-pointer items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-medium text-foreground">
-                        {t("capture.tcpToggleLabel")}
-                      </span>
-                      {status.socks5Url && (
-                        <span className="rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ok-fg)]">
-                          {status.socks5Url}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs text-muted-foreground">
-                      {t("capture.tcpToggleDesc")}
-                    </div>
+                {diagResult.hints.map((hint, idx) => (
+                  <div key={idx} className="text-[11px] text-[var(--warn-fg)]">
+                    • {hint}
                   </div>
-                  <Switch
-                    checked={Boolean(status.socks5Url || status.tcpCaptureEnabled)}
-                    disabled={tcpCaptureBusy}
-                    onCheckedChange={(checked) => void handleToggleTcpCapture(checked)}
-                    aria-label={t("capture.tcpToggleLabel")}
-                  />
-                </label>
+                ))}
+              </section>
+            )}
 
-                {status.socks5Port && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)]/50 px-3 py-1.5 text-[11px]">
-                    <div className="min-w-0 flex flex-wrap items-center gap-2">
-                      <span className="text-muted-foreground">
-                        {t("capture.tcpActiveCommandHint")}
-                      </span>
-                      <code className="font-mono text-foreground">
-                        rustsuite-tcp &lt;cmd&gt;
-                      </code>
-                      <span className="text-muted-foreground/60">·</span>
-                      <code className="font-mono text-muted-foreground">
-                        ALL_PROXY={status.socks5Url}
-                      </code>
-                    </div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="ghost"
-                      onClick={() =>
-                        copyText(
-                          "tcp-cmd",
-                          `ALL_PROXY=${status.socks5Url} ${status.tcpWrapperPath} `,
-                        )
-                      }
-                      className="h-6 shrink-0 gap-1 px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                    >
-                      {copiedKey === "tcp-cmd" ? (
-                        <>
-                          <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
-                          <span>{t("mcp.copied")}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" aria-hidden="true" />
-                          <span>{t("common.copy")}</span>
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                )}
-              </div>
-
-              {/* Row 4: Bypass LLM & IDE APIs */}
+            {/* 3. Single Hairline Card — Only 2 Essential Switches */}
+            <section className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
+              {/* Switch 1: Bypass LLM & IDE APIs */}
               <label className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3">
                 <div className="min-w-0">
                   <div className="text-xs font-medium text-foreground">
@@ -2615,6 +2476,41 @@ export function McpView({
                   aria-label={t("capture.bypassLlmLabel")}
                 />
               </label>
+
+              {/* Switch 2: Optional Non-HTTP TCP (SOCKS5) Capture */}
+              <div className="flex items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-medium text-foreground">
+                      {t("capture.tcpToggleLabel")}
+                    </span>
+                    {status.socks5Port && (
+                      <span className="rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--ok-fg)]">
+                        127.0.0.1:{status.socks5Port}
+                      </span>
+                    )}
+                    {status.socks5Port && onJumpToTool && (
+                      <button
+                        type="button"
+                        onClick={() => onJumpToTool("tcp")}
+                        className="inline-flex items-center gap-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+                      >
+                        <span>{t("capture.tcpOpenTab")}</span>
+                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {t("capture.tcpToggleDesc")}
+                  </div>
+                </div>
+                <Switch
+                  checked={Boolean(status.socks5Url || status.tcpCaptureEnabled)}
+                  disabled={tcpCaptureBusy}
+                  onCheckedChange={(checked) => void handleToggleTcpCapture(checked)}
+                  aria-label={t("capture.tcpToggleLabel")}
+                />
+              </div>
 
               {/* Conditional Auto-Bypassed Hosts Warning */}
               {status.autoBypassedHosts.length > 0 && (
@@ -2749,7 +2645,12 @@ export function McpView({
                               className="h-1.5 w-1.5 rounded-full bg-[var(--ok-fg)]"
                               aria-hidden="true"
                             />
-                            <span>{t("ai.connectedBadge")}</span>
+                            <span>
+                              {t("ai.connectedBadge", {
+                                skills: client.skillsInstalled,
+                                total: client.skillsTotal,
+                              })}
+                            </span>
                           </span>
                         ) : client.detected ? (
                           <span className="rounded-sm border border-border bg-[var(--chrome)] px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
@@ -2808,6 +2709,12 @@ export function McpView({
                 );
               })}
             </section>
+
+            {/* Included Built-In MCP Prompts Summary (Quiet 1-line strip) */}
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[11px] text-muted-foreground">
+              <span className="font-medium text-foreground">{t("ai.promptsCaption")}:</span>
+              <span className="font-mono">{t("ai.promptsList")}</span>
+            </div>
 
             {/* Collapsed Manual Setup Disclosure (Zero JSON noise by default) */}
             <section className="overflow-hidden rounded-lg border border-border bg-[var(--chrome)]/40">
@@ -3158,6 +3065,39 @@ export function McpView({
                         {status.config.authToken}
                       </div>
                     </div>
+
+                    {status.osCaTrustSupported && (
+                      <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full",
+                              status.caTrustedInOs ? "bg-[var(--ok-fg)]" : "bg-[var(--warn-fg)]",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span>
+                            {status.caTrustedInOs
+                              ? t("mcp.caTrustedBadge")
+                              : t("mcp.caUntrustedBadge")}
+                          </span>
+                        </span>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={caBusy}
+                          onClick={() => void handleToggleOsCaTrust(!status.caTrustedInOs)}
+                          className="h-7 px-2.5 text-xs"
+                        >
+                          {caBusy
+                            ? t("mcp.caTrustBusy")
+                            : status.caTrustedInOs
+                              ? t("mcp.caUntrustBtn")
+                              : t("mcp.caTrustBtn")}
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   {/* Safety switches */}

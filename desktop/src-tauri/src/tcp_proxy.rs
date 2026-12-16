@@ -2216,6 +2216,104 @@ pub fn tcp_listener_toggle(
     }
 }
 
+/// Sends a real local MQTT PUBLISH demo packet through the managed SOCKS5 listener to a
+/// temporary loopback echo server so the user immediately sees captured C->S and S->C frames
+/// in TCP History (and verifies end-to-end TCP capture in 1 click).
+pub fn send_live_demo_packet(state: &Arc<AppState>) -> Result<Vec<TcpPacketDto>, String> {
+    let socks = ensure_managed_socks5_listener(state)?;
+    crate::mcp::notify_proxy_topology_changed(state);
+
+    let echo_listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to bind local TCP demo target: {}", e))?;
+    let echo_port = echo_listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read demo target port: {}", e))?
+        .port();
+
+    let echo_thread = thread::spawn(move || {
+        if let Ok((mut s, _)) = echo_listener.accept() {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = s.read(&mut buf) {
+                if n > 0 {
+                    // Reply with a valid MQTT PUBACK-like or JSON echo payload
+                    let ack = protocols::build_mqtt_publish(
+                        "rustsuite/demo/ack",
+                        br#"{"status":"captured","from":"echo-server"}"#,
+                        0,
+                        false,
+                        false,
+                        None,
+                    );
+                    let _ = s.write_all(&ack);
+                }
+            }
+        }
+    });
+
+    let demo_wire = protocols::build_mqtt_publish(
+        "rustsuite/demo/ping",
+        br#"{"hello":"rust-suite-tcp","transport":"socks5"}"#,
+        0,
+        false,
+        false,
+        None,
+    );
+
+    let mut client = TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], socks.listen_port)),
+        Duration::from_secs(2),
+    )
+    .map_err(|e| format!("Failed to connect to SOCKS5 :{}: {}", socks.listen_port, e))?;
+    let _ = client.set_read_timeout(Some(Duration::from_secs(2)));
+    let _ = client.set_write_timeout(Some(Duration::from_secs(2)));
+
+    // RFC 1928 SOCKS5 NO-AUTH greeting + CONNECT 127.0.0.1:echo_port
+    client
+        .write_all(&[0x05, 0x01, 0x00])
+        .map_err(|e| format!("SOCKS5 greeting failed: {}", e))?;
+    let mut r1 = [0u8; 2];
+    client
+        .read_exact(&mut r1)
+        .map_err(|e| format!("SOCKS5 greeting reply failed: {}", e))?;
+    if r1 != [0x05, 0x00] {
+        return Err(format!("Unexpected SOCKS5 greeting reply {:02x?}", r1));
+    }
+    let pb = echo_port.to_be_bytes();
+    client
+        .write_all(&[0x05, 0x01, 0x00, 0x01, 127, 0, 0, 1, pb[0], pb[1]])
+        .map_err(|e| format!("SOCKS5 CONNECT failed: {}", e))?;
+    let mut r2 = [0u8; 10];
+    client
+        .read_exact(&mut r2)
+        .map_err(|e| format!("SOCKS5 CONNECT reply failed: {}", e))?;
+    if r2[0] != 0x05 || r2[1] != 0x00 {
+        return Err(format!("SOCKS5 CONNECT refused (REP=0x{:02x})", r2[1]));
+    }
+
+    client
+        .write_all(&demo_wire)
+        .map_err(|e| format!("Demo packet send failed: {}", e))?;
+    let mut resp = [0u8; 512];
+    let _ = client.read(&mut resp);
+    drop(client);
+    let _ = echo_thread.join();
+
+    // Give proxy thread a moment to append both C->S and S->C packets to history
+    thread::sleep(Duration::from_millis(60));
+    Ok(list_tcp_history(state))
+}
+
+#[tauri::command]
+pub async fn tcp_send_demo_packet(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<TcpPacketDto>, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || send_live_demo_packet(&st))
+        .await
+        .map_err(|e| format!("TCP demo packet task failed: {}", e))?
+}
+
 #[tauri::command]
 pub fn tcp_listener_delete(state: State<'_, Arc<AppState>>, id: u64) -> Vec<TcpListenerDto> {
     let mut list = state.tcp.listeners.lock().unwrap();
@@ -2796,6 +2894,11 @@ mod tcp_proxy_tests {
             diag.socks5_probe_detail
         );
         assert!(diag.socks5_probe_detail.contains("relayed TCP roundtrip"));
+
+        // 1-click live demo packet must record both C->S and S->C MQTT packets in history
+        let demo_hist = send_live_demo_packet(&state).expect("send live demo packet");
+        assert!(demo_hist.iter().any(|p| p.direction == "C->S" && p.protocol == "mqtt"));
+        assert!(demo_hist.iter().any(|p| p.direction == "S->C" && p.protocol == "mqtt"));
 
         stop_all_tcp_listeners(&state);
     }

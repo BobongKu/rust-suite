@@ -703,6 +703,8 @@ export interface AiClientDto {
   configPath: string;
   configuredUrl: string | null;
   inSync: boolean;
+  skillsInstalled: number;
+  skillsTotal: number;
 }
 
 export interface AiClientToggleResultDto {

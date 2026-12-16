@@ -12027,6 +12027,7 @@ fn main() {
             tcp_proxy::tcp_listener_add,
             tcp_proxy::tcp_listener_toggle,
             tcp_proxy::tcp_listener_delete,
+            tcp_proxy::tcp_send_demo_packet,
             tcp_proxy::tcp_set_intercept,
             tcp_proxy::tcp_history_list,
             tcp_proxy::tcp_history_clear,
