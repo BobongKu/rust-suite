@@ -116,7 +116,7 @@ uuid = { version = "1", features = ["v4"] }
 zip = "2"
 rcgen = "0.12"
 rustls-pemfile = "2"
-hmac = "0.12"
+hmac = "0.13"
 aes = "0.8"
 ctr = "0.9"
 rsa = "0.9"
