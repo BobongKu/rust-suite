@@ -7,13 +7,16 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Globe,
   Link2,
   Play,
   RefreshCw,
   Search,
   Settings2,
   Shield,
+  ShieldCheck,
   Square,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -21,6 +24,8 @@ import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { backend } from "@/bridge/client";
 import type {
   AiClientDto,
+  CaptureDiagnoseDto,
+  CaptureMode,
   McpConfigDto,
   McpLogEntryDto,
   McpProfileId,
@@ -64,10 +69,11 @@ interface McpViewProps {
   onStatusChange: (next: McpStatusDto) => void;
   onLogsCleared: () => void;
   onJumpToTool?: (tool: ToolId) => void;
+  onLaunchBrowser?: () => void;
   onNotifyError?: (message: string) => void;
 }
 
-type McpSubTab = "connect" | "activity";
+type McpSubTab = "capture" | "plugins" | "activity";
 type AdvancedModalTab = "engine" | "tools";
 type ClientSnippetTab = "plugin" | "claude-code" | "dsh" | "live-proxy" | "sse";
 type RiskFilter = "all" | McpRiskLevel;
@@ -764,17 +770,29 @@ export function McpView({
   onStatusChange,
   onLogsCleared,
   onJumpToTool,
+  onLaunchBrowser,
   onNotifyError,
 }: McpViewProps) {
   const { t } = useI18n();
-  const [subTab, setSubTab] = React.useState<McpSubTab>("connect");
+  const [subTab, setSubTab] = React.useState<McpSubTab>("capture");
   const [busy, setBusy] = React.useState(false);
   const [localError, setLocalError] = React.useState<string | null>(null);
 
-  // Auto-detected local AI clients for one-click connect
+  // Agent traffic capture tab state
+  const [captureBusy, setCaptureBusy] = React.useState(false);
+  const [caBusy, setCaBusy] = React.useState(false);
+  const [clearBypassBusy, setClearBypassBusy] = React.useState(false);
+  const [diagBusy, setDiagBusy] = React.useState(false);
+  const [diagResult, setDiagResult] = React.useState<CaptureDiagnoseDto | null>(null);
+  const [terminalNotice, setTerminalNotice] = React.useState<string | null>(null);
+
+  // Auto-detected local AI clients for one-click plugin install
   const [aiClients, setAiClients] = React.useState<AiClientDto[]>([]);
   const [clientBusyId, setClientBusyId] = React.useState<string | null>(null);
-  const [clientNotice, setClientNotice] = React.useState<string | null>(null);
+  const [clientNotice, setClientNotice] = React.useState<{
+    kind: "connected" | "disconnected";
+    name: string;
+  } | null>(null);
   const [manualSetupOpen, setManualSetupOpen] = React.useState(false);
 
   // Advanced settings modal (power-user engine & per-tool permissions)
@@ -911,6 +929,77 @@ export function McpView({
     });
   }, [hostDraft, portDraft, maxBodyDraft, saveConfigPatch]);
 
+  const handleSetCaptureMode = React.useCallback(
+    async (mode: CaptureMode) => {
+      if (captureBusy) return;
+      setCaptureBusy(true);
+      setLocalError(null);
+      setDiagResult(null);
+      try {
+        const next = await backend.proxyCaptureSetMode(mode);
+        onStatusChange(next);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setCaptureBusy(false);
+      }
+    },
+    [captureBusy, onStatusChange, reportError],
+  );
+
+  const handleToggleOsCaTrust = React.useCallback(
+    async (trusted: boolean) => {
+      setCaBusy(true);
+      setLocalError(null);
+      try {
+        const next = await backend.mcpSetOsCaTrust(trusted);
+        onStatusChange(next);
+      } catch (err) {
+        reportError(err);
+      } finally {
+        setCaBusy(false);
+      }
+    },
+    [onStatusChange, reportError],
+  );
+
+  const handleClearAutoBypassed = React.useCallback(async () => {
+    setClearBypassBusy(true);
+    setLocalError(null);
+    try {
+      const next = await backend.mcpClearAutoBypassedHosts();
+      onStatusChange(next);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setClearBypassBusy(false);
+    }
+  }, [onStatusChange, reportError]);
+
+  const handleLaunchProxyTerminal = React.useCallback(async () => {
+    setLocalError(null);
+    try {
+      const app = await backend.proxyLaunchTerminal();
+      setTerminalNotice(t("capture.terminalLaunched", { app }));
+      window.setTimeout(() => setTerminalNotice(null), 3200);
+    } catch (err) {
+      reportError(err);
+    }
+  }, [reportError, t]);
+
+  const handleRunCaptureDiagnose = React.useCallback(async () => {
+    setDiagBusy(true);
+    setLocalError(null);
+    try {
+      const res = await backend.proxyCaptureDiagnose();
+      setDiagResult(res);
+    } catch (err) {
+      reportError(err);
+    } finally {
+      setDiagBusy(false);
+    }
+  }, [reportError]);
+
   const handleToggleAiClient = React.useCallback(
     async (client: AiClientDto) => {
       setClientBusyId(client.id);
@@ -921,18 +1010,17 @@ export function McpView({
         const res = await backend.aiClientToggle(client.id, nextConnect);
         setAiClients(res.clients);
         onStatusChange(res.mcpStatus);
-        setClientNotice(
-          nextConnect
-            ? t("ai.connectedNote", { name: client.name })
-            : t("ai.disconnectedNote", { name: client.name }),
-        );
+        setClientNotice({
+          kind: nextConnect ? "connected" : "disconnected",
+          name: client.name,
+        });
       } catch (err) {
         reportError(err);
       } finally {
         setClientBusyId(null);
       }
     },
-    [onStatusChange, reportError, t],
+    [onStatusChange, reportError],
   );
 
   const handleRotateToken = React.useCallback(async () => {
@@ -1081,7 +1169,15 @@ export function McpView({
   const showNonLoopbackWarn =
     !isLoopbackHost(status.config.host) && !status.config.requireAuth;
 
-  const activeError = localError || status.lastError;
+  const activeError = localError || status.lastError || status.systemProxyError;
+  const captureMode: CaptureMode =
+    status.captureMode ??
+    (status.systemProxyEnabled
+      ? "system"
+      : status.config.agentProxyEnabled
+        ? "cli"
+        : "off");
+  const isCaptureActive = captureMode !== "off";
   const connectedClientCount = React.useMemo(
     () => aiClients.filter((c) => c.connected).length,
     [aiClients],
@@ -1090,11 +1186,17 @@ export function McpView({
   const subTabs = React.useMemo(
     () => [
       {
-        id: "connect",
+        id: "capture",
+        label: t("ai.tabCapture"),
+        dot: isCaptureActive,
+        dotTone: "ok" as const,
+      },
+      {
+        id: "plugins",
         label:
           connectedClientCount > 0
-            ? `${t("ai.tabConnect")} (${connectedClientCount})`
-            : t("ai.tabConnect"),
+            ? `${t("ai.tabPlugins")} (${connectedClientCount})`
+            : t("ai.tabPlugins"),
       },
       {
         id: "activity",
@@ -1105,7 +1207,7 @@ export function McpView({
         dot: actionCounts.meaningful > 0,
       },
     ],
-    [t, connectedClientCount, actionCounts.meaningful],
+    [t, isCaptureActive, connectedClientCount, actionCounts.meaningful],
   );
 
   const jumpDest = selectedItem?.row.toolName
@@ -1250,7 +1352,7 @@ export function McpView({
                     type="button"
                     size="sm"
                     variant="outline"
-                    onClick={() => setSubTab("connect")}
+                    onClick={() => setSubTab("plugins")}
                     className="gap-1.5"
                   >
                     <Link2 className="h-3.5 w-3.5" />
@@ -1968,10 +2070,360 @@ export function McpView({
         </div>
       )}
 
-      {/* 2. ONE-CLICK CONNECT HUB (2026 Zero-Config AI Onboarding) */}
-      {subTab === "connect" && (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-8">
-          <div className="mx-auto flex max-w-2xl flex-col gap-5">
+      {/* 1. AGENT TRAFFIC CAPTURE (Primary Hero Tab) */}
+      {subTab === "capture" && (
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-7">
+          <div className="mx-auto flex max-w-3xl flex-col gap-5">
+            {/* Hero Header */}
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold tracking-tight text-foreground">
+                  {t("ai.captureHeroTitle")}
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                  {t("ai.captureHeroSubtitle")}
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-[var(--chrome)] px-2.5 py-1 font-mono text-xs text-foreground tabular-nums">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    isCaptureActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
+                  )}
+                  aria-hidden="true"
+                />
+                <span>
+                  {status.proxyUrl ? status.proxyUrl.replace(/^http:\/\//, "") : t("shell.stopped")}
+                </span>
+              </span>
+            </div>
+
+            {/* 3 Prominent Mode Selection Cards */}
+            <div
+              role="radiogroup"
+              aria-label={t("capture.modeGroupLabel")}
+              className="grid grid-cols-1 gap-3 md:grid-cols-3"
+            >
+              {(
+                [
+                  {
+                    id: "off" as CaptureMode,
+                    title: t("capture.modeOff"),
+                    desc: t("capture.modeOffDesc"),
+                    badge: undefined as string | undefined,
+                    disabled: false,
+                  },
+                  {
+                    id: "cli" as CaptureMode,
+                    title: t("capture.modeCli"),
+                    desc: t("capture.modeCliDesc"),
+                    badge: t("capture.modeCliBadge"),
+                    disabled: false,
+                  },
+                  {
+                    id: "system" as CaptureMode,
+                    title: t("capture.modeSystem"),
+                    desc: status.systemProxySupported
+                      ? t("capture.modeSystemDesc")
+                      : t("capture.modeSystemUnsupported"),
+                    badge: undefined as string | undefined,
+                    disabled: !status.systemProxySupported,
+                  },
+                ]
+              ).map((opt) => {
+                const selected = captureMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    disabled={captureBusy || opt.disabled}
+                    onClick={() => void handleSetCaptureMode(opt.id)}
+                    className={cn(
+                      "flex flex-col justify-start gap-2 rounded-lg border p-4 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      selected
+                        ? "border-foreground/45 bg-secondary/75 text-foreground shadow-2xs"
+                        : "border-border bg-card text-foreground hover:bg-accent/50",
+                      (captureBusy || opt.disabled) && "cursor-not-allowed opacity-55",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={cn(
+                            "flex h-4 w-4 shrink-0 items-center justify-center rounded-full border",
+                            selected ? "border-foreground" : "border-muted-foreground/60",
+                          )}
+                          aria-hidden="true"
+                        >
+                          {selected && (
+                            <span
+                              className={cn(
+                                "h-2 w-2 rounded-full",
+                                opt.id === "off" ? "bg-foreground" : "bg-[var(--ok-fg)]",
+                              )}
+                            />
+                          )}
+                        </span>
+                        <span className="truncate text-xs font-semibold text-foreground">
+                          {opt.title}
+                        </span>
+                      </div>
+                      {opt.badge && (
+                        <span className="shrink-0 rounded-sm border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          {opt.badge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{opt.desc}</p>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Live Status Line */}
+            <div className="flex items-center gap-2 rounded-md border border-border bg-[var(--chrome)]/60 px-3.5 py-2 text-xs text-muted-foreground">
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 shrink-0 rounded-full",
+                  isCaptureActive ? "bg-[var(--ok-fg)]" : "bg-muted-foreground/60",
+                )}
+                aria-hidden="true"
+              />
+              <span>
+                {captureMode === "system"
+                  ? t("ai.captureSystemNotice", {
+                      proxy: status.proxyUrl ?? "127.0.0.1:8080",
+                    })
+                  : captureMode === "cli"
+                    ? t("ai.captureActiveNotice", {
+                        proxy: status.proxyUrl ?? "127.0.0.1:8080",
+                      })
+                    : t("ai.captureOffNotice")}
+              </span>
+            </div>
+
+            {/* Single Hairline Control Container (Launchers + Trust/Watchdog/Diagnose + LLM Protection) */}
+            <section className="overflow-hidden rounded-lg border border-border bg-card divide-y divide-border">
+              {/* Row 1: 100%-Guaranteed Isolated Launchers */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground">
+                    {t("ai.captureLaunchLabel")}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {t("ai.captureLaunchHint")}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    disabled={!status.proxyUrl}
+                    onClick={() => void handleLaunchProxyTerminal()}
+                    className="h-7 gap-1.5 px-3 text-xs"
+                  >
+                    <Terminal className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                    <span>{t("capture.openTerminal")}</span>
+                  </Button>
+                  {onLaunchBrowser && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={!status.proxyUrl}
+                      onClick={onLaunchBrowser}
+                      className="h-7 gap-1.5 px-3 text-xs"
+                    >
+                      <Globe className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>{t("capture.openBrowser")}</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {terminalNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-2 bg-[var(--ok-bg)] px-4 py-2 text-xs text-[var(--ok-fg)]"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{terminalNotice}</span>
+                </div>
+              )}
+
+              {/* Row 2: OS CA Trust + Crash-Safe Watchdog + Live Self-Check */}
+              <div className="space-y-2.5 px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    {status.osCaTrustSupported && (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            status.caTrustedInOs ? "bg-[var(--ok-fg)]" : "bg-[var(--warn-fg)]",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {status.caTrustedInOs
+                            ? t("mcp.caTrustedBadge")
+                            : t("mcp.caUntrustedBadge")}
+                        </span>
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                      <ShieldCheck
+                        className={cn(
+                          "h-3.5 w-3.5",
+                          status.watchdogActive ? "text-[var(--ok-fg)]" : "text-muted-foreground/70",
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {status.watchdogActive
+                          ? t("capture.watchdogOn")
+                          : t("ai.captureWatchdogStandby")}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {status.osCaTrustSupported && (
+                      <Button
+                        type="button"
+                        variant={status.caTrustedInOs ? "ghost" : "outline"}
+                        size="xs"
+                        disabled={caBusy}
+                        onClick={() => void handleToggleOsCaTrust(!status.caTrustedInOs)}
+                        className="h-7 px-2.5 text-xs"
+                      >
+                        {caBusy
+                          ? t("mcp.caTrustBusy")
+                          : status.caTrustedInOs
+                            ? t("mcp.caUntrustBtn")
+                            : t("mcp.caTrustBtn")}
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={diagBusy}
+                      onClick={() => void handleRunCaptureDiagnose()}
+                      className="h-7 gap-1.5 px-2.5 text-xs"
+                    >
+                      <Activity className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      <span>
+                        {diagBusy ? t("capture.diagnoseRunning") : t("capture.diagnoseLabel")}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
+
+                {diagResult && (
+                  <div className="space-y-1 rounded-md border border-border bg-[var(--chrome)]/60 px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 rounded-full",
+                            diagResult.ok && diagResult.hints.length === 0
+                              ? "bg-[var(--ok-fg)]"
+                              : "bg-[var(--warn-fg)]",
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {diagResult.ok && diagResult.hints.length === 0
+                            ? t("capture.diagnoseOk")
+                            : t("capture.diagnoseWarn")}
+                        </span>
+                      </span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {diagResult.curlTlsBackend}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-muted-foreground">
+                      {diagResult.liveProbeDetail}
+                    </div>
+                    {diagResult.hints.map((hint, idx) => (
+                      <div key={idx} className="text-[11px] text-[var(--warn-fg)]">
+                        • {hint}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Row 3: Bypass LLM & IDE APIs */}
+              <label className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-foreground">
+                    {t("capture.bypassLlmLabel")}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {t("capture.bypassLlmShort")}
+                  </div>
+                </div>
+                <Switch
+                  checked={status.config.bypassLlmApis}
+                  onCheckedChange={(checked) =>
+                    void saveConfigPatch({ bypassLlmApis: checked })
+                  }
+                  aria-label={t("capture.bypassLlmLabel")}
+                />
+              </label>
+
+              {/* Conditional Auto-Bypassed Hosts Warning */}
+              {status.autoBypassedHosts.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--warn-bg)] px-4 py-2.5 text-xs text-[var(--warn-fg)]">
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold">
+                          {t("mcp.autoBypassedTitle", {
+                            count: status.autoBypassedHosts.length,
+                          })}
+                        </span>
+                        <span
+                          className="truncate font-mono"
+                          title={status.autoBypassedHosts.join(", ")}
+                        >
+                          {status.autoBypassedHosts.slice(0, 4).join(", ")}
+                          {status.autoBypassedHosts.length > 4
+                            ? ` +${status.autoBypassedHosts.length - 4}`
+                            : ""}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 opacity-90">{t("mcp.autoBypassedHint")}</div>
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={clearBypassBusy}
+                    onClick={() => void handleClearAutoBypassed()}
+                    className="h-6 shrink-0 border-[var(--warn-border)] bg-background px-2 text-xs text-foreground"
+                  >
+                    {t("mcp.autoBypassedClear")}
+                  </Button>
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* 2. ONE-CLICK AI PLUGINS TAB */}
+      {subTab === "plugins" && (
+        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-7">
+          <div className="mx-auto flex max-w-3xl flex-col gap-5">
             <div>
               <h2 className="text-base font-semibold tracking-tight text-foreground">
                 {t("ai.connectTitle")}
@@ -1998,7 +2450,11 @@ export function McpView({
                 className="flex items-center gap-2 rounded-md border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-2 text-xs text-[var(--ok-fg)]"
               >
                 <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{clientNotice}</span>
+                <span>
+                  {clientNotice.kind === "connected"
+                    ? t("ai.connectedNote", { name: clientNotice.name })
+                    : t("ai.disconnectedNote", { name: clientNotice.name })}
+                </span>
               </div>
             )}
 

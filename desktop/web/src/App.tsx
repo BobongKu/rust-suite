@@ -1563,6 +1563,7 @@ export default function App() {
             onStatusChange={setMcpStatus}
             onLogsCleared={() => setMcpLogs([])}
             onJumpToTool={selectTool}
+            onLaunchBrowser={handleLaunchBrowser}
             onNotifyError={(msg) => pushAlert("mcp", msg)}
           />
         )}

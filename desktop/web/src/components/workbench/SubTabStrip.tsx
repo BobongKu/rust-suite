@@ -66,6 +66,7 @@ export interface SubTabItem {
   id: string;
   label: string;
   dot?: boolean;
+  dotTone?: "warn" | "ok";
   isSettingsLauncher?: boolean;
 }
 
@@ -150,7 +151,10 @@ export function SubTabStrip({
               {tab.dot && (
                 <>
                   <span
-                    className="h-1.5 w-1.5 rounded-full bg-[var(--warn-fg)]"
+                    className={cn(
+                      "h-1.5 w-1.5 rounded-full",
+                      tab.dotTone === "ok" ? "bg-[var(--ok-fg)]" : "bg-[var(--warn-fg)]",
+                    )}
                     aria-hidden="true"
                   />
                   <span className="sr-only">{t("tabs.activeIndicator")}</span>
