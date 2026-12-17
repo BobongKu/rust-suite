@@ -46,7 +46,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ github.sha }}
 
       - id: set-matrix
         shell: bash
@@ -146,6 +146,7 @@ jobs:
                 owner,
                 repo,
                 release_id: release.id,
+                target_commitish: context.sha,
                 name: `Rust Suite ${tag}`,
                 body,
               });
@@ -178,6 +179,7 @@ jobs:
                 owner,
                 repo,
                 tag_name: tag,
+                target_commitish: context.sha,
                 name: `Rust Suite ${tag}`,
                 body,
                 draft: true,
@@ -201,7 +203,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ github.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
