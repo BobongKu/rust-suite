@@ -4,7 +4,7 @@
 
 # Rust Suite
 
-**HTTP, WebSocket 및 Non-HTTP TCP 프로토콜 분석을 위한 네이티브 Rust + Tauri v2 보안 프록시 워크벤치.**
+**시스템 투명 캡처(TUN), HTTP/2·WebSocket MITM, Non-HTTP TCP 디섹터 및 AI 에이전트 MCP 연동을 갖춘 네이티브 Rust + Tauri v2 보안 프록시 워크벤치.**
 
 [English](README.md) | **한국어**
 
@@ -12,7 +12,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#소스에서-빌드)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
-[다운로드](#다운로드) · [사용 예시](#사용-예시) · [아키텍처](#아키텍처) · [주요 기능](#주요-기능) · [MCP 연동](#mcp-연동) · [소스 빌드](#소스에서-빌드)
+[다운로드](#다운로드) · [사용 예시](#사용-예시) · [아키텍처](#아키텍처) · [주요 기능](#주요-기능) · [AI · MCP 연동](#ai--mcp-연동) · [소스 빌드](#소스에서-빌드)
 
 </div>
 
@@ -40,15 +40,18 @@
 > xattr -cr "/Applications/Rust Suite.app"
 > ```
 > **Windows:** SmartScreen 경고 창에서 **추가 정보 -> 실행**을 선택하세요.
+>
+> **시스템 전역 TUN 캡처 안내:** 투명 캡처(TUN)는 macOS `utun`(관리자 권한 프롬프트) 및 Windows `Wintun 0.14.1`(UAC 권한 상승)을 사용하며, 정상 종료 또는 예기치 않은 크래시 시에도 분할 라우트를 즉시 자동 복원합니다.
 
 ---
 
 ## 핵심 특징
 
-- **네이티브 Rust, JVM 불필요**: Rust + Tauri v2 + 시스템 WebView 기반의 약 31 MB 단일 데스크톱 바이너리로 즉시 기동하며 메모리 점유가 낮습니다.
-- **HTTP를 넘어 Non-HTTP TCP까지**: Raw TCP, TLS MITM, SOCKS5 스트림 인터셉트에 더해 MQTT(v3.1.1/v5.0), 스키마 없는 gRPC/Protobuf 와이어 디섹터, 리스너별 자동 복호화/재암호화 코덱을 내장합니다.
-- **로컬 우선 및 노이즈 차단**: `.rsuite` 디스크 프로젝트에 HTTP/WebSocket/TCP 세션을 클라우드 전송 없이 로컬 저장하며, 내장 브라우저 노이즈 필터가 크로미움 백그라운드 텔레메트리 요청을 차단합니다.
-- **네이티브 MCP 서버 내장**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, Attack Surface 분석 및 프록시 Chromium CDP 제어 포함 46개 도구, 기본 비활성화)와 Bearer 인증, Read-Only 안전 모드, 스크린샷 미리보기를 포함한 실시간 Activity History 감사 로그를 제공합니다.
+- **네이티브 Rust, JVM 불필요**: Rust + Tauri v2 + 시스템 WebView 기반 단일 데스크톱 바이너리로 즉시 기동하며 메모리 점유가 낮습니다(약 150 MB RAM).
+- **시스템 전역 투명 캡처 (TUN)**: macOS(`utun`) 및 Windows(`Wintun 0.14.1`)에서 유저스페이스 `smoltcp` TCP/IP 스택으로 시스템 전체 HTTP/HTTPS·Non-HTTP TCP 트래픽을 투명하게 캡처합니다. 연결별 프로세스(PID) 식별, QUIC(`UDP:443`) ICMP 자동 폴백, TUN 재시작 없는 실시간 `Bypass LLM APIs` 토글, TCP 히스토리 내 `TlsPassThrough` 가시화 및 크래시 안전 `/1` 분할 라우트 복원을 지원합니다.
+- **HTTP를 넘어 20종+ 프로토콜 DPI까지**: 통합 `:8080` 리스너에서 HTTP/1.1·HTTP/2·WebSocket·SOCKS5·SOCKS4·RS-TUN/1·Direct TLS를 처리하며, MQTT(v3.1.1/v5.0), 스키마 없는 gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis(RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, MessagePack, JSON-RPC 자동 와이어 시그니처 디섹터와 리스너별 자동 복호화/재암호화 코덱을 내장합니다.
+- **단일 파일 `redb` + LZ4 `.rsuite` v2 저장소**: 64바이트 트라이그램 Bloom 필터 기반 검색, 백그라운드 증분 저장, RAM 점유 없는 즉시 열기, 온디맨드 본문 지연 로딩, 메모리 한도 초과 시 무손실 오프로딩 및 가상화 테이블을 제공하며 클라우드 전송이나 텔레메트리가 전혀 없습니다.
+- **원클릭 AI 에이전트 플러그인 브리지 & 내장 MCP (48개 도구)**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, 6개 프로파일 · 48개 도구, 기본 비활성화)와 함께 Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, DSH 8종 클라이언트에 원클릭 설정 동기화 및 번들 스킬 3종(`plugin/`)을 제공합니다. 셸 설정 파일(`~/.zshenv`, `~/.curlrc`, `~/.bashrc`)을 건드리지 않으며 Bearer 인증, 시크릿 마스킹, IPI 정제, Read-Only 안전 가드, 실시간 Activity History 감사 로그를 지원합니다.
 
 ---
 
@@ -114,14 +117,17 @@ MQTT, gRPC 및 암호화된 바이너리 트래픽(`hts.finance.internal:9100`)�
 
 ```mermaid
 flowchart LR
-  WebClient["브라우저 / HTTP / WS 클라이언트"] -->|"HTTP/1.1, HTTP/2, WS"| HttpCore["HTTP/TLS MITM 코어"]
-  TcpClient["TCP / MQTT / gRPC 클라이언트"] -->|"Raw TCP / TLS / SOCKS5"| TcpEngine["TCP 프록시 및 와이어 디섹터"]
+  Apps["OS 앱 / 브라우저 / CLI"] -->|"macOS utun / Windows Wintun"| Tun["시스템 투명 TUN (smoltcp + PID)"]
+  Tun -->|"RS-TUN/1 + QUIC 폴백"| HttpCore["통합 프록시 :8080 (HTTP/2, WS, TLS, SOCKS5/4)"]
+  WebClient["프록시 브라우저 / HTTP / WS"] -->|"HTTP/1.1, HTTP/2, WS"| HttpCore
+  TcpClient["TCP / DB / IoT / gRPC 클라이언트"] -->|"Raw TCP / TLS / SOCKS5"| TcpEngine["TCP 프록시 및 20종+ DPI 디섹터"]
+  HttpCore -->|"Non-HTTP / TlsPassThrough"| TcpEngine
   TcpEngine <-->|"복호화 / 프레이밍 / 재암호화"| Codec["리스너별 코덱 및 Rhai 훅"]
-  HttpCore --> Store[("세션 저장소 및 .rsuite")]
+  HttpCore --> Store[("redb + LZ4 .rsuite v2 저장소")]
   TcpEngine --> Store
   Store <--> Desktop["Tauri v2 + React 워크벤치"]
-  Store <--> McpSrv["로컬 MCP 서버 :9877 (46개 도구)"]
-  McpSrv <-->|"Streamable HTTP / SSE"| Agent["MCP 클라이언트 / AI 에이전트"]
+  Store <--> McpSrv["로컬 MCP 서버 :9877 (48개 도구)"]
+  McpSrv <-->|"Streamable HTTP / SSE + 스킬"| Agent["AI 클라이언트 (8종 지원)"]
 ```
 
 ---
@@ -130,11 +136,12 @@ flowchart LR
 
 | 영역 | 지원 기능 |
 |---|---|
-| **HTTP / WebSocket 프록시** | HTTP/1.1, HTTP/2, WebSocket MITM, 호스트별 동적 TLS CA (`~/.rustsuite/`), TLS Pass-Through, Match & Replace, Pretty/Raw/Hex/Render 뷰어, Inspector, Chrome/Chromium/Edge/Brave 실행 및 브라우저 노이즈 필터 |
-| **Non-HTTP TCP 프록시** | Raw TCP Forward, TLS MITM, SOCKS5 리스너, Stream History, Intercept(보류/수정/전달/드롭), TCP Repeater, MQTT v3.1.1/v5.0 및 스키마 없는 gRPC/Protobuf 디섹터 + 실시간 리인코더 |
+| **시스템 전역 TUN 캡처** | macOS(`utun`)·Windows(`Wintun 0.14.1`) 유저스페이스 `smoltcp` 투명 캡처, 연결별 프로세스(PID) 식별, 크래시 안전 LUID / 인터페이스 범위 `/1` 분할 라우트 및 Pipe-EOF 워치독, QUIC(`UDP:443`) ICMP 자동 폴백, 실시간 `Bypass LLM APIs` 토글(RFC 793 RST), TCP 히스토리 내 `TlsPassThrough` 배지 가시화, 원클릭 프록시 터미널 및 프록시 브라우저 실행 |
+| **HTTP / WebSocket 프록시** | 통합 `:8080` 리스너(HTTP/1.1, HTTP/2, WebSocket MITM, SOCKS5/4, Direct TLS), 호스트별 동적 TLS CA(`~/.rustsuite/`), OS CA 신뢰 설정 헬퍼, TLS Pass-Through, 업스트림 프록시/SOCKS/DNS 오버라이드, Match & Replace, Pretty/Raw/Hex/Render 뷰어, Inspector, Chrome/Chromium/Edge/Brave 실행 및 브라우저 노이즈 필터 |
+| **Non-HTTP TCP 및 20종+ DPI** | Raw TCP Forward, TLS MITM, SOCKS5 리스너, Stream History(PID·`TlsPassThrough` 배지 표시), Intercept(보류/수정/전달/드롭), TCP Repeater, MQTT(v3.1.1/v5.0)·스키마 없는 gRPC/Protobuf·PostgreSQL·MySQL·MongoDB·Redis(RESP)·Memcached·AMQP·STOMP·SMB·SSH·DNS/TCP·LDAP·SMTP/IMAP/POP3/FTP·STUN·MessagePack·JSON-RPC 자동 와이어 시그니처 디섹터 |
 | **TCP 자동 복호화 코덱** | 다단계 파이프라인(`AES-GCM/CBC/ECB/CTR/CFB`, `XOR`, `RC4`, `Zlib/Gzip/Deflate/Brotli`, `Base64/Hex`), C->S/S->C 분리 설정, 바이트 맵 시각화, 길이/CRC32/HMAC 자동 재계산, 스트림 상태 유지, 동적 핸드셰이크 키, Rhai 스크립트 훅 |
 | **분석 워크벤치** | Target(Attack Surface Overview + 줌 가능 Sitemap Board + 정규화 Endpoints + Auth 매트릭스 및 데이터 플로우), Repeater(SNI 오버라이드, 전송 옵션, 히스토리), Intruder(4종 모드, 페이로드 규칙, Grep), Decoder(62종 연산 + Smart Decode + 엔트로피), Comparer(Words/Bytes/Semantic HTTP), Sequencer(FIPS), Collaborator(OAST), Logger, Organizer |
-| **세션 및 UX** | 임시 메모리 세션 또는 `.rsuite` 디스크 프로젝트(HTTP/WS/TCP + Scope + Organizer + 탭 보존), 라이트/다크 8종 테마, `Cmd+K` / `Ctrl+K` 명령 팔레트, 한국어/영어 실시간 전환 |
+| **`.rsuite` v2 저장소 및 UX** | 단일 파일 `redb` + LZ4 `.rsuite` v2 디스크 프로젝트(백그라운드 증분 저장, 64바이트 트라이그램 Bloom 검색, 즉시 열기, 온디맨드 본문 지연 로딩, 자동 메모리 오프로딩, 가상화 테이블), 라이트/다크 8종 테마, 네이티브 타이틀바 통합, `Cmd+K` / `Ctrl+K` 명령 팔레트, 한국어/영어 실시간 전환 |
 
 <details>
 <summary>자세히 보기: TCP 자동 복호화 및 재암호화 코덱 상세 사양</summary>
@@ -148,31 +155,33 @@ flowchart LR
 
 ---
 
-## MCP 연동
+## AI · MCP 연동
 
-Rust Suite의 **MCP** 탭에서 서버를 시작한 뒤(`auto_start` 기본 비활성화), MCP 호환 클라이언트를 `http://127.0.0.1:9877/mcp`에 연결합니다(레거시 SSE는 `/sse`).
+Rust Suite의 **AI** 탭에서 클릭 한 번으로 로컬 MCP 서버(`127.0.0.1:9877/mcp`, 레거시 SSE는 `/sse`)를 시작하고 **Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, DSH** 8종 AI 클라이언트에 Streamable HTTP 엔드포인트, Bearer 토큰, 번들 에이전트 스킬 3종(`rust-suite-triage`, `rust-suite-tcp-codec`, `rust-suite-browser-verify`)을 자동 동기화할 수 있습니다. 사용자의 셸 설정 파일(`~/.zshenv`, `~/.curlrc`, `~/.bashrc`)은 수정하지 않습니다.
+
+프로파일별 도구 제한(`?profile=core|surface|web|tcp|browser|full`), 통합 시크릿 마스킹(`redact_secrets`), 비신뢰 텍스트 프롬프트 인젝션(IPI) 정제, Read-Only 안전 가드를 기본 지원합니다. 크로스 에이전트 플러그인 매니페스트 구조는 [`plugin/README.md`](plugin/README.md)를 참고하세요.
 
 ```json
 {
   "mcpServers": {
     "rust-suite": {
-      "url": "http://127.0.0.1:9877/mcp",
+      "url": "http://127.0.0.1:9877/mcp?profile=core",
       "headers": {
-        "Authorization": "Bearer <MCP-탭에서-확인한-토큰>"
+        "Authorization": "Bearer <AI-탭에서-확인한-토큰>"
       }
     }
   }
 }
 ```
-*(MCP 탭에서 Bearer 토큰 인증을 비활성화한 경우 `headers` 항목은 생략할 수 있습니다.)*
+*(AI 탭에서 Bearer 토큰 인증을 비활성화한 경우 `headers` 항목은 생략할 수 있습니다.)*
 
 <details>
-<summary>MCP 전체 도구 목록 보기 (46개: Read 30 / Write 10 / Active 6)</summary>
+<summary>MCP 전체 도구 목록 보기 (48개: Read 31 / Write 11 / Active 6)</summary>
 
 | 권한 분류 | 개수 | 제공 도구 |
 |---|---|---|
-| **Read** | 30 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage`, `get_attack_surface_overview`, `query_attack_surface`, `get_endpoint_dossier`, `get_auth_matrix`, `get_data_flows` |
-| **Write** | 10 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs`, `annotate_attack_surface` |
+| **Read** | 31 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage`, `get_attack_surface_overview`, `query_attack_surface`, `get_endpoint_dossier`, `get_auth_matrix`, `get_data_flows`, `discover_tools` |
+| **Write** | 11 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `manage_tcp_listener`, `browser_launch`, `browser_manage_tabs`, `annotate_attack_surface` |
 | **Active** | 6 | `send_http_request`, `tcp_send_packet`, `set_intercept`, `browser_navigate`, `browser_interact`, `browser_eval_js` *(기본 비활성화)* |
 
 </details>
@@ -181,7 +190,7 @@ Rust Suite의 **MCP** 탭에서 서버를 시작한 뒤(`auto_start` 기본 비�
 
 ## 소스에서 빌드
 
-**Rust 1.80+**, **Node.js 22+**, **Tauri CLI v2**(`cargo install tauri-cli --version "^2"`), 운영체제별 빌드 도구(macOS: Xcode Command Line Tools, Windows: Visual Studio C++ Build Tools + WebView2)가 필요합니다.
+**Rust 1.95+**, **Node.js 22+**, **Tauri CLI v2**(`cargo install tauri-cli --version "^2"`), 운영체제별 빌드 도구(macOS: Xcode Command Line Tools, Windows: Visual Studio C++ Build Tools + WebView2)가 필요합니다.
 
 ```sh
 # 1. 프론트엔드 번들 빌드

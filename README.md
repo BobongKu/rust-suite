@@ -4,7 +4,7 @@
 
 # Rust Suite
 
-**Native Rust + Tauri v2 intercepting proxy workbench for HTTP, WebSocket, and Non-HTTP TCP protocols.**
+**Native Rust + Tauri v2 intercepting proxy workbench with system-wide TUN capture, HTTP/2 & WebSocket MITM, Non-HTTP TCP dissectors, and AI Agent MCP integration.**
 
 **English** | [한국어](README.ko.md)
 
@@ -12,7 +12,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#build-from-source)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
-[Download](#download) · [In Action](#in-action) · [Architecture](#architecture) · [Capabilities](#capabilities) · [MCP](#mcp-integration) · [Build](#build-from-source)
+[Download](#download) · [In Action](#in-action) · [Architecture](#architecture) · [Capabilities](#capabilities) · [AI & MCP](#ai--mcp-integration) · [Build](#build-from-source)
 
 </div>
 
@@ -40,15 +40,18 @@ Prebuilt desktop installers are published on [GitHub Releases](../../releases):
 > xattr -cr "/Applications/Rust Suite.app"
 > ```
 > **Windows:** If SmartScreen prompts, click **More info -> Run anyway**.
+>
+> **System-Wide TUN Capture note:** Transparent system-wide capture uses macOS `utun` (native admin prompt) and Windows `Wintun 0.14.1` (UAC elevation) with crash-safe split-route restoration on normal exit or crash.
 
 ---
 
 ## Key Highlights
 
-- **Native Rust, Zero JVM**: Single ~31 MB desktop binary powered by Rust + Tauri v2 + system WebView with instant cold start and low memory footprint.
-- **Beyond HTTP**: Intercept and inspect Raw TCP, TLS MITM, and SOCKS5 streams alongside built-in MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf wire dissectors, and per-listener automatic payload decryption/re-encryption.
-- **Local-First & Private**: `.rsuite` disk projects store HTTP, WebSocket, and TCP sessions locally with zero cloud sync or telemetry; built-in Browser Noise Filter keeps Chromium background chatter out of your proxy log.
-- **AI-Ready via Native MCP**: Built-in loopback Streamable HTTP / SSE MCP server (`127.0.0.1:9877`, 46 tools including Attack Surface Intelligence and pure-Rust proxied Chromium CDP control, off by default) with Bearer auth, Read-Only safety guard, and live Activity History auditing with inline screenshot previews.
+- **Native Rust, Zero JVM**: Single desktop binary powered by Rust + Tauri v2 + system WebView with instant cold start and low memory footprint (~150 MB RAM).
+- **System-Wide Transparent Capture (TUN)**: Native macOS (`utun`) and Windows (`Wintun 0.14.1`) transparent capture via a userspace `smoltcp` TCP/IP stack — intercepts system-wide HTTP/HTTPS and Non-HTTP TCP with per-connection Process (PID) attribution, automatic QUIC (`UDP:443`) ICMP fallback, live `Bypass LLM APIs` toggle without restarting TUN, visible `TlsPassThrough` flows in TCP History, and crash-safe `/1` split-route restoration.
+- **Beyond HTTP (Unified `:8080` & 20+ Protocol Dissectors)**: Unified ingress handles HTTP/1.1, HTTP/2, WebSocket, SOCKS5, SOCKS4, RS-TUN/1, and direct-TLS alongside automatic wire-signature DPI for MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis (RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, MessagePack, and JSON-RPC — plus per-listener automatic payload decryption/re-encryption.
+- **Single-File `redb` + LZ4 `.rsuite` v2 Projects**: Incremental background persistence with 64-byte trigram Bloom filters, instant zero-RAM project opening, on-demand lazy body hydration, automatic memory-limit body offloading, virtualized history tables, and zero cloud sync or telemetry.
+- **One-Click AI Agent Plugin Bridge & Native MCP (48 Tools)**: Loopback Streamable HTTP / SSE MCP server (`127.0.0.1:9877`, 48 tools across 6 profiles including Attack Surface Intelligence and proxied Chromium CDP, off by default) with one-click config sync + 3 bundled Agent Skills (`plugin/`) across Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, and DSH without mutating user shell dotfiles — plus Bearer auth, secret redaction, IPI sanitization, Read-Only guard, and Activity History auditing.
 
 ---
 
@@ -114,14 +117,17 @@ MQTT, gRPC, and encrypted binary traffic (`hts.finance.internal:9100`) captured 
 
 ```mermaid
 flowchart LR
-  WebClient["Browser / HTTP / WS Client"] -->|"HTTP/1.1, HTTP/2, WS"| HttpCore["HTTP/TLS MITM Core"]
-  TcpClient["TCP / MQTT / gRPC Client"] -->|"Raw TCP / TLS / SOCKS5"| TcpEngine["TCP Proxy & Wire Dissectors"]
+  Apps["OS Apps / Browsers / CLI"] -->|"macOS utun / Windows Wintun"| Tun["System-Wide TUN (smoltcp + PID)"]
+  Tun -->|"RS-TUN/1 + QUIC Fallback"| HttpCore["Unified Proxy :8080 (HTTP/2, WS, TLS, SOCKS5/4)"]
+  WebClient["Proxied Browser / HTTP / WS"] -->|"HTTP/1.1, HTTP/2, WS"| HttpCore
+  TcpClient["TCP / DB / IoT / gRPC Client"] -->|"Raw TCP / TLS / SOCKS5"| TcpEngine["TCP Proxy & 20+ Wire DPI Dissectors"]
+  HttpCore -->|"Non-HTTP / TlsPassThrough"| TcpEngine
   TcpEngine <-->|"Decrypt / Frame / Re-encrypt"| Codec["Per-Listener Codec & Rhai Hooks"]
-  HttpCore --> Store[("Session Store & .rsuite")]
+  HttpCore --> Store[("redb + LZ4 .rsuite v2 Store")]
   TcpEngine --> Store
   Store <--> Desktop["Tauri v2 + React Workbench"]
-  Store <--> McpSrv["Local MCP Server :9877 (46 Tools)"]
-  McpSrv <-->|"Streamable HTTP / SSE"| Agent["MCP Client / AI Agent"]
+  Store <--> McpSrv["Local MCP Server :9877 (48 Tools)"]
+  McpSrv <-->|"Streamable HTTP / SSE + Skills"| Agent["AI Clients (8 Supported)"]
 ```
 
 ---
@@ -130,11 +136,12 @@ flowchart LR
 
 | Area | Included Capabilities |
 |---|---|
-| **HTTP / WebSocket Proxy** | HTTP/1.1, HTTP/2, WebSocket MITM, dynamic per-host TLS CA (`~/.rustsuite/`), TLS pass-through, Match & Replace, Pretty/Raw/Hex/Render viewers, Inspector, Chrome/Chromium/Edge/Brave launcher + Browser Noise Filter |
-| **Non-HTTP TCP Proxy** | Raw TCP Forward, TLS MITM, SOCKS5 listeners, live Stream History, Intercept (hold/modify/forward/drop), TCP Repeater, MQTT v3.1.1/v5.0 and schema-less gRPC/Protobuf dissectors + live re-encoders |
+| **System-Wide TUN Capture** | macOS (`utun`) & Windows (`Wintun 0.14.1`) transparent capture via userspace `smoltcp` stack, per-connection Process (PID) attribution, crash-safe LUID / interface-scoped `/1` split routes + Pipe-EOF watchdog, automatic QUIC (`UDP:443`) ICMP fallback, live `Bypass LLM APIs` toggle (RFC 793 RST), visible `TlsPassThrough` flows in TCP History, one-click Proxy Terminal & Proxied Browser launchers |
+| **HTTP / WebSocket Proxy** | Unified `:8080` ingress for HTTP/1.1, HTTP/2, WebSocket MITM, SOCKS5/4 & direct-TLS, dynamic per-host TLS CA (`~/.rustsuite/`), OS CA trust helper, TLS pass-through, Upstream Proxy / SOCKS / DNS overrides, Match & Replace, Pretty/Raw/Hex/Render viewers, Inspector, Chrome/Chromium/Edge/Brave launcher + Browser Noise Filter |
+| **Non-HTTP TCP & 20+ DPI** | Raw TCP Forward, TLS MITM, SOCKS5 listeners, live Stream History (with PID & `TlsPassThrough` badges), Intercept (hold/modify/forward/drop), TCP Repeater, automatic wire-signature DPI across MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis (RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, MessagePack, and JSON-RPC |
 | **TCP Auto-Decrypt Codec** | Multi-stage ordered pipelines (`AES-GCM/CBC/ECB/CTR/CFB`, `XOR`, `RC4`, `Zlib/Gzip/Deflate/Brotli`, `Base64/Hex`), C->S/S->C split configs, Byte Map visualizer, automatic length/CRC32/HMAC recalculation, stateful streams, dynamic handshake keys, Rhai script hooks |
 | **Workbench Tools** | Target (Attack Surface Overview + Zoomable Sitemap Board + Canonical Endpoints + Auth Matrix & Data Flows), Repeater (SNI override, send options, history), Intruder (4 modes, payload rules, grep), Decoder (62 ops + Smart Decode + entropy), Comparer (Words/Bytes/Semantic HTTP), Sequencer (FIPS), Collaborator (OAST), Logger, Organizer |
-| **Sessions & UX** | Temporary in-memory sessions or `.rsuite` disk files (HTTP/WS/TCP + Scope + Organizer + tabs), 8 light/dark themes, `Cmd+K` / `Ctrl+K` command palette, English & Korean UI |
+| **`.rsuite` v2 Storage & UX** | Single-file `redb` + LZ4 `.rsuite` v2 disk projects (incremental background persistence, 64-byte trigram Bloom search, zero-RAM open, lazy body hydration, automatic memory-limit offloading, virtualized tables), 8 light/dark themes, native window chrome, `Cmd+K` / `Ctrl+K` command palette, English & Korean UI |
 
 <details>
 <summary>Deep dive: TCP Auto-Decrypt & Re-Encrypt Codec pipeline details</summary>
@@ -148,31 +155,33 @@ flowchart LR
 
 ---
 
-## MCP Integration
+## AI & MCP Integration
 
-Start the built-in MCP server from the **MCP** tab (`auto_start` is off by default), then point any MCP-compatible client to `http://127.0.0.1:9877/mcp` (legacy SSE also available at `/sse`).
+Open the **AI** tab in Rust Suite to connect your AI agent in one click — automatically starting the loopback MCP server (`127.0.0.1:9877/mcp`, legacy SSE at `/sse`) and syncing Streamable HTTP endpoints, Bearer tokens, and 3 bundled Agent Skills (`rust-suite-triage`, `rust-suite-tcp-codec`, `rust-suite-browser-verify`) across **Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, and DSH** without touching your shell dotfiles (`~/.zshenv`, `~/.curlrc`, `~/.bashrc`).
+
+Scoped profiles (`?profile=core|surface|web|tcp|browser|full`), unified secret redaction (`redact_secrets`), untrusted-text prompt-injection (IPI) sanitization, and a Read-Only safety guard keep AI sessions token-efficient and safe. See [`plugin/README.md`](plugin/README.md) for cross-agent plugin manifests.
 
 ```json
 {
   "mcpServers": {
     "rust-suite": {
-      "url": "http://127.0.0.1:9877/mcp",
+      "url": "http://127.0.0.1:9877/mcp?profile=core",
       "headers": {
-        "Authorization": "Bearer <token-from-mcp-tab>"
+        "Authorization": "Bearer <token-from-ai-tab>"
       }
     }
   }
 }
 ```
-*(Omit `headers` if Bearer token authentication is disabled in the MCP tab.)*
+*(Omit `headers` if Bearer token authentication is disabled in the AI tab.)*
 
 <details>
-<summary>Complete MCP tool reference (46 tools: 30 Read / 10 Write / 6 Active)</summary>
+<summary>Complete MCP tool reference (48 tools: 31 Read / 11 Write / 6 Active)</summary>
 
 | Risk Tier | Count | Tools |
 |---|---|---|
-| **Read** | 30 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage`, `get_attack_surface_overview`, `query_attack_surface`, `get_endpoint_dossier`, `get_auth_matrix`, `get_data_flows` |
-| **Write** | 10 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `browser_launch`, `browser_manage_tabs`, `annotate_attack_surface` |
+| **Read** | 31 | `get_proxy_status`, `list_proxy_history`, `get_http_message`, `search_http_traffic`, `get_site_map`, `list_scope_rules`, `list_ws_history`, `list_organizer_items`, `list_issues`, `decoder_transform`, `decoder_smart_decode`, `decoder_recipe`, `decoder_analyze`, `list_tcp_history`, `get_tcp_packet`, `inspect_binary_payload`, `list_tcp_listeners`, `build_protocol_packet`, `get_tcp_codec`, `decrypt_tcp_payload`, `browser_status`, `browser_list_tabs`, `browser_get_page_info`, `browser_screenshot`, `browser_get_storage`, `get_attack_surface_overview`, `query_attack_surface`, `get_endpoint_dossier`, `get_auth_matrix`, `get_data_flows`, `discover_tools` |
+| **Write** | 11 | `update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `set_scope_rules`, `send_to_repeater`, `send_to_intruder`, `save_project`, `manage_tcp_listener`, `browser_launch`, `browser_manage_tabs`, `annotate_attack_surface` |
 | **Active** | 6 | `send_http_request`, `tcp_send_packet`, `set_intercept`, `browser_navigate`, `browser_interact`, `browser_eval_js` *(disabled by default)* |
 
 </details>
@@ -181,7 +190,7 @@ Start the built-in MCP server from the **MCP** tab (`auto_start` is off by defau
 
 ## Build from Source
 
-Requires **Rust 1.80+**, **Node.js 22+**, **Tauri CLI v2** (`cargo install tauri-cli --version "^2"`), and platform build tools (Xcode Command Line Tools on macOS; Visual Studio C++ Build Tools + WebView2 on Windows).
+Requires **Rust 1.95+**, **Node.js 22+**, **Tauri CLI v2** (`cargo install tauri-cli --version "^2"`), and platform build tools (Xcode Command Line Tools on macOS; Visual Studio C++ Build Tools + WebView2 on Windows).
 
 ```sh
 # 1. Build frontend assets

@@ -319,7 +319,7 @@ export function ProjectStartupScreen({
                 Rust Suite
               </h1>
               <Badge variant="outline" className="font-mono text-xs bg-background">
-                v0.3.1
+                v0.3.0
               </Badge>
             </div>
             <p className="truncate text-xs text-muted-foreground">

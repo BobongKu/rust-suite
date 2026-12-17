@@ -1,7 +1,7 @@
 {
   "name": "rust-suite-desktop-web",
   "private": true,
-  "version": "0.3.1",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5273 --strictPort",

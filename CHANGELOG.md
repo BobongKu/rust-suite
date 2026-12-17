@@ -4,20 +4,6 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.1] - 2026-12-17
-
-Includes all `v0.3.0` features (macOS `utun` & Windows `Wintun` System-Wide Transparent TUN Capture, single-file `redb` + LZ4 `.rsuite` v2 projects with lazy body offloading, and one-click AI Agent Plugin Bridge) plus macOS stability and release pipeline fixes.
-
-### Fixed
-- **macOS UX & TUN Hardware Compatibility**:
-  - Converted `project_pick_file` to `async fn` using `spawn_blocking` so macOS `osascript` / Windows PowerShell native file dialogs never block Tauri's main UI thread.
-  - Expanded macOS TUN physical NIC fallback discovery from `en0..en5` to `en0..en15` to support USB-C / Thunderbolt Ethernet adapters when a VPN holds the default route.
-  - Unified temporary project database storage under `~/.rustsuite/tmp-projects` and eliminated all 8 macOS/Linux `unused_mut` compiler warnings in `ai_clients.rs`.
-- **CA Persistence, Test Concurrency & Release Pipeline**:
-  - Replaced the fixed `ca.p12.new` temp filename in `CertificateAuthority::save_ca()` with a unique per-write PID + timestamp + atomic sequence filename, eliminating concurrent save races.
-  - Added per-instance `Settings::new_isolated()` / `SuiteContext::new_isolated()` and atomic-sequenced temp directories across desktop unit tests so parallel `cargo test` runs on macOS CI never collide.
-  - Made GitHub Actions draft re-runs idempotent by clearing stale assets for rebuilt platform(s) prior to `tauri-action` upload.
-
 ## [0.3.0] - 2026-12-17
 
 ### Added
@@ -25,13 +11,15 @@ Includes all `v0.3.0` features (macOS `utun` & Windows `Wintun` System-Wide Tran
   - **macOS (`utun`) & Windows (`Wintun 0.14.1`)**: Captures system-wide HTTP/HTTPS and non-HTTP TCP traffic transparently with per-connection Process (PID) attribution using crash-safe LUID / interface-scoped `/1` split routes that restore internet connectivity immediately on exit or crash, plus automatic QUIC (`UDP:443`) ICMP fallback.
   - **Live `Bypass LLM APIs` Toggle**: Toggle LLM/AI control-plane bypass live while TUN is running (cleanly resetting only flipped flows via `smoltcp` TCP RST without restarting TUN), with instant RFC 793 RST recovery for pre-existing sockets.
   - **Visible `TlsPassThrough` Flows in TCP History**: Pinned and TLS pass-through hosts stay routed through unified `:8080` without MITM and appear in TCP History with highlighted `TlsPassThrough` badges and clean hex-dump inspection.
+- **20+ Automatic Non-HTTP Wire-Signature DPI Dissectors**:
+  - Automatic wire-signature detection and structured field dissection across HTTP/2, HTTP/1, WebSocket, TLS records, MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis (RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, SOCKS, MessagePack, and JSON-RPC.
 - **Single-File `redb` + LZ4 `.rsuite` v2 Projects & Lossless Offloading**:
   - Incremental background persistence with 64-byte trigram Bloom filters, zero-RAM project opening, on-demand lazy body hydration (`entryDetailCache`), and automatic memory-limit body offloading.
 - **One-Click AI Agent Plugin Bridge & Clean Home Capture**:
-  - Syncs Streamable HTTP MCP endpoints, Bearer authentication, and 3 Agent Skills (`rust-suite-triage`, `rust-suite-tcp-codec`, `rust-suite-browser-verify`) across Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, and DSH without mutating user shell dotfiles (`~/.zshenv`, `~/.curlrc`, `~/.bashrc`).
+  - Syncs Streamable HTTP MCP endpoints (48 tools, 6 profiles), Bearer authentication, and 3 Agent Skills (`rust-suite-triage`, `rust-suite-tcp-codec`, `rust-suite-browser-verify`) across Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, and DSH without mutating user shell dotfiles (`~/.zshenv`, `~/.curlrc`, `~/.bashrc`).
 
 ### Changed
-- **Release Targets (`macOS` & `Windows`)**: Release builds now target Apple Silicon macOS (`.dmg`/`.app`) and Windows x64 (`.msi`) with pre-publish draft release staging, macOS `codesign`/`spctl` verification gating before publish, and full `core` + desktop test execution in CI/Release.
+- **Release Targets (`macOS` & `Windows`)**: Release builds now target Apple Silicon macOS (`.dmg`/`.app`) and Windows x64 (`.msi`) with pre-publish draft release staging, idempotent stale-asset cleanup on re-runs, macOS `codesign`/`spctl` verification gating before publish, and full `core` + desktop test execution in CI/Release.
 - **Hardened IPC Surface**: Removed 7 orphaned Tauri IPC handlers (including legacy OS system-proxy mutators) and updated Windows TUN install dialogs, `get_proxy_status` TUN telemetry, and plugin manifests/docs for v0.3.0.
 
 ### Fixed
@@ -39,12 +27,12 @@ Includes all `v0.3.0` features (macOS `utun` & Windows `Wintun` System-Wide Tran
   - Fixed Windows elevated Wintun DLL loader against NTFS directory junction TOCTOU swaps using `GetFinalPathNameByHandleW` on a `FILE_SHARE_READ` handle with `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`.
   - Unified MCP `redact_secrets` (URL query/path tokens, request lines, headers, JWTs, and inline JSON secrets) and untrusted-text IPI sanitization across HTTP, Organizer, Browser CDP, and Attack Surface tools.
   - Added `is_own_bound_target` self-loop guards across SOCKS5, SOCKS4, RS-TUN/1, and direct-TLS ingress, and routed `TlsPassThrough` and non-web tunnels through configured Upstream Proxies, SOCKS proxies, and DNS overrides.
-  - Fixed Windows WSS / tunneled WebSocket 120s idle disconnects by sharing `Arc<TcpStream>` across `SplitServerTlsReader/Writer`, hardened `peek_tls_client_hello_full` for `<5`-byte split segments, and fixed Windows CA save rename retries.
-- **macOS & Windows TUN Reliability**:
-  - Fixed macOS `/sbin/route` exit-code-0 handling (`File exists` / `not in table`) so TUN stop never removes the OS-owned `-ifscope` default route and stale `/1` routes refresh cleanly.
+  - Fixed Windows WSS / tunneled WebSocket 120s idle disconnects by sharing `Arc<TcpStream>` across `SplitServerTlsReader/Writer`, hardened `peek_tls_client_hello_full` for `<5`-byte split segments, and eliminated CA persistence races using unique per-write atomic temp filenames and Windows rename retries.
+- **macOS & Windows TUN Reliability & Hardware Compatibility**:
+  - Fixed macOS `/sbin/route` exit-code-0 handling (`File exists` / `not in table`) so TUN stop never removes the OS-owned `-ifscope` default route and stale `/1` routes refresh cleanly, and expanded macOS TUN physical NIC fallback discovery (`en0..en15`) for USB-C / Thunderbolt Ethernet adapters under active VPNs.
   - Eliminated `Instant::now() - Duration` panics when OS uptime is under 10 minutes, replaced blocking 500ms loopback `:8080` connects with non-blocking connect state machines, eliminated 1kHz spin-writes on dead backend sockets, and stopped startup TLS pass-through rule poisoning across restarts and `.rsuite` loads.
-- **Project DB, Search, Logger & Windows UX**:
-  - Wired all MCP write tools (`update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `send_http_request`) into `project_db`, fixed Save As mid-export delta preservation, active-DB overwrite on Windows, failed-reopen recovery, temporary `.rsuite` cleanup on exit, Windows `\\?\` verbatim path normalization, non-ASCII/EUC-KR `TrigramBloom` search accuracy, cross-project `entryDetailCache` isolation, `LoggerView` state synchronization, Capture Diagnostics intercept detection, and UTF-8 BOM for Windows PowerShell 5.1 Proxy Terminal scripts.
+- **Project DB, Search, Logger, Test Isolation & Native UX**:
+  - Wired all MCP write tools (`update_entry_note`, `add_organizer_item`, `delete_organizer_item`, `send_http_request`) into `project_db`, converted `project_pick_file` to async `spawn_blocking` so native file dialogs never block Tauri's main UI thread, unified temp DB storage under `~/.rustsuite/tmp-projects`, fixed Save As mid-export delta preservation, active-DB overwrite on Windows, failed-reopen recovery, temporary `.rsuite` cleanup on exit, Windows `\\?\` verbatim path normalization, non-ASCII/EUC-KR `TrigramBloom` search accuracy, cross-project `entryDetailCache` isolation, `LoggerView` state synchronization, Capture Diagnostics intercept detection, UTF-8 BOM for Windows PowerShell 5.1 Proxy Terminal scripts, and parallel test isolation (`Settings::new_isolated()` / `SuiteContext::new_isolated()`).
 
 ## [0.2.1] - 2026-12-15
 
