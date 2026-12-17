@@ -4,6 +4,20 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-17
+
+Includes all `v0.3.0` features (macOS `utun` & Windows `Wintun` System-Wide Transparent TUN Capture, single-file `redb` + LZ4 `.rsuite` v2 projects with lazy body offloading, and one-click AI Agent Plugin Bridge) plus macOS stability and release pipeline fixes.
+
+### Fixed
+- **macOS UX & TUN Hardware Compatibility**:
+  - Converted `project_pick_file` to `async fn` using `spawn_blocking` so macOS `osascript` / Windows PowerShell native file dialogs never block Tauri's main UI thread.
+  - Expanded macOS TUN physical NIC fallback discovery from `en0..en5` to `en0..en15` to support USB-C / Thunderbolt Ethernet adapters when a VPN holds the default route.
+  - Unified temporary project database storage under `~/.rustsuite/tmp-projects` and eliminated all 8 macOS/Linux `unused_mut` compiler warnings in `ai_clients.rs`.
+- **CA Persistence, Test Concurrency & Release Pipeline**:
+  - Replaced the fixed `ca.p12.new` temp filename in `CertificateAuthority::save_ca()` with a unique per-write PID + timestamp + atomic sequence filename, eliminating concurrent save races.
+  - Added per-instance `Settings::new_isolated()` / `SuiteContext::new_isolated()` and atomic-sequenced temp directories across desktop unit tests so parallel `cargo test` runs on macOS CI never collide.
+  - Made GitHub Actions draft re-runs idempotent by clearing stale assets for rebuilt platform(s) prior to `tauri-action` upload.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

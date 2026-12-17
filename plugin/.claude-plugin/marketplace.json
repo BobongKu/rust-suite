@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "rust-suite-plugins",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Official Rust Suite cross-agent plugin and security analysis skills.",
   "owner": {
     "name": "Rust Suite Contributors"
@@ -10,7 +10,7 @@
     {
       "name": "rust-suite",
       "description": "Connect Claude Code to Rust Suite's local MCP server, Attack Surface Intelligence, Non-HTTP TCP codec, and live proxy bridge.",
-      "version": "0.3.0",
+      "version": "0.3.1",
       "author": {
         "name": "Rust Suite Contributors"
       },

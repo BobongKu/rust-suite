@@ -3656,7 +3656,7 @@ dependencies = [
 
 [[package]]
 name = "rust-suite-desktop-app"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -3802,7 +3802,7 @@ dependencies = [
 
 [[package]]
 name = "rustsuite_core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
