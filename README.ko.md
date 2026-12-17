@@ -8,7 +8,9 @@
 
 [English](README.md) | **한국어**
 
+[![Release](https://img.shields.io/github/v/release/BobongKu/rust-suite?style=flat-square&color=1f2937)](https://github.com/BobongKu/rust-suite/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#다운로드)
+[![VirusTotal](https://img.shields.io/badge/VirusTotal-0%20detections-16a34a?style=flat-square)](#다운로드)
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#소스에서-빌드)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
@@ -28,20 +30,46 @@
 
 ## 다운로드
 
-운영체제별 설치 파일은 [GitHub Releases](../../releases)에서 내려받을 수 있습니다.
+설치 파일은 공개 소스에서 [GitHub Actions](.github/workflows/release.yml)를 통해 투명하게 빌드되며 [GitHub Releases](https://github.com/BobongKu/rust-suite/releases/latest)에서 내려받을 수 있습니다.
 
-| 플랫폼 | 아키텍처 | 설치 파일 |
-|---|---|---|
-| **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
-| **Windows** | 64비트 (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
+| 플랫폼 | 아키텍처 | 설치 파일 (`v0.3.0`) | 용량 | VirusTotal 검증 |
+|---|---|---|---|---|
+| **macOS** | Apple Silicon (`arm64`) | [`Rust.Suite_0.3.0_aarch64.dmg`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_aarch64.dmg) | 13.4 MB | [**0 / 59 안전 (미탐지)**](https://www.virustotal.com/gui/file/43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3) |
+| **Windows** | 64비트 (`x64`) | [`Rust.Suite_0.3.0_x64_en-US.msi`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_x64_en-US.msi) | 12.8 MB | [**0 / 62 안전 (미탐지)**](https://www.virustotal.com/gui/file/a3b2c930ffcf774e1f2716df0c332aa86c15369fdbaf5b0fb5232ff82d00d095) |
 
-> **macOS 첫 실행 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증(Notarization) 없이 ad-hoc 번들 서명만 적용되어 있어, 브라우저로 다운로드 시 Apple Silicon macOS Gatekeeper가 *"Rust Suite.app은(는) 손상되었기 때문에 열 수 없습니다"* 경고를 띄울 수 있습니다. `/Applications`에 복사한 뒤 터미널에서 아래 명령어를 한 번만 실행하면 정상 실행됩니다:
-> ```sh
-> xattr -cr "/Applications/Rust Suite.app"
-> ```
-> **Windows:** SmartScreen 경고 창에서 **추가 정보 -> 실행**을 선택하세요.
->
-> **시스템 전역 TUN 캡처 안내:** 투명 캡처(TUN)는 macOS `utun`(관리자 권한 프롬프트) 및 Windows `Wintun 0.14.1`(UAC 권한 상승)을 사용하며, 정상 종료 또는 예기치 않은 크래시 시에도 분할 라우트를 즉시 자동 복원합니다.
+<details>
+<summary>SHA-256 체크섬 및 VirusTotal 검증 상세 보기 (v0.3.0)</summary>
+
+모든 릴리즈 바이너리는 태그된 공개 소스(`v0.3.0` = `0d09756`)에서 GitHub 호스팅 러너로 직접 빌드됩니다. macOS·Windows 공식 설치 파일 모두 VirusTotal 검사에서 **악성 탐지 0건**을 확인했습니다.
+
+| 파일명 | SHA-256 |
+|---|---|
+| `Rust.Suite_0.3.0_aarch64.dmg` | `43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3` |
+| `Rust.Suite_0.3.0_x64_en-US.msi` | `a3b2c930ffcf774e1f2716df0c332aa86c15369fdbaf5b0fb5232ff82d00d095` |
+| `Rust.Suite_aarch64.app.tar.gz` | `e127e8400063e5c7d9e678ca11738c055e41938f94294b2cbd8228de6f744e94` |
+
+```sh
+# macOS
+shasum -a 256 Rust.Suite_0.3.0_aarch64.dmg
+
+# Windows (PowerShell)
+Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
+```
+
+</details>
+
+> **첫 실행 OS 경고 안내 (미공증 오픈소스 빌드):** 초기 릴리즈는 유료 Apple Developer ID 공증 및 EV 코드 서명 인증서 없이 공개 소스에서 GitHub Actions로 직접 빌드되므로 OS 경고가 표시될 수 있습니다(양 플랫폼 설치 파일 모두 **VirusTotal 탐지 0건** 검증 완료).
+> - **macOS (Apple Silicon `arm64`):** `Rust Suite.app`을 `/Applications`에 복사한 뒤 터미널에서 격리 속성을 한 번만 해제하세요:
+>   ```sh
+>   xattr -cr "/Applications/Rust Suite.app"
+>   ```
+> - **Windows (`x64`):** SmartScreen 경고 창에서 **추가 정보 -> 실행**을 선택하세요.
+> - **시스템 전역 TUN 캡처 안내:** 투명 캡처(TUN)는 macOS `utun`(관리자 권한 프롬프트) 및 Windows `Wintun 0.14.1`(UAC 권한 상승)을 사용하며, 정상 종료 또는 예기치 않은 크래시 시에도 분할 라우트를 즉시 자동 복원합니다.
+
+### 빠른 시작
+1. **세션 열기**: 임시 세션으로 바로 시작하거나 단일 파일 `redb` + LZ4 기반 `.rsuite` v2 디스크 프로젝트를 생성합니다.
+2. **트래픽 캡처**: 내장 **프록시 브라우저** 또는 **프록시 터미널**을 실행하거나, 하단 상태바에서 **시스템 전역 TUN 캡처**를 켜서 OS 전체 HTTP/HTTPS 및 Non-HTTP TCP 트래픽을 프로세스(PID) 단위로 캡처합니다.
+3. **AI 에이전트 연동 (선택)**: **AI** 탭에서 Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, DSH를 클릭 한 번으로 연결합니다.
 
 ---
 

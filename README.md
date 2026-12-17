@@ -8,7 +8,9 @@
 
 **English** | [한국어](README.ko.md)
 
+[![Release](https://img.shields.io/github/v/release/BobongKu/rust-suite?style=flat-square&color=1f2937)](https://github.com/BobongKu/rust-suite/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#download)
+[![VirusTotal](https://img.shields.io/badge/VirusTotal-0%20detections-16a34a?style=flat-square)](#download)
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#build-from-source)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
@@ -28,20 +30,46 @@
 
 ## Download
 
-Prebuilt desktop installers are published on [GitHub Releases](../../releases):
+Prebuilt desktop installers are built transparently from public source via [GitHub Actions](.github/workflows/release.yml) and published on [GitHub Releases](https://github.com/BobongKu/rust-suite/releases/latest):
 
-| Platform | Architecture | Installer |
-|---|---|---|
-| **macOS** | Apple Silicon (`arm64`) | `Rust Suite_<version>_aarch64.dmg` / `Rust Suite.app` |
-| **Windows** | 64-bit (`x64`) | `Rust.Suite_<version>_x64_en-US.msi` |
+| Platform | Architecture | Installer (`v0.3.0`) | Size | VirusTotal Scan |
+|---|---|---|---|---|
+| **macOS** | Apple Silicon (`arm64`) | [`Rust.Suite_0.3.0_aarch64.dmg`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_aarch64.dmg) | 13.4 MB | [**0 / 59 Clean**](https://www.virustotal.com/gui/file/43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3) |
+| **Windows** | 64-bit (`x64`) | [`Rust.Suite_0.3.0_x64_en-US.msi`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_x64_en-US.msi) | 12.8 MB | [**0 / 62 Clean**](https://www.virustotal.com/gui/file/a3b2c930ffcf774e1f2716df0c332aa86c15369fdbaf5b0fb5232ff82d00d095) |
 
-> **macOS first-launch note (unnotarized open-source build):** Early releases are ad-hoc signed without a paid Apple Developer ID notarization ticket, so macOS Gatekeeper on Apple Silicon may show *"Rust Suite.app is damaged and can't be opened"* when downloaded via a browser. After dragging `Rust Suite.app` to `/Applications`, clear the quarantine attribute once:
-> ```sh
-> xattr -cr "/Applications/Rust Suite.app"
-> ```
-> **Windows:** If SmartScreen prompts, click **More info -> Run anyway**.
->
-> **System-Wide TUN Capture note:** Transparent system-wide capture uses macOS `utun` (native admin prompt) and Windows `Wintun 0.14.1` (UAC elevation) with crash-safe split-route restoration on normal exit or crash.
+<details>
+<summary>Verify SHA-256 checksums & VirusTotal reports (v0.3.0)</summary>
+
+All release binaries are compiled directly on GitHub-hosted runners from tagged source commits (`v0.3.0` = `0d09756`). Both primary installers are scanned on VirusTotal with **0 security vendor detections**.
+
+| File | SHA-256 |
+|---|---|
+| `Rust.Suite_0.3.0_aarch64.dmg` | `43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3` |
+| `Rust.Suite_0.3.0_x64_en-US.msi` | `a3b2c930ffcf774e1f2716df0c332aa86c15369fdbaf5b0fb5232ff82d00d095` |
+| `Rust.Suite_aarch64.app.tar.gz` | `e127e8400063e5c7d9e678ca11738c055e41938f94294b2cbd8228de6f744e94` |
+
+```sh
+# macOS
+shasum -a 256 Rust.Suite_0.3.0_aarch64.dmg
+
+# Windows (PowerShell)
+Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
+```
+
+</details>
+
+> **Why Gatekeeper / SmartScreen warns (unnotarized open-source build):** Early releases are ad-hoc signed without a paid Apple Developer ID or EV code-signing certificate, so OS warnings appear even though every release is built directly from public source on GitHub Actions and scans **0 detections on VirusTotal**.
+> - **macOS (Apple Silicon `arm64`):** Drag `Rust Suite.app` to `/Applications`, then clear the browser quarantine attribute once:
+>   ```sh
+>   xattr -cr "/Applications/Rust Suite.app"
+>   ```
+> - **Windows (`x64`):** Click **More info -> Run anyway** on the SmartScreen prompt.
+> - **System-Wide TUN Capture:** Transparent capture uses macOS `utun` (native admin prompt) and Windows `Wintun 0.14.1` (UAC elevation) with crash-safe split-route restoration on exit or crash.
+
+### Quick Start
+1. **Launch & open a session**: Start a Temporary session or create a single-file `.rsuite` v2 disk project (`redb` + LZ4).
+2. **Capture traffic**: Launch the built-in **Proxied Browser** or **Proxy Terminal**, or enable **System-Wide TUN Capture** from the bottom status pill to capture OS-wide HTTP/HTTPS and Non-HTTP TCP traffic with PID attribution.
+3. **Optional AI integration**: Open the **AI** tab to connect Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, or DSH in one click.
 
 ---
 
