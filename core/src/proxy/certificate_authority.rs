@@ -619,8 +619,17 @@ impl CertificateAuthority {
             .writer(PASSWORD)
             .write()
             .map_err(|e| io::Error::other(e.to_string()))?;
-        // Written beside the store in a private file and moved over it: a write that fails part way leaves the old store whole.
-        let fresh = self.store_path.with_file_name("ca.p12.new");
+        // Written beside the store in a unique private temp file and moved over it: a write that
+        // fails part way leaves the old store whole, and concurrent saves never race on one name.
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CA_SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = CA_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let fresh = self.store_path.with_file_name(format!(
+            "ca.p12.new.{}.{}.{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+            seq
+        ));
         let result = (|| -> io::Result<()> {
             PrivateFiles::create_owner_only_file(&fresh)?;
             {

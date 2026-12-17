@@ -125,11 +125,13 @@ jobs:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           RELEASE_BODY: ${{ steps.changelog.outputs.body }}
           KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+          ONLY_PLATFORM: ${{ github.event_name == 'workflow_dispatch' && inputs.only_platform || 'all' }}
         with:
           script: |
             const tag = process.env.RELEASE_TAG;
             const body = process.env.RELEASE_BODY;
             const keepDraft = process.env.KEEP_DRAFT === "true";
+            const onlyPlatform = process.env.ONLY_PLATFORM || "all";
             const { owner, repo } = context.repo;
 
             // Search existing releases (including drafts) to make re-runs idempotent and avoid races.
@@ -148,6 +150,29 @@ jobs:
                 body,
               });
               release = updated.data;
+              // Remove stale assets for the platform(s) being rebuilt so tauri-action never fails with 422 already_exists.
+              const isMacAsset = (name) => /\.(dmg|app\.tar\.gz(\.sig)?)$/i.test(name);
+              const isWinAsset = (name) => /\.(msi|exe|nsis\.zip|msi\.zip)(\.sig)?$/i.test(name);
+              const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
+                owner,
+                repo,
+                release_id: release.id,
+                per_page: 100,
+              });
+              for (const asset of assets) {
+                const shouldDelete =
+                  onlyPlatform === "all" ||
+                  (onlyPlatform === "macos" && isMacAsset(asset.name)) ||
+                  (onlyPlatform === "windows" && isWinAsset(asset.name));
+                if (shouldDelete) {
+                  core.info(`Deleting stale release asset before rebuild: ${asset.name}`);
+                  await github.rest.repos.deleteReleaseAsset({
+                    owner,
+                    repo,
+                    asset_id: asset.id,
+                  });
+                }
+              }
             } else {
               const created = await github.rest.repos.createRelease({
                 owner,

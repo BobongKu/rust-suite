@@ -21,6 +21,9 @@ pub struct Settings {
     // Mutex. ExtensionCaller's stand-in wrapping is JVM-stack based and has no Rust counterpart;
     // a listener registered by extension code is therefore kept directly.
     listeners: Mutex<Vec<Arc<dyn Fn(&str) + Send + Sync>>>,
+    /// When true, reads/writes stay strictly local to this `Settings` instance and never touch
+    /// disk or the process-global `TEST_VALUES` store (eliminates parallel test cross-talk).
+    isolated: bool,
 }
 
 impl Settings {
@@ -28,6 +31,17 @@ impl Settings {
         Self {
             values: Mutex::new(HashMap::new()),
             listeners: Mutex::new(Vec::new()),
+            isolated: false,
+        }
+    }
+
+    /// Creates an isolated in-memory `Settings` instance that never shares state across threads
+    /// or persists to disk. Intended for parallel unit tests.
+    pub fn new_isolated() -> Self {
+        Self {
+            values: Mutex::new(HashMap::new()),
+            listeners: Mutex::new(Vec::new()),
+            isolated: true,
         }
     }
 
@@ -50,6 +64,9 @@ impl Settings {
         if let Some(v) = values.get(key) {
             return v.clone();
         }
+        if self.isolated {
+            return def.to_string();
+        }
         if Self::using_test_store() {
             if let Some(v) = test_values().lock().unwrap().get(key) {
                 let v = v.clone();
@@ -67,13 +84,15 @@ impl Settings {
         {
             let mut values = self.values.lock().unwrap();
             values.insert(key.to_string(), value.to_string());
-            if Self::using_test_store() {
-                test_values()
-                    .lock()
-                    .unwrap()
-                    .insert(key.to_string(), value.to_string());
-            } else {
-                file_set(key, value);
+            if !self.isolated {
+                if Self::using_test_store() {
+                    test_values()
+                        .lock()
+                        .unwrap()
+                        .insert(key.to_string(), value.to_string());
+                } else {
+                    file_set(key, value);
+                }
             }
         }
         self.notify(key);
@@ -84,10 +103,12 @@ impl Settings {
         {
             let mut values = self.values.lock().unwrap();
             values.remove(key);
-            if Self::using_test_store() {
-                test_values().lock().unwrap().remove(key);
-            } else {
-                file_remove(key);
+            if !self.isolated {
+                if Self::using_test_store() {
+                    test_values().lock().unwrap().remove(key);
+                } else {
+                    file_remove(key);
+                }
             }
         }
         self.notify(key);
@@ -98,6 +119,9 @@ impl Settings {
     pub fn keys(&self) -> Vec<String> {
         let values = self.values.lock().unwrap();
         let mut out: Vec<String> = values.keys().cloned().collect();
+        if self.isolated {
+            return out;
+        }
         if Self::using_test_store() {
             for k in test_values().lock().unwrap().keys() {
                 if !out.contains(k) {

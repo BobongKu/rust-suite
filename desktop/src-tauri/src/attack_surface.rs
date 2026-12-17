@@ -4434,14 +4434,8 @@ mod tests {
 
     fn make_surface_test_state() -> Arc<AppState> {
         rustsuite_core::core::settings::Settings::enable_test_store();
-        let ctx = SuiteContext::new();
-        let tmp = std::env::temp_dir().join(format!(
-            "rustsuite-surface-test-{}",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let ctx = SuiteContext::new_isolated();
+        let tmp = crate::project::unique_test_temp_dir("rustsuite-surface-test");
         let _ = fs::create_dir_all(&tmp);
         let proxy = ProxyServer::new(ctx.clone(), &tmp).expect("proxy init");
         Arc::new(AppState {
@@ -4784,13 +4778,8 @@ mod tests {
         .unwrap();
         toggle_pinned_path(&state, "/api/v1/transfer", true);
 
-        let proj_path = std::env::temp_dir().join(format!(
-            "rustsuite-surface-roundtrip-{}.rsuite",
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let proj_path = crate::project::unique_test_temp_dir("rustsuite-surface-roundtrip")
+            .with_extension("rsuite");
         let recent_path = proj_path.with_extension("recents.json");
         crate::project::save_project_to_path(&state, &proj_path, "surface-lab", false, Some(&recent_path))
             .expect("save .rsuite");

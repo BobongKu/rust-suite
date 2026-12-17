@@ -6699,12 +6699,8 @@ mod mcp_tests {
 
     fn make_mcp_test_state() -> Arc<AppState> {
         rustsuite_core::core::settings::Settings::enable_test_store();
-        let ctx = SuiteContext::new();
-        let tmp_ca = std::env::temp_dir().join(format!(
-            "rustsuite-mcp-ca-{}-{}",
-            std::process::id(),
-            project::now_epoch_ms()
-        ));
+        let ctx = SuiteContext::new_isolated();
+        let tmp_ca = project::unique_test_temp_dir("rustsuite-mcp-ca");
         let _ = fs::create_dir_all(&tmp_ca);
         let proxy = ProxyServer::new(ctx.clone(), &tmp_ca).expect("proxy init");
         let mut cfg = McpConfigDto::default();
@@ -7132,11 +7128,7 @@ mod mcp_tests {
 
         // 3. Launch real Chromium headlessly routed through Rust Suite Proxy + loopback CDP
         let cdp_port = crate::browser_cdp::pick_ephemeral_loopback_port().unwrap();
-        let profile = std::env::temp_dir().join(format!(
-            "rust-suite-live-cdp-e2e-{}-{}",
-            std::process::id(),
-            project::now_epoch_ms()
-        ));
+        let profile = project::unique_test_temp_dir("rust-suite-live-cdp-e2e");
         let _ = fs::create_dir_all(&profile);
         let spki = state.proxy.ca().spki_fingerprint().unwrap();
         let mut chrome_args = build_chromium_launch_args(&ChromiumLaunchOptions {

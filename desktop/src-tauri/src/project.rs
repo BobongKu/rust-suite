@@ -1819,8 +1819,33 @@ pub fn project_remove_recent(file_path: String) -> Vec<RecentProjectDto> {
     remove_recent_entry_from(&recent_projects_store_path(), &file_path)
 }
 
+#[cfg(test)]
+pub(crate) fn unique_test_temp_dir(prefix: &str) -> PathBuf {
+    static TEST_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = TEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "{}-{}-{}-{}",
+        prefix,
+        std::process::id(),
+        now_epoch_ms(),
+        seq
+    ))
+}
+
 #[tauri::command]
-pub fn project_pick_file(
+pub async fn project_pick_file(
+    mode: String,
+    default_name: Option<String>,
+    default_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        project_pick_file_blocking(mode, default_name, default_dir)
+    })
+    .await
+    .map_err(|e| format!("File picker task failed: {}", e))?
+}
+
+fn project_pick_file_blocking(
     mode: String,
     default_name: Option<String>,
     default_dir: Option<String>,
@@ -1973,12 +1998,8 @@ pub(crate) mod project_tests {
 
     pub(crate) fn make_test_state() -> Arc<AppState> {
         rustsuite_core::core::settings::Settings::enable_test_store();
-        let ctx = SuiteContext::new();
-        let tmp_ca = std::env::temp_dir().join(format!(
-            "rustsuite-proj-ca-{}-{}",
-            std::process::id(),
-            now_epoch_ms()
-        ));
+        let ctx = SuiteContext::new_isolated();
+        let tmp_ca = unique_test_temp_dir("rustsuite-proj-ca");
         let _ = fs::create_dir_all(&tmp_ca);
         let proxy = ProxyServer::new(ctx.clone(), &tmp_ca).expect("proxy init");
         Arc::new(AppState {
@@ -2020,11 +2041,7 @@ pub(crate) mod project_tests {
 
     #[test]
     fn project_round_trip_persists_entries_scope_organizer_and_workspace() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustsuite-proj-test-{}-{}",
-            std::process::id(),
-            now_epoch_ms()
-        ));
+        let dir = unique_test_temp_dir("rustsuite-proj-test");
         fs::create_dir_all(&dir).unwrap();
         let proj_file = dir.join("acme-engagement.rsuite");
         let recent_store = dir.join("recent.json");
@@ -2197,11 +2214,7 @@ pub(crate) mod project_tests {
 
     #[test]
     fn create_disk_failure_preserves_live_session_and_previous_disk_project_pointer() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustsuite-proj-create-fail-{}-{}",
-            std::process::id(),
-            now_epoch_ms()
-        ));
+        let dir = unique_test_temp_dir("rustsuite-proj-create-fail");
         fs::create_dir_all(&dir).unwrap();
         let old_proj = dir.join("existing.rsuite");
         let recent_store = dir.join("recent.json");
@@ -2247,11 +2260,7 @@ pub(crate) mod project_tests {
 
     #[test]
     fn load_project_rejects_gzip_decompression_bomb() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustsuite-proj-gzbomb-{}-{}",
-            std::process::id(),
-            now_epoch_ms()
-        ));
+        let dir = unique_test_temp_dir("rustsuite-proj-gzbomb");
         fs::create_dir_all(&dir).unwrap();
         let bomb_path = dir.join("bomb.rsuite");
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
@@ -2271,11 +2280,7 @@ pub(crate) mod project_tests {
 
     #[test]
     fn scope_roundtrip_and_append_preserve_subdomains_flag_and_advanced_rules() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustsuite-proj-scope-{}-{}",
-            std::process::id(),
-            now_epoch_ms()
-        ));
+        let dir = unique_test_temp_dir("rustsuite-proj-scope");
         fs::create_dir_all(&dir).unwrap();
         let proj_file = dir.join("scope.rsuite");
         let recent_store = dir.join("recent.json");

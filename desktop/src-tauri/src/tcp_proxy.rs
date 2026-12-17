@@ -4407,15 +4407,8 @@ mod tcp_proxy_tests {
 
     fn make_tcp_test_state() -> Arc<AppState> {
         rustsuite_core::core::settings::Settings::enable_test_store();
-        let ctx = SuiteContext::new();
-        let tmp_ca = std::env::temp_dir().join(format!(
-            "rustsuite-tcp-ca-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-        ));
+        let ctx = SuiteContext::new_isolated();
+        let tmp_ca = crate::project::unique_test_temp_dir("rustsuite-tcp-ca");
         let _ = fs::create_dir_all(&tmp_ca);
         let proxy = ProxyServer::new(ctx.clone(), &tmp_ca).expect("proxy init");
         let state = Arc::new(AppState {

@@ -1190,11 +1190,7 @@ mod platform_proxy_tests {
 
     #[test]
     fn watchdog_loop_restores_dotfiles_on_eof_and_skips_on_clean_shutdown() {
-        let base = std::env::temp_dir().join(format!(
-            "rustsuite-watchdog-test-{}-{}",
-            std::process::id(),
-            crate::project::now_epoch_ms()
-        ));
+        let base = crate::project::unique_test_temp_dir("rustsuite-watchdog-test");
         let runtime_dir = base.join(".rustsuite");
         let home_dir = base.join("home");
         fs::create_dir_all(&runtime_dir).unwrap();
@@ -1285,10 +1281,7 @@ mod platform_proxy_tests {
 
     #[test]
     fn windows_schannel_curlrc_omits_cacert_while_openssl_includes_ca_bundle() {
-        let base = std::env::temp_dir().join(format!(
-            "rustsuite-curlrc-backend-test-{}",
-            std::process::id()
-        ));
+        let base = crate::project::unique_test_temp_dir("rustsuite-curlrc-backend-test");
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         let bundle = base.join("ca-bundle.pem");
@@ -1322,11 +1315,7 @@ mod platform_proxy_tests {
 
     #[test]
     fn tcp_helper_files_generated_and_cleaned_with_socks5_lifecycle() {
-        let base = std::env::temp_dir().join(format!(
-            "rustsuite-tcp-helper-test-{}-{}",
-            std::process::id(),
-            crate::project::now_epoch_ms()
-        ));
+        let base = crate::project::unique_test_temp_dir("rustsuite-tcp-helper-test");
         fs::create_dir_all(&base).unwrap();
         let pem = base.join("ca.pem");
         let bundle = base.join("ca-bundle.pem");

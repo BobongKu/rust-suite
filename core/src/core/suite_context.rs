@@ -216,6 +216,16 @@ impl http_client::Gate for DropGate {
 
 impl SuiteContext {
     pub fn new() -> SuiteContext {
+        Self::with_settings(Arc::new(Settings::new()))
+    }
+
+    /// Creates a `SuiteContext` backed by an instance-isolated in-memory `Settings` store
+    /// so parallel unit tests never race on shared global preferences.
+    pub fn new_isolated() -> SuiteContext {
+        Self::with_settings(Arc::new(Settings::new_isolated()))
+    }
+
+    fn with_settings(settings: Arc<Settings>) -> SuiteContext {
         SuiteContext {
             inner: Arc::new_cyclic(|weak| {
                 let store = Arc::new(MessageStore::new());
@@ -226,7 +236,6 @@ impl SuiteContext {
 
                 let ws_store = Arc::new(WebSocketStore::new());
                 let scope = Arc::new(Scope::new());
-                let settings = Arc::new(Settings::new());
                 let collaborator = Arc::new(Collaborator::new(Some(Arc::clone(&settings))));
                 let scripts = Arc::new(ScriptEngine::new());
                 let scan_checks = {

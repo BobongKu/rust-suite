@@ -1233,11 +1233,7 @@ mod tests {
 
     #[test]
     fn read_and_consume_session_file_enforces_mode_symlink_and_unlinks() {
-        let dir = std::env::temp_dir().join(format!(
-            "rustsuite-tun-sess-test-{}-{}",
-            std::process::id(),
-            crate::project::now_epoch_ms()
-        ));
+        let dir = crate::project::unique_test_temp_dir("rustsuite-tun-sess-test");
         fs::create_dir_all(&dir).unwrap();
         let cfg = TunHelperSessionConfig {
             ctrl_port: 12345,

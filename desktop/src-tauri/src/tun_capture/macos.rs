@@ -111,21 +111,20 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
             return Some(OutboundInterface { name, index });
         }
     }
-    // Fallback if a utun currently holds default: scan active physical interfaces (en0..en5)
-    for cand in ["en0", "en1", "en2", "en3", "en4", "en5"] {
-        if let Some(index) = interface_index_by_name(cand) {
+    // Fallback if a utun currently holds default: scan active physical interfaces (en0..en15)
+    // so USB-C / Thunderbolt Ethernet adapters (often en6+) are discovered cleanly too.
+    for i in 0..=15 {
+        let cand = format!("en{}", i);
+        if let Some(index) = interface_index_by_name(&cand) {
             let ip_out = Command::new("/usr/sbin/ipconfig")
-                .args(["getifaddr", cand])
+                .args(["getifaddr", &cand])
                 .output()
-                .or_else(|_| Command::new("ipconfig").args(["getifaddr", cand]).output());
+                .or_else(|_| Command::new("ipconfig").args(["getifaddr", &cand]).output());
             if let Ok(ip_out) = ip_out {
                 if ip_out.status.success()
                     && !String::from_utf8_lossy(&ip_out.stdout).trim().is_empty()
                 {
-                    return Some(OutboundInterface {
-                        name: cand.to_string(),
-                        index,
-                    });
+                    return Some(OutboundInterface { name: cand, index });
                 }
             }
         }

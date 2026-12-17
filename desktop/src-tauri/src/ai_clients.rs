@@ -159,6 +159,7 @@ fn dsh_home_dir(home: &Path) -> PathBuf {
     home.join(".dsh")
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
 fn client_paths(id: &str, home: &Path) -> Option<(PathBuf, Vec<PathBuf>)> {
     match id {
         "antigravity" => {
@@ -1100,11 +1101,7 @@ mod ai_clients_tests {
 
     #[test]
     fn one_click_connect_and_disconnect_preserves_existing_configs_across_json_yaml_and_toml() {
-        let home = std::env::temp_dir().join(format!(
-            "rustsuite-ai-clients-test-{}-{}",
-            std::process::id(),
-            crate::project::now_epoch_ms()
-        ));
+        let home = crate::project::unique_test_temp_dir("rustsuite-ai-clients-test");
         fs::create_dir_all(home.join(".claude")).unwrap();
         fs::create_dir_all(home.join(".dsh")).unwrap();
         fs::create_dir_all(home.join(".codex")).unwrap();
@@ -1268,11 +1265,7 @@ mod ai_clients_tests {
 
     #[test]
     fn ai_client_hardening_owner_only_unclosed_block_unmanaged_codex_and_profile_fidelity() {
-        let home = std::env::temp_dir().join(format!(
-            "rustsuite-ai-clients-hardening-{}-{}",
-            std::process::id(),
-            crate::project::now_epoch_ms()
-        ));
+        let home = crate::project::unique_test_temp_dir("rustsuite-ai-clients-hardening");
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::create_dir_all(home.join(".dsh")).unwrap();
         fs::create_dir_all(home.join(".claude")).unwrap();

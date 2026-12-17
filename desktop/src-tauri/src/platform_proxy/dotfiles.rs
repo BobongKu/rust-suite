@@ -739,11 +739,7 @@ mod tests {
 
     #[test]
     fn write_file_atomic_preserves_existing_mode_and_symlinks_and_restricts_owner_only() {
-        let base = std::env::temp_dir().join(format!(
-            "rustsuite-atomic-test-{}-{}",
-            std::process::id(),
-            crate::project::now_epoch_ms()
-        ));
+        let base = crate::project::unique_test_temp_dir("rustsuite-atomic-test");
         fs::create_dir_all(&base).unwrap();
 
         #[cfg(unix)]
