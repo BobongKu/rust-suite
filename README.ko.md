@@ -14,7 +14,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#소스에서-빌드)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
-[다운로드](#다운로드) · [사용 예시](#사용-예시) · [아키텍처](#아키텍처) · [주요 기능](#주요-기능) · [AI · MCP 연동](#ai--mcp-연동) · [소스 빌드](#소스에서-빌드)
+[다운로드](#다운로드) · [아키텍처](#아키텍처) · [사용 예시](#사용-예시) · [주요 기능](#주요-기능) · [AI · MCP 연동](#ai--mcp-연동) · [소스 빌드](#소스에서-빌드)
 
 </div>
 
@@ -83,6 +83,18 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 
 ---
 
+## 아키텍처
+
+Rust Suite는 **AI 에이전트 아래 OS TUN 레이어**(`macOS utun` · `Windows Wintun`)에서 동작합니다. 에이전트와 하위 실행 도구가 여는 모든 HTTP/2, TLS, Raw TCP, DB, MQTT, gRPC 소켓을 `HTTP_PROXY` 설정 여부와 무관하게 프로세스(PID) 단위로 투명 수집하며, **실시간 `Bypass LLM APIs`** 로 에이전트의 LLM 통신은 끊김 없이 우회하고, 수집·복호화된 트래픽은 **로컬 MCP(`:9877`)** 를 통해 구조화된 컨텍스트로 다시 에이전트에 피드백합니다.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-tun-architecture-ko.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ai-tun-architecture-ko-light.png" />
+  <img src="docs/assets/ai-tun-architecture-ko.png" alt="모든 AI 에이전트 아래에서 HTTP 및 TCP 행동을 투명 수집하는 Rust Suite 아키텍처" width="100%" />
+</picture>
+
+---
+
 ## 사용 예시
 
 ### Attack Surface 인텔리전스 및 Sitemap Board
@@ -138,25 +150,6 @@ MQTT, gRPC 및 암호화된 바이너리 트래픽(`hts.finance.internal:9100`)�
     </td>
   </tr>
 </table>
-
----
-
-## 아키텍처
-
-```mermaid
-flowchart LR
-  Apps["OS 앱 / 브라우저 / CLI"] -->|"macOS utun / Windows Wintun"| Tun["시스템 투명 TUN (smoltcp + PID)"]
-  Tun -->|"RS-TUN/1 + QUIC 폴백"| HttpCore["통합 프록시 :8080 (HTTP/2, WS, TLS, SOCKS5/4)"]
-  WebClient["프록시 브라우저 / HTTP / WS"] -->|"HTTP/1.1, HTTP/2, WS"| HttpCore
-  TcpClient["TCP / DB / IoT / gRPC 클라이언트"] -->|"Raw TCP / TLS / SOCKS5"| TcpEngine["TCP 프록시 및 20종+ DPI 디섹터"]
-  HttpCore -->|"Non-HTTP / TlsPassThrough"| TcpEngine
-  TcpEngine <-->|"복호화 / 프레이밍 / 재암호화"| Codec["리스너별 코덱 및 Rhai 훅"]
-  HttpCore --> Store[("redb + LZ4 .rsuite v2 저장소")]
-  TcpEngine --> Store
-  Store <--> Desktop["Tauri v2 + React 워크벤치"]
-  Store <--> McpSrv["로컬 MCP 서버 :9877 (48개 도구)"]
-  McpSrv <-->|"Streamable HTTP / SSE + 스킬"| Agent["AI 클라이언트 (8종 지원)"]
-```
 
 ---
 

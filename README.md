@@ -14,7 +14,7 @@
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#build-from-source)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
-[Download](#download) · [In Action](#in-action) · [Architecture](#architecture) · [Capabilities](#capabilities) · [AI & MCP](#ai--mcp-integration) · [Build](#build-from-source)
+[Download](#download) · [Architecture](#architecture) · [In Action](#in-action) · [Capabilities](#capabilities) · [AI & MCP](#ai--mcp-integration) · [Build](#build-from-source)
 
 </div>
 
@@ -83,6 +83,18 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 
 ---
 
+## Architecture
+
+Rust Suite sits **underneath your AI agents at the OS TUN layer** (`macOS utun` / `Windows Wintun`). Every HTTP/2, TLS, raw TCP, database, MQTT, and gRPC socket spawned by an agent or its child tools is transparently captured with per-connection Process (PID) attribution — even when binaries ignore `HTTP_PROXY` — while **Live `Bypass LLM APIs`** keeps AI control-plane streams unbroken and **Local MCP (`:9877`)** feeds structured intelligence right back to the agent.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-tun-architecture.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ai-tun-architecture-light.png" />
+  <img src="docs/assets/ai-tun-architecture.png" alt="Rust Suite Full-Stack TCP and HTTP Capture Underneath Every AI Agent" width="100%" />
+</picture>
+
+---
+
 ## In Action
 
 ### Attack Surface Intelligence & Sitemap Board
@@ -138,25 +150,6 @@ MQTT, gRPC, and encrypted binary traffic (`hts.finance.internal:9100`) captured 
     </td>
   </tr>
 </table>
-
----
-
-## Architecture
-
-```mermaid
-flowchart LR
-  Apps["OS Apps / Browsers / CLI"] -->|"macOS utun / Windows Wintun"| Tun["System-Wide TUN (smoltcp + PID)"]
-  Tun -->|"RS-TUN/1 + QUIC Fallback"| HttpCore["Unified Proxy :8080 (HTTP/2, WS, TLS, SOCKS5/4)"]
-  WebClient["Proxied Browser / HTTP / WS"] -->|"HTTP/1.1, HTTP/2, WS"| HttpCore
-  TcpClient["TCP / DB / IoT / gRPC Client"] -->|"Raw TCP / TLS / SOCKS5"| TcpEngine["TCP Proxy & 20+ Wire DPI Dissectors"]
-  HttpCore -->|"Non-HTTP / TlsPassThrough"| TcpEngine
-  TcpEngine <-->|"Decrypt / Frame / Re-encrypt"| Codec["Per-Listener Codec & Rhai Hooks"]
-  HttpCore --> Store[("redb + LZ4 .rsuite v2 Store")]
-  TcpEngine --> Store
-  Store <--> Desktop["Tauri v2 + React Workbench"]
-  Store <--> McpSrv["Local MCP Server :9877 (48 Tools)"]
-  McpSrv <-->|"Streamable HTTP / SSE + Skills"| Agent["AI Clients (8 Supported)"]
-```
 
 ---
 
