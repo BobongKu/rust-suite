@@ -1910,9 +1910,17 @@ enum RacePeekResult {
 /// - If client sends non-TLS bytes (Redis, HTTP, MQTT, Postgres, custom binary) -> Plain in 0ms!
 /// - Only waits up to 150ms when BOTH sides are completely silent (interactive nc).
 fn race_detect_tls_or_banner(client: &TcpStream, upstream: &TcpStream) -> RacePeekResult {
+    race_detect_tls_or_banner_with_timeout(client, upstream, Duration::from_millis(150))
+}
+
+fn race_detect_tls_or_banner_with_timeout(
+    client: &TcpStream,
+    upstream: &TcpStream,
+    silent_timeout: Duration,
+) -> RacePeekResult {
     let _ = client.set_nonblocking(true);
     let _ = upstream.set_nonblocking(true);
-    let deadline = std::time::Instant::now() + Duration::from_millis(150);
+    let deadline = std::time::Instant::now() + silent_timeout;
     let mut cbuf = [0u8; 4096];
     let mut sbuf = [0u8; 64];
     let mut outcome = RacePeekResult::Plain;
@@ -3258,7 +3266,7 @@ fn spawn_listener_thread(
                         }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(20));
+                        thread::sleep(Duration::from_millis(5));
                     }
                     Err(_) => {
                         thread::sleep(Duration::from_millis(50));
@@ -4993,16 +5001,16 @@ mod tcp_proxy_tests {
                 }
             }
         });
-        let t0 = std::time::Instant::now();
         let (mut c3, rc3) = socks5_dial(socks_port, "127.0.0.1", p3);
         assert_eq!(rc3, 0x00);
+        let t0 = std::time::Instant::now();
         let mut banner = [0u8; 128];
         let bn = c3.read(&mut banner).unwrap();
         assert!(bn > 10);
         let banner_ms = t0.elapsed().as_millis();
         assert!(
-            banner_ms < 120,
-            "Server-speaks-first banner stalled too long: {}ms",
+            banner_ms < 1000,
+            "Server-speaks-first banner stalled too long after SOCKS5 connect: {}ms",
             banner_ms
         );
         // Send MySQL COM_QUERY
@@ -5031,6 +5039,38 @@ mod tcp_proxy_tests {
         );
 
         stop_all_tcp_listeners(&state);
+    }
+
+    #[test]
+    fn race_detect_server_banner_exits_before_long_silent_timeout() {
+        let client_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client_addr = client_listener.local_addr().unwrap();
+        let _silent_client = TcpStream::connect(client_addr).unwrap();
+        let (proxy_client_side, _) = client_listener.accept().unwrap();
+
+        let srv_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let srv_addr = srv_listener.local_addr().unwrap();
+        let srv_thread = thread::spawn(move || {
+            let (mut s, _) = srv_listener.accept().unwrap();
+            let _ = s.write_all(b"SSH-2.0-TestBanner\r\n");
+            s
+        });
+        let proxy_upstream_side = TcpStream::connect(srv_addr).unwrap();
+        let _srv_hold = srv_thread.join().unwrap();
+
+        let t0 = std::time::Instant::now();
+        let res = race_detect_tls_or_banner_with_timeout(
+            &proxy_client_side,
+            &proxy_upstream_side,
+            Duration::from_secs(2),
+        );
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(matches!(res, RacePeekResult::Plain));
+        assert!(
+            elapsed_ms < 500,
+            "Expected immediate Plain exit on server banner (silent timeout=2000ms), took {}ms",
+            elapsed_ms
+        );
     }
 
     #[test]
