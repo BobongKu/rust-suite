@@ -1,8 +1,5 @@
 import * as React from "react";
 import {
-  AlertTriangle,
-  ArrowDownLeft,
-  ArrowUpRight,
   Check,
   Copy,
   Download,
@@ -14,19 +11,15 @@ import {
   Radio,
   Repeat2,
   RotateCcw,
-  Search,
-  Send,
   Trash2,
-  X,
 } from "lucide-react";
+import { DirectionBadge, formatProtocolLabel, PacketInspectionPane, ProtocolBadge, type InspectorMode } from "@/components/workbench/PacketInspectionPane";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { backend } from "@/bridge/client";
 import type {
-  MqttPacketDto,
   ProtobufFieldDto,
   ProtobufFieldEditDto,
-  ProtocolInspectionDto,
   TcpCodecConfigDto,
   TcpCodecProfileDto,
   TcpListenerConfigDto,
@@ -39,8 +32,10 @@ import type {
 import { createDefaultTcpCodec, summarizeTcpCodec } from "@/lib/tcpCodecHelpers";
 import { TcpCodecModal } from "@/tools/TcpCodecModal";
 import { TunInstallFlowDialogs } from "@/components/workbench/CaptureControl";
-import { TransportTabs, type TransportTab } from "@/components/workbench/TransportTabs";
-import { bytesToBase64, formatHexDump, formatPlainHex } from "@/lib/packetDisplay";
+import { TransportListenerWorkspace } from "@/components/workbench/TransportListenerWorkspace";
+import { hexStringToBytes, RepeaterDestination, RepeaterModes, RepeaterProtobufEditor, RepeaterRawEditor, TransportRepeater } from "@/components/workbench/TransportRepeater";
+import { TransportWorkbench, type TransportTab } from "@/components/workbench/TransportTabs";
+import { bytesToBase64, formatPlainHex } from "@/lib/packetDisplay";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -52,11 +47,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  ResizableHandle,
-  ResizablePanel,
-  ResizablePanelGroup,
-} from "@/components/ui/resizable";
+import { HistoryInspectorModes, TransportHistoryEmpty, TransportHistorySplit, TransportHistoryToolbar, type DirectionFilter } from "@/components/workbench/TransportHistory";
 import {
   DataGridTable,
   DataGridTh,
@@ -83,60 +74,10 @@ interface TcpViewProps {
 }
 
 type ProtocolFilter = string;
-type DirFilter = "all" | "C->S" | "S->C";
-type InspectorMode = "decrypted" | "parsed" | "stream" | "hex" | "utf8" | "euckr";
+type DirFilter = DirectionFilter;
 type BuilderMode = "utf8" | "hex" | "mqtt" | "protobuf";
 type MqttTemplateKind = "publish" | "connect" | "subscribe";
 
-const PROTOCOL_DISPLAY_LABELS: Record<string, string> = {
-  tls: "TLS",
-  tls_passthrough: "TlsPassThrough",
-  http: "HTTP",
-  http2: "HTTP/2",
-  websocket: "WS",
-  grpc: "gRPC",
-  protobuf: "Protobuf",
-  jsonrpc: "JSON-RPC",
-  json: "JSON",
-  msgpack: "MsgPack",
-  redis: "Redis",
-  mysql: "MySQL",
-  postgres: "PostgreSQL",
-  mongodb: "MongoDB",
-  memcached: "Memcached",
-  mqtt: "MQTT",
-  amqp: "AMQP",
-  stomp: "STOMP",
-  ssh: "SSH",
-  dns: "DNS",
-  smtp: "SMTP",
-  ftp: "FTP",
-  imap: "IMAP",
-  pop3: "POP3",
-  smb: "SMB",
-  ldap: "LDAP",
-  socks: "SOCKS",
-  text: "Text",
-  binary: "Binary",
-};
-
-function formatProtocolLabel(protocol: string): string {
-  const key = protocol.trim().toLowerCase();
-  return PROTOCOL_DISPLAY_LABELS[key] ?? (key ? key.toUpperCase() : "Binary");
-}
-
-function hexStringToBytes(hex: string): Uint8Array | null {
-  const cleaned = hex.replace(/[\s:-]+/g, "");
-  if (!cleaned) return new Uint8Array();
-  if (cleaned.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(cleaned)) {
-    return null;
-  }
-  const out = new Uint8Array(cleaned.length / 2);
-  for (let i = 0; i < out.length; i += 1) {
-    out[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
-}
 
 function fieldsToEdits(fields: ProtobufFieldDto[]): ProtobufFieldEditDto[] {
   return fields.map((f) => ({
@@ -150,566 +91,6 @@ function fieldsToEdits(fields: ProtobufFieldDto[]): ProtobufFieldEditDto[] {
       f.wireType === "length_delimited" && !f.stringValue && f.hexValue ? "hex" : "utf8",
     nested: f.nested ? fieldsToEdits(f.nested) : undefined,
   }));
-}
-
-function ProtocolBadge({ protocol }: { protocol: string }) {
-  const label = formatProtocolLabel(protocol);
-  const isPassThrough = protocol.trim().toLowerCase() === "tls_passthrough";
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center rounded-sm border px-1.5 py-0.5 font-mono text-xs font-medium leading-none whitespace-nowrap",
-        isPassThrough
-          ? "border-[var(--warn-border)] bg-[var(--warn-bg)] text-[var(--warn-fg)]"
-          : "border-border bg-secondary/75 text-foreground",
-      )}
-    >
-      {label}
-    </span>
-  );
-}
-
-function DirectionBadge({ direction }: { direction: "C->S" | "S->C" }) {
-  const isOut = direction === "C->S";
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 font-mono text-xs whitespace-nowrap",
-        isOut ? "font-semibold text-foreground" : "font-medium text-muted-foreground",
-      )}
-    >
-      {isOut ? (
-        <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
-      ) : (
-        <ArrowDownLeft className="h-3.5 w-3.5 shrink-0" />
-      )}
-      <span>{direction}</span>
-    </span>
-  );
-}
-
-function ProtobufTree({
-  fields,
-  depth = 0,
-}: {
-  fields: ProtobufFieldDto[];
-  depth?: number;
-}) {
-  return (
-    <div
-      className={cn(
-        depth === 0
-          ? "divide-y divide-border rounded-md border border-border bg-card"
-          : "ml-3 space-y-1 border-l border-border pl-3",
-      )}
-    >
-      {fields.map((field, idx) => (
-        <div
-          key={`${depth}-${field.fieldNumber}-${idx}`}
-          className={cn(
-            "text-xs",
-            depth === 0 ? "px-3 py-1.5" : "py-1",
-          )}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="font-mono font-semibold text-foreground tabular-nums">
-                #{field.fieldNumber}
-              </span>
-              <span className="rounded-sm border border-border bg-secondary px-1.5 py-0.5 font-mono text-xs text-secondary-foreground">
-                {field.wireType}
-              </span>
-              {field.byteLen != null && (
-                <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                  {field.byteLen} B
-                </span>
-              )}
-            </div>
-            <div className="font-mono text-xs text-foreground break-all">
-              {field.nested ? (
-                <span className="text-muted-foreground tabular-nums">
-                  nested message ({field.nested.length} fields)
-                </span>
-              ) : field.stringValue != null ? (
-                <span>&quot;{field.stringValue}&quot;</span>
-              ) : field.intValue != null ? (
-                <span className="tabular-nums">
-                  {field.intValue}
-                  {field.signedValue && field.signedValue !== field.intValue
-                    ? ` (zigzag: ${field.signedValue})`
-                    : ""}
-                  {field.floatValue != null ? ` / float: ${field.floatValue}` : ""}
-                </span>
-              ) : (
-                <span className="text-muted-foreground">{field.hexValue ?? ""}</span>
-              )}
-            </div>
-          </div>
-          {field.nested && field.nested.length > 0 && (
-            <div className="mt-1.5">
-              <ProtobufTree fields={field.nested} depth={depth + 1} />
-            </div>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function MqttDetailView({ mqtt }: { mqtt: MqttPacketDto }) {
-  const { t } = useI18n();
-  const prettyPayload = React.useMemo(() => {
-    if (!mqtt.payloadUtf8) return null;
-    if (mqtt.payloadIsJson) {
-      try {
-        return JSON.stringify(JSON.parse(mqtt.payloadUtf8), null, 2);
-      } catch {
-        return mqtt.payloadUtf8;
-      }
-    }
-    return mqtt.payloadUtf8;
-  }, [mqtt.payloadUtf8, mqtt.payloadIsJson]);
-
-  const metaRows: Array<[string, string]> = [
-    ["Packet Type", `${mqtt.packetType} (${mqtt.packetTypeCode})`],
-    [
-      "Flags",
-      `${t("tcp.mqttQos")}=${mqtt.qos}  DUP=${mqtt.dup ? "1" : "0"}  ${t("tcp.mqttRetain")}=${mqtt.retain ? "1" : "0"}`,
-    ],
-    [t("tcp.colLength"), `${mqtt.totalLength} B (remaining ${mqtt.remainingLength} B)`],
-  ];
-  if (mqtt.protocolName) {
-    metaRows.push([t("tcp.colProtocol"), `${mqtt.protocolName} level=${mqtt.protocolLevel ?? 4}`]);
-  }
-  if (mqtt.clientId != null) metaRows.push([t("tcp.mqttClientId"), mqtt.clientId]);
-  if (mqtt.username != null) metaRows.push([t("tcp.mqttUsername"), mqtt.username]);
-  if (mqtt.password != null) metaRows.push([t("tcp.mqttPassword"), mqtt.password]);
-  if (mqtt.keepAlive != null) metaRows.push(["Keep Alive", `${mqtt.keepAlive} s`]);
-  if (mqtt.cleanSession != null) {
-    metaRows.push(["Clean Session", mqtt.cleanSession ? "true" : "false"]);
-  }
-  if (mqtt.topic != null) metaRows.push([t("tcp.mqttTopic"), mqtt.topic]);
-  if (mqtt.packetId != null) metaRows.push(["Packet ID", String(mqtt.packetId)]);
-  if (mqtt.returnCode != null) {
-    metaRows.push([
-      "Return Code",
-      `${mqtt.returnCode}${mqtt.returnCodeLabel ? ` (${mqtt.returnCodeLabel})` : ""}`,
-    ]);
-  }
-
-  return (
-    <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-      <div className="divide-y divide-border rounded-md border border-border bg-card">
-        {metaRows.map(([k, v]) => (
-          <div key={k} className="grid grid-cols-[120px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-xs">
-            <span className="font-mono text-muted-foreground">{k}</span>
-            <span className="break-all font-mono font-medium text-foreground tabular-nums">{v}</span>
-          </div>
-        ))}
-        {mqtt.topics.length > 0 && (
-          <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-xs">
-            <span className="font-mono text-muted-foreground">{t("tcp.mqttTopic")}</span>
-            <div className="space-y-1">
-              {mqtt.topics.map((tf, i) => (
-                <div key={`${tf.topic}-${i}`} className="font-mono text-foreground tabular-nums">
-                  {tf.topic} ({t("tcp.mqttQos")} {tf.qos})
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
-        <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
-          <span className="tabular-nums">
-            {t("tcp.mqttPayload")} ({mqtt.payloadLen} B)
-          </span>
-          {mqtt.payloadIsJson && <span className="font-mono text-foreground">JSON</span>}
-        </div>
-        <pre
-          tabIndex={0}
-          aria-label={t("tcp.mqttPayload")}
-          className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          {prettyPayload || mqtt.payloadHex || "(empty payload)"}
-        </pre>
-      </div>
-    </div>
-  );
-}
-
-function formatMaybeJson(text: string): string {
-  const trimmed = text.trim();
-  if (
-    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-    (trimmed.startsWith("[") && trimmed.endsWith("]"))
-  ) {
-    try {
-      return JSON.stringify(JSON.parse(trimmed), null, 2);
-    } catch {
-      return text;
-    }
-  }
-  return text;
-}
-
-function PacketInspectionPane({
-  rawBase64,
-  parsed,
-  mode,
-  decryptedBase64,
-  decryptedParsed,
-  decryptedAlgorithm,
-  decryptError,
-  streamPackets,
-  connectionId,
-  onCopyStream,
-  copiedStream,
-}: {
-  rawBase64: string;
-  parsed: ProtocolInspectionDto;
-  mode: InspectorMode;
-  decryptedBase64?: string | null;
-  decryptedParsed?: ProtocolInspectionDto | null;
-  decryptedAlgorithm?: string | null;
-  decryptError?: string | null;
-  streamPackets?: TcpPacketDto[];
-  connectionId?: number;
-  onCopyStream?: (text: string) => void;
-  copiedStream?: boolean;
-}) {
-  const { t } = useI18n();
-  const [streamAsHex, setStreamAsHex] = React.useState(false);
-
-  if (mode === "stream") {
-    const items = streamPackets ?? [];
-    const fullText = items
-      .map(
-        (p) =>
-          `[${p.time} ${p.direction} ${p.length}B ${formatProtocolLabel(p.protocol)}]\n${
-            streamAsHex
-              ? formatHexDump(p.rawBase64)
-              : p.decryptedParsed?.textUtf8 || p.parsed.textUtf8 || formatHexDump(p.rawBase64)
-          }`,
-      )
-      .join("\n\n");
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 text-xs">
-          <span className="font-mono font-medium text-foreground tabular-nums">
-            {t("tcp.streamHeader", { id: connectionId ?? 0, count: items.length })}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
-              <button
-                type="button"
-                aria-pressed={!streamAsHex}
-                onClick={() => setStreamAsHex(false)}
-                className={cn(
-                  "h-5 rounded-sm px-2 text-[11px] font-medium cursor-pointer",
-                  !streamAsHex
-                    ? "bg-background text-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                UTF-8
-              </button>
-              <button
-                type="button"
-                aria-pressed={streamAsHex}
-                onClick={() => setStreamAsHex(true)}
-                className={cn(
-                  "h-5 rounded-sm px-2 text-[11px] font-medium cursor-pointer",
-                  streamAsHex
-                    ? "bg-background text-foreground shadow-2xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                Hex
-              </button>
-            </div>
-            {onCopyStream && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                onClick={() => onCopyStream(fullText)}
-                className="h-6 gap-1 px-2 text-[11px]"
-              >
-                {copiedStream ? (
-                  <Check className="h-3 w-3 text-[var(--ok-fg)]" aria-hidden="true" />
-                ) : (
-                  <Copy className="h-3 w-3" aria-hidden="true" />
-                )}
-                <span>{t("tcp.streamCopy")}</span>
-              </Button>
-            )}
-          </div>
-        </div>
-        <div
-          tabIndex={0}
-          aria-label={t("tcp.viewStream")}
-          className="min-h-0 flex-1 space-y-2.5 overflow-auto p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          {items.map((p) => {
-            const isOut = p.direction === "C->S";
-            return (
-              <div
-                key={p.id}
-                className={cn(
-                  "overflow-hidden rounded-md border",
-                  isOut
-                    ? "border-border bg-card"
-                    : "border-border/80 bg-[var(--chrome)]/35",
-                )}
-              >
-                <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-[var(--chrome)]/60 px-2.5 py-1 text-[11px]">
-                  <div className="flex items-center gap-2">
-                    <DirectionBadge direction={p.direction} />
-                    <ProtocolBadge protocol={p.protocol} />
-                    <span className="font-mono text-muted-foreground tabular-nums">
-                      #{p.id} · {p.time} · {p.length} B
-                    </span>
-                  </div>
-                  <span className="truncate font-mono text-muted-foreground">{p.summary}</span>
-                </div>
-                <pre className="http-editor-text overflow-x-auto p-2.5 text-foreground whitespace-pre-wrap break-all">
-                  {streamAsHex
-                    ? formatHexDump(p.rawBase64)
-                    : p.decryptedParsed?.textUtf8 || p.parsed.textUtf8 || formatHexDump(p.rawBase64)}
-                </pre>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
-  if (mode === "decrypted") {
-    if (decryptedBase64 && decryptedParsed) {
-      return (
-        <div
-          tabIndex={0}
-          aria-label="Decrypted payload"
-          className="flex h-full flex-col gap-3 overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="rounded-sm border border-border bg-secondary px-2 py-0.5 font-mono font-medium text-foreground">
-              {(decryptedAlgorithm || "decrypted").toUpperCase()}
-            </span>
-            <span className="font-mono text-muted-foreground tabular-nums">
-              {decryptedParsed.byteLen} B
-            </span>
-            <span className="rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 font-mono text-foreground">
-              {decryptedParsed.detectedProtocol}
-            </span>
-          </div>
-
-          {decryptedParsed.mqtt ? (
-            <MqttDetailView mqtt={decryptedParsed.mqtt} />
-          ) : decryptedParsed.grpc && decryptedParsed.grpc.fields.length > 0 ? (
-            <ProtobufTree fields={decryptedParsed.grpc.fields} />
-          ) : decryptedParsed.protobuf && decryptedParsed.protobuf.length > 0 ? (
-            <ProtobufTree fields={decryptedParsed.protobuf} />
-          ) : (
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
-                <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
-                  UTF-8 / JSON
-                </div>
-                <pre
-                  tabIndex={0}
-                  aria-label="Decrypted UTF-8 or JSON payload"
-                  className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                >
-                  {formatMaybeJson(decryptedParsed.textUtf8 || "(empty)")}
-                </pre>
-              </div>
-              <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
-                <div className="flex h-7 items-center border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
-                  Hex
-                </div>
-                <pre
-                  tabIndex={0}
-                  aria-label="Decrypted Hex dump"
-                  className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                >
-                  {formatHexDump(decryptedBase64)}
-                </pre>
-              </div>
-            </div>
-          )}
-        </div>
-      );
-    }
-    return (
-      <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-        {decryptError ? (
-          <div
-            role="alert"
-            className="rounded-md border border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-2 font-mono text-[var(--warn-fg)]"
-          >
-            {decryptError}
-          </div>
-        ) : (
-          <span>No decrypted payload for this packet.</span>
-        )}
-      </div>
-    );
-  }
-  if (mode === "hex") {
-    return (
-      <pre
-        tabIndex={0}
-        aria-label="Hex dump"
-        className="http-editor-text h-full overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        {formatHexDump(rawBase64)}
-      </pre>
-    );
-  }
-  if (mode === "utf8") {
-    return (
-      <pre
-        tabIndex={0}
-        aria-label="UTF-8 payload"
-        className="http-editor-text h-full overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        {parsed.textUtf8 || "(empty)"}
-      </pre>
-    );
-  }
-  if (mode === "euckr") {
-    return (
-      <pre
-        tabIndex={0}
-        aria-label="EUC-KR payload"
-        className="http-editor-text h-full overflow-auto p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-      >
-        {parsed.textEuckr || "(empty)"}
-      </pre>
-    );
-  }
-
-  // Auto-parsed DPI view (works across all 22+ signature-detected protocols + universal fallback)
-  const meta = parsed.meta;
-  return (
-    <div
-      tabIndex={0}
-      aria-label="Structured protocol view"
-      className="h-full space-y-3 overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-    >
-      {meta && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)]/55 px-3 py-1.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="font-semibold text-foreground">{meta.displayName}</span>
-            <span className="text-muted-foreground">·</span>
-            <span className="font-mono text-[11px] text-muted-foreground">
-              {t("tcp.signatureLabel")}:{" "}
-              <span className="text-foreground">{meta.signature}</span>
-            </span>
-          </div>
-          <span className="shrink-0 rounded-sm border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
-            {meta.category}
-          </span>
-        </div>
-      )}
-
-      {parsed.mqtt ? (
-        <MqttDetailView mqtt={parsed.mqtt} />
-      ) : parsed.grpc ? (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 font-mono text-xs">
-              gRPC 5-byte frame
-            </span>
-            <span className="rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 font-mono text-xs">
-              compressed={parsed.grpc.compressed ? "true" : "false"}
-            </span>
-            <span className="rounded-sm border border-border bg-[var(--chrome)] px-2 py-0.5 font-mono text-xs tabular-nums">
-              payload={parsed.grpc.frameLength} B
-            </span>
-          </div>
-          {parsed.grpc.fields.length > 0 ? (
-            <ProtobufTree fields={parsed.grpc.fields} />
-          ) : (
-            <pre className="http-editor-text rounded-md border border-border bg-[var(--chrome)] p-2.5">
-              {parsed.grpc.rawPayloadHex}
-            </pre>
-          )}
-        </div>
-      ) : parsed.protobuf && parsed.protobuf.length > 0 ? (
-        <div className="space-y-2.5">
-          <div className="text-xs font-medium text-muted-foreground tabular-nums">
-            Protobuf Wire-Format ({parsed.protobuf.length} fields)
-          </div>
-          <ProtobufTree fields={parsed.protobuf} />
-        </div>
-      ) : meta && meta.fields.length > 0 ? (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          <div className="divide-y divide-border rounded-md border border-border bg-card">
-            {meta.fields.map((f, idx) => (
-              <div
-                key={`${f.label}-${idx}`}
-                className="grid grid-cols-[128px_minmax(0,1fr)] gap-2 px-3 py-1.5 text-xs"
-              >
-                <span className="font-mono text-muted-foreground">{f.label}</span>
-                <span
-                  className={cn(
-                    "break-all font-mono whitespace-pre-wrap",
-                    f.kind === "secret"
-                      ? "font-semibold text-[var(--warn-fg)]"
-                      : f.kind === "highlight"
-                        ? "font-semibold text-foreground"
-                        : "text-foreground",
-                  )}
-                >
-                  {f.value}
-                </span>
-              </div>
-            ))}
-          </div>
-
-          <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
-            <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
-              <span>
-                {parsed.detectedProtocol === "binary" ||
-                parsed.detectedProtocol === "tls_passthrough"
-                  ? "Hex"
-                  : "Payload"}
-              </span>
-              <span className="font-mono tabular-nums">{parsed.byteLen} B</span>
-            </div>
-            <pre
-              tabIndex={0}
-              aria-label="Packet payload preview"
-              className="http-editor-text min-h-[120px] flex-1 overflow-auto bg-background p-2.5 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-            >
-              {parsed.detectedProtocol === "binary" ||
-              parsed.detectedProtocol === "tls" ||
-              parsed.detectedProtocol === "tls_passthrough" ||
-              parsed.detectedProtocol === "dns" ||
-              parsed.detectedProtocol === "smb" ||
-              parsed.detectedProtocol === "ldap" ||
-              parsed.detectedProtocol === "mongodb"
-                ? formatHexDump(rawBase64)
-                : formatMaybeJson(parsed.textUtf8 || formatHexDump(rawBase64))}
-            </pre>
-          </div>
-        </div>
-      ) : (
-        <pre
-          tabIndex={0}
-          aria-label="Raw hex dump"
-          className="http-editor-text overflow-auto rounded-md border border-border bg-[var(--chrome)] p-3 text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-        >
-          {formatHexDump(rawBase64)}
-        </pre>
-      )}
-    </div>
-  );
 }
 
 export function TcpView({
@@ -1316,160 +697,38 @@ export function TcpView({
   }, [repCodecSource, listeners, codec]);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      <TransportTabs
-        protocol="tcp"
-        active={subTab}
-        onSelect={setSubTab}
-        count={packets.length}
-        running={status.runningListeners}
-        total={listeners.length}
-        tunStatus={tunStatus}
-        tunBusy={tunBusy}
-        onTunAction={handleTunPrimaryAction}
-      />
-
-      {localError && (
-        <div
-          role="alert"
-          className="flex shrink-0 items-center gap-2 border-b border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-1.5 text-xs text-[var(--err-fg)]"
-        >
-          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1 font-mono break-all">{localError}</span>
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="ghost"
-            aria-label={t("common.close")}
-            onClick={() => setLocalError(null)}
-            className="shrink-0 text-[var(--err-fg)] hover:bg-[var(--err-bg)] hover:text-[var(--err-fg)]"
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </div>
-      )}
-
-      {/* Compact TUN activation notice when TUN is supported, off, no listeners are running, and viewing captured history */}
-      {tunStatus && tunStatus.supported && !tunRunning && status.runningListeners === 0 && packets.length > 0 && (
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-1.5 text-xs text-[var(--warn-fg)]">
-          <div className="flex min-w-0 items-center gap-2">
-            <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t("tcp.tunBannerText")}</span>
-          </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            disabled={tunBusy || (!tunInstalled && !tunStatus.supported)}
-            onClick={() => void handleTunPrimaryAction()}
-            className="h-6 shrink-0 gap-1.5 border-[var(--warn-border)] bg-background px-2.5 text-xs text-foreground"
-          >
-            {tunBusy && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
-            <span>
-              {tunInstalled
-                ? tunBusy
-                  ? t("tcp.tunEnablingBtn")
-                  : t("tcp.tunEnableBtn")
-                : t("tcp.tunInstallBtn")}
-            </span>
-          </Button>
-        </div>
-      )}
-
+    <TransportWorkbench
+      protocol="tcp"
+      active={subTab}
+      onSelect={setSubTab}
+      count={packets.length}
+      running={status.runningListeners}
+      total={listeners.length}
+      tunStatus={tunStatus}
+      tunBusy={tunBusy}
+      onTunAction={handleTunPrimaryAction}
+      error={localError}
+      onDismissError={() => setLocalError(null)}
+    >
       {/* 1. STREAM HISTORY */}
       {subTab === "history" && (
         <div className="flex min-h-0 flex-1 flex-col">
           {packets.length > 0 && (
-          <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-64">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  type="search"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={t("tcp.searchPlaceholder")}
-                  aria-label={t("common.search")}
-                  className="h-7 pl-8 text-xs"
-                />
-              </div>
-
-              <div className="inline-flex flex-wrap items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
-                <button
-                  type="button"
-                  aria-pressed={protoFilter === "all"}
-                  onClick={() => setProtoFilter("all")}
-                  className={cn(
-                    "h-6 rounded-sm px-2 text-xs font-medium tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    protoFilter === "all"
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {t("common.all")} ({packets.length})
-                </button>
-                {detectedProtocolFilters.map(([id, count]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={protoFilter === id}
-                    onClick={() => setProtoFilter(id)}
-                    className={cn(
-                      "h-6 rounded-sm px-2 text-xs font-medium tabular-nums transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      protoFilter === id
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {formatProtocolLabel(id)} ({count})
-                  </button>
-                ))}
-              </div>
-
-              <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
-                {(
-                  [
-                    ["all", t("common.all")],
-                    ["C->S", "C->S"],
-                    ["S->C", "S->C"],
-                  ] as [DirFilter, string][]
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    aria-pressed={dirFilter === id}
-                    onClick={() => setDirFilter(id)}
-                    className={cn(
-                      "h-6 rounded-sm px-2 font-mono text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      dirFilter === id
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              disabled={packets.length === 0}
-              onClick={() => setClearHistoryConfirmOpen(true)}
-              className="gap-1.5"
-            >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
-              <span>{t("tcp.clearHistory")}</span>
-            </Button>
-          </div>
+            <TransportHistoryToolbar
+              search={search} onSearch={setSearch} placeholder={t("tcp.searchPlaceholder")}
+              filter={protoFilter} onFilter={setProtoFilter} filterLabel={t("tcp.colProtocol")}
+              filters={[
+                ["all", `${t("common.all")} (${packets.length})`],
+                ...detectedProtocolFilters.map(([id, count]): [string, string] => [id, `${formatProtocolLabel(id)} (${count})`]),
+              ]}
+              direction={dirFilter} onDirection={setDirFilter} clearDisabled={!packets.length}
+              onClear={() => setClearHistoryConfirmOpen(true)}
+            />
           )}
 
           <div className="min-h-0 flex-1">
             {packets.length === 0 ? (
-              <div className="flex h-full items-center justify-center overflow-y-auto px-6 py-8">
-                <div className="w-full max-w-lg space-y-5 rounded-lg border border-border bg-card p-6">
+              <TransportHistoryEmpty onOpen={setSubTab} onDemo={handleSendDemoPacket} demoBusy={demoBusy}>
                   {!tunRunning ? (
                     tunStatus && !tunStatus.supported ? (
                       <>
@@ -1576,45 +835,7 @@ export function TcpView({
                     </div>
                   )}
 
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-xs">
-                    <div className="flex flex-wrap items-center gap-1">
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => setSubTab("repeater")}
-                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        <Repeat2 className="h-3 w-3" aria-hidden="true" />
-                        <span>{t("tcp.openRepeaterLink")}</span>
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => setSubTab("listeners")}
-                        className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
-                      >
-                        <span>{t("tcp.goListeners")}</span>
-                        <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
-                      </Button>
-                    </div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      disabled={demoBusy}
-                      onClick={() => void handleSendDemoPacket()}
-                      className="h-7 gap-1.5 px-2.5 text-xs"
-                    >
-                      <Send className="h-3 w-3 text-muted-foreground" aria-hidden="true" />
-                      <span>
-                        {demoBusy ? t("tcp.quickDemoSending") : t("tcp.quickDemoBtn")}
-                      </span>
-                    </Button>
-                  </div>
-                </div>
-              </div>
+              </TransportHistoryEmpty>
             ) : filteredPackets.length === 0 ? (
               <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
                 <p className="text-xs text-muted-foreground">
@@ -1636,8 +857,7 @@ export function TcpView({
                 </Button>
               </div>
             ) : (
-              <ResizablePanelGroup direction="vertical" className="h-full min-h-0">
-                <ResizablePanel defaultSize={52} minSize={24}>
+              <TransportHistorySplit table={
                   <div className="h-full overflow-auto scroll-pt-8">
                     <DataGridTable grid={tcpHistoryGrid}>
                       <thead>
@@ -1851,11 +1071,7 @@ export function TcpView({
                       </tbody>
                     </DataGridTable>
                   </div>
-                </ResizablePanel>
-
-                <ResizableHandle />
-
-                <ResizablePanel defaultSize={48} minSize={24}>
+              }>
                   {selectedPacket ? (
                     <div className="flex h-full min-h-0 flex-col bg-background">
                       <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3 py-1">
@@ -1926,38 +1142,11 @@ export function TcpView({
                             )}
                           </Button>
 
-                          <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
-                            {(
-                              [
-                                ...(selectedPacket.decryptedBase64 || selectedPacket.decryptError
-                                  ? ([["decrypted", t("tcp.viewDecrypted")]] as [
-                                      InspectorMode,
-                                      string,
-                                    ][])
-                                  : []),
-                                ["parsed", t("tcp.viewParsed")],
-                                ["stream", `${t("tcp.viewStream")} (${selectedStreamPackets.length})`],
-                                ["hex", t("tcp.viewHex")],
-                                ["utf8", t("tcp.viewUtf8")],
-                                ["euckr", t("tcp.viewEuckr")],
-                              ] as [InspectorMode, string][]
-                            ).map(([m, label]) => (
-                              <button
-                                key={m}
-                                type="button"
-                                aria-pressed={inspectorMode === m}
-                                onClick={() => setInspectorMode(m)}
-                                className={cn(
-                                  "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                                  inspectorMode === m
-                                    ? "bg-background text-foreground shadow-xs"
-                                    : "text-muted-foreground hover:text-foreground",
-                                )}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
+                          <HistoryInspectorModes
+                            value={inspectorMode} onChange={setInspectorMode}
+                            streamCount={selectedStreamPackets.length}
+                            decrypted={Boolean(selectedPacket.decryptedBase64 || selectedPacket.decryptError)}
+                          />
                         </div>
                       </div>
 
@@ -1982,8 +1171,7 @@ export function TcpView({
                       {t("tcp.selectPrompt")}
                     </div>
                   )}
-                </ResizablePanel>
-              </ResizablePanelGroup>
+              </TransportHistorySplit>
             )}
           </div>
         </div>
@@ -1991,34 +1179,12 @@ export function TcpView({
 
       {/* 2. TCP / MQTT / gRPC REPEATER */}
       {subTab === "repeater" && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                disabled={repSending}
-                onClick={() => void handleRepeaterSend()}
-                className="gap-1.5"
-              >
-                <Send className="h-3 w-3" aria-hidden="true" />
-                <span>{repSending ? t("tcp.repeaterSending") : t("tcp.repeaterSend")}</span>
-              </Button>
-
-              <Input
-                value={repHost}
-                onChange={(e) => setRepHost(e.target.value)}
-                aria-label={t("tcp.repeaterHost")}
-                placeholder="127.0.0.1"
-                className="h-7 w-44 font-mono text-xs"
-              />
-              <Input
-                type="number"
-                value={repPort}
-                onChange={(e) => setRepPort(e.target.value)}
-                aria-label={t("tcp.repeaterPort")}
-                className="h-7 w-20 font-mono text-xs tabular-nums"
+        <TransportRepeater
+          target={
+            <>
+              <RepeaterDestination
+                host={repHost} port={repPort} onHostChange={setRepHost} onPortChange={setRepPort}
+                sending={repSending} onSend={() => void handleRepeaterSend()}
               />
               <label className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-[var(--chrome)] px-2 text-xs text-foreground">
                 <Switch
@@ -2079,759 +1245,503 @@ export function TcpView({
                   <SelectItem value="raw">Raw TCP</SelectItem>
                 </SelectContent>
               </Select>
-            </div>
+            </>
+          }
+          builders={
+            <RepeaterModes<BuilderMode> builder label={t("tcp.tabRepeater")} value={builderMode} onChange={setBuilderMode}
+              options={[
+                ["utf8", t("tcp.builderRawUtf8")], ["hex", t("tcp.builderRawHex")],
+                ["mqtt", t("tcp.builderMqtt")], ["protobuf", t("tcp.builderProtobuf")],
+              ]}
+            />
+          }
+          editor={
+            <>
+              {builderMode === "mqtt" && (
+                <div className="space-y-3">
+                  <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
+                    {(["publish", "connect", "subscribe"] as MqttTemplateKind[]).map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={mqttTemplate === k}
+                        onClick={() => setMqttTemplate(k)}
+                        className={cn(
+                          "h-6 rounded-sm px-2.5 font-mono text-xs font-medium uppercase transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          mqttTemplate === k
+                            ? "bg-background text-foreground shadow-xs"
+                            : "text-muted-foreground hover:text-foreground",
+                        )}
+                      >
+                        {k}
+                      </button>
+                    ))}
+                  </div>
 
-            <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
-              {(
-                [
-                  ["utf8", t("tcp.builderRawUtf8")],
-                  ["hex", t("tcp.builderRawHex")],
-                  ["mqtt", t("tcp.builderMqtt")],
-                  ["protobuf", t("tcp.builderProtobuf")],
-                ] as [BuilderMode, string][]
-              ).map(([m, label]) => (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={builderMode === m}
-                  onClick={() => setBuilderMode(m)}
-                  className={cn(
-                    "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    builderMode === m
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="min-h-0 flex-1">
-            <ResizablePanelGroup direction="horizontal" className="h-full min-h-0">
-              <ResizablePanel defaultSize={50} minSize={30}>
-                <div className="h-full overflow-auto p-4">
-                  {builderMode === "mqtt" && (
-                    <div className="space-y-3">
-                      <div className="inline-flex items-center rounded-md border border-border bg-[var(--chrome)] p-0.5">
-                        {(["publish", "connect", "subscribe"] as MqttTemplateKind[]).map((k) => (
-                          <button
-                            key={k}
-                            type="button"
-                            aria-pressed={mqttTemplate === k}
-                            onClick={() => setMqttTemplate(k)}
-                            className={cn(
-                              "h-6 rounded-sm px-2.5 font-mono text-xs font-medium uppercase transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                              mqttTemplate === k
-                                ? "bg-background text-foreground shadow-xs"
-                                : "text-muted-foreground hover:text-foreground",
-                            )}
-                          >
-                            {k}
-                          </button>
-                        ))}
-                      </div>
-
-                      {mqttTemplate === "connect" ? (
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                          <div className="space-y-1">
-                            <label htmlFor="rep-mqtt-cid" className="block text-xs text-muted-foreground">
-                              {t("tcp.mqttClientId")}
-                            </label>
-                            <Input
-                              id="rep-mqtt-cid"
-                              value={repMqttClientId}
-                              onChange={(e) => setRepMqttClientId(e.target.value)}
-                              className="h-8 font-mono text-xs"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label htmlFor="rep-mqtt-user" className="block text-xs text-muted-foreground">
-                              {t("tcp.mqttUsername")}
-                            </label>
-                            <Input
-                              id="rep-mqtt-user"
-                              value={repMqttUser}
-                              onChange={(e) => setRepMqttUser(e.target.value)}
-                              className="h-8 font-mono text-xs"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label htmlFor="rep-mqtt-pass" className="block text-xs text-muted-foreground">
-                              {t("tcp.mqttPassword")}
-                            </label>
-                            <Input
-                              id="rep-mqtt-pass"
-                              value={repMqttPass}
-                              onChange={(e) => setRepMqttPass(e.target.value)}
-                              className="h-8 font-mono text-xs"
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <>
-                          <div className="grid grid-cols-12 gap-2.5">
-                            <div
-                              className={cn(
-                                "space-y-1",
-                                mqttTemplate === "publish" ? "col-span-6" : "col-span-9",
-                              )}
-                            >
-                              <label htmlFor="rep-mqtt-topic" className="block text-xs text-muted-foreground">
-                                {t("tcp.mqttTopic")}
-                              </label>
-                              <Input
-                                id="rep-mqtt-topic"
-                                value={repMqttTopic}
-                                onChange={(e) => setRepMqttTopic(e.target.value)}
-                                className="h-8 font-mono text-xs"
-                              />
-                            </div>
-                            <div className="col-span-3 space-y-1">
-                              <span className="block text-xs text-muted-foreground">
-                                {t("tcp.mqttQos")}
-                              </span>
-                              <Select value={repMqttQos} onValueChange={setRepMqttQos}>
-                                <SelectTrigger aria-label={t("tcp.mqttQos")} className="h-8 text-xs">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="0">QoS 0</SelectItem>
-                                  <SelectItem value="1">QoS 1</SelectItem>
-                                  <SelectItem value="2">QoS 2</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            {mqttTemplate === "publish" && (
-                              <div className="col-span-3 flex items-end pb-1">
-                                <label className="inline-flex h-6 cursor-pointer items-center gap-1.5 text-xs text-foreground whitespace-nowrap">
-                                  <Switch
-                                    checked={repMqttRetain}
-                                    onCheckedChange={setRepMqttRetain}
-                                    aria-label={t("tcp.mqttRetain")}
-                                  />
-                                  <span>{t("tcp.mqttRetain")}</span>
-                                </label>
-                              </div>
-                            )}
-                          </div>
-
-                          {mqttTemplate === "publish" && (
-                            <div className="space-y-1">
-                              <label htmlFor="rep-mqtt-payload" className="block text-xs text-muted-foreground">
-                                {t("tcp.mqttPayload")}
-                              </label>
-                              <textarea
-                                id="rep-mqtt-payload"
-                                value={repMqttPayload}
-                                onChange={(e) => setRepMqttPayload(e.target.value)}
-                                rows={10}
-                                spellCheck={false}
-                                className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                              />
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
-
-                  {builderMode === "protobuf" && (
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
-                          <Switch
-                            checked={repPbGrpcWrap}
-                            onCheckedChange={setRepPbGrpcWrap}
-                            aria-label={t("tcp.pbGrpcWrap")}
-                          />
-                          <span>{t("tcp.pbGrpcWrap")}</span>
+                  {mqttTemplate === "connect" ? (
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <div className="space-y-1">
+                        <label htmlFor="rep-mqtt-cid" className="block text-xs text-muted-foreground">
+                          {t("tcp.mqttClientId")}
                         </label>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          onClick={() =>
-                            setRepPbFields((prev) => [
-                              ...prev,
-                              {
-                                fieldNumber: prev.length + 1,
-                                wireType: "length_delimited",
-                                value: "",
-                                valueEncoding: "utf8",
-                              },
-                            ])
-                          }
-                          className="gap-1"
-                        >
-                          <Plus className="h-3 w-3" />
-                          <span>{t("tcp.pbAddField")}</span>
-                        </Button>
+                        <Input
+                          id="rep-mqtt-cid"
+                          value={repMqttClientId}
+                          onChange={(e) => setRepMqttClientId(e.target.value)}
+                          className="h-8 font-mono text-xs"
+                        />
                       </div>
-
-                      <div className="space-y-2">
-                        {repPbFields.map((f, idx) => (
-                          <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                            <Input
-                              type="number"
-                              min={1}
-                              value={f.fieldNumber}
-                              aria-label={`${t("tcp.pbFieldNum")} ${idx + 1}`}
-                              onChange={(e) => {
-                                const n = Number.parseInt(e.target.value, 10) || 1;
-                                setRepPbFields((prev) =>
-                                  prev.map((item, i) =>
-                                    i === idx ? { ...item, fieldNumber: n } : item,
-                                  ),
-                                );
-                              }}
-                              className="col-span-2 h-8 font-mono text-xs tabular-nums"
-                            />
-                            <div className="col-span-3">
-                              <Select
-                                value={f.wireType}
-                                onValueChange={(v) =>
-                                  setRepPbFields((prev) =>
-                                    prev.map((item, i) =>
-                                      i === idx
-                                        ? {
-                                            ...item,
-                                            wireType: v as ProtobufFieldEditDto["wireType"],
-                                          }
-                                        : item,
-                                    ),
-                                  )
-                                }
-                              >
-                                <SelectTrigger aria-label={t("tcp.pbWireType")} className="h-8 text-xs">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="length_delimited">length_delimited</SelectItem>
-                                  <SelectItem value="varint">varint</SelectItem>
-                                  <SelectItem value="fixed32">fixed32</SelectItem>
-                                  <SelectItem value="fixed64">fixed64</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <Input
-                              value={f.value}
-                              aria-label={`${t("tcp.pbValue")} ${idx + 1}`}
-                              onChange={(e) =>
-                                setRepPbFields((prev) =>
-                                  prev.map((item, i) =>
-                                    i === idx ? { ...item, value: e.target.value } : item,
-                                  ),
-                                )
-                              }
-                              className="col-span-6 h-8 font-mono text-xs"
-                            />
-                            <Button
-                              type="button"
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={t("common.remove")}
-                              onClick={() =>
-                                setRepPbFields((prev) => prev.filter((_, i) => i !== idx))
-                              }
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        ))}
+                      <div className="space-y-1">
+                        <label htmlFor="rep-mqtt-user" className="block text-xs text-muted-foreground">
+                          {t("tcp.mqttUsername")}
+                        </label>
+                        <Input
+                          id="rep-mqtt-user"
+                          value={repMqttUser}
+                          onChange={(e) => setRepMqttUser(e.target.value)}
+                          className="h-8 font-mono text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="rep-mqtt-pass" className="block text-xs text-muted-foreground">
+                          {t("tcp.mqttPassword")}
+                        </label>
+                        <Input
+                          id="rep-mqtt-pass"
+                          value={repMqttPass}
+                          onChange={(e) => setRepMqttPass(e.target.value)}
+                          className="h-8 font-mono text-xs"
+                        />
                       </div>
                     </div>
-                  )}
-
-                  {builderMode === "hex" && (
-                    <div className="flex h-full flex-col gap-1.5">
-                      <label htmlFor="rep-raw-hex" className="text-xs font-medium text-muted-foreground">
-                        {t("tcp.builderRawHex")}
-                      </label>
-                      <textarea
-                        id="rep-raw-hex"
-                        value={repRawHex}
-                        onChange={(e) => setRepRawHex(e.target.value)}
-                        rows={12}
-                        spellCheck={false}
-                        className="w-full flex-1 rounded-md border border-input bg-background p-3 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      />
-                    </div>
-                  )}
-
-                  {builderMode === "utf8" && (
-                    <div className="flex h-full flex-col gap-1.5">
-                      <label htmlFor="rep-raw-utf8" className="text-xs font-medium text-muted-foreground">
-                        {t("tcp.builderRawUtf8")}
-                      </label>
-                      <textarea
-                        id="rep-raw-utf8"
-                        value={repRawUtf8}
-                        onChange={(e) => setRepRawUtf8(e.target.value)}
-                        rows={12}
-                        spellCheck={false}
-                        className="w-full flex-1 rounded-md border border-input bg-background p-3 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      />
-                    </div>
-                  )}
-                </div>
-              </ResizablePanel>
-
-              <ResizableHandle />
-
-              <ResizablePanel defaultSize={50} minSize={30}>
-                <div className="flex h-full min-h-0 flex-col bg-background">
-                  <div className="flex h-9 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3">
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="font-semibold text-foreground">
-                        {t("tcp.repeaterResponse")}
-                      </span>
-                      {repResponse && (
-                        <span className="font-mono text-muted-foreground tabular-nums">
-                          {repResponse.receivedBytes} B ({repResponse.elapsedMs} ms)
-                        </span>
-                      )}
-                    </div>
-                    <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
-                      {(
-                        [
-                          ...(repResponse?.decryptedBase64
-                            ? ([["decrypted", t("tcp.viewDecrypted")]] as [
-                                InspectorMode,
-                                string,
-                              ][])
-                            : []),
-                          ["parsed", t("tcp.viewParsed")],
-                          ["hex", t("tcp.viewHex")],
-                          ["utf8", t("tcp.viewUtf8")],
-                          ["euckr", t("tcp.viewEuckr")],
-                        ] as [InspectorMode, string][]
-                      ).map(([m, label]) => (
-                        <button
-                          key={m}
-                          type="button"
-                          aria-pressed={repRespView === m}
-                          onClick={() => setRepRespView(m)}
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-12 gap-2.5">
+                        <div
                           className={cn(
-                            "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            repRespView === m
-                              ? "bg-background text-foreground shadow-xs"
-                              : "text-muted-foreground hover:text-foreground",
+                            "space-y-1",
+                            mqttTemplate === "publish" ? "col-span-6" : "col-span-9",
                           )}
                         >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="min-h-0 flex-1 overflow-hidden">
-                    {!repResponse ? (
-                      <div className="flex h-full items-center justify-center px-6 text-center text-xs text-muted-foreground">
-                        {t("tcp.repeaterEmpty")}
-                      </div>
-                    ) : repResponse.error ? (
-                      <div className="p-4">
-                        <div
-                          role="alert"
-                          className="rounded-md border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-2 font-mono text-xs text-[var(--err-fg)]"
-                        >
-                          {repResponse.error}
+                          <label htmlFor="rep-mqtt-topic" className="block text-xs text-muted-foreground">
+                            {t("tcp.mqttTopic")}
+                          </label>
+                          <Input
+                            id="rep-mqtt-topic"
+                            value={repMqttTopic}
+                            onChange={(e) => setRepMqttTopic(e.target.value)}
+                            className="h-8 font-mono text-xs"
+                          />
                         </div>
+                        <div className="col-span-3 space-y-1">
+                          <span className="block text-xs text-muted-foreground">
+                            {t("tcp.mqttQos")}
+                          </span>
+                          <Select value={repMqttQos} onValueChange={setRepMqttQos}>
+                            <SelectTrigger aria-label={t("tcp.mqttQos")} className="h-8 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="0">QoS 0</SelectItem>
+                              <SelectItem value="1">QoS 1</SelectItem>
+                              <SelectItem value="2">QoS 2</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        {mqttTemplate === "publish" && (
+                          <div className="col-span-3 flex items-end pb-1">
+                            <label className="inline-flex h-6 cursor-pointer items-center gap-1.5 text-xs text-foreground whitespace-nowrap">
+                              <Switch
+                                checked={repMqttRetain}
+                                onCheckedChange={setRepMqttRetain}
+                                aria-label={t("tcp.mqttRetain")}
+                              />
+                              <span>{t("tcp.mqttRetain")}</span>
+                            </label>
+                          </div>
+                        )}
                       </div>
-                    ) : (
-                      <PacketInspectionPane
-                        rawBase64={repResponse.responseBase64}
-                        parsed={repResponse.parsed}
-                        mode={repRespView}
-                        decryptedBase64={repResponse.decryptedBase64}
-                        decryptedParsed={repResponse.decryptedParsed}
-                        decryptedAlgorithm={summarizeTcpCodec(repActiveCodec) || "decrypted"}
-                        decryptError={repResponse.decryptError}
-                      />
-                    )}
-                  </div>
+
+                      {mqttTemplate === "publish" && (
+                        <div className="space-y-1">
+                          <label htmlFor="rep-mqtt-payload" className="block text-xs text-muted-foreground">
+                            {t("tcp.mqttPayload")}
+                          </label>
+                          <textarea
+                            id="rep-mqtt-payload"
+                            value={repMqttPayload}
+                            onChange={(e) => setRepMqttPayload(e.target.value)}
+                            rows={10}
+                            spellCheck={false}
+                            className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          />
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
-              </ResizablePanel>
-            </ResizablePanelGroup>
-          </div>
-        </div>
+              )}
+
+              {builderMode === "protobuf" && (
+                <RepeaterProtobufEditor fields={repPbFields} setFields={setRepPbFields} framing={
+                  <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
+                    <Switch checked={repPbGrpcWrap} onCheckedChange={setRepPbGrpcWrap} aria-label={t("tcp.pbGrpcWrap")} />
+                    <span>{t("tcp.pbGrpcWrap")}</span>
+                  </label>
+                } />
+              )}
+              {(builderMode === "hex" || builderMode === "utf8") && (
+                <RepeaterRawEditor
+                  id={`rep-raw-${builderMode}`}
+                  label={t(builderMode === "hex" ? "tcp.builderRawHex" : "tcp.builderRawUtf8")}
+                  value={builderMode === "hex" ? repRawHex : repRawUtf8}
+                  onChange={builderMode === "hex" ? setRepRawHex : setRepRawUtf8}
+                />
+              )}
+            </>
+          }
+          responseSummary={repResponse && `${repResponse.receivedBytes} B (${repResponse.elapsedMs} ms)`}
+          responseModes={
+            <RepeaterModes<InspectorMode> label={t("tcp.repeaterResponse")} value={repRespView} onChange={setRepRespView}
+              options={[
+                ...(repResponse?.decryptedBase64 ? [["decrypted", t("tcp.viewDecrypted")] as const] : []),
+                ["parsed", t("tcp.viewParsed")], ["hex", t("tcp.viewHex")],
+                ["utf8", t("tcp.viewUtf8")], ["euckr", t("tcp.viewEuckr")],
+              ]}
+            />
+          }
+          emptyMessage={!repResponse ? t("tcp.repeaterEmpty") : undefined}
+          error={repResponse?.error}
+        >
+          {repResponse && (
+            <PacketInspectionPane
+              rawBase64={repResponse.responseBase64}
+              parsed={repResponse.parsed}
+              mode={repRespView}
+              decryptedBase64={repResponse.decryptedBase64}
+              decryptedParsed={repResponse.decryptedParsed}
+              decryptedAlgorithm={summarizeTcpCodec(repActiveCodec) || "decrypted"}
+              decryptError={repResponse.decryptError}
+            />
+          )}
+        </TransportRepeater>
       )}
 
       {/* 3. LISTENERS */}
       {subTab === "listeners" && (
-        <div className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
-          <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-4">
-            <section className="rounded-lg border border-border bg-card">
+        <TransportListenerWorkspace
+          presets={[
+            ["mqtt", "MQTT :18830"],
+            ["mqtts", "MQTTS TLS :18883"],
+            ["grpc", "gRPC TLS :50051"],
+            ["socks5", "SOCKS5 Auto-TLS :10808"],
+            ["custom", "Custom Length-Prefix"],
+          ]}
+          onPreset={applyListenerPreset}
+          open={listenerFormOpen}
+          onOpenChange={setListenerFormOpen}
+          fields={
+            <>
               <div
                 className={cn(
-                  "flex flex-wrap items-center justify-between gap-2 px-4 py-2.5",
-                  listenerFormOpen && "border-b border-border",
+                  "space-y-1",
+                  lMode === "forward" ? "md:col-span-2" : "md:col-span-4",
                 )}
               >
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-xs font-semibold text-foreground">{t("tcp.presets")}:</span>
-                  {(
-                    [
-                      ["mqtt", "MQTT :18830"],
-                      ["mqtts", "MQTTS TLS :18883"],
-                      ["grpc", "gRPC TLS :50051"],
-                      ["socks5", "SOCKS5 Auto-TLS :10808"],
-                      ["custom", "Custom Length-Prefix"],
-                    ] as [string, string][]
-                  ).map(([id, label]) => (
-                    <Button
-                      key={id}
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() => applyListenerPreset(id)}
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </div>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant={listenerFormOpen ? "ghost" : "default"}
-                  onClick={() => setListenerFormOpen((v) => !v)}
-                  className="gap-1"
-                >
-                  {listenerFormOpen ? (
-                    <X className="h-3 w-3" aria-hidden="true" />
-                  ) : (
-                    <Plus className="h-3 w-3" aria-hidden="true" />
-                  )}
-                  <span>{listenerFormOpen ? t("common.cancel") : t("tcp.newListener")}</span>
-                </Button>
+                <label htmlFor="tcp-l-name" className="block text-xs text-muted-foreground">
+                  {t("tcp.listenerName")}
+                </label>
+                <Input
+                  id="tcp-l-name"
+                  value={lName}
+                  onChange={(e) => setLName(e.target.value)}
+                  className="h-8 text-xs"
+                />
               </div>
-
-              {listenerFormOpen && (
-                <div className="space-y-3 p-4">
-                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-12">
-                  <div
-                    className={cn(
-                      "space-y-1",
-                      lMode === "forward" ? "md:col-span-2" : "md:col-span-4",
-                    )}
-                  >
-                    <label htmlFor="tcp-l-name" className="block text-xs text-muted-foreground">
-                      {t("tcp.listenerName")}
+              <div className="md:col-span-2 space-y-1">
+                <span className="block text-xs text-muted-foreground">
+                  {t("tcp.listenerMode")}
+                </span>
+                <Select
+                  value={lMode}
+                  onValueChange={(v) => setLMode(v as "forward" | "socks5")}
+                >
+                  <SelectTrigger aria-label={t("tcp.listenerMode")} className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="forward">{t("tcp.modeForward")}</SelectItem>
+                    <SelectItem value="socks5">{t("tcp.modeSocks5")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="md:col-span-2 space-y-1">
+                <label htmlFor="tcp-l-bind" className="block text-xs text-muted-foreground">
+                  {t("tcp.bindHost")}
+                </label>
+                <Input
+                  id="tcp-l-bind"
+                  value={lBindHost}
+                  onChange={(e) => setLBindHost(e.target.value)}
+                  className="h-8 font-mono text-xs"
+                />
+              </div>
+              <div className="md:col-span-2 space-y-1">
+                <label htmlFor="tcp-l-port" className="block text-xs text-muted-foreground">
+                  {t("tcp.listenPort")}
+                </label>
+                <Input
+                  id="tcp-l-port"
+                  type="number"
+                  value={lListenPort}
+                  onChange={(e) => setLListenPort(e.target.value)}
+                  className="h-8 font-mono text-xs tabular-nums"
+                />
+              </div>
+              {lMode === "forward" && (
+                <>
+                  <div className="md:col-span-2 space-y-1">
+                    <label htmlFor="tcp-l-thost" className="block text-xs text-muted-foreground">
+                      {t("tcp.targetHost")}
                     </label>
                     <Input
-                      id="tcp-l-name"
-                      value={lName}
-                      onChange={(e) => setLName(e.target.value)}
-                      className="h-8 text-xs"
-                    />
-                  </div>
-                  <div className="md:col-span-2 space-y-1">
-                    <span className="block text-xs text-muted-foreground">
-                      {t("tcp.listenerMode")}
-                    </span>
-                    <Select
-                      value={lMode}
-                      onValueChange={(v) => setLMode(v as "forward" | "socks5")}
-                    >
-                      <SelectTrigger aria-label={t("tcp.listenerMode")} className="h-8 text-xs">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="forward">{t("tcp.modeForward")}</SelectItem>
-                        <SelectItem value="socks5">{t("tcp.modeSocks5")}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="md:col-span-2 space-y-1">
-                    <label htmlFor="tcp-l-bind" className="block text-xs text-muted-foreground">
-                      {t("tcp.bindHost")}
-                    </label>
-                    <Input
-                      id="tcp-l-bind"
-                      value={lBindHost}
-                      onChange={(e) => setLBindHost(e.target.value)}
+                      id="tcp-l-thost"
+                      value={lTargetHost}
+                      onChange={(e) => setLTargetHost(e.target.value)}
                       className="h-8 font-mono text-xs"
                     />
                   </div>
                   <div className="md:col-span-2 space-y-1">
-                    <label htmlFor="tcp-l-port" className="block text-xs text-muted-foreground">
-                      {t("tcp.listenPort")}
+                    <label htmlFor="tcp-l-tport" className="block text-xs text-muted-foreground">
+                      {t("tcp.targetPort")}
                     </label>
                     <Input
-                      id="tcp-l-port"
+                      id="tcp-l-tport"
                       type="number"
-                      value={lListenPort}
-                      onChange={(e) => setLListenPort(e.target.value)}
+                      value={lTargetPort}
+                      onChange={(e) => setLTargetPort(e.target.value)}
                       className="h-8 font-mono text-xs tabular-nums"
                     />
                   </div>
-                  {lMode === "forward" && (
-                    <>
-                      <div className="md:col-span-2 space-y-1">
-                        <label htmlFor="tcp-l-thost" className="block text-xs text-muted-foreground">
-                          {t("tcp.targetHost")}
-                        </label>
-                        <Input
-                          id="tcp-l-thost"
-                          value={lTargetHost}
-                          onChange={(e) => setLTargetHost(e.target.value)}
-                          className="h-8 font-mono text-xs"
-                        />
-                      </div>
-                      <div className="md:col-span-2 space-y-1">
-                        <label htmlFor="tcp-l-tport" className="block text-xs text-muted-foreground">
-                          {t("tcp.targetPort")}
-                        </label>
-                        <Input
-                          id="tcp-l-tport"
-                          type="number"
-                          value={lTargetPort}
-                          onChange={(e) => setLTargetPort(e.target.value)}
-                          className="h-8 font-mono text-xs tabular-nums"
-                        />
-                      </div>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <div className="w-32">
-                      <Select
-                        value={lProtocol}
-                        onValueChange={(v) =>
-                          setLProtocol(v as TcpListenerConfigDto["protocol"])
-                        }
-                      >
-                        <SelectTrigger aria-label={t("tcp.protocolHint")} className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="auto">Auto detect</SelectItem>
-                          <SelectItem value="mqtt">MQTT</SelectItem>
-                          <SelectItem value="grpc">gRPC</SelectItem>
-                          <SelectItem value="protobuf">Protobuf</SelectItem>
-                          <SelectItem value="raw">Raw TCP</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <div className="w-36">
-                      <Select
-                        value={lFraming}
-                        onValueChange={(v) => setLFraming(v as TcpListenerConfigDto["framing"])}
-                      >
-                        <SelectTrigger aria-label={t("tcp.framingMode")} className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="auto">Framing: Auto</SelectItem>
-                          <SelectItem value="chunk">Chunk (Raw)</SelectItem>
-                          <SelectItem value="mqtt">MQTT VLQ</SelectItem>
-                          <SelectItem value="grpc">gRPC 5-byte</SelectItem>
-                          <SelectItem value="line">Line (LF/CRLF)</SelectItem>
-                          <SelectItem value="len2_be">2B Length (BE)</SelectItem>
-                          <SelectItem value="len4_be">4B Length (BE)</SelectItem>
-                          <SelectItem value="len2_le">2B Length (LE)</SelectItem>
-                          <SelectItem value="len4_le">4B Length (LE)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-
-                    <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
-                      <Switch
-                        checked={lClientTls}
-                        onCheckedChange={setLClientTls}
-                        aria-label={t("tcp.clientTls")}
-                      />
-                      <span>{t("tcp.clientTls")}</span>
-                    </label>
-
-                    <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
-                      <Switch
-                        checked={lUpstreamTls}
-                        onCheckedChange={setLUpstreamTls}
-                        aria-label={t("tcp.upstreamTls")}
-                      />
-                      <span>{t("tcp.upstreamTls")}</span>
-                    </label>
-
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      onClick={() =>
-                        setCodecModal({
-                          mode: "newListener",
-                          listenerId: null,
-                          titleContext: `${lName || "New listener"} :${lListenPort}`,
-                          initialCodec: lCodec,
-                        })
-                      }
-                      className={cn(
-                        "gap-1.5",
-                        lCodec.enabled &&
-                          "border-foreground/35 bg-secondary text-foreground",
-                      )}
-                    >
-                      <KeyRound className="h-3 w-3" />
-                      <span>
-                        {lCodec.enabled
-                          ? summarizeTcpCodec(lCodec) || t("tcp.codecConfigure")
-                          : `${t("tcp.codecConfigure")} (${t("tcp.codecPlain")})`}
-                      </span>
-                    </Button>
-                  </div>
-
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="default"
-                    disabled={addingListener}
-                    onClick={() => void handleAddListener()}
-                    className="gap-1.5"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>{t("tcp.addListener")}</span>
-                  </Button>
-                </div>
+                </>
+              )}
+            </>
+          }
+          options={
+            <>
+              <div className="w-32">
+                <Select
+                  value={lProtocol}
+                  onValueChange={(v) =>
+                    setLProtocol(v as TcpListenerConfigDto["protocol"])
+                  }
+                >
+                  <SelectTrigger aria-label={t("tcp.protocolHint")} className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Auto detect</SelectItem>
+                    <SelectItem value="mqtt">MQTT</SelectItem>
+                    <SelectItem value="grpc">gRPC</SelectItem>
+                    <SelectItem value="protobuf">Protobuf</SelectItem>
+                    <SelectItem value="raw">Raw TCP</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              )}
-            </section>
 
-            <section className="overflow-hidden rounded-lg border border-border bg-card">
-              {listeners.length === 0 ? (
-                <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-                  {t("tcp.noListeners")}
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="rs-grid w-full text-left text-xs">
-                    <thead>
-                      <tr>
-                        <th className="w-12 px-2 py-1.5 text-center">{t("tcp.colActive")}</th>
-                        <th className="min-w-[120px] whitespace-nowrap px-2 py-1.5">{t("tcp.listenerName")}</th>
-                        <th className="w-20 px-2 py-1.5">{t("tcp.colMode")}</th>
-                        <th className="w-32 px-2 py-1.5">{t("tcp.colListen")}</th>
-                        <th className="w-36 px-2 py-1.5">{t("tcp.colTarget")}</th>
-                        <th className="w-20 px-2 py-1.5">{t("tcp.colTls")}</th>
-                        <th className="w-28 px-2 py-1.5">{t("tcp.colFraming")}</th>
-                        <th className="w-36 px-2 py-1.5">{t("tcp.codecCol")}</th>
-                        <th className="w-24 whitespace-nowrap px-2 py-1.5 text-right">{t("tcp.colStats")}</th>
-                        <th className="w-16 whitespace-nowrap px-2 py-1.5 text-right">{t("common.actions")}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {listeners.map((l) => {
-                        const codecLabel =
-                          l.codec?.enabled && l.codecSummary
-                            ? l.codecSummary
-                            : t("tcp.codecConfigure");
-                        const listenAddr = `${l.bindHost}:${l.listenPort}`;
-                        const targetAddr =
-                          l.mode === "socks5"
-                            ? "(dynamic)"
-                            : `${l.targetHost}:${l.targetPort}`;
-                        const framingText = `${l.protocol} / ${l.framing}`;
-                        return (
-                          <tr key={l.id}>
-                            <td className="px-2 text-center">
-                              <div className="inline-flex h-6 items-center justify-center">
-                                <Switch
-                                  checked={l.running}
-                                  onCheckedChange={(v) => void handleToggleListener(l.id, v)}
-                                  aria-label={`Toggle ${l.name}`}
-                                />
-                              </div>
-                            </td>
-                            <td
-                              className="max-w-[180px] truncate whitespace-nowrap px-2 font-medium text-foreground"
-                              title={l.name}
-                            >
-                              {l.name}
-                            </td>
-                            <td className="whitespace-nowrap px-2 font-mono text-muted-foreground">
-                              {l.mode === "socks5" ? "SOCKS5" : "Forward"}
-                            </td>
-                            <td
-                              className="max-w-[140px] truncate whitespace-nowrap px-2 font-mono text-foreground tabular-nums"
-                              title={listenAddr}
-                            >
-                              {listenAddr}
-                            </td>
-                            <td
-                              className="max-w-[160px] truncate whitespace-nowrap px-2 font-mono text-muted-foreground tabular-nums"
-                              title={targetAddr}
-                            >
-                              {targetAddr}
-                            </td>
-                            <td className="whitespace-nowrap px-2 font-mono text-xs">
-                              {l.clientTls || l.upstreamTls ? (
-                                <span className="inline-flex items-center gap-1 text-foreground">
-                                  <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
-                                  <span>
-                                    {l.clientTls && l.upstreamTls
-                                      ? "MITM"
-                                      : l.clientTls
-                                        ? "Client"
-                                        : "Upstream"}
-                                  </span>
-                                </span>
-                              ) : (
-                                <span className="text-muted-foreground">Plain</span>
-                              )}
-                            </td>
-                            <td
-                              className="max-w-[120px] truncate whitespace-nowrap px-2 font-mono text-muted-foreground"
-                              title={framingText}
-                            >
-                              {framingText}
-                            </td>
-                            <td className="px-2">
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="outline"
-                                title={codecLabel}
-                                onClick={() => openListenerCodecModal(l)}
-                                className={cn(
-                                  "h-6 max-w-[148px] gap-1.5 px-2 font-mono text-xs",
-                                  l.codec?.enabled &&
-                                    "border-foreground/35 bg-secondary text-foreground",
-                                )}
-                              >
-                                <KeyRound className="h-3 w-3 shrink-0" aria-hidden="true" />
-                                <span className="truncate" title={codecLabel}>
-                                  {codecLabel}
-                                </span>
-                              </Button>
-                            </td>
-                            <td className="whitespace-nowrap px-2 text-right font-mono tabular-nums text-foreground">
-                              {l.activeConnections} / {l.totalPackets}
-                            </td>
-                            <td className="whitespace-nowrap px-2 text-right">
-                              <Button
-                                type="button"
-                                size="icon-xs"
-                                variant="ghost"
-                                aria-label={`Delete ${l.name}`}
-                                onClick={() => setListenerToDelete(l)}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                              </Button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-          </div>
-        </div>
+              <div className="w-36">
+                <Select
+                  value={lFraming}
+                  onValueChange={(v) => setLFraming(v as TcpListenerConfigDto["framing"])}
+                >
+                  <SelectTrigger aria-label={t("tcp.framingMode")} className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Framing: Auto</SelectItem>
+                    <SelectItem value="chunk">Chunk (Raw)</SelectItem>
+                    <SelectItem value="mqtt">MQTT VLQ</SelectItem>
+                    <SelectItem value="grpc">gRPC 5-byte</SelectItem>
+                    <SelectItem value="line">Line (LF/CRLF)</SelectItem>
+                    <SelectItem value="len2_be">2B Length (BE)</SelectItem>
+                    <SelectItem value="len4_be">4B Length (BE)</SelectItem>
+                    <SelectItem value="len2_le">2B Length (LE)</SelectItem>
+                    <SelectItem value="len4_le">4B Length (LE)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
+                <Switch
+                  checked={lClientTls}
+                  onCheckedChange={setLClientTls}
+                  aria-label={t("tcp.clientTls")}
+                />
+                <span>{t("tcp.clientTls")}</span>
+              </label>
+
+              <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
+                <Switch
+                  checked={lUpstreamTls}
+                  onCheckedChange={setLUpstreamTls}
+                  aria-label={t("tcp.upstreamTls")}
+                />
+                <span>{t("tcp.upstreamTls")}</span>
+              </label>
+
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                onClick={() =>
+                  setCodecModal({
+                    mode: "newListener",
+                    listenerId: null,
+                    titleContext: `${lName || "New listener"} :${lListenPort}`,
+                    initialCodec: lCodec,
+                  })
+                }
+                className={cn(
+                  "gap-1.5",
+                  lCodec.enabled &&
+                    "border-foreground/35 bg-secondary text-foreground",
+                )}
+              >
+                <KeyRound className="h-3 w-3" />
+                <span>
+                  {lCodec.enabled
+                    ? summarizeTcpCodec(lCodec) || t("tcp.codecConfigure")
+                    : `${t("tcp.codecConfigure")} (${t("tcp.codecPlain")})`}
+                </span>
+              </Button>
+            </>
+          }
+          adding={addingListener}
+          onAdd={handleAddListener}
+          emptyMessage={t("tcp.noListeners")}
+        >
+          {listeners.length > 0 && (
+            <>
+              <thead>
+                <tr>
+                  <th className="w-12 px-2 py-1.5 text-center">{t("tcp.colActive")}</th>
+                  <th className="min-w-[120px] whitespace-nowrap px-2 py-1.5">{t("tcp.listenerName")}</th>
+                  <th className="w-20 px-2 py-1.5">{t("tcp.colMode")}</th>
+                  <th className="w-32 px-2 py-1.5">{t("tcp.colListen")}</th>
+                  <th className="w-36 px-2 py-1.5">{t("tcp.colTarget")}</th>
+                  <th className="w-20 px-2 py-1.5">{t("tcp.colTls")}</th>
+                  <th className="w-28 px-2 py-1.5">{t("tcp.colFraming")}</th>
+                  <th className="w-36 px-2 py-1.5">{t("tcp.codecCol")}</th>
+                  <th className="w-24 whitespace-nowrap px-2 py-1.5 text-right">{t("tcp.colStats")}</th>
+                  <th className="w-16 whitespace-nowrap px-2 py-1.5 text-right">{t("common.actions")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {listeners.map((l) => {
+                  const codecLabel =
+                    l.codec?.enabled && l.codecSummary
+                      ? l.codecSummary
+                      : t("tcp.codecConfigure");
+                  const listenAddr = `${l.bindHost}:${l.listenPort}`;
+                  const targetAddr =
+                    l.mode === "socks5"
+                      ? "(dynamic)"
+                      : `${l.targetHost}:${l.targetPort}`;
+                  const framingText = `${l.protocol} / ${l.framing}`;
+                  return (
+                    <tr key={l.id}>
+                      <td className="px-2 text-center">
+                        <div className="inline-flex h-6 items-center justify-center">
+                          <Switch
+                            checked={l.running}
+                            onCheckedChange={(v) => void handleToggleListener(l.id, v)}
+                            aria-label={`Toggle ${l.name}`}
+                          />
+                        </div>
+                      </td>
+                      <td
+                        className="max-w-[180px] truncate whitespace-nowrap px-2 font-medium text-foreground"
+                        title={l.name}
+                      >
+                        {l.name}
+                      </td>
+                      <td className="whitespace-nowrap px-2 font-mono text-muted-foreground">
+                        {l.mode === "socks5" ? "SOCKS5" : "Forward"}
+                      </td>
+                      <td
+                        className="max-w-[140px] truncate whitespace-nowrap px-2 font-mono text-foreground tabular-nums"
+                        title={listenAddr}
+                      >
+                        {listenAddr}
+                      </td>
+                      <td
+                        className="max-w-[160px] truncate whitespace-nowrap px-2 font-mono text-muted-foreground tabular-nums"
+                        title={targetAddr}
+                      >
+                        {targetAddr}
+                      </td>
+                      <td className="whitespace-nowrap px-2 font-mono text-xs">
+                        {l.clientTls || l.upstreamTls ? (
+                          <span className="inline-flex items-center gap-1 text-foreground">
+                            <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span>
+                              {l.clientTls && l.upstreamTls
+                                ? "MITM"
+                                : l.clientTls
+                                  ? "Client"
+                                  : "Upstream"}
+                            </span>
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">Plain</span>
+                        )}
+                      </td>
+                      <td
+                        className="max-w-[120px] truncate whitespace-nowrap px-2 font-mono text-muted-foreground"
+                        title={framingText}
+                      >
+                        {framingText}
+                      </td>
+                      <td className="px-2">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          title={codecLabel}
+                          onClick={() => openListenerCodecModal(l)}
+                          className={cn(
+                            "h-6 max-w-[148px] gap-1.5 px-2 font-mono text-xs",
+                            l.codec?.enabled &&
+                              "border-foreground/35 bg-secondary text-foreground",
+                          )}
+                        >
+                          <KeyRound className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span className="truncate" title={codecLabel}>
+                            {codecLabel}
+                          </span>
+                        </Button>
+                      </td>
+                      <td className="whitespace-nowrap px-2 text-right font-mono tabular-nums text-foreground">
+                        {l.activeConnections} / {l.totalPackets}
+                      </td>
+                      <td className="whitespace-nowrap px-2 text-right">
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`Delete ${l.name}`}
+                          onClick={() => setListenerToDelete(l)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </>
+          )}
+        </TransportListenerWorkspace>
       )}
 
       {codecModal && (
@@ -2889,6 +1799,6 @@ export function TcpView({
         onTunStatusChange={onTunStatusChange}
         onNotifyError={onNotifyError}
       />
-    </div>
+    </TransportWorkbench>
   );
 }

@@ -453,7 +453,7 @@ let localLoggerConfig: LoggerConfigDto = {
   searchNegative: false,
 };
 let localOrganizerCollections: string[] = ["Inbox"];
-const previewProjects = createPreviewProjects(DEMO_ENTRIES);
+const previewProjects = createPreviewProjects(DEMO_ENTRIES, clearPreviewUdpHistory);
 const previewData = previewProjects.data;
 
 let localProxyOptions: ProxyOptionsDto = {
@@ -4447,7 +4447,28 @@ export const backend = {
 
   async tunUdpHistory(cursor?: Pick<UdpEvent, "id" | "timeMs">): Promise<UdpEvent[]> {
     if (isTauri()) return tauriInvoke("tun_udp_history", { fromId: cursor?.id, fromTimeMs: cursor?.timeMs });
-    return [];
+    const index = cursor ? previewUdpEvents.findIndex(row => row.id === cursor.id && row.timeMs === cursor.timeMs) : -1;
+    return previewUdpEvents.slice(0, index < 0 ? undefined : index + 1);
+  },
+
+  async tunUdpHistoryClear(): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("tun_udp_history_clear");
+    return clearPreviewUdpHistory();
+  },
+
+  async udpSendDemoPacket(): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("udp_send_demo_packet");
+    const id = (previewTunStatus.udpLatest ?? 0) + 1;
+    const payload = "Rust Suite UDP demo";
+    const sent: UdpEvent = {
+      id, timeMs: Date.now(), localPort: 49152, remotePort: 49153, remoteIp: "127.0.0.1",
+      bytes: payload.length, payloadBase64: btoa(payload), inbound: false, outcome: "sent",
+    };
+    const received: UdpEvent = { ...sent, id: id + 1, inbound: true, outcome: "received" };
+    previewUdpEvents = [received, sent, ...previewUdpEvents].slice(0, 2000);
+    previewTunStatus = { ...previewTunStatus, udpLatest: id + 1 };
+    emitLocal("tun-status-changed", { ...previewTunStatus });
+    return { ...previewTunStatus };
   },
 
   async udpSend(host: string, port: number, payloadBase64: string, timeoutMs = 1000): Promise<UdpSendResult> {
@@ -4460,8 +4481,12 @@ export const backend = {
     return [];
   },
 
-  async udpListenerAdd(bindHost: string, bindPort: number, targetHost: string, targetPort: number): Promise<UdpListenerDto> {
-    return tauriInvoke("udp_listener_add", { bindHost, bindPort, targetHost, targetPort });
+  async udpListenerAdd(bindHost: string, bindPort: number, targetHost: string, targetPort: number, name?: string): Promise<UdpListenerDto> {
+    return tauriInvoke("udp_listener_add", { bindHost, bindPort, targetHost, targetPort, name });
+  },
+
+  async udpListenerSetActive(id: number, active: boolean): Promise<UdpListenerDto> {
+    return tauriInvoke("udp_listener_set_active", { id, active });
   },
 
   async udpListenerRemove(id: number): Promise<void> {
@@ -6224,6 +6249,13 @@ let previewMcpLogs: McpLogEntryDto[] = [
 ];
 let previewCaTrustedInOs = false;
 let previewAutoBypassedHosts: string[] = [];
+function clearPreviewUdpHistory(): TunStatusDto {
+  previewUdpEvents = [];
+  previewTunStatus = { ...previewTunStatus, udpLatest: 0, historyEpoch: (previewTunStatus.historyEpoch ?? 0) + 1 };
+  emitLocal("tun-status-changed", { ...previewTunStatus });
+  return { ...previewTunStatus };
+}
+let previewUdpEvents: UdpEvent[] = [];
 let previewTunStatus: TunStatusDto = {
   supported: true,
   platform: "macos",

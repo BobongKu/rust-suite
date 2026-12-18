@@ -1,22 +1,24 @@
 import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
+import { DirectionBadge, ProtocolBadge } from "@/components/workbench/PacketInspectionPane";
 import type { UdpEvent } from "@/bridge/types";
 import { DataGridTable, DataGridTh, useDataGridColumns } from "@/components/workbench/DataGrid";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 const columns = [
-  { id: "id", defaultWidth: 54, align: "right" },
-  { id: "time", defaultWidth: 106 },
-  { id: "direction", defaultWidth: 98 },
-  { id: "local", defaultWidth: 80, align: "right" },
-  { id: "remote", defaultWidth: 164 },
-  { id: "bytes", defaultWidth: 76, align: "right" },
-  { id: "result", defaultWidth: 172 },
+  { id: "id", defaultWidth: 50, minWidth: 44, align: "right" },
+  { id: "time", defaultWidth: 84, minWidth: 64 },
+  { id: "local", defaultWidth: 66, minWidth: 52, align: "right" },
+  { id: "direction", defaultWidth: 78, minWidth: 64 },
+  { id: "process", defaultWidth: 172, minWidth: 92 },
+  { id: "remote", defaultWidth: 192, minWidth: 100 },
+  { id: "protocol", defaultWidth: 148, minWidth: 96 },
+  { id: "result", defaultWidth: 340, minWidth: 120 },
+  { id: "bytes", defaultWidth: 84, minWidth: 60, align: "right" },
 ] as const;
 
-const clock = new Intl.DateTimeFormat("en-GB", {
+export const clock = new Intl.DateTimeFormat("en-GB", {
   hour: "2-digit",
   minute: "2-digit",
   second: "2-digit",
@@ -41,20 +43,12 @@ export function target(row: UdpEvent) {
   return row.remoteIp ? `${row.remoteIp}:${row.remotePort ?? "—"}` : String(row.remotePort ?? "—");
 }
 
-export function Direction({ row }: { row: UdpEvent }) {
-  const { t } = useI18n();
-  const Arrow = row.inbound ? ArrowDownLeft : ArrowUpRight;
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 align-middle whitespace-nowrap",
-        row.inbound ? "font-medium text-muted-foreground" : "font-semibold",
-      )}
-    >
-      <Arrow className="size-3.5 shrink-0" aria-hidden="true" />
-      {row.inbound ? t("udp.in") : t("udp.out")}
-    </span>
-  );
+export function processLabel(row: UdpEvent, unknown: string) {
+  return row.process ? `${row.process.name} (${row.process.pid})` : unknown;
+}
+
+export function direction(row: UdpEvent) {
+  return row.inbound ? "S->C" : "C->S";
 }
 
 export function Result({ row }: { row: UdpEvent }) {
@@ -74,13 +68,14 @@ export function Result({ row }: { row: UdpEvent }) {
 
 interface Props {
   rows: UdpEvent[];
+  showProcess: boolean;
   selected: UdpEvent;
   onSelect: (row: UdpEvent) => void;
 }
 
-export function DatagramTable({ rows, selected, onSelect }: Props) {
+export function DatagramTable({ rows, selected, onSelect, showProcess }: Props) {
   const { t, formatNumber } = useI18n();
-  const grid = useDataGridColumns("udp.history", columns);
+  const grid = useDataGridColumns("udp.history", columns, { process: showProcess });
   const scroll = React.useRef<HTMLDivElement>(null);
   const virtual = useVirtualizer({
     count: rows.length,
@@ -101,8 +96,10 @@ export function DatagramTable({ rows, selected, onSelect }: Props) {
     direction: t("tcp.colDirection"),
     local: t("udp.local"),
     remote: t("tcp.colTarget"),
+    process: t("tcp.colProcess"),
     bytes: t("tcp.colLength"),
     result: t("udp.result"),
+    protocol: t("tcp.colProtocol"),
   };
 
   function handleKey(event: React.KeyboardEvent<HTMLTableRowElement>, index: number) {
@@ -120,8 +117,8 @@ export function DatagramTable({ rows, selected, onSelect }: Props) {
   }
 
   return (
-    <div ref={scroll} className="rs-grid-scroll h-full overflow-auto overscroll-contain">
-      <DataGridTable grid={grid} className="min-w-[max(100%,47rem)]">
+    <div ref={scroll} className="rs-grid-scroll h-full overflow-auto scroll-pt-8 overscroll-contain">
+      <DataGridTable grid={grid}>
         <thead>
           <tr>
             {grid.visibleColumns.map((col, i) => (
@@ -145,9 +142,16 @@ export function DatagramTable({ rows, selected, onSelect }: Props) {
             const cells = {
               id: row.id,
               time: clock.format(row.timeMs),
-              direction: <Direction row={row} />,
+              direction: <DirectionBadge direction={direction(row)} />,
+              protocol: <ProtocolBadge protocol="udp" />,
               local: row.localPort ?? "—",
               remote: target(row),
+              process: row.process ? (
+                <span className="inline-flex max-w-full items-center gap-1 truncate">
+                  <span className="truncate text-foreground/90">{row.process.name || "PID"}</span>
+                  <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.process.pid}</span>
+                </span>
+              ) : <span className="opacity-45" aria-label={t("udp.unknownProcess")}>—</span>,
               bytes: row.bytes == null ? "—" : `${formatNumber(row.bytes)} B`,
               result: <Result row={row} />,
             };
@@ -165,19 +169,21 @@ export function DatagramTable({ rows, selected, onSelect }: Props) {
               >
                 {grid.visibleColumns.map((col) => {
                   const cell = cells[col.id];
+                  const titles = {
+                    result: t(`udp.${row.outcome}`),
+                    process: processLabel(row, t("udp.unknownProcess")),
+                    protocol: "UDP",
+                    direction: direction(row),
+                  };
                   return (
                     <td
                       key={col.id}
-                      title={
-                        col.id === "result"
-                          ? t(`udp.${row.outcome}`)
-                          : String(col.id === "direction" ? t(row.inbound ? "udp.in" : "udp.out") : cell)
-                      }
+                      title={col.id in titles ? titles[col.id as keyof typeof titles] : String(cell)}
                       className={cn(
                         "truncate px-2.5 tabular-nums",
                         col.align === "right" && "text-right",
-                        col.id !== "direction" && col.id !== "result" && "font-mono",
-                        (col.id === "time" || col.id === "id") && "text-muted-foreground",
+                        col.id !== "direction" && "font-mono",
+                        ["time", "id", "local", "bytes", "process"].includes(col.id) && "text-muted-foreground",
                       )}
                     >
                       {cell}

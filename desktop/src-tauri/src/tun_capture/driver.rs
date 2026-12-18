@@ -67,11 +67,16 @@ impl MonitoredDriver {
     pub fn watch_outbound(&mut self, expected: OutboundInterface) {
         let (stop, wait) = std::sync::mpsc::channel();
         let (notify, failure) = std::sync::mpsc::channel();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let adapter = self.inner.name().to_owned();
         let worker = std::thread::Builder::new().name("tun-route-watch".into()).spawn(move || loop {
             if detect_default_outbound_interface().as_ref() != Some(&expected) {
                 let _ = notify.send(format!("Default IPv4 interface changed or disconnected (was {}). Restart TUN.", expected.name));
+                break;
+            }
+            #[cfg(target_os = "macos")]
+            if let Err(error) = super::macos::validate_active_routes(&adapter, &expected.name) {
+                let _ = notify.send(format!("IPv4 routes changed: {error}. Restart TUN."));
                 break;
             }
             #[cfg(windows)]

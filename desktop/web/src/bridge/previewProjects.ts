@@ -36,7 +36,7 @@ function formatPreviewDateTime(ms: number): string {
 }
 
 // Each preview workbench owns its in-memory session. Only explicit saves write the project map.
-export function createPreviewProjects(demoEntries: HttpEntry[]) {
+export function createPreviewProjects(demoEntries: HttpEntry[], onProjectSwitch?: () => void) {
   const data: Pick<PreviewStoredProject, "entries" | "wsFrames" | "scopeRules" | "organizerItems"> = {
     entries: [...demoEntries],
     wsFrames: [],
@@ -218,6 +218,7 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
   }
 
   function previewStartTemporary(_pauseIntercept: boolean): ProjectOpenResultDto {
+    onProjectSwitch?.();
     data.entries = [...demoEntries];
     data.wsFrames = [];
     previewWorkspaceState = null;
@@ -263,6 +264,7 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
     };
     map[normalized] = stored;
     savePreviewProjectsMap(map);
+    onProjectSwitch?.();
     data.entries = stored.entries;
     data.wsFrames = stored.wsFrames;
     const size = JSON.stringify(stored).length;
@@ -305,6 +307,7 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
         (stored.workspaceState !== null && (typeof stored.workspaceState !== "object" || Array.isArray(stored.workspaceState)))) {
       throw new Error("Invalid project file.");
     }
+    onProjectSwitch?.();
     data.entries = [...stored.entries];
     data.wsFrames = [...stored.wsFrames];
     data.scopeRules = [...stored.scopeRules];

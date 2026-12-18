@@ -8,7 +8,10 @@
 
 use std::net::SocketAddr;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(target_os = "macos")]
+pub mod macos_udp;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClientProcess {
     pub pid: u32,
     pub name: String,
@@ -124,7 +127,7 @@ mod macos {
         i32::from_ne_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
     }
 
-    fn process_display_name(pid: i32) -> String {
+    pub(super) fn process_display_name(pid: i32) -> String {
         // Prefer full executable path basename (e.g. "Google Chrome Helper" -> "Google Chrome",
         // "python3.12" -> "python3.12") because proc_name truncates at 16/32 bytes.
         let mut path_buf = [0u8; 4096];

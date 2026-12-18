@@ -14,6 +14,8 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct UdpListenerDto {
     id: u64,
+    name: String,
+    active: bool,
     bind_addr: String,
     target_addr: String,
     relay_errors: u64,
@@ -22,6 +24,12 @@ pub struct UdpListenerDto {
 
 struct Listener {
     info: Arc<Mutex<UdpListenerDto>>,
+    bind: SocketAddr,
+    target: SocketAddr,
+    worker: Option<RelayWorker>,
+}
+
+struct RelayWorker {
     stop: Arc<AtomicBool>,
     worker: thread::JoinHandle<()>,
 }
@@ -98,20 +106,39 @@ fn relay_error(info: &Mutex<UdpListenerDto>, reason: &str, error: Option<&std::i
 }
 
 #[tauri::command]
-pub fn udp_listener_add(bind_host: String, bind_port: u16, target_host: String, target_port: u16) -> Result<UdpListenerDto, String> {
+pub fn udp_listener_add(
+    bind_host: String,
+    bind_port: u16,
+    target_host: String,
+    target_port: u16,
+    name: Option<String>,
+) -> Result<UdpListenerDto, String> {
     let bind = address(&bind_host, bind_port)?;
     let target = address(&target_host, target_port)?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let info = UdpListenerDto {
+        id,
+        name: name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty())
+            .unwrap_or_else(|| format!("UDP :{bind_port}")),
+        active: false,
+        bind_addr: bind.to_string(),
+        target_addr: target.to_string(),
+        relay_errors: 0,
+        last_error: None,
+    };
+    let mut listener = Listener { info: Arc::new(Mutex::new(info)), bind, target, worker: None };
+    let mut registry = listeners().lock().unwrap();
+    let started = listener.set_active(true)?;
+    registry.insert(id, listener);
+    Ok(started)
+}
+
+fn start_relay(bind: SocketAddr, target: SocketAddr, diagnostics: Arc<Mutex<UdpListenerDto>>) -> Result<RelayWorker, String> {
     let socket = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
     socket.set_nonblocking(true).map_err(|e| e.to_string())?;
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = Arc::clone(&stop);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let info = UdpListenerDto {
-        id, bind_addr: socket.local_addr().map_err(|e| e.to_string())?.to_string(),
-        target_addr: target.to_string(), relay_errors: 0, last_error: None,
-    };
-    let shared = Arc::new(Mutex::new(info.clone()));
-    let diagnostics = Arc::clone(&shared);
+    let id = diagnostics.lock().unwrap().id;
     let worker = thread::Builder::new().name(format!("rustsuite-udp-{id}")).spawn(move || {
         let mut clients: HashMap<SocketAddr, (UdpSocket, Instant)> = HashMap::new();
         let mut buf = vec![0u8; 65_507];
@@ -171,23 +198,45 @@ pub fn udp_listener_add(bind_host: String, bind_port: u16, target_host: String, 
             thread::sleep(Duration::from_millis(2));
         }
     }).map_err(|e| e.to_string())?;
-    listeners().lock().unwrap().insert(id, Listener { info: shared, stop, worker });
-    Ok(info)
+    Ok(RelayWorker { stop, worker })
+}
+
+impl Listener {
+    fn set_active(&mut self, active: bool) -> Result<UdpListenerDto, String> {
+        if active && self.worker.is_none() {
+            self.worker = Some(start_relay(self.bind, self.target, Arc::clone(&self.info))?);
+        } else if !active {
+            self.stop();
+        }
+        let mut info = self.info.lock().unwrap();
+        info.active = self.worker.is_some();
+        Ok(info.clone())
+    }
+
+    fn stop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.stop.store(true, Ordering::Relaxed);
+            let _ = worker.worker.join();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn udp_listener_set_active(id: u64, active: bool) -> Result<UdpListenerDto, String> {
+    let mut registry = listeners().lock().unwrap();
+    registry.get_mut(&id).ok_or("UDP listener not found")?.set_active(active)
 }
 
 #[tauri::command]
 pub fn udp_listener_remove(id: u64) -> Result<(), String> {
-    let listener = listeners().lock().unwrap().remove(&id).ok_or("UDP listener not found")?;
-    listener.stop.store(true, Ordering::Relaxed);
-    let _ = listener.worker.join();
+    let mut registry = listeners().lock().unwrap();
+    registry.remove(&id).ok_or("UDP listener not found")?.stop();
     Ok(())
 }
 
 pub fn stop_all() {
-    let drained: Vec<_> = listeners().lock().unwrap().drain().map(|(_, v)| v).collect();
-    for listener in drained {
-        listener.stop.store(true, Ordering::Relaxed);
-        let _ = listener.worker.join();
+    for (_, mut listener) in listeners().lock().unwrap().drain() {
+        listener.stop();
     }
 }
 
@@ -215,7 +264,23 @@ mod tests {
         let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
         let listen_port = probe.local_addr().unwrap().port();
         drop(probe);
-        let listener = udp_listener_add("127.0.0.1".into(), listen_port, "127.0.0.1".into(), server_port).unwrap();
+        let listener = udp_listener_add(
+            "127.0.0.1".into(), listen_port, "127.0.0.1".into(), server_port, Some("Local DNS".into()),
+        ).unwrap();
+        assert!(listener.active);
+        let paused = udp_listener_set_active(listener.id, false).unwrap();
+        assert!(!paused.active);
+        assert_eq!(paused.name, "Local DNS");
+        let occupied = UdpSocket::bind(("127.0.0.1", listen_port)).unwrap();
+        assert!(udp_listener_set_active(listener.id, true).is_err());
+        assert!(!udp_listeners_list().iter().find(|row| row.id == listener.id).unwrap().active);
+        drop(occupied);
+        let resumed = udp_listener_set_active(listener.id, true).unwrap();
+        assert!(resumed.active);
+        assert_eq!(resumed.id, listener.id);
+        assert_eq!(resumed.bind_addr, listener.bind_addr);
+        assert_eq!(resumed.target_addr, listener.target_addr);
+        assert_eq!(resumed.name, listener.name);
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         client.send_to(b"world", ("127.0.0.1", listen_port)).unwrap();

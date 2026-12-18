@@ -1425,6 +1425,7 @@ export interface UdpEvent {
   outcome: "sent" | "received" | "policyDrop" | "fragment" | "invalid"
     | "bindError" | "sendError" | "receiveError" | "writeError";
   remoteIp?: string | null;
+  process?: { pid: number; name: string } | null;
   payloadBase64?: string | null;
 }
 
@@ -1437,6 +1438,8 @@ export interface UdpSendResult {
 
 export interface UdpListenerDto {
   id: number;
+  name: string;
+  active: boolean;
   bindAddr: string;
   targetAddr: string;
   relayErrors?: number;

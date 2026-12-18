@@ -1,4 +1,5 @@
 //! In-memory relay diagnostics retain up to 2,000 rows with a remote IP and a 96-byte payload preview.
+use rustsuite_core::core::process_lookup::ClientProcess;
 use serde::{Deserialize, Serialize};
 use base64::Engine as _;
 use std::collections::VecDeque;
@@ -32,6 +33,8 @@ pub struct UdpEvent {
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<ClientProcess>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_base64: Option<String>,
 }
@@ -70,22 +73,25 @@ impl UdpLog {
             bytes,
             outcome,
             remote_ip: None,
+            process: None,
             payload_base64: None,
         });
     }
 
     pub fn record_datagram(
         &mut self, inbound: bool, local_port: u16, remote_port: u16,
-        remote_ip: std::net::Ipv4Addr, payload: &[u8], outcome: Outcome,
+        remote_ip: std::net::Ipv4Addr, payload: &[u8], outcome: Outcome, process: Option<ClientProcess>,
     ) {
         self.record(inbound, Some(local_port), Some(remote_port), Some(payload.len()), outcome);
         if let Some(row) = self.rows.back_mut() {
+            row.process = process;
             row.remote_ip = Some(remote_ip.to_string());
             row.payload_base64 = Some(base64::engine::general_purpose::STANDARD.encode(&payload[..payload.len().min(96)]));
         }
     }
 
-    pub fn push(&mut self, event: UdpEvent) {
+    pub fn push(&mut self, mut event: UdpEvent) {
+        event.id = event.id.max(self.latest.saturating_add(1));
         self.latest = event.id;
         if self.rows.len() == HISTORY_LIMIT {
             self.rows.pop_front();

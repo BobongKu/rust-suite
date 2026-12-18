@@ -1384,7 +1384,12 @@ export default function App() {
         )}
 
         {activeTool === "udp" && (
-          <UdpView key={`${projectEpoch}-${tunStatus.historyEpoch ?? 0}`} status={tunStatus} onStatusChange={setTunStatus} />
+          <UdpView
+            key={projectEpoch}
+            certificateTrusted={mcpStatus.osCaTrustSupported ? mcpStatus.caTrustedInOs : undefined}
+            status={tunStatus}
+            onStatusChange={setTunStatus}
+          />
         )}
         {activeTool === "tcp" && (
           <TcpView

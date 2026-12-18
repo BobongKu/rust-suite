@@ -218,6 +218,38 @@ fn ensure_no_route_conflict(snapshot: &str) -> io::Result<()> {
     Ok(())
 }
 
+// IP_BOUND_IF uses the scoped /1 routes even after DHCP changes the default
+// gateway on the same NIC. Check both halves of both paths while capturing.
+pub(super) fn validate_active_routes(tun: &str, physical: &str) -> io::Result<()> {
+    let gateway = detect_gateway_for_interface(physical)
+        .ok_or_else(|| io::Error::other(format!("No IPv4 gateway on {physical}")))?;
+    check_split_routes(&routes_snapshot()?, tun, physical, &gateway)
+}
+
+fn check_split_routes(snapshot: &str, tun: &str, physical: &str, gateway: &str) -> io::Result<()> {
+    let mut captured = [false; 2];
+    let mut outbound = [false; 2];
+    for line in snapshot.lines() {
+        let mut fields = line.split_whitespace();
+        let Some((network, 1)) = fields.next().and_then(parse_destination) else { continue };
+        let (Some(hop), Some(flags), Some(iface)) = (fields.next(), fields.next(), fields.next()) else {
+            return Err(io::Error::other(format!("Incomplete IPv4 split route: {line}")));
+        };
+        let half = usize::from(network.octets()[0] >= 128);
+        if !flags.contains('I') && iface == tun {
+            captured[half] = true;
+        } else if flags.contains('I') && iface == physical && flags.contains('2') && hop == gateway {
+            outbound[half] = true;
+        } else if !flags.contains('I') || iface == physical {
+            return Err(io::Error::other(format!("IPv4 split route changed: {line}")));
+        }
+    }
+    if captured != [true; 2] || outbound != [true; 2] {
+        return Err(io::Error::other(format!("Missing IPv4 split route on {tun} or {physical}")));
+    }
+    Ok(())
+}
+
 // Only a locked, root-owned journal and an exact, protocol-tagged kernel route
 // together authorize cleanup. Replaced routes and routes from old unmarked versions
 // stay in place. The flock is released by the kernel if the helper is killed.
@@ -502,14 +534,14 @@ impl TunDriver for MacUtunDriver {
     fn teardown(&mut self) {
         // Closing the utun fd removes its interface-bound routes. Only physical
         // scoped routes need separate recovery, including after a previous crash.
+        if self.fd >= 0 {
+            unsafe { libc::close(self.fd) };
+            self.fd = -1;
+        }
         if let Some(mut routes) = self.scoped_routes.take() {
             if let Err(error) = routes.recover() {
                 eprintln!("TUN route cleanup will be retried at next start: {error}");
             }
-        }
-        if self.fd >= 0 {
-            unsafe { libc::close(self.fd) };
-            self.fd = -1;
         }
     }
 }
@@ -566,6 +598,20 @@ fn run_mac_route(args: &[&str]) -> io::Result<(MacRouteOutcome, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_both_capture_and_scoped_routes_after_network_changes() {
+        let table = "0/1 utun7 USc utun7\n128.0/1 utun7 USc utun7\n\
+                     0/1 192.0.2.1 UGScI2 en0\n128.0/1 192.0.2.1 UGScI2 en0";
+        let validate = |routes: &str, gw| check_split_routes(routes, "utun7", "en0", gw);
+        assert!(validate(table, "192.0.2.1").is_ok());
+        assert!(validate(table, "192.0.2.99").is_err());
+        for missing in table.lines() {
+            assert!(validate(&table.replace(missing, ""), "192.0.2.1").is_err());
+        }
+        assert!(validate(&table.replace("USc utun7", "USc utun8"), "192.0.2.1").is_err());
+        assert!(validate(&table.replace("UGScI2", "UGScI"), "192.0.2.1").is_err());
+    }
 
     #[test]
     fn netstat_shortened_prefixes_are_checked_before_setup() {

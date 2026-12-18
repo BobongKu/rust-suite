@@ -184,6 +184,8 @@ pub struct TunStack {
     iface: Interface,
     sockets: SocketSet<'static>,
     flows: HashMap<TcpFlowKey, ActiveTcpFlow>,
+    #[cfg(target_os = "macos")]
+    udp_owners: process_lookup::macos_udp::UdpOwners,
     udp_nat: HashMap<(Ipv4Addr, u16), UdpNatEntry>,
     udp_fragments: HashMap<(Ipv4Addr, Ipv4Addr, u16), UdpFragments>,
     dns_cache: HashMap<Ipv4Addr, DnsHint>,
@@ -222,6 +224,8 @@ impl TunStack {
             iface,
             sockets: SocketSet::new(vec![]),
             flows: HashMap::new(),
+            #[cfg(target_os = "macos")]
+            udp_owners: Default::default(),
             udp_nat: HashMap::new(),
             udp_fragments: HashMap::new(),
             dns_cache: HashMap::new(),
@@ -326,6 +330,8 @@ impl TunStack {
         let mut did_work = false;
         let mut pkt_buf = [0u8; TUN_MTU + 64];
 
+        #[cfg(target_os = "macos")]
+        self.udp_owners.begin_batch();
         self.expire_udp_fragments(Instant::now());
 
         // 1. Drain up to 64 inbound IP packets from TUN
@@ -520,8 +526,12 @@ impl TunStack {
             return;
         }
         let payload = &pkt[ihl + 8..ihl + udp_len];
-        let mut record = |outcome| {
-            self.udp_log.record_datagram(false, src_port, dst_port, dst_ip, payload, outcome);
+        #[cfg(target_os = "macos")]
+        let process = self.udp_owners.lookup(SocketAddrV4::new(src_ip, src_port), SocketAddrV4::new(dst_ip, dst_port));
+        #[cfg(not(target_os = "macos"))]
+        let process = None;
+        let record = |outcome| {
+            self.udp_log.record_datagram(false, src_port, dst_port, dst_ip, payload, outcome, process);
         };
 
         // Drop UDP 443 (QUIC / HTTP3) with instant ICMPv4 Port Unreachable -> Chrome falls back to TCP:443!
@@ -651,11 +661,16 @@ impl TunStack {
                             &buf[..n],
                             mtu,
                         );
+                        // A DNS client can close its socket as soon as the reply is injected.
+                        #[cfg(target_os = "macos")]
+                        let process = self.udp_owners.lookup(SocketAddrV4::new(entry.client_ip, entry.client_port), remote);
+                        #[cfg(not(target_os = "macos"))]
+                        let process = None;
                         let ok = !packets.is_empty()
                             && packets.iter().all(|pkt| driver.write_packet(pkt).is_ok());
                         self.udp_log.record_datagram(
                             true, entry.client_port, remote.port(), *remote.ip(), &buf[..n],
-                            if ok { Outcome::Received } else { Outcome::WriteError },
+                            if ok { Outcome::Received } else { Outcome::WriteError }, process,
                         );
                     }
                     Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -1751,9 +1766,11 @@ mod tests {
         server.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let local = Ipv4Addr::LOCALHOST;
         let port = server.local_addr().unwrap().port();
-        let pkt = build_ipv4_udp_packet(TUN_LOCAL_IP, 51234, local, port, b"ping").unwrap();
+        let client = UdpSocket::bind((local, 0)).unwrap();
+        client.connect((local, port)).unwrap();
+        let pkt = build_ipv4_udp_packet(local, client.local_addr().unwrap().port(), local, port, b"ping").unwrap();
         // Invoke the relay directly so this test never leaves loopback.
-        stack.handle_inbound_udp(&pkt, 20, TUN_LOCAL_IP, local, &mut drv);
+        stack.handle_inbound_udp(&pkt, 20, local, local, &mut drv);
         let (_, peer) = server.recv_from(&mut [0; 4]).unwrap();
         let payload: Vec<_> = (0..8192).map(|n| (n % 251) as u8).collect();
         server.send_to(&payload, peer).unwrap();
@@ -1771,6 +1788,10 @@ mod tests {
         assert_eq!(rows[1].outcome, Outcome::Received);
         assert_eq!(rows[1].bytes, Some(payload.len()));
         assert_eq!(rows[1].remote_port, Some(port));
+        #[cfg(target_os = "macos")]
+        for row in rows {
+            assert_eq!(row.process.as_ref().map(|p| p.pid), Some(std::process::id()));
+        }
     }
 
     #[test]

@@ -14,7 +14,7 @@ pub mod windows;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1464,6 +1464,59 @@ pub fn tun_udp_history(state: State<'_, Arc<AppState>>, from_id: Option<u64>, fr
 }
 
 #[tauri::command]
+pub fn tun_udp_history_clear(state: State<'_, Arc<AppState>>) -> TunStatusDto {
+    clear_project_udp_history(&state);
+    current_tun_status(&state)
+}
+
+fn exchange_udp_demo(payload: &[u8]) -> std::io::Result<(u16, u16)> {
+    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let echo = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let local = client.local_addr()?;
+    let remote = echo.local_addr()?;
+    client.connect(remote)?;
+    echo.connect(local)?;
+    let mut buffer = [0; 128];
+    for (sender, receiver) in [(&client, &echo), (&echo, &client)] {
+        receiver.set_read_timeout(Some(Duration::from_secs(1)))?;
+        sender.send(payload)?;
+        let received = receiver.recv(&mut buffer)?;
+        if &buffer[..received] != payload {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "UDP loopback payload mismatch"));
+        }
+    }
+    Ok((local.port(), remote.port()))
+}
+
+fn send_udp_demo_packet(state: &AppState) -> Result<TunStatusDto, String> {
+    let epoch = state.tun.inner.lock().unwrap().history_epoch;
+    let payload = b"Rust Suite UDP demo";
+    let (local, remote) = exchange_udp_demo(payload).map_err(|e| format!("UDP loopback: {e}"))?;
+    let mut g = state.tun.inner.lock().unwrap();
+    if g.history_epoch == epoch {
+        let process = rustsuite_core::core::process_lookup::ClientProcess {
+            name: "Rust Suite".into(),
+            pid: std::process::id(),
+        };
+        for (inbound, outcome) in [(false, udp::Outcome::Sent), (true, udp::Outcome::Received)] {
+            g.udp.record_datagram(inbound, local, remote, Ipv4Addr::LOCALHOST, payload, outcome, Some(process.clone()));
+        }
+    }
+    drop(g);
+    let status = current_tun_status(state);
+    state.tun.emit_status(&status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn udp_send_demo_packet(state: State<'_, Arc<AppState>>) -> Result<TunStatusDto, String> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || send_udp_demo_packet(&state))
+        .await
+        .map_err(|e| format!("UDP loopback task failed: {e}"))?
+}
+
+#[tauri::command]
 pub fn tun_status(state: State<'_, Arc<AppState>>) -> TunStatusDto {
     current_tun_status(&state)
 }
@@ -1537,7 +1590,8 @@ mod tests {
             }, driver::TUN_MTU,
         );
         for _ in 0..2_000 {
-            stack.udp_log.record_datagram(false, 51000, 53, Ipv4Addr::new(8, 8, 8, 8), &[42; 96], udp::Outcome::Sent);
+            stack.udp_log.record_datagram(false, 51000, 53, Ipv4Addr::new(8, 8, 8, 8), &[42; 96], udp::Outcome::Sent,
+                Some(rustsuite_core::core::process_lookup::ClientProcess { pid: 321, name: "example".into() }));
         }
         let mut heartbeat = Vec::new();
         append_final_heartbeats(&mut heartbeat, "test", &mut stack, 4).unwrap();
@@ -1637,6 +1691,28 @@ mod tests {
         assert_eq!(g.udp.rows.len(), 2_000);
         assert_eq!(g.udp.rows.front().unwrap().id, 2);
         assert_eq!(g.udp.rows.back().unwrap().outcome, udp::Outcome::WriteError);
+    }
+
+    #[test]
+    fn loopback_udp_demo_records_both_directions_and_clears() {
+        let state = crate::project::project_tests::make_test_state();
+        let status = send_udp_demo_packet(&state).unwrap();
+        assert_eq!(status.udp_latest, 2);
+        {
+            let mut g = state.tun.inner.lock().unwrap();
+            let rows = g.udp.history_from(None);
+            assert_eq!(rows[0].outcome, udp::Outcome::Received);
+            assert_eq!(rows[1].outcome, udp::Outcome::Sent);
+            assert_eq!(rows[0].local_port, rows[1].local_port);
+            assert_eq!(rows[0].process.as_ref().unwrap().pid, std::process::id());
+            assert_eq!(rows[0].remote_ip.as_deref(), Some("127.0.0.1"));
+            assert_eq!(rows[0].payload_base64, rows[1].payload_base64);
+            // The helper has its own sequence and can deliver an earlier ID after a demo.
+            g.udp.push(rows[1].clone());
+            assert_eq!(g.udp.history_from(Some((2, rows[0].time_ms)))[0].id, 3);
+        }
+        clear_project_udp_history(&state);
+        assert_eq!(current_tun_status(&state).udp_latest, 0);
     }
 
     #[test]
