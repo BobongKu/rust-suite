@@ -17,10 +17,7 @@ import type {
   MemoryStatsDto,
   OrganizerItemDto,
   ProjectOpenResultDto,
-  ProjectSessionDto,
-  ProjectStartupInfoDto,
   ProxyStatusDto,
-  RecentProjectDto,
   ScopeRuleDto,
   TcpCodecConfigDto,
   TcpCodecProfileDto,
@@ -35,11 +32,14 @@ import type {
 import { createDefaultTcpCodec } from "@/lib/tcpCodecHelpers";
 import { WorkbenchShell, type BottomDrawerTab } from "@/components/workbench/WorkbenchShell";
 import { CommandPalette } from "@/components/workbench/CommandPalette";
-import { SettingsDialog } from "@/components/workbench/SettingsDialog";
 import {
   ProjectSaveAsDialog,
   ProjectStartupScreen,
-} from "@/components/workbench/ProjectStartupScreen";
+  ProjectLeaveDialog,
+  useProjectSession,
+  useProjectPersistence,
+  useProjectShortcuts,
+} from "@/features/projects";
 import type { MessageContextActions } from "@/components/workbench/MessageViewer";
 import { ProxyView } from "@/tools/ProxyView";
 import { TcpView } from "@/tools/TcpView";
@@ -56,6 +56,10 @@ import {
   SequencerView,
   type SequencerRequestItem,
 } from "@/tools/SequencerAndCollaborator";
+
+const SettingsDialog = React.lazy(() =>
+  import("@/features/settings/SettingsDialog").then(({ SettingsDialog }) => ({ default: SettingsDialog })),
+);
 
 interface MinimalExchange {
   id?: number;
@@ -177,19 +181,15 @@ export default function App() {
   const [activeTool, setActiveTool] = React.useState<ToolId>("proxy");
   const [unreadTools, setUnreadTools] = React.useState<Partial<Record<ToolId, boolean>>>({});
   const [commandOpen, setCommandOpen] = React.useState(false);
-  const [settingsOpen, setSettingsOpen] = React.useState(false);
+  // Defer the settings bundle until first use, then retain the navigation state.
+  const [settingsOpen, setSettingsOpen] = React.useState<boolean | null>(null);
   const [settingsPage, setSettingsPage] = React.useState("tools.proxy");
   const [bottomDrawer, setBottomDrawer] = React.useState<BottomDrawerTab>(null);
 
-  // Startup project launcher & active saved session state
-  const [sessionReady, setSessionReady] = React.useState(false);
-  const [projectSwitcherOpen, setProjectSwitcherOpen] = React.useState(false);
-  const [saveAsOpen, setSaveAsOpen] = React.useState(false);
-  const [savingProject, setSavingProject] = React.useState(false);
-  const [startupInfo, setStartupInfo] = React.useState<ProjectStartupInfoDto | null>(null);
-  const [projectSession, setProjectSession] = React.useState<ProjectSessionDto | null>(null);
-  const [projectEpoch, setProjectEpoch] = React.useState(0);
-  const [recentProjects, setRecentProjects] = React.useState<RecentProjectDto[]>([]);
+  const {
+    sessionReady, projectEpoch, projectSession, setProjectSession, activate,
+    startupInfo, recentProjects, setRecentProjects, projectSwitcherOpen, setProjectSwitcherOpen,
+  } = useProjectSession();
 
   const cycleToolTabsMode = React.useCallback(() => {
     const order: ToolTabsMode[] = ["vertical", "text-icon", "text", "icon"];
@@ -396,20 +396,6 @@ export default function App() {
   const [sequencerRequests, setSequencerRequests] = React.useState<SequencerRequestItem[]>([]);
   const seqReqCounter = React.useRef(0);
 
-  // Load startup project launcher metadata (default dir, default name, recent projects)
-  React.useEffect(() => {
-    let alive = true;
-    void backend.projectStartupInfo().then((info) => {
-      if (!alive) return;
-      setStartupInfo(info);
-      setProjectSession(info.currentSession);
-      setRecentProjects(info.recentProjects);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
   React.useEffect(() => {
     if (!sessionReady || !projectSession) {
       document.title = "Rust Suite";
@@ -595,21 +581,10 @@ export default function App() {
     [makeDefaultRepeaterTabs, makeDefaultIntruderTabs],
   );
 
-  // Global workbench keyboard shortcuts (Cmd+K, Cmd+S, Cmd+Shift+S, Cmd+,, Ctrl+Shift+T/P/I/R/L/O, Ctrl+T)
-  const handleSaveProjectRef = React.useRef<() => void>(() => {});
+  // Global workbench keyboard shortcuts
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!sessionReady) return;
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        handleSaveProjectRef.current();
-        return;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "s") {
-        e.preventDefault();
-        setSaveAsOpen(true);
-        return;
-      }
+      if (!sessionReady || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setCommandOpen((o) => !o);
@@ -717,13 +692,6 @@ export default function App() {
   scopeRulesRef.current = scopeRules;
   const activeToolRef = React.useRef<ToolId>(activeTool);
   activeToolRef.current = activeTool;
-  const projectSessionRef = React.useRef<ProjectSessionDto | null>(projectSession);
-  projectSessionRef.current = projectSession;
-  const buildWorkspaceSnapshotRef = React.useRef(buildWorkspaceSnapshot);
-  buildWorkspaceSnapshotRef.current = buildWorkspaceSnapshot;
-  const savingProjectRef = React.useRef(savingProject);
-  savingProjectRef.current = savingProject;
-  const autoSaveInFlightRef = React.useRef(false);
 
   const trafficBatchRef = React.useRef<HttpEntry[]>([]);
   const trafficFlushTimerRef = React.useRef<number | null>(null);
@@ -1020,71 +988,12 @@ export default function App() {
     ]);
   }, []);
 
-  // Debounced workspace sync so Tauri exit auto-save always has latest tabs
-  const skipNextSyncRef = React.useRef(true);
-  React.useEffect(() => {
-    if (!sessionReady) return;
-    if (skipNextSyncRef.current) {
-      skipNextSyncRef.current = false;
-      return;
-    }
-    const handle = window.setTimeout(() => {
-      void backend.projectSyncWorkspace(buildWorkspaceSnapshot());
-      setProjectSession((prev) => (prev && prev.mode === "disk" ? { ...prev, dirty: true } : prev));
-    }, 900);
-    return () => window.clearTimeout(handle);
-  }, [sessionReady, buildWorkspaceSnapshot]);
-
-  // Periodic 30-second auto-save for disk projects with unsaved changes
-  React.useEffect(() => {
-    if (!sessionReady || projectSession?.mode !== "disk" || !projectSession?.autoSave) {
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setInterval(() => {
-      const cur = projectSessionRef.current;
-      if (
-        cancelled ||
-        autoSaveInFlightRef.current ||
-        savingProjectRef.current ||
-        !cur ||
-        cur.mode !== "disk" ||
-        !cur.autoSave ||
-        !cur.dirty
-      ) {
-        return;
-      }
-      const targetPath = cur.filePath;
-      autoSaveInFlightRef.current = true;
-      void backend
-        .projectSave(buildWorkspaceSnapshotRef.current())
-        .then((saved) => {
-          if (!cancelled && projectSessionRef.current?.filePath === targetPath) {
-            setProjectSession(saved);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          autoSaveInFlightRef.current = false;
-        });
-    }, 30000);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-    };
-  }, [sessionReady, projectSession?.mode, projectSession?.autoSave, projectSession?.filePath]);
-
   const handleProjectOpened = React.useCallback(
     (result: ProjectOpenResultDto) => {
       resetLiveBatches();
       clearEntryDetailCache();
-      skipNextSyncRef.current = true;
-      setProjectEpoch((n) => n + 1);
-      setProjectSession(result.session);
-      setRecentProjects(result.recentProjects);
+      activate(result);
       applyWorkspaceSnapshot(result.workspaceState);
-      setProjectSwitcherOpen(false);
-      setSessionReady(true);
       void refreshAll();
       pushAlert(
         "project",
@@ -1093,68 +1002,26 @@ export default function App() {
           : `Opened project ${result.session.name} (${result.session.filePath ?? ""})`,
       );
     },
-    [applyWorkspaceSnapshot, refreshAll, pushAlert, resetLiveBatches],
+    [activate, applyWorkspaceSnapshot, refreshAll, pushAlert, resetLiveBatches],
   );
 
-  const handleSaveProject = React.useCallback(async () => {
-    if (!projectSession || projectSession.mode !== "disk") {
-      setSaveAsOpen(true);
-      return;
-    }
-    if (savingProject) return;
-    setSavingProject(true);
-    try {
-      const saved = await backend.projectSave(buildWorkspaceSnapshot());
-      setProjectSession(saved);
-      const info = await backend.projectStartupInfo();
-      setStartupInfo(info);
-      setRecentProjects(info.recentProjects);
-      pushAlert("project", `Saved project ${saved.name}`);
-    } catch (err) {
-      pushAlert("project", `Failed to save project: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setSavingProject(false);
-    }
-  }, [projectSession, savingProject, buildWorkspaceSnapshot, pushAlert]);
+  const persistence = useProjectPersistence({
+    ready: sessionReady,
+    epoch: projectEpoch,
+    session: projectSession,
+    snapshot: buildWorkspaceSnapshot,
+    setSession: setProjectSession,
+    setRecents: setRecentProjects,
+    opened: handleProjectOpened,
+    notify: pushAlert,
+  });
+  const { save: handleSaveProject, saving: savingProject, changeSaveAs: setSaveAsOpen } = persistence;
+  useProjectShortcuts(sessionReady, handleSaveProject, setSaveAsOpen);
 
-  React.useEffect(() => {
-    handleSaveProjectRef.current = () => {
-      void handleSaveProject();
-    };
-  }, [handleSaveProject]);
+  const handleOpenRecentProject = (filePath: string) =>
+    persistence.open(() => backend.projectOpenDisk(filePath, true, false)).catch(persistence.showError);
 
-  const handleSaveProjectAs = React.useCallback(
-    async (name: string, filePath: string, autoSave: boolean) => {
-      const result = await backend.projectSaveAs(name, filePath, autoSave, buildWorkspaceSnapshot());
-      setProjectSession(result.session);
-      setRecentProjects(result.recentProjects);
-      pushAlert("project", `Saved project as ${result.session.filePath ?? result.session.name}`);
-    },
-    [buildWorkspaceSnapshot, pushAlert],
-  );
-
-  const handleOpenRecentProject = React.useCallback(
-    async (filePath: string) => {
-      try {
-        if (projectSession?.mode === "disk" && projectSession.autoSave && projectSession.dirty) {
-          await backend.projectSave(buildWorkspaceSnapshot());
-        }
-        const res = await backend.projectOpenDisk(filePath, true, false);
-        handleProjectOpened(res);
-      } catch (err) {
-        pushAlert("project", `Failed to open project: ${err instanceof Error ? err.message : String(err)}`);
-      }
-    },
-    [projectSession, buildWorkspaceSnapshot, handleProjectOpened, pushAlert],
-  );
-
-  const handleOpenProjectSwitcher = React.useCallback(() => {
-    void backend.projectStartupInfo().then((info) => {
-      setStartupInfo(info);
-      setRecentProjects(info.recentProjects);
-    });
-    setProjectSwitcherOpen(true);
-  }, []);
+  const handleOpenProjectSwitcher = () => setProjectSwitcherOpen(true);
 
   const handleLaunchBrowser = async () => {
     const err = await backend.launchBrowser();
@@ -1456,7 +1323,7 @@ export default function App() {
         startupInfo={startupInfo}
         dark={dark}
         onToggleTheme={toggleTheme}
-        onOpened={handleProjectOpened}
+        onOpen={persistence.open}
         onRecentsChanged={setRecentProjects}
       />
     );
@@ -1770,14 +1637,14 @@ export default function App() {
           startupInfo={startupInfo}
           dark={dark}
           onToggleTheme={toggleTheme}
-          onOpened={handleProjectOpened}
+          onOpen={persistence.open}
           onRecentsChanged={setRecentProjects}
           onCancel={() => setProjectSwitcherOpen(false)}
         />
       )}
 
       <ProjectSaveAsDialog
-        open={saveAsOpen}
+        open={persistence.saveAsOpen}
         onOpenChange={setSaveAsOpen}
         defaultDir={startupInfo?.defaultDir || "~/RustSuiteProjects"}
         initialName={
@@ -1786,26 +1653,29 @@ export default function App() {
             : startupInfo?.defaultProjectName || "rust-suite-session"
         }
         initialAutoSave={projectSession?.autoSave ?? true}
-        onSave={handleSaveProjectAs}
+        onSave={persistence.saveAs}
       />
 
-      <SettingsDialog
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        initialPage={settingsPage}
-        proxyStatus={proxyStatus}
-        dark={dark}
-        onToggleTheme={toggleTheme}
-        onLaunchBrowser={handleLaunchBrowser}
-        onProxyStatusChange={setProxyStatus}
-        onAlert={pushAlert}
-        onCharsetChanged={() => {
-          void backend.listHistory().then((hist) => {
-            knownEntryIdsRef.current = new Set(hist.map((e) => e.id));
-            setEntries(hist);
-          });
-        }}
-      />
+      <ProjectLeaveDialog {...persistence.prompt} />
+      {settingsOpen !== null && (
+        <React.Suspense fallback={null}>
+          <SettingsDialog
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            initialPage={settingsPage}
+            proxyStatus={proxyStatus}
+            onLaunchBrowser={handleLaunchBrowser}
+            onProxyStatusChange={setProxyStatus}
+            onAlert={pushAlert}
+            onCharsetChanged={() => {
+              void backend.listHistory().then((hist) => {
+                knownEntryIdsRef.current = new Set(hist.map((e) => e.id));
+                setEntries(hist);
+              });
+            }}
+          />
+        </React.Suspense>
+      )}
     </>
   );
 }

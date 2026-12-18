@@ -45,12 +45,12 @@ import {
   type HttpBodyHighlightKind,
   type SelectionConvertOp,
 } from "@/lib/http";
+import { usePreferences } from "@/lib/preferences";
 import {
   publishLiveByteSelection,
   registerLiveEditableRequest,
   unregisterLiveEditableRequest,
-  usePreferences,
-} from "@/lib/preferences";
+} from "@/lib/liveSelection";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -1480,13 +1480,16 @@ export function MessageViewer({
         handleCopyPrettified();
         return;
       }
-      if (!e.ctrlKey || e.metaKey || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (key === "s" && !e.shiftKey) {
+      if (e.defaultPrevented || e.nativeEvent.isComposing || e.altKey) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !e.shiftKey) {
         e.preventDefault();
+        e.stopPropagation();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-      } else if (e.key === ".") {
+        return;
+      }
+      if (!e.ctrlKey || e.metaKey) return;
+      if (e.key === ".") {
         e.preventDefault();
         jumpNext();
       } else if (e.key === ",") {

@@ -1,13 +1,9 @@
 import * as React from "react";
-import { isTauri } from "@/bridge/client";
+import { isTauri } from "@/bridge/runtime";
+import { loadCurrentWindow } from "@/bridge/window";
 import { IS_MAC } from "@/lib/platform";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-
-async function loadCurrentWindow() {
-  const { getCurrentWindow } = await import("@tauri-apps/api/window");
-  return getCurrentWindow();
-}
 
 /** True when running inside the native macOS Tauri desktop window (Overlay traffic lights). */
 export function isMacDesktopWindow(): boolean {
@@ -62,17 +58,6 @@ export function useMacTrafficLightInset(): boolean {
   }, [isMacApp]);
 
   return inset;
-}
-
-/**
- * Syncs native OS window theme (macOS traffic-light frame / Windows DWM border)
- * with the active Light/Dark palette.
- */
-export function syncNativeWindowTheme(dark: boolean): void {
-  if (!isTauri()) return;
-  void loadCurrentWindow()
-    .then((win) => win.setTheme(dark ? "dark" : "light"))
-    .catch(() => {});
 }
 
 interface WindowControlsProps {

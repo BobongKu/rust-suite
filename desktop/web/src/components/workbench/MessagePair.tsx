@@ -3,12 +3,12 @@ import { Columns2, Rows2, Square } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { backend } from "@/bridge/client";
 import { useI18n } from "@/lib/i18n";
+import { usePreferences } from "@/lib/preferences";
 import {
   publishLiveByteSelection,
   registerLiveEditableRequest,
   unregisterLiveEditableRequest,
-  usePreferences,
-} from "@/lib/preferences";
+} from "@/lib/liveSelection";
 import {
   ResizableHandle,
   ResizablePanel,

@@ -38,9 +38,6 @@ import type {
   OrganizerItemDto,
   PayloadPresetDto,
   PayloadProcessingRuleDto,
-  ProjectOpenResultDto,
-  ProjectSessionDto,
-  ProjectStartupInfoDto,
   ProtobufFieldEditDto,
   ProtocolInspectionDto,
   ProxyListenerDto,
@@ -48,7 +45,6 @@ import type {
   ProxyOptionsDto,
   ProxyRuleDto,
   ProxyStatusDto,
-  RecentProjectDto,
   RepeaterSendRequest,
   RepeaterSendResponse,
   RunScriptRequest,
@@ -86,21 +82,11 @@ import {
   createDefaultTcpCodec,
   summarizeTcpCodec,
 } from "@/lib/tcpCodecHelpers";
+import { isTauri, tauriInvoke } from "./runtime";
+import { createProjectApi } from "./projectApi";
+import { createPreviewProjects, formatPreviewClock } from "./previewProjects";
 
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: unknown;
-  }
-}
-
-export function isTauri(): boolean {
-  return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
-}
-
-async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<T>(cmd, args);
-}
+export { isTauri } from "./runtime";
 
 // Local browser event bus so browser preview mode supports streaming Intruder/OAST events too.
 type Listener = (payload: unknown) => void;
@@ -465,7 +451,8 @@ let localLoggerConfig: LoggerConfigDto = {
   searchNegative: false,
 };
 let localOrganizerCollections: string[] = ["Inbox"];
-let localOrganizerItems: OrganizerItemDto[] = [];
+const previewProjects = createPreviewProjects(DEMO_ENTRIES);
+const previewData = previewProjects.data;
 
 let localProxyOptions: ProxyOptionsDto = {
   interceptRequests: true,
@@ -3770,7 +3757,7 @@ export const backend = {
 
   async listHistory(): Promise<HttpEntry[]> {
     if (isTauri()) return tauriInvoke("proxy_history");
-    return previewEntries.filter((e) => !localDeletedIds.has(e.id)).map((e) => ({
+    return previewData.entries.filter((e) => !localDeletedIds.has(e.id)).map((e) => ({
       ...e,
       startResponseMs: e.startResponseMs ?? e.responseTimeMs,
       notes: localNotes.get(e.id) ?? e.notes,
@@ -3780,7 +3767,7 @@ export const backend = {
 
   async listWsHistory(): Promise<WsFrameItem[]> {
     if (isTauri()) return tauriInvoke("ws_history");
-    return [...previewWsFrames];
+    return [...previewData.wsFrames];
   },
 
   async listInterceptQueue(): Promise<InterceptItem[]> {
@@ -3818,12 +3805,12 @@ export const backend = {
 
   async listScope(): Promise<ScopeRuleDto[]> {
     if (isTauri()) return tauriInvoke("scope_list");
-    return [...previewScopeRules];
+    return [...previewData.scopeRules];
   },
 
   async saveScope(rules: ScopeRuleDto[]): Promise<void> {
     if (isTauri()) return tauriInvoke("scope_save", { rules });
-    previewScopeRules = [...rules];
+    previewData.scopeRules = [...rules];
   },
 
   async sendRepeater(req: RepeaterSendRequest): Promise<RepeaterSendResponse> {
@@ -4199,7 +4186,7 @@ export const backend = {
 
   async listOrganizer(): Promise<OrganizerItemDto[]> {
     if (isTauri()) return tauriInvoke("organizer_list");
-    return [...localOrganizerItems];
+    return [...previewData.organizerItems];
   },
 
   async addOrganizer(item: Omit<OrganizerItemDto, "id" | "time">): Promise<OrganizerItemDto> {
@@ -4214,7 +4201,7 @@ export const backend = {
       id: Date.now() + Math.floor(Math.random() * 1000),
       time: new Date().toLocaleTimeString(),
     };
-    localOrganizerItems = [created, ...localOrganizerItems];
+    previewData.organizerItems = [created, ...previewData.organizerItems];
     return created;
   },
 
@@ -4231,7 +4218,7 @@ export const backend = {
       });
     }
     let updated: OrganizerItemDto | null = null;
-    localOrganizerItems = localOrganizerItems.map((it) => {
+    previewData.organizerItems = previewData.organizerItems.map((it) => {
       if (it.id !== id) return it;
       updated = {
         ...it,
@@ -4246,7 +4233,7 @@ export const backend = {
 
   async deleteOrganizer(id: number): Promise<void> {
     if (isTauri()) return tauriInvoke("organizer_delete", { id });
-    localOrganizerItems = localOrganizerItems.filter((it) => it.id !== id);
+    previewData.organizerItems = previewData.organizerItems.filter((it) => it.id !== id);
   },
 
   async listOrganizerCollections(): Promise<string[]> {
@@ -4270,7 +4257,7 @@ export const backend = {
       localOrganizerCollections = localOrganizerCollections.filter(
         (c) => c.toLowerCase() !== trimmed.toLowerCase(),
       );
-      localOrganizerItems = localOrganizerItems.map((it) =>
+      previewData.organizerItems = previewData.organizerItems.map((it) =>
         it.collection.toLowerCase() === trimmed.toLowerCase() ? { ...it, collection: "Inbox" } : it,
       );
     }
@@ -4296,6 +4283,13 @@ export const backend = {
 
   async setSetting(key: string, value: string): Promise<void> {
     if (isTauri()) return tauriInvoke("settings_set", { key, value });
+    if (key === "ui.prefs.json") {
+      const prefs = JSON.parse(value);
+      localSettings["ui.language"] = prefs.language;
+      localSettings["ui.colorTheme"] = prefs.colorTheme;
+      localSettings["ui.charset.mode"] = prefs.charsetMode;
+      localSettings["ui.charset.specific"] = prefs.charsetSpecific;
+    }
     localSettings[key] = value;
   },
 
@@ -4328,88 +4322,7 @@ export const backend = {
     return { usedMb: 148.2, totalGb: 16.0, fraction: 0.09 };
   },
 
-  async projectStartupInfo(): Promise<ProjectStartupInfoDto> {
-    if (isTauri()) return tauriInvoke("project_startup_info");
-    return previewProjectStartupInfo();
-  },
-
-  async projectStartTemporary(pauseIntercept: boolean): Promise<ProjectOpenResultDto> {
-    if (isTauri()) return tauriInvoke("project_start_temporary", { pauseIntercept });
-    return previewStartTemporary(pauseIntercept);
-  },
-
-  async projectCreateDisk(
-    name: string,
-    filePath: string,
-    autoSave: boolean,
-    pauseIntercept: boolean,
-  ): Promise<ProjectOpenResultDto> {
-    if (isTauri()) {
-      return tauriInvoke("project_create_disk", { name, filePath, autoSave, pauseIntercept });
-    }
-    return previewCreateDisk(name, filePath, autoSave, pauseIntercept);
-  },
-
-  async projectOpenDisk(
-    filePath: string,
-    autoSave: boolean,
-    pauseIntercept: boolean,
-  ): Promise<ProjectOpenResultDto> {
-    if (isTauri()) {
-      return tauriInvoke("project_open_disk", { filePath, autoSave, pauseIntercept });
-    }
-    return previewOpenDisk(filePath, autoSave, pauseIntercept);
-  },
-
-  async projectSave(workspaceState?: Record<string, unknown> | null): Promise<ProjectSessionDto> {
-    if (isTauri()) return tauriInvoke("project_save", { workspaceState: workspaceState ?? null });
-    return previewSave(workspaceState ?? null);
-  },
-
-  async projectSaveAs(
-    name: string,
-    filePath: string,
-    autoSave: boolean,
-    workspaceState?: Record<string, unknown> | null,
-  ): Promise<ProjectOpenResultDto> {
-    if (isTauri()) {
-      return tauriInvoke("project_save_as", {
-        name,
-        filePath,
-        autoSave,
-        workspaceState: workspaceState ?? null,
-      });
-    }
-    return previewSaveAs(name, filePath, autoSave, workspaceState ?? null);
-  },
-
-  async projectSyncWorkspace(workspaceState: Record<string, unknown>): Promise<void> {
-    if (isTauri()) return tauriInvoke("project_sync_workspace", { workspaceState });
-    previewWorkspaceState = workspaceState;
-    previewSession = { ...previewSession, dirty: true };
-  },
-
-  async projectRemoveRecent(filePath: string): Promise<RecentProjectDto[]> {
-    if (isTauri()) return tauriInvoke("project_remove_recent", { filePath });
-    const next = loadPreviewRecents().filter((r) => r.filePath !== filePath);
-    savePreviewRecents(next);
-    return next;
-  },
-
-  async projectPickFile(
-    mode: "open" | "save",
-    defaultName?: string,
-    defaultDir?: string,
-  ): Promise<string | null> {
-    if (isTauri()) {
-      return tauriInvoke("project_pick_file", {
-        mode,
-        defaultName: defaultName ?? null,
-        defaultDir: defaultDir ?? null,
-      });
-    }
-    return null;
-  },
+  ...createProjectApi(previewProjects),
 
   // ---- Dedicated MCP server ----
 
@@ -5386,7 +5299,7 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
   const epMap = new Map<string, SurfaceEndpointDto>();
   const principalsMap = new Map<string, SurfacePrincipalDto>();
   const hostTechMap = new Map<string, Set<string>>();
-  const activeEntries = previewEntries.filter((e) => !localDeletedIds.has(e.id));
+  const activeEntries = previewData.entries.filter((e) => !localDeletedIds.has(e.id));
 
   const inferPreviewType = (v: unknown): string => {
     if (typeof v === "number") return Number.isInteger(v) ? "int" : "number";
@@ -5647,7 +5560,7 @@ function buildPreviewAttackSurfaceSnapshot(): AttackSurfaceSnapshotDto {
     generatedAt: formatPreviewClock(Date.now()),
     version: previewSurfaceVersion,
     totalHttpEntries: activeEntries.length,
-    totalWsFrames: previewWsFrames.length,
+    totalWsFrames: previewData.wsFrames.length,
     totalTcpPackets: previewTcpPackets.length,
     hosts: [...hostMap.values()],
     principals,
@@ -5692,361 +5605,6 @@ function buildPreviewAttackSurfaceDossier(endpointId: string): SurfaceEndpointDo
         coverageStatus: o.annotation.coverageStatus,
       })),
     samplePreviews: [],
-  };
-}
-
-const PREVIEW_RECENTS_KEY = "rustsuite.preview.recents.v1";
-const PREVIEW_PROJECTS_KEY = "rustsuite.preview.projects.v1";
-
-let previewEntries: HttpEntry[] = [...DEMO_ENTRIES];
-let previewWsFrames: WsFrameItem[] = [];
-let previewScopeRules: ScopeRuleDto[] = [
-  {
-    id: "sc-1",
-    enabled: true,
-    kind: "include",
-    prefix: "https://api.openbank.test",
-    includeSubdomains: true,
-  },
-];
-
-interface PreviewStoredProject {
-  name: string;
-  filePath: string;
-  entries: HttpEntry[];
-  wsFrames: WsFrameItem[];
-  scopeRules: ScopeRuleDto[];
-  organizerItems: OrganizerItemDto[];
-  workspaceState: Record<string, unknown> | null;
-  updatedAt: number;
-}
-
-function formatPreviewClock(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-function formatPreviewDateTime(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function defaultPreviewProjectName(): string {
-  const d = new Date();
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `rust-suite-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
-
-function normalizePreviewPath(rawPath: string): string {
-  const trimmed = rawPath.trim();
-  if (!trimmed) throw new Error("Project file path cannot be empty.");
-  return trimmed.includes(".") ? trimmed : `${trimmed}.rsuite`;
-}
-
-function loadPreviewProjectsMap(): Record<string, PreviewStoredProject> {
-  try {
-    const raw = window.localStorage.getItem(PREVIEW_PROJECTS_KEY);
-    if (raw) return JSON.parse(raw) as Record<string, PreviewStoredProject>;
-  } catch {
-    /* ignore */
-  }
-  const now = Date.now();
-  return {
-    "/Users/demo/RustSuiteProjects/openbank-api-audit.rsuite": {
-      name: "openbank-api-audit",
-      filePath: "/Users/demo/RustSuiteProjects/openbank-api-audit.rsuite",
-      entries: [...DEMO_ENTRIES],
-      wsFrames: [],
-      scopeRules: [...previewScopeRules],
-      organizerItems: [...localOrganizerItems],
-      workspaceState: null,
-      updatedAt: now - 3600 * 1000 * 2,
-    },
-    "/Users/demo/RustSuiteProjects/staging-auth-review.rsuite": {
-      name: "staging-auth-review",
-      filePath: "/Users/demo/RustSuiteProjects/staging-auth-review.rsuite",
-      entries: DEMO_ENTRIES.slice(0, 3),
-      wsFrames: [],
-      scopeRules: [...previewScopeRules],
-      organizerItems: [],
-      workspaceState: null,
-      updatedAt: now - 3600 * 1000 * 26,
-    },
-  };
-}
-
-function savePreviewProjectsMap(map: Record<string, PreviewStoredProject>): void {
-  try {
-    window.localStorage.setItem(PREVIEW_PROJECTS_KEY, JSON.stringify(map));
-  } catch {
-    /* ignore */
-  }
-}
-
-function loadPreviewRecents(): RecentProjectDto[] {
-  try {
-    const raw = window.localStorage.getItem(PREVIEW_RECENTS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as RecentProjectDto[];
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {
-    /* ignore */
-  }
-  const map = loadPreviewProjectsMap();
-  return Object.values(map)
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .map((p) => ({
-      name: p.name,
-      filePath: p.filePath,
-      lastAccessedMs: p.updatedAt,
-      lastAccessedLabel: formatPreviewDateTime(p.updatedAt),
-      fileSizeBytes: Math.max(4096, JSON.stringify(p).length),
-      entryCount: p.entries.length,
-      exists: true,
-    }));
-}
-
-function savePreviewRecents(list: RecentProjectDto[]): void {
-  try {
-    window.localStorage.setItem(PREVIEW_RECENTS_KEY, JSON.stringify(list));
-  } catch {
-    /* ignore */
-  }
-}
-
-let previewWorkspaceState: Record<string, unknown> | null = null;
-let previewSession: ProjectSessionDto = {
-  mode: "temporary",
-  name: "Temporary project",
-  filePath: null,
-  autoSave: false,
-  dirty: false,
-  lastSavedAt: null,
-  entryCount: DEMO_ENTRIES.length,
-  wsCount: 0,
-  organizerCount: 0,
-  fileSizeBytes: 0,
-};
-
-function recordPreviewRecent(name: string, filePath: string, entryCount: number, size: number): RecentProjectDto[] {
-  const now = Date.now();
-  const next = [
-    {
-      name,
-      filePath,
-      lastAccessedMs: now,
-      lastAccessedLabel: formatPreviewDateTime(now),
-      fileSizeBytes: size,
-      entryCount,
-      exists: true,
-    },
-    ...loadPreviewRecents().filter((r) => r.filePath !== filePath),
-  ].slice(0, 20);
-  savePreviewRecents(next);
-  return next;
-}
-
-function previewProjectStartupInfo(): ProjectStartupInfoDto {
-  return {
-    defaultDir: "/Users/demo/RustSuiteProjects",
-    defaultProjectName: defaultPreviewProjectName(),
-    currentSession: {
-      ...previewSession,
-      entryCount: previewEntries.length,
-      wsCount: previewWsFrames.length,
-      organizerCount: localOrganizerItems.length,
-    },
-    recentProjects: loadPreviewRecents(),
-  };
-}
-
-function previewStartTemporary(_pauseIntercept: boolean): ProjectOpenResultDto {
-  previewEntries = [...DEMO_ENTRIES];
-  previewWsFrames = [];
-  previewWorkspaceState = null;
-  previewSession = {
-    mode: "temporary",
-    name: "Temporary project",
-    filePath: null,
-    autoSave: false,
-    dirty: false,
-    lastSavedAt: null,
-    entryCount: previewEntries.length,
-    wsCount: previewWsFrames.length,
-    organizerCount: localOrganizerItems.length,
-    fileSizeBytes: 0,
-  };
-  return {
-    session: { ...previewSession },
-    workspaceState: null,
-    recentProjects: loadPreviewRecents(),
-  };
-}
-
-function previewCreateDisk(
-  name: string,
-  filePath: string,
-  autoSave: boolean,
-  _pauseIntercept: boolean,
-): ProjectOpenResultDto {
-  const normalized = normalizePreviewPath(filePath);
-  const displayName = name.trim() || normalized.split("/").pop()?.replace(/\.[^.]+$/, "") || "Untitled";
-  previewEntries = [...DEMO_ENTRIES];
-  previewWsFrames = [];
-  const now = Date.now();
-  const stored: PreviewStoredProject = {
-    name: displayName,
-    filePath: normalized,
-    entries: [...previewEntries],
-    wsFrames: [...previewWsFrames],
-    scopeRules: [...previewScopeRules],
-    organizerItems: [...localOrganizerItems],
-    workspaceState: null,
-    updatedAt: now,
-  };
-  const map = loadPreviewProjectsMap();
-  map[normalized] = stored;
-  savePreviewProjectsMap(map);
-  const size = JSON.stringify(stored).length;
-  const recents = recordPreviewRecent(displayName, normalized, stored.entries.length, size);
-  previewWorkspaceState = null;
-  previewSession = {
-    mode: "disk",
-    name: displayName,
-    filePath: normalized,
-    autoSave,
-    dirty: false,
-    lastSavedAt: formatPreviewClock(now),
-    entryCount: stored.entries.length,
-    wsCount: stored.wsFrames.length,
-    organizerCount: stored.organizerItems.length,
-    fileSizeBytes: size,
-  };
-  return {
-    session: { ...previewSession },
-    workspaceState: null,
-    recentProjects: recents,
-  };
-}
-
-function previewOpenDisk(
-  filePath: string,
-  autoSave: boolean,
-  _pauseIntercept: boolean,
-): ProjectOpenResultDto {
-  const normalized = normalizePreviewPath(filePath);
-  const map = loadPreviewProjectsMap();
-  const stored = map[normalized];
-  if (!stored) {
-    throw new Error(`Project file not found: ${normalized}`);
-  }
-  previewEntries = [...stored.entries];
-  previewWsFrames = [...stored.wsFrames];
-  previewScopeRules = [...stored.scopeRules];
-  localOrganizerItems = [...stored.organizerItems];
-  previewWorkspaceState = stored.workspaceState;
-  const size = JSON.stringify(stored).length;
-  const recents = recordPreviewRecent(stored.name, normalized, stored.entries.length, size);
-  previewSession = {
-    mode: "disk",
-    name: stored.name,
-    filePath: normalized,
-    autoSave,
-    dirty: false,
-    lastSavedAt: formatPreviewClock(stored.updatedAt),
-    entryCount: stored.entries.length,
-    wsCount: stored.wsFrames.length,
-    organizerCount: stored.organizerItems.length,
-    fileSizeBytes: size,
-  };
-  return {
-    session: { ...previewSession },
-    workspaceState: stored.workspaceState,
-    recentProjects: recents,
-  };
-}
-
-function previewSave(workspaceState: Record<string, unknown> | null): ProjectSessionDto {
-  if (previewSession.mode !== "disk" || !previewSession.filePath) {
-    throw new Error("Temporary project has no disk file yet. Use Save As.");
-  }
-  if (workspaceState !== null) {
-    previewWorkspaceState = workspaceState;
-  }
-  const now = Date.now();
-  const stored: PreviewStoredProject = {
-    name: previewSession.name,
-    filePath: previewSession.filePath,
-    entries: [...previewEntries],
-    wsFrames: [...previewWsFrames],
-    scopeRules: [...previewScopeRules],
-    organizerItems: [...localOrganizerItems],
-    workspaceState: previewWorkspaceState,
-    updatedAt: now,
-  };
-  const map = loadPreviewProjectsMap();
-  map[previewSession.filePath] = stored;
-  savePreviewProjectsMap(map);
-  const size = JSON.stringify(stored).length;
-  recordPreviewRecent(stored.name, stored.filePath, stored.entries.length, size);
-  previewSession = {
-    ...previewSession,
-    dirty: false,
-    lastSavedAt: formatPreviewClock(now),
-    entryCount: stored.entries.length,
-    wsCount: stored.wsFrames.length,
-    organizerCount: stored.organizerItems.length,
-    fileSizeBytes: size,
-  };
-  return { ...previewSession };
-}
-
-function previewSaveAs(
-  name: string,
-  filePath: string,
-  autoSave: boolean,
-  workspaceState: Record<string, unknown> | null,
-): ProjectOpenResultDto {
-  const normalized = normalizePreviewPath(filePath);
-  const displayName = name.trim() || normalized.split("/").pop()?.replace(/\.[^.]+$/, "") || "Untitled";
-  if (workspaceState !== null) {
-    previewWorkspaceState = workspaceState;
-  }
-  const now = Date.now();
-  const stored: PreviewStoredProject = {
-    name: displayName,
-    filePath: normalized,
-    entries: [...previewEntries],
-    wsFrames: [...previewWsFrames],
-    scopeRules: [...previewScopeRules],
-    organizerItems: [...localOrganizerItems],
-    workspaceState: previewWorkspaceState,
-    updatedAt: now,
-  };
-  const map = loadPreviewProjectsMap();
-  map[normalized] = stored;
-  savePreviewProjectsMap(map);
-  const size = JSON.stringify(stored).length;
-  const recents = recordPreviewRecent(displayName, normalized, stored.entries.length, size);
-  previewSession = {
-    mode: "disk",
-    name: displayName,
-    filePath: normalized,
-    autoSave,
-    dirty: false,
-    lastSavedAt: formatPreviewClock(now),
-    entryCount: stored.entries.length,
-    wsCount: stored.wsFrames.length,
-    organizerCount: stored.organizerItems.length,
-    fileSizeBytes: size,
-  };
-  return {
-    session: { ...previewSession },
-    workspaceState: previewWorkspaceState,
-    recentProjects: recents,
   };
 }
 

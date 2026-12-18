@@ -1,7 +1,8 @@
 //! String-keyed settings with typed accessors, persisted to a per-user store.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -54,9 +55,8 @@ impl Settings {
 
     pub fn using_test_store() -> bool {
         FORCE_TEST_STORE.load(Ordering::SeqCst)
-            || *TEST_STORE.get_or_init(|| {
-                std::env::var("OPENSUITE_TEST_IN_MEMORY_SETTINGS").is_ok()
-            })
+            || *TEST_STORE
+                .get_or_init(|| std::env::var("OPENSUITE_TEST_IN_MEMORY_SETTINGS").is_ok())
     }
 
     pub fn get(&self, key: &str, def: &str) -> String {
@@ -81,36 +81,49 @@ impl Settings {
     }
 
     pub fn set(&self, key: &str, value: &str) {
-        {
-            let mut values = self.values.lock().unwrap();
-            values.insert(key.to_string(), value.to_string());
-            if !self.isolated {
-                if Self::using_test_store() {
-                    test_values()
-                        .lock()
-                        .unwrap()
-                        .insert(key.to_string(), value.to_string());
-                } else {
-                    file_set(key, value);
-                }
+        if let Err(err) = self.try_set_many(&[(key, value)]) {
+            eprintln!("Failed to persist settings: {err}");
+        }
+    }
+
+    /// Commit related preferences together before publishing them to readers.
+    pub fn try_set_many(&self, changes: &[(&str, &str)]) -> io::Result<()> {
+        let update = |values: &mut HashMap<String, String>| {
+            for &(key, value) in changes {
+                values.insert(key.to_owned(), value.to_owned());
+            }
+        };
+        let mut values = self.values.lock().unwrap();
+        if !self.isolated {
+            if Self::using_test_store() {
+                update(&mut test_values().lock().unwrap());
+            } else {
+                update_store(update)?;
             }
         }
-        self.notify(key);
+        update(&mut values);
+        drop(values);
+        for &(key, _) in changes {
+            self.notify(key);
+        }
+        Ok(())
     }
 
     /// Forget a key so reads fall back to the default again.
     pub fn remove(&self, key: &str) {
-        {
-            let mut values = self.values.lock().unwrap();
-            values.remove(key);
-            if !self.isolated {
-                if Self::using_test_store() {
-                    test_values().lock().unwrap().remove(key);
-                } else {
-                    file_remove(key);
-                }
+        let mut values = self.values.lock().unwrap();
+        if !self.isolated {
+            if Self::using_test_store() {
+                test_values().lock().unwrap().remove(key);
+            } else if let Err(err) = update_store(|map| {
+                map.remove(key);
+            }) {
+                eprintln!("Failed to remove setting: {err}");
+                return;
             }
         }
+        values.remove(key);
+        drop(values);
         self.notify(key);
     }
 
@@ -211,7 +224,11 @@ fn store_path() -> Option<PathBuf> {
     let home = std::env::var("HOME")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .or_else(|| std::env::var("USERPROFILE").ok().filter(|s| !s.trim().is_empty()))?;
+        .or_else(|| {
+            std::env::var("USERPROFILE")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        })?;
     Some(
         PathBuf::from(home)
             .join(".opensuite")
@@ -219,28 +236,52 @@ fn store_path() -> Option<PathBuf> {
     )
 }
 
-// Note: reads the JSON file that replaces the Preferences node.
-fn load_store() -> HashMap<String, String> {
-    let Some(path) = store_path() else {
-        return HashMap::new();
-    };
-    let Ok(bytes) = std::fs::read(path) else {
-        return HashMap::new();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+fn read_store(path: &Path) -> io::Result<HashMap<String, String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(e) => Err(e),
+    }
 }
 
-// Note: writes the JSON file that replaces the Preferences node.
-fn save_store(map: &HashMap<String, String>) {
-    let Some(path) = store_path() else {
-        return;
-    };
+fn load_store() -> HashMap<String, String> {
+    store_path()
+        .and_then(|p| read_store(&p).ok())
+        .unwrap_or_default()
+}
+
+fn update_store(update: impl FnOnce(&mut HashMap<String, String>)) -> io::Result<()> {
+    let _guard = FILE_LOCK.lock().unwrap();
+    let path = store_path().ok_or_else(|| io::Error::other("No settings directory"))?;
+    update_store_at(&path, update)
+}
+
+fn update_store_at(
+    path: &Path,
+    update: impl FnOnce(&mut HashMap<String, String>),
+) -> io::Result<()> {
+    let mut map = read_store(path)?;
+    update(&mut map);
+    let bytes = serde_json::to_vec(&map).map_err(io::Error::other)?;
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir)?;
     }
-    if let Ok(bytes) = serde_json::to_vec(map) {
-        let _ = std::fs::write(path, bytes);
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut file = opts.open(&tmp)?;
+    let result = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    result
+        .and_then(|()| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(tmp);
+        })
 }
 
 // Note: Preferences.get replacement.
@@ -255,18 +296,29 @@ fn file_keys() -> Vec<String> {
     load_store().keys().cloned().collect()
 }
 
-// Note: Preferences.put replacement.
-fn file_set(key: &str, value: &str) {
-    let _guard = FILE_LOCK.lock().unwrap();
-    let mut map = load_store();
-    map.insert(key.to_string(), value.to_string());
-    save_store(&map);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-// Note: Preferences.remove replacement.
-fn file_remove(key: &str) {
-    let _guard = FILE_LOCK.lock().unwrap();
-    let mut map = load_store();
-    map.remove(key);
-    save_store(&map);
+    #[test]
+    fn settings_preserve_existing_data_and_report_write_failures() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = dir.join("settings.json");
+        update_store_at(&path, |m| {
+            m.insert("theme".into(), "light".into());
+        })
+        .unwrap();
+        update_store_at(&path, |m| {
+            m.insert("language".into(), "ko".into());
+        })
+        .unwrap();
+        let map = read_store(&path).unwrap();
+        assert_eq!(map["theme"], "light");
+        assert_eq!(map["language"], "ko");
+        assert!(update_store_at(&path.join("blocked"), |_| {}).is_err());
+        std::fs::write(&path, b"broken json").unwrap();
+        assert!(update_store_at(&path, |_| {}).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken json");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

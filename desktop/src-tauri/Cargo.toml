@@ -36,6 +36,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 sysinfo = "0.40"
 tauri = { version = "2", features = [] }
+tempfile = { version = "3.27", default-features = false }
 socket2 = { version = "0.6", features = ["all"] }
 smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp"] }
 

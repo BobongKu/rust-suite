@@ -9,6 +9,8 @@ Thank you for contributing to Rust Suite.
 - `desktop/web/`: React 19 + TypeScript + Tailwind v4 + shadcn/ui desktop frontend.
 - `.github/workflows/`: CI (`ci.yml`) and cross-platform release (`release.yml`) pipelines.
 
+See the [desktop project and settings architecture guide (Korean)](docs/desktop-architecture.ko.md) for module boundaries and compatibility checks.
+
 ## Local Setup
 
 Prerequisites:

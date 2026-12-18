@@ -45,11 +45,8 @@ import {
   type InspectorCodec,
   type ParsedHttpInspector,
 } from "@/lib/http";
-import {
-  useLiveByteSelection,
-  useLiveEditableRequest,
-  usePreferences,
-} from "@/lib/preferences";
+import { usePreferences } from "@/lib/preferences";
+import { useLiveByteSelection, useLiveEditableRequest } from "@/lib/liveSelection";
 import { backend } from "@/bridge/client";
 import type { RunScriptResponse } from "@/bridge/types";
 import {

@@ -27,10 +27,10 @@ jobs:
         working-directory: desktop/web
         run: npm ci
 
-      - name: Type-check and build
+      - name: Run UI tests and build
         working-directory: desktop/web
         run: |
-          npx tsc --noEmit
+          npm test
           npm run build
 
   rust:
