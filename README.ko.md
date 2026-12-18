@@ -64,7 +64,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 >   xattr -cr "/Applications/Rust Suite.app"
 >   ```
 > - **Windows (`x64`):** SmartScreen 경고 창에서 **추가 정보 -> 실행**을 선택하세요.
-> - **시스템 전역 TUN 캡처 안내:** 투명 캡처(TUN)는 macOS `utun`(관리자 권한 프롬프트) 및 Windows `Wintun 0.14.1`(UAC 권한 상승)을 사용하며, 정상 종료 또는 예기치 않은 크래시 시에도 분할 라우트를 즉시 자동 복원합니다.
+> - **시스템 전역 TUN 캡처 안내:** 투명 캡처(TUN)는 macOS `utun`(관리자 권한 프롬프트) 및 Windows `Wintun 0.14.1`(UAC 권한 상승)을 사용하며, IPv4 TCP와 UDP를 처리합니다. IPv6는 기존 OS 경로를 사용하며 TUN으로 들어온 IPv4 ping에는 전달 불가 오류를 반환합니다.
 
 ### 빠른 시작
 1. **세션 열기**: 임시 세션으로 바로 시작하거나 단일 파일 `redb` + LZ4 기반 `.rsuite` v2 디스크 프로젝트를 생성합니다.
@@ -76,7 +76,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 ## 핵심 특징
 
 - **네이티브 Rust, JVM 불필요**: Rust + Tauri v2 + 시스템 WebView 기반 단일 데스크톱 바이너리로 즉시 기동하며 메모리 점유가 낮습니다(약 150 MB RAM).
-- **시스템 전역 투명 캡처 (TUN)**: macOS(`utun`) 및 Windows(`Wintun 0.14.1`)에서 유저스페이스 `smoltcp` TCP/IP 스택으로 시스템 전체 HTTP/HTTPS·Non-HTTP TCP 트래픽을 투명하게 캡처합니다. 연결별 프로세스(PID) 식별, QUIC(`UDP:443`) ICMP 자동 폴백, TUN 재시작 없는 실시간 `Bypass LLM APIs` 토글, TCP 히스토리 내 `TlsPassThrough` 가시화 및 크래시 안전 `/1` 분할 라우트 복원을 지원합니다.
+- **시스템 전역 투명 캡처 (TUN)**: macOS(`utun`) 및 Windows(`Wintun 0.14.1`)에서 유저스페이스 `smoltcp` TCP/IP 스택으로 IPv4 TCP·UDP 트래픽을 처리합니다. 연결별 프로세스(PID) 식별, UDP 443 전달, TUN 재시작 없는 실시간 `Bypass LLM APIs` 토글, TCP 히스토리 내 `TlsPassThrough` 가시화 및 정상 종료 시 앱이 추가한 `/1` 분할 라우트 정리을 지원합니다.
 - **HTTP를 넘어 20종+ 프로토콜 DPI까지**: 통합 `:8080` 리스너에서 HTTP/1.1·HTTP/2·WebSocket·SOCKS5·SOCKS4·RS-TUN/1·Direct TLS를 처리하며, MQTT(v3.1.1/v5.0), 스키마 없는 gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis(RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, MessagePack, JSON-RPC 자동 와이어 시그니처 디섹터와 리스너별 자동 복호화/재암호화 코덱을 내장합니다.
 - **단일 파일 `redb` + LZ4 `.rsuite` v2 저장소**: 64바이트 트라이그램 Bloom 필터 기반 검색, 백그라운드 증분 저장, RAM 점유 없는 즉시 열기, 온디맨드 본문 지연 로딩, 메모리 한도 초과 시 무손실 오프로딩 및 가상화 테이블을 제공하며 클라우드 전송이나 텔레메트리가 전혀 없습니다.
 - **원클릭 AI 에이전트 플러그인 브리지 & 내장 MCP (48개 도구)**: 루프백 Streamable HTTP / SSE MCP 서버(`127.0.0.1:9877`, 6개 프로파일 · 48개 도구, 기본 비활성화)와 함께 Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, DSH 8종 클라이언트에 원클릭 설정 동기화 및 번들 스킬 3종(`plugin/`)을 제공합니다. 셸 설정 파일(`~/.zshenv`, `~/.curlrc`, `~/.bashrc`)을 건드리지 않으며 Bearer 인증, 시크릿 마스킹, IPI 정제, Read-Only 안전 가드, 실시간 Activity History 감사 로그를 지원합니다.
@@ -85,7 +85,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 
 ## 아키텍처
 
-Rust Suite는 **AI 에이전트 아래 OS TUN 레이어**(`macOS utun` · `Windows Wintun`)에서 동작합니다. 에이전트와 하위 실행 도구가 여는 모든 HTTP/2, TLS, Raw TCP, DB, MQTT, gRPC 소켓을 `HTTP_PROXY` 설정 여부와 무관하게 프로세스(PID) 단위로 투명 수집하며, **실시간 `Bypass LLM APIs`** 로 에이전트의 LLM 통신은 끊김 없이 우회하고, 수집·복호화된 트래픽은 **로컬 MCP(`:9877`)** 를 통해 구조화된 컨텍스트로 다시 에이전트에 피드백합니다.
+Rust Suite는 **AI 에이전트 아래 OS TUN 레이어**(`macOS utun` · `Windows Wintun`)에서 동작합니다. TUN으로 라우팅된 IPv4 TCP 연결을 `HTTP_PROXY` 설정 여부와 무관하게 프로세스(PID) 단위로 투명 수집하며, **실시간 `Bypass LLM APIs`** 로 에이전트의 LLM 통신은 끊김 없이 우회하고, 수집·복호화된 트래픽은 **로컬 MCP(`:9877`)** 를 통해 구조화된 컨텍스트로 다시 에이전트에 피드백합니다.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-tun-architecture-ko.png" />
@@ -157,9 +157,9 @@ MQTT, gRPC 및 암호화된 바이너리 트래픽(`hts.finance.internal:9100`)�
 
 | 영역 | 지원 기능 |
 |---|---|
-| **시스템 전역 TUN 캡처** | macOS(`utun`)·Windows(`Wintun 0.14.1`) 유저스페이스 `smoltcp` 투명 캡처, 연결별 프로세스(PID) 식별, 크래시 안전 LUID / 인터페이스 범위 `/1` 분할 라우트 및 Pipe-EOF 워치독, QUIC(`UDP:443`) ICMP 자동 폴백, 실시간 `Bypass LLM APIs` 토글(RFC 793 RST), TCP 히스토리 내 `TlsPassThrough` 배지 가시화, 원클릭 프록시 터미널 및 프록시 브라우저 실행 |
+| **시스템 전역 TUN 캡처** | macOS(`utun`)·Windows(`Wintun 0.14.1`) 유저스페이스 `smoltcp` 투명 캡처, 연결별 프로세스(PID) 식별, LUID / 인터페이스 범위 `/1` 분할 라우트 및 Pipe-EOF 워치독, UDP 443 전달, 실시간 `Bypass LLM APIs` 토글(RFC 793 RST), TCP 히스토리 내 `TlsPassThrough` 배지 가시화, 원클릭 프록시 터미널 및 프록시 브라우저 실행 |
 | **HTTP / WebSocket 프록시** | 통합 `:8080` 리스너(HTTP/1.1, HTTP/2, WebSocket MITM, SOCKS5/4, Direct TLS), 호스트별 동적 TLS CA(`~/.rustsuite/`), OS CA 신뢰 설정 헬퍼, TLS Pass-Through, 업스트림 프록시/SOCKS/DNS 오버라이드, Match & Replace, Pretty/Raw/Hex/Render 뷰어, Inspector, Chrome/Chromium/Edge/Brave 실행 및 브라우저 노이즈 필터 |
-| **Non-HTTP TCP 및 20종+ DPI** | Raw TCP Forward, TLS MITM, SOCKS5 리스너, Stream History(PID·`TlsPassThrough` 배지 표시), Intercept(보류/수정/전달/드롭), TCP Repeater, MQTT(v3.1.1/v5.0)·스키마 없는 gRPC/Protobuf·PostgreSQL·MySQL·MongoDB·Redis(RESP)·Memcached·AMQP·STOMP·SMB·SSH·DNS/TCP·LDAP·SMTP/IMAP/POP3/FTP·STUN·MessagePack·JSON-RPC 자동 와이어 시그니처 디섹터 |
+| **Non-HTTP TCP 및 20종+ DPI** | Raw TCP Forward, TLS MITM, SOCKS5 리스너, Stream History(PID·`TlsPassThrough` 배지 표시), TCP Repeater, MQTT(v3.1.1/v5.0)·스키마 없는 gRPC/Protobuf·PostgreSQL·MySQL·MongoDB·Redis(RESP)·Memcached·AMQP·STOMP·SMB·SSH·DNS/TCP·LDAP·SMTP/IMAP/POP3/FTP·STUN·MessagePack·JSON-RPC 자동 와이어 시그니처 디섹터 |
 | **TCP 자동 복호화 코덱** | 다단계 파이프라인(`AES-GCM/CBC/ECB/CTR/CFB`, `XOR`, `RC4`, `Zlib/Gzip/Deflate/Brotli`, `Base64/Hex`), C->S/S->C 분리 설정, 바이트 맵 시각화, 길이/CRC32/HMAC 자동 재계산, 스트림 상태 유지, 동적 핸드셰이크 키, Rhai 스크립트 훅 |
 | **분석 워크벤치** | Target(Attack Surface Overview + 줌 가능 Sitemap Board + 정규화 Endpoints + Auth 매트릭스 및 데이터 플로우), Repeater(SNI 오버라이드, 전송 옵션, 히스토리), Intruder(4종 모드, 페이로드 규칙, Grep), Decoder(62종 연산 + Smart Decode + 엔트로피), Comparer(Words/Bytes/Semantic HTTP), Sequencer(FIPS), Collaborator(OAST), Logger, Organizer |
 | **`.rsuite` v2 저장소 및 UX** | 단일 파일 `redb` + LZ4 `.rsuite` v2 디스크 프로젝트(백그라운드 증분 저장, 64바이트 트라이그램 Bloom 검색, 즉시 열기, 온디맨드 본문 지연 로딩, 자동 메모리 오프로딩, 가상화 테이블), 라이트/다크 8종 테마, 네이티브 타이틀바 통합, 프로젝트 저장 상태 표시, 한국어/영어 실시간 전환 |

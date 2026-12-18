@@ -64,7 +64,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 >   xattr -cr "/Applications/Rust Suite.app"
 >   ```
 > - **Windows (`x64`):** Click **More info -> Run anyway** on the SmartScreen prompt.
-> - **System-Wide TUN Capture:** Transparent capture uses macOS `utun` (native admin prompt) and Windows `Wintun 0.14.1` (UAC elevation) with crash-safe split-route restoration on exit or crash.
+> - **System-Wide TUN Capture:** Transparent capture uses macOS `utun` (native admin prompt) and Windows `Wintun 0.14.1` (UAC elevation) for IPv4 TCP and UDP. IPv6 follows the existing OS routing table. An IPv4 Echo Request routed into TUN receives a local ICMP rejection.
 
 ### Quick Start
 1. **Launch & open a session**: Start a Temporary session or create a single-file `.rsuite` v2 disk project (`redb` + LZ4).
@@ -76,7 +76,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 ## Key Highlights
 
 - **Native Rust, Zero JVM**: Single desktop binary powered by Rust + Tauri v2 + system WebView with instant cold start and low memory footprint (~150 MB RAM).
-- **System-Wide Transparent Capture (TUN)**: Native macOS (`utun`) and Windows (`Wintun 0.14.1`) transparent capture via a userspace `smoltcp` TCP/IP stack — intercepts system-wide HTTP/HTTPS and Non-HTTP TCP with per-connection Process (PID) attribution, automatic QUIC (`UDP:443`) ICMP fallback, live `Bypass LLM APIs` toggle without restarting TUN, visible `TlsPassThrough` flows in TCP History, and crash-safe `/1` split-route restoration.
+- **System-Wide Transparent Capture (TUN)**: Native macOS (`utun`) and Windows (`Wintun 0.14.1`) transparent capture via a userspace `smoltcp` TCP/IP stack — processes IPv4 TCP and UDP with per-connection Process (PID) attribution, UDP port 443 forwarding, live `Bypass LLM APIs` toggle without restarting TUN, visible `TlsPassThrough` flows in TCP History, and cleanup of app-created `/1` split routes on normal exit.
 - **Beyond HTTP (Unified `:8080` & 20+ Protocol Dissectors)**: Unified ingress handles HTTP/1.1, HTTP/2, WebSocket, SOCKS5, SOCKS4, RS-TUN/1, and direct-TLS alongside automatic wire-signature DPI for MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis (RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, MessagePack, and JSON-RPC — plus per-listener automatic payload decryption/re-encryption.
 - **Single-File `redb` + LZ4 `.rsuite` v2 Projects**: Incremental background persistence with 64-byte trigram Bloom filters, instant zero-RAM project opening, on-demand lazy body hydration, automatic memory-limit body offloading, virtualized history tables, and zero cloud sync or telemetry.
 - **One-Click AI Agent Plugin Bridge & Native MCP (48 Tools)**: Loopback Streamable HTTP / SSE MCP server (`127.0.0.1:9877`, 48 tools across 6 profiles including Attack Surface Intelligence and proxied Chromium CDP, off by default) with one-click config sync + 3 bundled Agent Skills (`plugin/`) across Antigravity, Claude Code, Cursor, Codex CLI, Gemini CLI, OpenCode, Windsurf, and DSH without mutating user shell dotfiles — plus Bearer auth, secret redaction, IPI sanitization, Read-Only guard, and Activity History auditing.
@@ -85,7 +85,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 
 ## Architecture
 
-Rust Suite sits **underneath your AI agents at the OS TUN layer** (`macOS utun` / `Windows Wintun`). Every HTTP/2, TLS, raw TCP, database, MQTT, and gRPC socket spawned by an agent or its child tools is transparently captured with per-connection Process (PID) attribution — even when binaries ignore `HTTP_PROXY` — while **Live `Bypass LLM APIs`** keeps AI control-plane streams unbroken and **Local MCP (`:9877`)** feeds structured intelligence right back to the agent.
+Rust Suite sits **underneath your AI agents at the OS TUN layer** (`macOS utun` / `Windows Wintun`). IPv4 TCP connections routed through TUN are captured with per-connection Process (PID) attribution — even when binaries ignore `HTTP_PROXY` — while **Live `Bypass LLM APIs`** keeps AI control-plane streams unbroken and **Local MCP (`:9877`)** feeds structured intelligence right back to the agent.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-tun-architecture.png" />
@@ -157,9 +157,9 @@ MQTT, gRPC, and encrypted binary traffic (`hts.finance.internal:9100`) captured 
 
 | Area | Included Capabilities |
 |---|---|
-| **System-Wide TUN Capture** | macOS (`utun`) & Windows (`Wintun 0.14.1`) transparent capture via userspace `smoltcp` stack, per-connection Process (PID) attribution, crash-safe LUID / interface-scoped `/1` split routes + Pipe-EOF watchdog, automatic QUIC (`UDP:443`) ICMP fallback, live `Bypass LLM APIs` toggle (RFC 793 RST), visible `TlsPassThrough` flows in TCP History, one-click Proxy Terminal & Proxied Browser launchers |
+| **System-Wide TUN Capture** | macOS (`utun`) & Windows (`Wintun 0.14.1`) transparent capture via userspace `smoltcp` stack, per-connection Process (PID) attribution, LUID / interface-scoped `/1` split routes + Pipe-EOF watchdog, UDP port 443 forwarding, live `Bypass LLM APIs` toggle (RFC 793 RST), visible `TlsPassThrough` flows in TCP History, one-click Proxy Terminal & Proxied Browser launchers |
 | **HTTP / WebSocket Proxy** | Unified `:8080` ingress for HTTP/1.1, HTTP/2, WebSocket MITM, SOCKS5/4 & direct-TLS, dynamic per-host TLS CA (`~/.rustsuite/`), OS CA trust helper, TLS pass-through, Upstream Proxy / SOCKS / DNS overrides, Match & Replace, Pretty/Raw/Hex/Render viewers, Inspector, Chrome/Chromium/Edge/Brave launcher + Browser Noise Filter |
-| **Non-HTTP TCP & 20+ DPI** | Raw TCP Forward, TLS MITM, SOCKS5 listeners, live Stream History (with PID & `TlsPassThrough` badges), Intercept (hold/modify/forward/drop), TCP Repeater, automatic wire-signature DPI across MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis (RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, MessagePack, and JSON-RPC |
+| **Non-HTTP TCP & 20+ DPI** | Raw TCP Forward, TLS MITM, SOCKS5 listeners, live Stream History (with PID & `TlsPassThrough` badges), TCP Repeater, automatic wire-signature DPI across MQTT (v3.1.1/v5.0), schema-less gRPC/Protobuf, PostgreSQL, MySQL, MongoDB, Redis (RESP), Memcached, AMQP, STOMP, SMB, SSH, DNS/TCP, LDAP, SMTP/IMAP/POP3/FTP, STUN, MessagePack, and JSON-RPC |
 | **TCP Auto-Decrypt Codec** | Multi-stage ordered pipelines (`AES-GCM/CBC/ECB/CTR/CFB`, `XOR`, `RC4`, `Zlib/Gzip/Deflate/Brotli`, `Base64/Hex`), C->S/S->C split configs, Byte Map visualizer, automatic length/CRC32/HMAC recalculation, stateful streams, dynamic handshake keys, Rhai script hooks |
 | **Workbench Tools** | Target (Attack Surface Overview + Zoomable Sitemap Board + Canonical Endpoints + Auth Matrix & Data Flows), Repeater (SNI override, send options, history), Intruder (4 modes, payload rules, grep), Decoder (62 ops + Smart Decode + entropy), Comparer (Words/Bytes/Semantic HTTP), Sequencer (FIPS), Collaborator (OAST), Logger, Organizer |
 | **`.rsuite` v2 Storage & UX** | Single-file `redb` + LZ4 `.rsuite` v2 disk projects (incremental background persistence, 64-byte trigram Bloom search, zero-RAM open, lazy body hydration, automatic memory-limit offloading, virtualized tables), 8 light/dark themes, native window chrome, project save status, English & Korean UI |

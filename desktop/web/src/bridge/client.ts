@@ -61,7 +61,6 @@ import type {
   TcpCodecSaveResultDto,
   TcpConnectionKeysDto,
   TcpConnectionKeysSaveResultDto,
-  TcpInterceptItemDto,
   TcpKeyValueDto,
   TcpListenerConfigDto,
   TcpListenerDto,
@@ -73,6 +72,9 @@ import type {
   TlsPassthroughConfigDto,
   TlsPassthroughRuleDto,
   TunStatusDto,
+  UdpEvent,
+  UdpListenerDto,
+  UdpSendResult,
   WsFrameItem,
 } from "./types";
 import {
@@ -4443,6 +4445,29 @@ export const backend = {
     };
   },
 
+  async tunUdpHistory(cursor?: Pick<UdpEvent, "id" | "timeMs">): Promise<UdpEvent[]> {
+    if (isTauri()) return tauriInvoke("tun_udp_history", { fromId: cursor?.id, fromTimeMs: cursor?.timeMs });
+    return [];
+  },
+
+  async udpSend(host: string, port: number, payloadBase64: string, timeoutMs = 1000): Promise<UdpSendResult> {
+    if (isTauri()) return tauriInvoke("udp_send", { host, port, payloadBase64, timeoutMs });
+    return { sentBytes: 0, responseBase64: null, responseBytes: 0, responseFrom: null };
+  },
+
+  async udpListenersList(): Promise<UdpListenerDto[]> {
+    if (isTauri()) return tauriInvoke("udp_listeners_list");
+    return [];
+  },
+
+  async udpListenerAdd(bindHost: string, bindPort: number, targetHost: string, targetPort: number): Promise<UdpListenerDto> {
+    return tauriInvoke("udp_listener_add", { bindHost, bindPort, targetHost, targetPort });
+  },
+
+  async udpListenerRemove(id: number): Promise<void> {
+    return tauriInvoke("udp_listener_remove", { id });
+  },
+
   async tunStatus(): Promise<TunStatusDto> {
     if (isTauri()) return tauriInvoke("tun_status");
     return { ...previewTunStatus };
@@ -4737,30 +4762,6 @@ export const backend = {
     return [...previewTcpPackets];
   },
 
-  async tcpSetIntercept(
-    enabled: boolean,
-    c2s?: boolean,
-    s2c?: boolean,
-  ): Promise<TcpStatusDto> {
-    if (isTauri()) {
-      return tauriInvoke("tcp_set_intercept", {
-        enabled,
-        c2s: c2s ?? null,
-        s2c: s2c ?? null,
-      });
-    }
-    previewTcpInterceptEnabled = enabled;
-    if (c2s !== undefined) previewTcpInterceptC2s = c2s;
-    if (s2c !== undefined) previewTcpInterceptS2c = s2c;
-    if (!enabled) {
-      previewTcpPending = [];
-      emitLocal("tcp-intercept-updated", []);
-    }
-    const st = buildPreviewTcpStatus();
-    emitLocal("tcp-status-changed", st);
-    return st;
-  },
-
   async tcpHistoryList(): Promise<TcpPacketDto[]> {
     if (isTauri()) return tauriInvoke("tcp_history_list");
     return [...previewTcpPackets];
@@ -4769,35 +4770,6 @@ export const backend = {
   async tcpHistoryClear(): Promise<void> {
     if (isTauri()) return tauriInvoke("tcp_history_clear");
     previewTcpPackets = [];
-    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
-  },
-
-  async tcpInterceptList(): Promise<TcpInterceptItemDto[]> {
-    if (isTauri()) return tauriInvoke("tcp_intercept_list");
-    return [...previewTcpPending];
-  },
-
-  async tcpInterceptResolve(
-    id: number,
-    action: "forward" | "drop",
-    editedBase64?: string | null,
-  ): Promise<void> {
-    if (isTauri()) {
-      return tauriInvoke("tcp_intercept_resolve", {
-        id,
-        action,
-        editedBase64: editedBase64 ?? null,
-      });
-    }
-    previewTcpPending = previewTcpPending.filter((p) => p.id !== id);
-    emitLocal("tcp-intercept-updated", [...previewTcpPending]);
-    emitLocal("tcp-status-changed", buildPreviewTcpStatus());
-  },
-
-  async tcpInterceptResolveAll(action: "forward" | "drop"): Promise<void> {
-    if (isTauri()) return tauriInvoke("tcp_intercept_resolve_all", { action });
-    previewTcpPending = [];
-    emitLocal("tcp-intercept-updated", []);
     emitLocal("tcp-status-changed", buildPreviewTcpStatus());
   },
 
@@ -5951,7 +5923,7 @@ let previewMcpLogs: McpLogEntryDto[] = [
         id: 1,
         result: {
           protocolVersion: "2025-03-26",
-          serverInfo: { name: "rust-suite-mcp", version: "0.3.0" },
+          serverInfo: { name: "rust-suite-mcp", version: "0.4.0" },
         },
       },
       null,
@@ -6316,7 +6288,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     sseUrl: `http://${addr}/sse`,
     protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.3.0",
+    serverVersion: "0.4.0",
     totalCalls: previewMcpTotalCalls,
     activeSseSessions: 0,
     lastError: previewMcpLastError,
@@ -6517,10 +6489,6 @@ function previewInspectBase64(rawBase64: string, _protocolHint: string): Protoco
 
 let previewTcpListenerSeq = 5;
 let previewTcpPacketSeq = 5;
-let previewTcpInterceptEnabled = false;
-let previewTcpInterceptC2s = true;
-let previewTcpInterceptS2c = false;
-let previewTcpPending: TcpInterceptItemDto[] = [];
 
 const SAMPLE_HTS_CODEC: TcpCodecConfigDto = createDefaultTcpCodec({
   enabled: false,
@@ -7182,10 +7150,6 @@ function buildPreviewTcpStatus(): TcpStatusDto {
   return {
     runningListeners: previewTcpListeners.filter((l) => l.running).length,
     totalListeners: previewTcpListeners.length,
-    interceptEnabled: previewTcpInterceptEnabled,
-    interceptC2s: previewTcpInterceptC2s,
-    interceptS2c: previewTcpInterceptS2c,
-    heldCount: previewTcpPending.length,
     packetCount: previewTcpPackets.length,
   };
 }

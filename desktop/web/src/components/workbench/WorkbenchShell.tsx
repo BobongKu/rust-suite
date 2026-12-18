@@ -7,6 +7,7 @@ import {
   Bot,
   Bug,
   Cable,
+  ArrowUpDown,
   Check,
   ChevronDown,
   Crosshair,
@@ -17,7 +18,6 @@ import {
   HardDrive,
   Info,
   Moon,
-  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Radio,
@@ -35,7 +35,7 @@ import {
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/lib/preferences";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
-import { THEME_PRESETS } from "@/lib/themes";
+import { ThemeMenu } from "@/components/workbench/ThemeMenu";
 import { formatShortcut } from "@/lib/platform";
 import { ProjectSaveBar } from "@/features/projects/ProjectSaveBar";
 import { BrandMark } from "@/components/workbench/BrandMark";
@@ -79,6 +79,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "intruder", labelKey: "nav.intruder", icon: <Zap className="h-4 w-4" /> },
   { id: "proxy", labelKey: "nav.proxy", icon: <Waypoints className="h-4 w-4" /> },
   { id: "tcp", labelKey: "nav.tcp", icon: <Cable className="h-4 w-4" /> },
+  { id: "udp", labelKey: "nav.udp", icon: <ArrowUpDown className="h-4 w-4" /> },
   { id: "repeater", labelKey: "nav.repeater", icon: <Repeat2 className="h-4 w-4" /> },
   { id: "collaborator", labelKey: "nav.collaborator", icon: <Radio className="h-4 w-4" /> },
   { id: "sequencer", labelKey: "nav.sequencer", icon: <Dices className="h-4 w-4" /> },
@@ -176,6 +177,7 @@ function EventLevelBadge({ level }: { level: EventLevel }) {
 export type BottomDrawerTab = "events" | "issues" | null;
 
 interface WorkbenchShellProps {
+  onRequestClose: () => void;
   activeTool: ToolId;
   onSelectTool: (tool: ToolId) => void;
   proxyStatus: ProxyStatusDto;
@@ -185,7 +187,6 @@ interface WorkbenchShellProps {
   onTunStatusChange?: (next: TunStatusDto) => void;
   onCaptureNotifyError?: (message: string) => void;
   tcpRunning?: boolean;
-  tcpInterceptActive?: boolean;
   mcpRunning?: boolean;
   memory: MemoryStatsDto;
   alerts: AlertItem[];
@@ -219,6 +220,7 @@ interface WorkbenchShellProps {
  * - 30px Bottom StatusBar (Event log, All issues | Memory readout + pill meter)
  */
 export function WorkbenchShell({
+  onRequestClose,
   activeTool,
   onSelectTool,
   proxyStatus,
@@ -228,7 +230,6 @@ export function WorkbenchShell({
   onTunStatusChange,
   onCaptureNotifyError,
   tcpRunning = false,
-  tcpInterceptActive = false,
   mcpRunning = false,
   memory,
   alerts,
@@ -250,7 +251,7 @@ export function WorkbenchShell({
   onClearAlerts,
   children,
 }: WorkbenchShellProps) {
-  const { prefs, updatePrefs } = usePreferences();
+  const { prefs } = usePreferences();
   const { locale, setLocale, t } = useI18n();
   const macTrafficLightInset = useMacTrafficLightInset();
   const framelessDesktop = isFramelessDesktopWindow();
@@ -303,8 +304,10 @@ export function WorkbenchShell({
   const baseCompact = collapsed;
   const hoverExpanded = baseCompact && prefs.expandSidebarOnHover && hovered;
   const isCompact = baseCompact && !hoverExpanded;
-  const tcpAutoCaptureActive = Boolean(tunStatus?.running);
-  const tcpAnyLive = tcpRunning || tcpAutoCaptureActive;
+  const tunRunning = Boolean(tunStatus?.running);
+  const tcpAnyLive = tcpRunning || tunRunning;
+  const toolIsLive = (id: ToolId) =>
+    (id === "mcp" && mcpRunning) || (id === "tcp" && tcpAnyLive) || (id === "udp" && tunRunning);
 
   const sidebarWidthClass = isCompact ? "w-12 px-1.5" : "w-[168px] px-2";
 
@@ -578,86 +581,7 @@ export function WorkbenchShell({
           >
             {locale === "ko" ? "KO" : "EN"}
           </Button>
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label={t("shell.colorTheme")}
-                title={t("shell.colorTheme")}
-              >
-                <Palette className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuLabel className="text-xs text-muted-foreground">
-                {t("shell.lightThemes")}
-              </DropdownMenuLabel>
-              {THEME_PRESETS.filter((p) => p.mode === "light").map((preset) => {
-                const isSelected = prefs.colorTheme === preset.id;
-                return (
-                  <DropdownMenuItem
-                    key={preset.id}
-                    onClick={() => updatePrefs({ colorTheme: preset.id })}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-xs border"
-                        style={{
-                          backgroundColor: preset.preview.canvas,
-                          borderColor: preset.preview.border,
-                        }}
-                      >
-                        <span
-                          className="h-1.5 w-1.5 rounded-full"
-                          style={{ backgroundColor: preset.preview.accent }}
-                        />
-                      </span>
-                      <span className="truncate">
-                        {locale === "ko" ? preset.koName : preset.name}
-                      </span>
-                    </span>
-                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--selection-solid)]" />}
-                  </DropdownMenuItem>
-                );
-              })}
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel className="text-xs text-muted-foreground">
-                {t("shell.darkThemes")}
-              </DropdownMenuLabel>
-              {THEME_PRESETS.filter((p) => p.mode === "dark").map((preset) => {
-                const isSelected = prefs.colorTheme === preset.id;
-                return (
-                  <DropdownMenuItem
-                    key={preset.id}
-                    onClick={() => updatePrefs({ colorTheme: preset.id })}
-                    className="flex items-center justify-between gap-2 text-xs"
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-xs border"
-                        style={{
-                          backgroundColor: preset.preview.canvas,
-                          borderColor: preset.preview.border,
-                        }}
-                      >
-                        <span
-                          className="h-1.5 w-1.5 rounded-full"
-                          style={{ backgroundColor: preset.preview.accent }}
-                        />
-                      </span>
-                      <span className="truncate">
-                        {locale === "ko" ? preset.koName : preset.name}
-                      </span>
-                    </span>
-                    {isSelected && <Check className="h-3.5 w-3.5 shrink-0 text-[var(--selection-solid)]" />}
-                  </DropdownMenuItem>
-                );
-              })}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <ThemeMenu modal={false} />
           <Button
             variant="ghost"
             size="icon"
@@ -683,7 +607,7 @@ export function WorkbenchShell({
                 aria-hidden="true"
                 className="ml-1.5 mr-0.5 h-4 w-px shrink-0 bg-sidebar-border"
               />
-              <WindowControls />
+              <WindowControls onRequestClose={onRequestClose} />
             </>
           )}
         </div>
@@ -698,17 +622,14 @@ export function WorkbenchShell({
             role="tablist"
             aria-orientation="horizontal"
             onKeyDown={(e) => handleNavKeyDown(e, "horizontal")}
-            className="flex items-center gap-0.5"
+            className="rs-tool-tabs flex items-center gap-0.5"
           >
             {NAV_ITEMS.map((item) => {
               const label = t(item.labelKey);
               const active = activeTool === item.id;
-              const isMcpLive = item.id === "mcp" && mcpRunning;
-              const isTcpLive = item.id === "tcp" && tcpAnyLive && !tcpInterceptActive;
+              const live = toolIsLive(item.id);
               const showDot =
-                isMcpLive ||
-                isTcpLive ||
-                (item.id === "tcp" && tcpInterceptActive) ||
+                live ||
                 (item.id === "proxy" && proxyStatus.interceptEnabled) ||
                 Boolean(unreadTools[item.id]);
               const isIconOnly = prefs.toolTabsMode === "icon";
@@ -745,7 +666,7 @@ export function WorkbenchShell({
                       <span
                         className={cn(
                           "h-1.5 w-1.5 rounded-full shrink-0",
-                          isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
+                          live ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
                           isIconOnly ? "absolute right-1 top-1" : "ml-0.5",
                         )}
                         aria-hidden="true"
@@ -773,7 +694,7 @@ export function WorkbenchShell({
             )}
           >
             <nav
-              className="flex flex-col gap-0.5"
+              className="rs-tool-tabs flex flex-col gap-0.5"
               ref={toolTabs}
               role="tablist"
               aria-orientation="vertical"
@@ -783,12 +704,9 @@ export function WorkbenchShell({
               {NAV_ITEMS.map((item) => {
                 const label = t(item.labelKey);
                 const active = activeTool === item.id;
-                const isMcpLive = item.id === "mcp" && mcpRunning;
-                const isTcpLive = item.id === "tcp" && tcpAnyLive && !tcpInterceptActive;
+                const live = toolIsLive(item.id);
                 const showDot =
-                  isMcpLive ||
-                  isTcpLive ||
-                  (item.id === "tcp" && tcpInterceptActive) ||
+                  live ||
                   (item.id === "proxy" && proxyStatus.interceptEnabled) ||
                   Boolean(unreadTools[item.id]);
 
@@ -821,7 +739,7 @@ export function WorkbenchShell({
                         <span
                           className={cn(
                             "h-1.5 w-1.5 rounded-full shrink-0",
-                            isMcpLive || isTcpLive ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
+                            live ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
                             isCompact ? "absolute right-1.5 top-1.5" : "ml-auto",
                           )}
                           aria-hidden="true"
@@ -1235,7 +1153,6 @@ export function WorkbenchShell({
                 tunStatus={tunStatus}
                 onTunStatusChange={onTunStatusChange}
                 tcpRunning={tcpRunning}
-                tcpInterceptActive={tcpInterceptActive}
                 onOpenTcpTab={() => onSelectTool("tcp")}
                 onLaunchBrowser={handleTriggerLaunchBrowser}
                 onNotifyError={onCaptureNotifyError}
@@ -1252,20 +1169,14 @@ export function WorkbenchShell({
                 <span
                   className={cn(
                     "h-1.5 w-1.5 shrink-0 rounded-full",
-                    tcpInterceptActive
-                      ? "bg-[var(--warn-fg)]"
-                      : tcpAnyLive
-                        ? "bg-[var(--ok-fg)]"
-                        : "bg-muted-foreground/60",
+                    tcpAnyLive
+                      ? "bg-[var(--ok-fg)]"
+                      : "bg-muted-foreground/60",
                   )}
                   aria-hidden="true"
                 />
                 <span>
-                  {tcpInterceptActive
-                    ? t("shell.statusTcpIntercept")
-                    : tcpRunning
-                      ? t("shell.statusTcpActive")
-                      : t("shell.statusTcpStandby")}
+                  {tcpRunning ? t("shell.statusTcpActive") : t("shell.statusTcpStandby")}
                 </span>
               </Button>
             )}

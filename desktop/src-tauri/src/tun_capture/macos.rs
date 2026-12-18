@@ -1,11 +1,12 @@
 //! macOS native kernel `utun` driver + Split-Route (`0.0.0.0/1` & `128.0.0.0/1`) +
 //! privilege helper launcher.
 //!
-//! Safety guarantee: split routes are bound strictly to `-interface utunX` without modifying
-//! the user's `default` gateway on `en0`. If the process exits, crashes, or receives `SIGKILL`,
-//! XNU destroys `utunX` and deletes every interface-scoped route in 0ms automatically.
+//! utun-bound routes disappear when the interface closes. Physical-interface scoped routes
+//! created by this helper are removed during normal teardown.
 
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Seek, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::process::{Child, Command, Output};
@@ -134,7 +135,7 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
 
 /// Checks whether the macOS `utun` capability is available (always true on macOS — kernel built-in!).
 pub fn platform_install_summary() -> &'static str {
-    "macOS 내장 utun 가상 인터페이스를 사용합니다. 별도 커널 드라이버 설치 없이 Split Route(0.0.0.0/1, 128.0.0.0/1)와 IP_BOUND_IF로 동작하며, 종료/크래시 시 커널이 즉시 라우트를 원복합니다."
+    "macOS 내장 utun 가상 인터페이스를 사용합니다. 별도 커널 드라이버 설치 없이 Split Route(0.0.0.0/1, 128.0.0.0/1)와 IP_BOUND_IF로 동작하며, 정상 종료 시 앱이 추가한 IPv4 경로를 삭제합니다."
 }
 
 /// Performs the lightweight macOS opt-in install step (verifies `route`/`ifconfig` & creates runtime dir).
@@ -146,8 +147,7 @@ pub fn install_tun_prerequisites(runtime_dir: &Path) -> Result<String, String> {
 
 /// Cleans up macOS TUN runtime metadata on uninstall.
 pub fn uninstall_tun_prerequisites(runtime_dir: &Path) -> Result<(), String> {
-    let _ = std::fs::remove_dir_all(runtime_dir.join("tun"));
-    Ok(())
+    super::driver::remove_runtime_directory(runtime_dir)
 }
 
 /// Spawns `<exe> --tun-helper <session_json>` with macOS administrator privileges via the
@@ -186,13 +186,102 @@ pub fn spawn_elevated_helper(
     Ok(None)
 }
 
+fn routes_snapshot() -> io::Result<String> {
+    let output = Command::new("/usr/sbin/netstat").args(["-rn", "-f", "inet"]).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!("Could not inspect IPv4 routes: {}", String::from_utf8_lossy(&output.stderr))));
+    }
+    String::from_utf8(output.stdout).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+}
+
+// Darwin netstat can shorten the destination (e.g. "128.0/1" or "10").
+fn parse_destination(text: &str) -> Option<(Ipv4Addr, u8)> {
+    let (addr, bits) = text.split_once('/').map_or((text, None), |(a, b)| (a, Some(b)));
+    let mut octets = [0; 4];
+    let mut fields = 0;
+    for part in addr.split('.') {
+        *octets.get_mut(fields)? = part.parse().ok()?;
+        fields += 1;
+    }
+    let bits = match bits { Some(s) => s.parse().ok()?, None => fields as u8 * 8 };
+    Some((Ipv4Addr::from(octets), bits))
+}
+
+fn ensure_no_route_conflict(snapshot: &str) -> io::Result<()> {
+    for line in snapshot.lines() {
+        if let Some((addr, bits)) = line.split_whitespace().next().and_then(parse_destination) {
+            if bits == 1 || super::driver::route_conflicts_with_management(addr, bits) {
+                return Err(io::Error::new(ErrorKind::AddrInUse, format!("Existing IPv4 route overlaps TUN: {line}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+// Only a locked, root-owned journal and an exact, protocol-tagged kernel route
+// together authorize cleanup. Replaced routes and routes from old unmarked versions
+// stay in place. The flock is released by the kernel if the helper is killed.
+struct ScopedRoutes { journal: std::fs::File }
+
+impl ScopedRoutes {
+    fn acquire(iface: &str, gateway: &str) -> io::Result<Self> {
+        let journal = std::fs::OpenOptions::new()
+            .read(true).write(true).create(true).truncate(false).mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open("/private/var/run/org.rustsuite.tun-routes")?;
+        let meta = journal.metadata()?;
+        if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            return Err(io::Error::new(ErrorKind::PermissionDenied, "Invalid TUN route journal ownership or permissions"));
+        }
+        if unsafe { libc::flock(journal.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::other("Another helper owns the TUN route journal"));
+        }
+        let mut locked = Self { journal };
+        locked.recover()?;
+        ensure_no_route_conflict(&routes_snapshot()?)?;
+        writeln!(locked.journal, "{iface} {gateway}")?;
+        locked.journal.sync_all()?;
+        Ok(locked)
+    }
+
+    fn recover(&mut self) -> io::Result<()> {
+        self.journal.rewind()?;
+        let mut record = String::new();
+        self.journal.read_to_string(&mut record)?;
+        if record.is_empty() { return Ok(()); }
+        let fields: Vec<_> = record.split_whitespace().collect();
+        let [iface, gw] = fields.as_slice() else {
+            return Err(io::Error::new(ErrorKind::InvalidData, "Malformed TUN route journal"));
+        };
+        if !iface.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.')) || gw.parse::<Ipv4Addr>().is_err() {
+            return Err(io::Error::new(ErrorKind::InvalidData, "Invalid interface or gateway in TUN route journal"));
+        }
+        for line in routes_snapshot()?.lines() {
+            let mut parts = line.split_whitespace();
+            let Some((addr, 1)) = parts.next().and_then(parse_destination) else { continue };
+            let gateway = parts.next();
+            let flags = parts.next().unwrap_or_default();
+            if gateway != Some(*gw) || parts.next() != Some(*iface) || !flags.contains('I') || !flags.contains('2') {
+                continue;
+            }
+            let net = format!("{addr}/1");
+            let (outcome, detail) = run_mac_route(&["-n", "delete", "-net", "-ifscope", iface, &net, gw])?;
+            if !matches!(outcome, MacRouteOutcome::Ok | MacRouteOutcome::NotInTable) {
+                return Err(io::Error::other(format!("Could not remove owned route {net} on {iface}: {detail}")));
+            }
+        }
+        self.journal.set_len(0)?;
+        self.journal.rewind()?;
+        self.journal.sync_all()
+    }
+}
+
 /// Native macOS kernel `utun` driver via `PF_SYSTEM` + `SYSPROTO_CONTROL` (`com.apple.net.utun_control`).
 #[cfg(target_os = "macos")]
 pub struct MacUtunDriver {
     fd: libc::c_int,
     name: String,
-    routes_added: bool,
-    scoped_routes: Vec<(String, String, String)>,
+    scoped_routes: Option<ScopedRoutes>,
 }
 
 #[cfg(target_os = "macos")]
@@ -221,6 +310,8 @@ impl MacUtunDriver {
                 phys_iface
             ))
         })?;
+
+        let scoped_routes = ScopedRoutes::acquire(&phys_iface, &phys_gw)?;
 
         const PF_SYSTEM: libc::c_int = 32;
         const SYSPROTO_CONTROL: libc::c_int = 2;
@@ -307,159 +398,41 @@ impl MacUtunDriver {
             .unwrap_or(ifname_len as usize);
         let name = String::from_utf8_lossy(&ifname_buf[..nul_pos]).into_owned();
 
-        // Set non-blocking mode for our smoltcp poll loop
+        let driver = Self {
+            fd,
+            name,
+            scoped_routes: Some(scoped_routes),
+        };
+
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        if flags >= 0 {
-            unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+        if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
         }
 
-        // Configure point-to-point IPv4 address & MTU
         let local_s = TUN_LOCAL_IP.to_string();
         let peer_s = TUN_PEER_IP.to_string();
         let mtu_s = TUN_MTU.to_string();
         let st = Command::new("/sbin/ifconfig")
-            .args([&name, "inet", &local_s, &peer_s, "mtu", &mtu_s, "up"])
+            .args([&driver.name, "inet", &local_s, &peer_s, "mtu", &mtu_s, "up"])
             .status()?;
         if !st.success() {
-            unsafe { libc::close(fd) };
-            return Err(io::Error::other(format!("ifconfig failed on {}", name)));
+            return Err(io::Error::other(format!("ifconfig failed on {}", driver.name)));
         }
 
-        let mut driver = Self {
-            fd,
-            name,
-            routes_added: false,
-            scoped_routes: Vec::new(),
-        };
-
-        // Install/refresh `-ifscope <phys_iface>` sibling split routes pointing to `phys_gw`,
-        // always recording both `/1` routes so `teardown()` cleans them up even if they pre-existed
-        // from an earlier crash or gateway change.
-        let mut split_scoped_ok = 0usize;
         for net in ["0.0.0.0/1", "128.0.0.0/1"] {
-            if let Ok((outcome, _)) = run_mac_route(&[
-                "-n",
-                "add",
-                "-net",
-                "-ifscope",
-                phys_iface.as_str(),
-                net,
-                phys_gw.as_str(),
-            ]) {
-                match outcome {
-                    MacRouteOutcome::Ok => {
-                        driver.scoped_routes.push((
-                            phys_iface.clone(),
-                            net.to_string(),
-                            phys_gw.clone(),
-                        ));
-                        split_scoped_ok += 1;
-                    }
-                    MacRouteOutcome::AlreadyExists => {
-                        let changed = matches!(
-                            run_mac_route(&[
-                                "-n",
-                                "change",
-                                "-net",
-                                "-ifscope",
-                                phys_iface.as_str(),
-                                net,
-                                phys_gw.as_str(),
-                            ]),
-                            Ok((MacRouteOutcome::Ok, _))
-                        );
-                        let updated = if changed {
-                            true
-                        } else {
-                            let _ = run_mac_route(&[
-                                "-n",
-                                "delete",
-                                "-net",
-                                "-ifscope",
-                                phys_iface.as_str(),
-                                net,
-                            ]);
-                            matches!(
-                                run_mac_route(&[
-                                    "-n",
-                                    "add",
-                                    "-net",
-                                    "-ifscope",
-                                    phys_iface.as_str(),
-                                    net,
-                                    phys_gw.as_str(),
-                                ]),
-                                Ok((MacRouteOutcome::Ok, _))
-                            )
-                        };
-                        if updated {
-                            driver.scoped_routes.push((
-                                phys_iface.clone(),
-                                net.to_string(),
-                                phys_gw.clone(),
-                            ));
-                            split_scoped_ok += 1;
-                        }
-                    }
-                    MacRouteOutcome::NotInTable | MacRouteOutcome::Failed => {}
-                }
-            }
-        }
-        // Only record `-ifscope <phys_iface> default` if we actually created it (never delete an
-        // OS-owned scoped default route on teardown; note `/sbin/route` exits 0 on "File exists"!).
-        if let Ok((MacRouteOutcome::Ok, _)) = run_mac_route(&[
-            "-n",
-            "add",
-            "-ifscope",
-            phys_iface.as_str(),
-            "default",
-            phys_gw.as_str(),
-        ]) {
-            driver.scoped_routes.push((
-                phys_iface.clone(),
-                "default".to_string(),
-                phys_gw.clone(),
-            ));
-        }
-        if split_scoped_ok < 2 {
-            driver.teardown();
-            return Err(io::Error::other(format!(
-                "Failed to install -ifscope {} sibling split routes via {} (needed for IP_BOUND_IF under utun)",
-                phys_iface, phys_gw
-            )));
-        }
-
-        // Add Split Routes (0.0.0.0/1 + 128.0.0.0/1) bound strictly to `-interface utunX`
-        // so the real physical `default` gateway on en0 is untouched and recovers in 0ms on exit!
-        let mut added_utun_nets: Vec<&str> = Vec::new();
-        for net in ["0.0.0.0/1", "128.0.0.0/1"] {
-            let (outcome, detail) =
-                run_mac_route(&["-n", "add", "-net", net, "-interface", &driver.name])?;
+            let (outcome, detail) = run_mac_route(&[
+                "-n", "add", "-net", "-proto2", "-ifscope", &phys_iface, net, &phys_gw,
+            ])?;
             if outcome != MacRouteOutcome::Ok {
-                for prev in added_utun_nets {
-                    let _ = run_mac_route(&[
-                        "-n",
-                        "delete",
-                        "-net",
-                        prev,
-                        "-interface",
-                        &driver.name,
-                    ]);
-                }
-                driver.teardown();
-                let hint = if outcome == MacRouteOutcome::AlreadyExists {
-                    " (another VPN or TUN already owns this /1 split route)"
-                } else {
-                    ""
-                };
-                return Err(io::Error::other(format!(
-                    "route add {} -interface {} failed{}: {}",
-                    net, driver.name, hint, detail
-                )));
+                return Err(io::Error::other(format!("Could not install scoped route {net} on {phys_iface}: {detail}")));
             }
-            added_utun_nets.push(net);
         }
-        driver.routes_added = true;
+        for net in ["0.0.0.0/1", "128.0.0.0/1"] {
+            let (outcome, detail) = run_mac_route(&["-n", "add", "-net", net, "-interface", &driver.name])?;
+            if outcome != MacRouteOutcome::Ok {
+                return Err(io::Error::other(format!("Could not install route {net} on {}: {detail}", driver.name)));
+            }
+        }
         Ok(driver)
     }
 }
@@ -518,46 +491,20 @@ impl TunDriver for MacUtunDriver {
             )
         };
         if n < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == ErrorKind::WouldBlock || err.kind() == ErrorKind::Interrupted {
-                return Ok(());
-            }
-            return Err(err);
+            return Err(io::Error::last_os_error());
+        }
+        if n as usize != 4 + packet.len() {
+            return Err(io::Error::new(ErrorKind::WriteZero, "short TUN packet write"));
         }
         Ok(())
     }
 
     fn teardown(&mut self) {
-        if self.routes_added {
-            for net in ["0.0.0.0/1", "128.0.0.0/1"] {
-                let _ = Command::new("/sbin/route")
-                    .args(["-n", "delete", "-net", net, "-interface", &self.name])
-                    .status();
-            }
-            self.routes_added = false;
-        }
-        for (iface, net, gw) in self.scoped_routes.drain(..) {
-            let mut args_with_gw: Vec<&str> = vec!["-n", "delete"];
-            let mut args_no_gw: Vec<&str> = vec!["-n", "delete"];
-            if net != "default" {
-                args_with_gw.push("-net");
-                args_no_gw.push("-net");
-            }
-            args_with_gw.push("-ifscope");
-            args_with_gw.push(iface.as_str());
-            args_with_gw.push(net.as_str());
-            args_with_gw.push(gw.as_str());
-
-            args_no_gw.push("-ifscope");
-            args_no_gw.push(iface.as_str());
-            args_no_gw.push(net.as_str());
-
-            let removed = matches!(
-                run_mac_route(&args_with_gw),
-                Ok((MacRouteOutcome::Ok, _))
-            );
-            if !removed {
-                let _ = run_mac_route(&args_no_gw);
+        // Closing the utun fd removes its interface-bound routes. Only physical
+        // scoped routes need separate recovery, including after a previous crash.
+        if let Some(mut routes) = self.scoped_routes.take() {
+            if let Err(error) = routes.recover() {
+                eprintln!("TUN route cleanup will be retried at next start: {error}");
             }
         }
         if self.fd >= 0 {
@@ -619,6 +566,13 @@ fn run_mac_route(args: &[&str]) -> io::Result<(MacRouteOutcome, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn netstat_shortened_prefixes_are_checked_before_setup() {
+        assert_eq!(parse_destination("128.0/1"), Some((Ipv4Addr::new(128, 0, 0, 0), 1)));
+        assert!(ensure_no_route_conflict("default 192.168.1.1 UGScg en0\n10.198.1/24 link#7 U en0").is_ok());
+        assert!(ensure_no_route_conflict("10 link#7 U en0").is_err());
+    }
 
     #[test]
     fn mac_route_classifier_catches_exit_zero_kernel_errors() {

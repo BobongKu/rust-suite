@@ -316,6 +316,7 @@ pub(super) fn clear_live_session_stores(state: &AppState) {
     *state.workspace_state.write().unwrap() = serde_json::Value::Null;
     state.next_id.store(100, Ordering::SeqCst);
     crate::tcp_proxy::clear_tcp_session(state);
+    crate::tun_capture::clear_project_udp_history(state);
     state.attack_surface.clear();
 }
 

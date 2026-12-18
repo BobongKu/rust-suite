@@ -60,6 +60,24 @@ it("restores appearance without clearing language, editor settings or clipboard 
   expect(document.documentElement.dataset.theme).toBe("light");
 });
 
+it("remembers the new light and dark palettes separately", async () => {
+  await render(<DisplaySettings onChooseFont={vi.fn()} />);
+  const choose = async (name: string) => {
+    const card = [...document.querySelectorAll("button[aria-pressed]")]
+      .find(el => el.textContent?.startsWith(name)) as HTMLButtonElement;
+    await act(async () => card.click());
+    expect(card.getAttribute("aria-pressed")).toBe("true");
+  };
+  await choose("클라인 블루");
+  await choose("카본 라임");
+  expect(saved()).toMatchObject({
+    lastLightTheme: "klein-blue", lastDarkTheme: "carbon-lime",
+  });
+  expect(document.documentElement.dataset).toMatchObject({
+    theme: "dark", colorTheme: "carbon-lime",
+  });
+});
+
 it("recovers invalid stored fonts before applying CSS and keeps valid settings", async () => {
   localStorage.setItem(storageKey, JSON.stringify({
     uiFontFamily: null, editorFontFamily: 42, uiFontSize: 10, editorFontSize: 33,

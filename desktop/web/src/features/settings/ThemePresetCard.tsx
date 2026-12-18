@@ -21,12 +21,13 @@ export function ThemePresetCard({
   return (
     <button
       type="button"
+      title={displayDescription}
       aria-pressed={active}
       onClick={onSelect}
       className={cn(
-        "flex flex-col items-stretch gap-2 rounded-md border p-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+        "rs-theme-card flex min-w-0 flex-col items-stretch gap-2 rounded-md border p-2.5 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
         active
-          ? "border-[var(--selection-border)] ring-1 ring-[var(--selection-border)] bg-[var(--selection-bg)]/30"
+          ? "border-primary ring-1 ring-primary bg-[var(--selection-bg)]/30"
           : "border-border bg-card hover:border-ring",
       )}
     >

@@ -16,6 +16,7 @@ import { SettingsFrame } from "@/features/settings/SettingsFrame";
 import type { SettingsPageId } from "@/features/settings/navigation";
 import { dirOf, joinDirAndFile, withProjectExtension } from "@/features/projects/paths";
 import { ProjectSaveBar } from "@/features/projects/ProjectSaveBar";
+import { WindowControls } from "@/components/workbench/WindowControls";
 import { MessageViewer } from "@/components/workbench/MessageViewer";
 import { ko } from "@/lib/i18n";
 import { PreferencesProvider, usePreferences } from "@/lib/preferences";
@@ -23,10 +24,13 @@ import type { ProjectSessionDto, ProjectStartupInfoDto } from "@/bridge/types";
 
 const win = vi.hoisted(() => ({
   native: false,
+  close: vi.fn(async () => {}),
   destroy: vi.fn(async () => {}),
+  isMaximized: vi.fn(async () => false),
+  onResized: vi.fn(async () => () => {}),
   onCloseRequested: vi.fn(async (_handler: (e: { preventDefault(): void }) => Promise<void>) => () => {}),
 }));
-vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => win }));
+vi.mock("@/bridge/window", () => ({ loadCurrentWindow: async () => win, syncNativeWindowTheme: vi.fn() }));
 vi.mock("@/bridge/runtime", () => ({ isTauri: () => win.native }));
 vi.mock("@/bridge/client", () => ({
   isTauri: () => win.native,
@@ -34,6 +38,7 @@ vi.mock("@/bridge/client", () => ({
     getSettings: vi.fn(async () => ({})),
     setSetting: vi.fn(async () => {}),
     projectSave: vi.fn(),
+    projectSaveAs: vi.fn(),
     projectStartupInfo: vi.fn(),
     projectOpenDisk: vi.fn(),
     projectRemoveRecent: vi.fn(),
@@ -69,6 +74,7 @@ const key = async (el: Element, key: string, init: KeyboardEventInit = {}) => {
   return event;
 };
 const button = (text: string) => [...document.querySelectorAll("button")].find(b => b.textContent === text)!;
+const closeButton = () => document.querySelector<HTMLButtonElement>(`button[aria-label="${ko["window.close"]}"]`)!;
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -100,7 +106,12 @@ function Harness({text, initial = disk}: {text: string; initial?: ProjectSession
   api = useProjectPersistence({
     ready: true, epoch: 1, session, snapshot, setSession, notify, setRecents: vi.fn(), opened: vi.fn(),
   });
-  return <ProjectLeaveDialog {...api.prompt} />;
+  return <>
+    <WindowControls onRequestClose={api.requestClose} />
+    <ProjectSaveAsDialog open={api.saveAsOpen} onOpenChange={api.changeSaveAs} defaultDir="/test"
+      initialName="A" initialAutoSave={false} onSave={api.saveAs} />
+    <ProjectLeaveDialog {...api.prompt} />
+  </>;
 }
 
 it("does not mark an already saved edit dirty when the debounce expires", async () => {
@@ -148,6 +159,72 @@ it("lets a user cancel or explicitly discard an unsaved temporary project", asyn
   await act(async () => { void api.open(request); });
   await click(button(ko["project.discard"]));
   expect(request).toHaveBeenCalledOnce();
+});
+
+it("asks before closing a temporary project even before any edits are tracked", async () => {
+  win.native = true;
+  const temp = {...disk, mode: "temporary" as const, filePath: null, autoSave: false};
+  await render(<Harness text="" initial={temp} />);
+  await click(closeButton());
+  expect(document.body.textContent).toContain(ko["project.saveBeforeClose"]);
+  expect(win.close).not.toHaveBeenCalled();
+  expect(win.destroy).not.toHaveBeenCalled();
+  await click(button(ko["common.cancel"]));
+  expect(win.destroy).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(win.onCloseRequested).toHaveBeenCalledOnce());
+  const event = {preventDefault: vi.fn()};
+  await act(async () => { void win.onCloseRequested.mock.calls[0][0](event); });
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toContain(ko["project.saveBeforeClose"]);
+  await click(button(ko["project.discardAndClose"]));
+  expect(win.destroy).toHaveBeenCalledOnce();
+  expect(backend.projectSave).not.toHaveBeenCalled();
+  expect(backend.projectSaveAs).not.toHaveBeenCalled();
+});
+
+it("keeps X from closing a temporary project until Save As succeeds", async () => {
+  win.native = true;
+  const temp = {...disk, mode: "temporary" as const, filePath: null, autoSave: false, dirty: true};
+  await render(<Harness text="draft" initial={temp} />);
+  await click(closeButton());
+  await click(button(ko["project.save"]));
+  await click(button(ko["common.cancel"]));
+  expect(win.destroy).not.toHaveBeenCalled();
+  await click(closeButton());
+  await click(button(ko["project.save"]));
+  vi.mocked(backend.projectSaveAs).mockRejectedValueOnce(new Error("disk full")).mockResolvedValueOnce(result);
+  await click(button(ko["project.saveNow"]));
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("disk full");
+  expect(win.destroy).not.toHaveBeenCalled();
+  await click(button(ko["project.saveNow"]));
+  expect(backend.projectSaveAs).toHaveBeenLastCalledWith("A", "/test/A.rsuite", false, {text: "draft"}, false);
+  expect(win.destroy).toHaveBeenCalledOnce();
+});
+
+it("waits for a manual save on X and ignores a simultaneous system close", async () => {
+  win.native = true;
+  await render(<Harness text="before" initial={{...disk, autoSave: false}} />);
+  await render(<Harness text="after" />);
+  await vi.waitFor(() => expect(win.onCloseRequested).toHaveBeenCalledOnce());
+  await click(closeButton());
+  const event = {preventDefault: vi.fn()};
+  await act(async () => win.onCloseRequested.mock.calls[0][0](event));
+  expect(event.preventDefault).toHaveBeenCalledOnce();
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  expect(win.destroy).not.toHaveBeenCalled();
+  await click(button(ko["project.save"]));
+  expect(backend.projectSave).toHaveBeenCalledExactlyOnceWith({text: "after"});
+  expect(backend.projectSave).toHaveBeenCalledBefore(win.destroy);
+  expect(win.destroy).toHaveBeenCalledOnce();
+});
+
+it("closes a clean file without asking or saving again", async () => {
+  win.native = true;
+  await render(<Harness text="saved" initial={{...disk, autoSave: false}} />);
+  await click(closeButton());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(backend.projectSave).not.toHaveBeenCalled();
+  expect(win.destroy).toHaveBeenCalledOnce();
 });
 
 it("blocks native close on write failure and retries with current edits", async () => {

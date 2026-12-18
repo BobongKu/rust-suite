@@ -634,6 +634,19 @@ impl ProxyServer {
         !self.sockets.lock().unwrap().is_empty()
     }
 
+    /// Eligible endpoints for the authenticated handoff must accept IPv4 localhost.
+    pub fn tun_listener_endpoint(&self) -> Option<SocketAddr> {
+        self.sockets.lock().unwrap().values()
+            .filter_map(|socket| socket.local_addr().ok())
+            .filter_map(|address| match address {
+                SocketAddr::V4(v4) if v4.ip().is_unspecified() || v4.ip() == &std::net::Ipv4Addr::LOCALHOST => {
+                    Some(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, v4.port())))
+                }
+                _ => None,
+            })
+            .min_by_key(SocketAddr::port)
+    }
+
     /// Run `r` whenever a listener starts or stops.
     pub fn on_listeners_changed(&self, r: Arc<dyn Fn() + Send + Sync>) {
         self.listener_hooks.lock().unwrap().push(r);
@@ -2575,6 +2588,7 @@ impl Connection {
         ingress: &'static str,
     ) -> io::Result<()> {
         let pt_entries = TlsPassThrough::entries(&self.server.ctx.settings());
+        let original_ip = if ingress == "tun" { target_host.parse().ok() } else { None };
 
         let short_peek = ingress != "http-connect" && !is_standard_web_port(target_port);
         let peek = race_peek_tunnel(&self.client, pre_dialed.as_ref(), short_peek);
@@ -2622,8 +2636,9 @@ impl Connection {
                     } else {
                         target_host.to_string()
                     };
-                    let plain_service =
+                    let mut plain_service =
                         HttpService::new(resolved_host, i32::from(target_port), false);
+                    plain_service.original_ip = original_ip;
                     let mut pin = BufReader::with_capacity(
                         32768,
                         PrefixedReader::new(initial, TcpHandle(Arc::clone(&self.client))),
@@ -2709,8 +2724,9 @@ impl Connection {
                     }
                 };
 
-                let tunnel_service =
+                let mut tunnel_service =
                     HttpService::new(effective_host.clone(), i32::from(target_port), true);
+                tunnel_service.original_ip = original_ip;
 
                 let handle_tls_client_failure = |host: &str, err: &io::Error| {
                     // Never blacklist a domain because a browser cancelled a speculative preconnect
@@ -3085,7 +3101,9 @@ impl Connection {
                 svc.secure() || self.cfg.force_tls,
             );
         } else if self.cfg.force_tls && !svc.secure() {
+            let original_ip = svc.original_ip;
             svc = HttpService::new(svc.host().to_string(), svc.port(), true);
+            svc.original_ip = original_ip;
         }
 
         if self.is_local_request(&svc) {
@@ -3549,6 +3567,18 @@ mod tests {
         server.listeners().lock().unwrap()[0].lock().unwrap().port = i32::from(port);
         server.start_all();
         (server, port, ca_dir)
+    }
+
+    #[test]
+    fn tun_endpoint_requires_a_live_local_listener() {
+        let (server, port, ca_dir) = start_test_proxy();
+        assert_eq!(server.tun_listener_endpoint(), Some(SocketAddr::from(([127, 0, 0, 1], port))));
+        server.stop_all();
+        assert_eq!(server.tun_listener_endpoint(), None);
+        // A configured listener with a running flag alone is insufficient.
+        server.listeners().lock().unwrap()[0].lock().unwrap().running = true;
+        assert_eq!(server.tun_listener_endpoint(), None);
+        let _ = fs::remove_dir_all(&ca_dir);
     }
 
     #[test]

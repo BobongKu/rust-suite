@@ -64,6 +64,7 @@ mod protocols;
 mod tcp_codec;
 mod tcp_proxy;
 mod tun_capture;
+mod udp_tools;
 
 type HmacSha224 = Hmac<Sha224>;
 type HmacSha256 = Hmac<Sha256>;
@@ -2625,6 +2626,7 @@ fn proxy_listener_update(
         if !state.proxy.start(&listener) {
             let iface = listener.lock().unwrap().interface_label();
             let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
+            mcp::notify_proxy_topology_changed(&state);
             return Err(format!("Could not bind listener on {}", iface));
         }
     }
@@ -11884,6 +11886,7 @@ mod signal_guard {
 
 fn run_clean_shutdown(state: &Arc<AppState>) {
     tun_capture::stop_tun(state);
+    udp_tools::stop_all();
     tcp_proxy::stop_all_tcp_listeners(state);
     mcp::cleanup_on_exit(state);
     project::auto_save_on_exit(state);
@@ -12146,6 +12149,11 @@ fn main() {
             platform_proxy::proxy_launch_terminal,
             platform_proxy::proxy_capture_diagnose,
             tun_capture::tun_status,
+            tun_capture::tun_udp_history,
+            udp_tools::udp_send,
+            udp_tools::udp_listeners_list,
+            udp_tools::udp_listener_add,
+            udp_tools::udp_listener_remove,
             tun_capture::tun_install,
             tun_capture::tun_uninstall,
             tun_capture::tun_start,
@@ -12162,12 +12170,8 @@ fn main() {
             tcp_proxy::tcp_listener_toggle,
             tcp_proxy::tcp_listener_delete,
             tcp_proxy::tcp_send_demo_packet,
-            tcp_proxy::tcp_set_intercept,
             tcp_proxy::tcp_history_list,
             tcp_proxy::tcp_history_clear,
-            tcp_proxy::tcp_intercept_list,
-            tcp_proxy::tcp_intercept_resolve,
-            tcp_proxy::tcp_intercept_resolve_all,
             tcp_proxy::tcp_repeater_send,
             tcp_proxy::protocol_build_mqtt_publish,
             tcp_proxy::protocol_build_mqtt_connect,

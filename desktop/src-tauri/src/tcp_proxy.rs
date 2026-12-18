@@ -11,7 +11,6 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
 };
-use std::sync::Condvar;
 
 const MAX_TCP_HISTORY: usize = 2000;
 const MAX_TCP_ACTIVE_CONNECTIONS: usize = 1024;
@@ -131,36 +130,9 @@ pub struct TcpPacketDto {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TcpInterceptItemDto {
-    pub id: u64,
-    pub listener_id: u64,
-    pub connection_id: u64,
-    pub packet_seq: u64,
-    pub listener_name: String,
-    pub held_at: String,
-    pub direction: String, // "C->S" | "S->C"
-    pub target: String,
-    pub tls: bool,
-    pub protocol: String,
-    pub summary: String,
-    pub length: usize,
-    pub raw_base64: String,
-    pub parsed: ProtocolInspectionDto,
-    pub decrypted_base64: Option<String>,
-    pub decrypted_parsed: Option<ProtocolInspectionDto>,
-    pub decrypt_error: Option<String>,
-    pub decrypted_algorithm: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct TcpStatusDto {
     pub running_listeners: usize,
     pub total_listeners: usize,
-    pub intercept_enabled: bool,
-    pub intercept_c2s: bool,
-    pub intercept_s2c: bool,
-    pub held_count: usize,
     pub packet_count: usize,
 }
 
@@ -201,16 +173,6 @@ pub struct TcpRepeaterResponseDto {
     pub error: Option<String>,
 }
 
-enum InterceptDecision {
-    Forward(Vec<u8>, bool), // (bytes, edited)
-    Drop,
-}
-
-struct PendingTcpIntercept {
-    dto: TcpInterceptItemDto,
-    decision: Arc<(Mutex<Option<InterceptDecision>>, Condvar)>,
-}
-
 struct ManagedListener {
     id: u64,
     config: TcpListenerConfigDto,
@@ -226,13 +188,8 @@ pub struct TcpProxyManager {
     next_listener_id: AtomicU64,
     next_conn_id: AtomicU64,
     next_packet_id: AtomicU64,
-    next_intercept_id: AtomicU64,
     history: Mutex<Vec<TcpPacketDto>>,
     history_revision: AtomicU64,
-    intercept_enabled: AtomicBool,
-    intercept_c2s: AtomicBool,
-    intercept_s2c: AtomicBool,
-    pending: Mutex<Vec<PendingTcpIntercept>>,
     default_codec: RwLock<TcpCodecConfigDto>,
     profiles: Mutex<Vec<TcpCodecProfileDto>>,
     connection_overrides: RwLock<HashMap<u64, BTreeMap<String, TcpKeyValueDto>>>,
@@ -258,13 +215,8 @@ impl TcpProxyManager {
             next_listener_id: AtomicU64::new(1),
             next_conn_id: AtomicU64::new(1),
             next_packet_id: AtomicU64::new(1),
-            next_intercept_id: AtomicU64::new(1),
             history: Mutex::new(Vec::new()),
             history_revision: AtomicU64::new(1),
-            intercept_enabled: AtomicBool::new(false),
-            intercept_c2s: AtomicBool::new(true),
-            intercept_s2c: AtomicBool::new(false),
-            pending: Mutex::new(Vec::new()),
             default_codec: RwLock::new(initial_codec),
             profiles: Mutex::new(initial_profiles),
             connection_overrides: RwLock::new(HashMap::new()),
@@ -633,15 +585,10 @@ pub fn current_tcp_status(state: &AppState) -> TcpStatusDto {
     let running_listeners = listeners.iter().filter(|l| l.running).count();
     let total_listeners = listeners.len();
     drop(listeners);
-    let held_count = state.tcp.pending.lock().unwrap().len();
     let packet_count = state.tcp.history.lock().unwrap().len();
     TcpStatusDto {
         running_listeners,
         total_listeners,
-        intercept_enabled: state.tcp.intercept_enabled.load(Ordering::SeqCst),
-        intercept_c2s: state.tcp.intercept_c2s.load(Ordering::SeqCst),
-        intercept_s2c: state.tcp.intercept_s2c.load(Ordering::SeqCst),
-        held_count,
         packet_count,
     }
 }
@@ -863,282 +810,6 @@ fn push_tcp_packet(
     state.tcp.emit_event("tcp-packet-added", dto.clone());
     crate::project::mark_project_dirty(state);
     dto
-}
-
-fn emit_pending_queue(state: &AppState) {
-    let list: Vec<TcpInterceptItemDto> = state
-        .tcp
-        .pending
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|p| p.dto.clone())
-        .collect();
-    state.tcp.emit_event("tcp-intercept-updated", list);
-}
-
-fn maybe_intercept_packet(
-    state: &AppState,
-    listener_id: u64,
-    connection_id: u64,
-    listener_name: &str,
-    direction: &str,
-    target: &str,
-    tls: bool,
-    protocol_hint: &str,
-    bytes: Vec<u8>,
-    stop_flag: Option<&AtomicBool>,
-) -> InterceptDecision {
-    if !state.tcp.intercept_enabled.load(Ordering::SeqCst)
-        || stop_flag.is_some_and(|sf| sf.load(Ordering::SeqCst))
-    {
-        return InterceptDecision::Forward(bytes, false);
-    }
-    if direction == "C->S" && !state.tcp.intercept_c2s.load(Ordering::SeqCst) {
-        return InterceptDecision::Forward(bytes, false);
-    }
-    if direction == "S->C" && !state.tcp.intercept_s2c.load(Ordering::SeqCst) {
-        return InterceptDecision::Forward(bytes, false);
-    }
-
-    let id = state.tcp.next_intercept_id.fetch_add(1, Ordering::SeqCst);
-    let upcoming_seq = {
-        let map = state.tcp.conn_seq.lock().unwrap();
-        map.get(&connection_id).copied().unwrap_or(0) + 1
-    };
-    let sticky_proto = state
-        .tcp
-        .conn_protocols
-        .lock()
-        .unwrap()
-        .get(&connection_id)
-        .cloned();
-    let parsed = protocols::inspect_payload_with_context(
-        &bytes,
-        protocol_hint,
-        sticky_proto.as_deref(),
-    );
-    if is_sticky_protocol(&parsed.detected_protocol) {
-        state
-            .tcp
-            .conn_protocols
-            .lock()
-            .unwrap()
-            .insert(connection_id, parsed.detected_protocol.clone());
-    }
-    let codec_cfg = resolve_codec_for_listener(state, listener_id);
-
-    // Clone only this connection's runtime for preview so stateful stream ciphers do not advance twice
-    let (decrypted_base64, decrypted_parsed, decrypt_error, decrypted_algorithm) =
-        if codec_cfg.enabled {
-            let meta = PacketMeta {
-                connection_id,
-                packet_seq: upcoming_seq,
-                direction,
-                target,
-            };
-            let mut rt_snapshot = state
-                .tcp
-                .runtime
-                .lock()
-                .unwrap()
-                .clone_for_connection(connection_id);
-            let res =
-                decrypt_packet_detailed(&bytes, &parsed, &meta, &codec_cfg, &mut rt_snapshot, false);
-            if res.ok {
-                (
-                    Some(res.plaintext_base64),
-                    Some(res.parsed),
-                    None,
-                    if res.algorithm.is_empty() {
-                        None
-                    } else {
-                        Some(res.algorithm)
-                    },
-                )
-            } else if res.skipped {
-                (None, None, None, None)
-            } else {
-                (None, None, res.error, None)
-            }
-        } else {
-            (None, None, None, None)
-        };
-
-    let dto = TcpInterceptItemDto {
-        id,
-        listener_id,
-        connection_id,
-        packet_seq: upcoming_seq,
-        listener_name: listener_name.to_string(),
-        held_at: clock_hms(),
-        direction: direction.to_string(),
-        target: target.to_string(),
-        tls,
-        protocol: parsed.detected_protocol.clone(),
-        summary: parsed.summary.clone(),
-        length: bytes.len(),
-        raw_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-        parsed,
-        decrypted_base64,
-        decrypted_parsed,
-        decrypt_error,
-        decrypted_algorithm,
-    };
-    let decision_pair = Arc::new((Mutex::new(None), Condvar::new()));
-    if listener_id == 0 && !state.proxy.any_running() {
-        return InterceptDecision::Forward(bytes, false);
-    }
-    {
-        let mut q = state.tcp.pending.lock().unwrap();
-        if !state.tcp.intercept_enabled.load(Ordering::SeqCst)
-            || stop_flag.is_some_and(|sf| sf.load(Ordering::SeqCst))
-        {
-            return InterceptDecision::Forward(bytes, false);
-        }
-        q.push(PendingTcpIntercept {
-            dto,
-            decision: Arc::clone(&decision_pair),
-        });
-    }
-    emit_pending_queue(state);
-
-    let (lock, cvar) = &*decision_pair;
-    let mut guard = lock.lock().unwrap();
-    while guard.is_none() {
-        let (g, _) = cvar
-            .wait_timeout(guard, Duration::from_millis(250))
-            .unwrap();
-        guard = g;
-        let should_release = !state.tcp.intercept_enabled.load(Ordering::SeqCst)
-            || stop_flag.is_some_and(|sf| sf.load(Ordering::SeqCst))
-            || (listener_id == 0 && !state.proxy.any_running());
-        if guard.is_none() && should_release {
-            drop(guard);
-            let removed = {
-                let mut q = state.tcp.pending.lock().unwrap();
-                if let Some(pos) = q.iter().position(|p| p.dto.id == id) {
-                    q.remove(pos);
-                    true
-                } else {
-                    false
-                }
-            };
-            if removed {
-                emit_pending_queue(state);
-                state
-                    .tcp
-                    .emit_event("tcp-status-changed", current_tcp_status(state));
-            }
-            let mut final_guard = lock.lock().unwrap();
-            return final_guard
-                .take()
-                .unwrap_or(InterceptDecision::Forward(bytes, false));
-        }
-    }
-    guard.take().unwrap_or(InterceptDecision::Forward(bytes, false))
-}
-
-pub fn resolve_intercept_item(
-    state: &AppState,
-    id: u64,
-    action: &str,
-    edited_base64: Option<&str>,
-) -> Result<(), String> {
-    let is_drop = action.eq_ignore_ascii_case("drop");
-    let decoded_edit = if !is_drop {
-        if let Some(b64) = edited_base64 {
-            let trimmed = b64.trim();
-            let edited_bytes = base64::engine::general_purpose::STANDARD
-                .decode(trimmed.as_bytes())
-                .map_err(|e| format!("Invalid edited base64: {}", e))?;
-            Some((edited_bytes, trimmed.to_string()))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let removed = {
-        let mut q = state.tcp.pending.lock().unwrap();
-        if let Some(pos) = q.iter().position(|p| p.dto.id == id) {
-            Some(q.remove(pos))
-        } else {
-            None
-        }
-    };
-    let Some(item) = removed else {
-        return Err("Intercept item not found".to_string());
-    };
-
-    let dec = if is_drop {
-        InterceptDecision::Drop
-    } else if let Some((edited_bytes, trimmed)) = decoded_edit {
-        let changed = trimmed != item.dto.raw_base64;
-        InterceptDecision::Forward(edited_bytes, changed)
-    } else {
-        let orig = base64::engine::general_purpose::STANDARD
-            .decode(item.dto.raw_base64.as_bytes())
-            .unwrap_or_default();
-        InterceptDecision::Forward(orig, false)
-    };
-
-    let (lock, cvar) = &*item.decision;
-    *lock.lock().unwrap() = Some(dec);
-    cvar.notify_all();
-    emit_pending_queue(state);
-    Ok(())
-}
-
-fn release_listener_intercepts(state: &AppState, listener_id: u64) {
-    let released: Vec<PendingTcpIntercept> = {
-        let mut q = state.tcp.pending.lock().unwrap();
-        let mut matching = Vec::new();
-        let mut idx = 0;
-        while idx < q.len() {
-            if q[idx].dto.listener_id == listener_id {
-                matching.push(q.remove(idx));
-            } else {
-                idx += 1;
-            }
-        }
-        matching
-    };
-    if released.is_empty() {
-        return;
-    }
-    for item in released {
-        let orig = base64::engine::general_purpose::STANDARD
-            .decode(item.dto.raw_base64.as_bytes())
-            .unwrap_or_default();
-        let (lock, cvar) = &*item.decision;
-        *lock.lock().unwrap() = Some(InterceptDecision::Forward(orig, false));
-        cvar.notify_all();
-    }
-    emit_pending_queue(state);
-}
-
-pub fn resolve_all_intercepts(state: &AppState, action: &str) {
-    let items: Vec<PendingTcpIntercept> = {
-        let mut q = state.tcp.pending.lock().unwrap();
-        std::mem::take(&mut *q)
-    };
-    let drop_all = action.eq_ignore_ascii_case("drop");
-    for item in items {
-        let dec = if drop_all {
-            InterceptDecision::Drop
-        } else {
-            let orig = base64::engine::general_purpose::STANDARD
-                .decode(item.dto.raw_base64.as_bytes())
-                .unwrap_or_default();
-            InterceptDecision::Forward(orig, false)
-        };
-        let (lock, cvar) = &*item.decision;
-        *lock.lock().unwrap() = Some(dec);
-        cvar.notify_all();
-    }
-    emit_pending_queue(state);
 }
 
 // =========================================================================
@@ -2273,40 +1944,25 @@ fn handle_tcp_connection(
                         // Flush any residual partial frame on EOF, then propagate FIN half-close!
                         if !c2s_buf.is_empty() {
                             let tail = std::mem::take(&mut c2s_buf);
-                            if let InterceptDecision::Forward(out_bytes, edited) =
-                                maybe_intercept_packet(
-                                    &state,
-                                    listener_id,
-                                    conn_id,
-                                    &cfg.name,
-                                    "C->S",
-                                    &target_label,
-                                    tls_flag,
-                                    &cfg.protocol,
-                                    tail,
-                                    Some(&stop_flag),
-                                )
-                            {
-                                if stop_flag.load(Ordering::SeqCst) {
-                                    break 'relay;
-                                }
-                                c2s_out.push(&out_bytes);
-                                let _ = c2s_out
-                                    .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
-                                push_tcp_packet(
-                                    &state,
-                                    listener_id,
-                                    conn_id,
-                                    &cfg.name,
-                                    "C->S",
-                                    &target_label,
-                                    tls_flag,
-                                    &cfg.protocol,
-                                    &out_bytes,
-                                    edited,
-                                );
-                                packet_counter.fetch_add(1, Ordering::SeqCst);
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break 'relay;
                             }
+                            c2s_out.push(&tail);
+                            let _ = c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
+                            push_tcp_packet(
+                                &state,
+                                listener_id,
+                                conn_id,
+                                &cfg.name,
+                                "C->S",
+                                &target_label,
+                                tls_flag,
+                                &cfg.protocol,
+                                &tail,
+                                false,
+                            );
+                            packet_counter.fetch_add(1, Ordering::SeqCst);
                         }
                         c2s_out.mark_eof();
                         let _ = c2s_out
@@ -2319,7 +1975,15 @@ fn handle_tcp_connection(
                         while let Some(frame) =
                             protocols::pop_next_frame(&mut c2s_buf, &cfg.framing, &cfg.protocol)
                         {
-                            match maybe_intercept_packet(
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break 'relay;
+                            }
+                            c2s_out.push(&frame);
+                            c2s_out.flush_nonblocking(
+                                &mut upstream_ep,
+                                RELAY_WRITE_STALL_TIMEOUT,
+                            )?;
+                            push_tcp_packet(
                                 &state,
                                 listener_id,
                                 conn_id,
@@ -2328,36 +1992,10 @@ fn handle_tcp_connection(
                                 &target_label,
                                 tls_flag,
                                 &cfg.protocol,
-                                frame,
-                                Some(&stop_flag),
-                            ) {
-                                InterceptDecision::Forward(out_bytes, edited) => {
-                                    if stop_flag.load(Ordering::SeqCst) {
-                                        break 'relay;
-                                    }
-                                    c2s_out.push(&out_bytes);
-                                    c2s_out.flush_nonblocking(
-                                        &mut upstream_ep,
-                                        RELAY_WRITE_STALL_TIMEOUT,
-                                    )?;
-                                    push_tcp_packet(
-                                        &state,
-                                        listener_id,
-                                        conn_id,
-                                        &cfg.name,
-                                        "C->S",
-                                        &target_label,
-                                        tls_flag,
-                                        &cfg.protocol,
-                                        &out_bytes,
-                                        edited,
-                                    );
-                                    packet_counter.fetch_add(1, Ordering::SeqCst);
-                                }
-                                InterceptDecision::Drop => {
-                                    // Dropped intentionally by analyst
-                                }
-                            }
+                                &frame,
+                                false,
+                            );
+                            packet_counter.fetch_add(1, Ordering::SeqCst);
                         }
                     }
                     Err(e)
@@ -2377,40 +2015,25 @@ fn handle_tcp_connection(
                         upstream_eof = true;
                         if !s2c_buf.is_empty() {
                             let tail = std::mem::take(&mut s2c_buf);
-                            if let InterceptDecision::Forward(out_bytes, edited) =
-                                maybe_intercept_packet(
-                                    &state,
-                                    listener_id,
-                                    conn_id,
-                                    &cfg.name,
-                                    "S->C",
-                                    &target_label,
-                                    tls_flag,
-                                    &cfg.protocol,
-                                    tail,
-                                    Some(&stop_flag),
-                                )
-                            {
-                                if stop_flag.load(Ordering::SeqCst) {
-                                    break 'relay;
-                                }
-                                s2c_out.push(&out_bytes);
-                                let _ = s2c_out
-                                    .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
-                                push_tcp_packet(
-                                    &state,
-                                    listener_id,
-                                    conn_id,
-                                    &cfg.name,
-                                    "S->C",
-                                    &target_label,
-                                    tls_flag,
-                                    &cfg.protocol,
-                                    &out_bytes,
-                                    edited,
-                                );
-                                packet_counter.fetch_add(1, Ordering::SeqCst);
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break 'relay;
                             }
+                            s2c_out.push(&tail);
+                            let _ = s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
+                            push_tcp_packet(
+                                &state,
+                                listener_id,
+                                conn_id,
+                                &cfg.name,
+                                "S->C",
+                                &target_label,
+                                tls_flag,
+                                &cfg.protocol,
+                                &tail,
+                                false,
+                            );
+                            packet_counter.fetch_add(1, Ordering::SeqCst);
                         }
                         s2c_out.mark_eof();
                         let _ = s2c_out
@@ -2423,7 +2046,15 @@ fn handle_tcp_connection(
                         while let Some(frame) =
                             protocols::pop_next_frame(&mut s2c_buf, &cfg.framing, &cfg.protocol)
                         {
-                            match maybe_intercept_packet(
+                            if stop_flag.load(Ordering::SeqCst) {
+                                break 'relay;
+                            }
+                            s2c_out.push(&frame);
+                            s2c_out.flush_nonblocking(
+                                &mut client_ep,
+                                RELAY_WRITE_STALL_TIMEOUT,
+                            )?;
+                            push_tcp_packet(
                                 &state,
                                 listener_id,
                                 conn_id,
@@ -2432,34 +2063,10 @@ fn handle_tcp_connection(
                                 &target_label,
                                 tls_flag,
                                 &cfg.protocol,
-                                frame,
-                                Some(&stop_flag),
-                            ) {
-                                InterceptDecision::Forward(out_bytes, edited) => {
-                                    if stop_flag.load(Ordering::SeqCst) {
-                                        break 'relay;
-                                    }
-                                    s2c_out.push(&out_bytes);
-                                    s2c_out.flush_nonblocking(
-                                        &mut client_ep,
-                                        RELAY_WRITE_STALL_TIMEOUT,
-                                    )?;
-                                    push_tcp_packet(
-                                        &state,
-                                        listener_id,
-                                        conn_id,
-                                        &cfg.name,
-                                        "S->C",
-                                        &target_label,
-                                        tls_flag,
-                                        &cfg.protocol,
-                                        &out_bytes,
-                                        edited,
-                                    );
-                                    packet_counter.fetch_add(1, Ordering::SeqCst);
-                                }
-                                InterceptDecision::Drop => {}
-                            }
+                                &frame,
+                                false,
+                            );
+                            packet_counter.fetch_add(1, Ordering::SeqCst);
                         }
                     }
                     Err(e)
@@ -2594,7 +2201,7 @@ pub fn handle_unified_tunnel(
         client_ep.set_nonblocking(true)?;
         upstream_ep.set_nonblocking(true)?;
 
-        // For TLS Pass-Through connections, forward raw TLS bytes untouched (zero MITM, zero intercept)
+        // For TLS Pass-Through connections, forward raw TLS bytes untouched (no MITM)
         // while logging initial handshake/exchange packets into the TCP tab labeled `TlsPassThrough`
         // (skipping browser-noise & bypassed LLM hosts so TCP history stays clean and high-signal).
         if is_tls_passthrough {
@@ -2911,7 +2518,9 @@ pub fn handle_unified_tunnel(
 
         // Immediately inspect & enqueue any initial client bytes already read during protocol classification!
         while let Some(frame) = protocols::pop_next_frame(&mut c2s_buf, "auto", "auto") {
-            match maybe_intercept_packet(
+            c2s_out.push(&frame);
+            c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)?;
+            push_tcp_packet(
                 &state,
                 0,
                 conn_id,
@@ -2920,27 +2529,9 @@ pub fn handle_unified_tunnel(
                 &target_label,
                 tls_flag,
                 "auto",
-                frame,
-                None,
-            ) {
-                InterceptDecision::Forward(out_bytes, edited) => {
-                    c2s_out.push(&out_bytes);
-                    c2s_out.flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT)?;
-                    push_tcp_packet(
-                        &state,
-                        0,
-                        conn_id,
-                        &listener_name,
-                        "C->S",
-                        &target_label,
-                        tls_flag,
-                        "auto",
-                        &out_bytes,
-                        edited,
-                    );
-                }
-                InterceptDecision::Drop => {}
-            }
+                &frame,
+                false,
+            );
         }
 
         let mut last_activity = std::time::Instant::now();
@@ -2962,36 +2553,21 @@ pub fn handle_unified_tunnel(
                         client_eof = true;
                         if !c2s_buf.is_empty() {
                             let tail = std::mem::take(&mut c2s_buf);
-                            if let InterceptDecision::Forward(out_bytes, edited) =
-                                maybe_intercept_packet(
-                                    &state,
-                                    0,
-                                    conn_id,
-                                    &listener_name,
-                                    "C->S",
-                                    &target_label,
-                                    tls_flag,
-                                    "auto",
-                                    tail,
-                                    None,
-                                )
-                            {
-                                c2s_out.push(&out_bytes);
-                                let _ = c2s_out
-                                    .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
-                                push_tcp_packet(
-                                    &state,
-                                    0,
-                                    conn_id,
-                                    &listener_name,
-                                    "C->S",
-                                    &target_label,
-                                    tls_flag,
-                                    "auto",
-                                    &out_bytes,
-                                    edited,
-                                );
-                            }
+                            c2s_out.push(&tail);
+                            let _ = c2s_out
+                                .flush_nonblocking(&mut upstream_ep, RELAY_WRITE_STALL_TIMEOUT);
+                            push_tcp_packet(
+                                &state,
+                                0,
+                                conn_id,
+                                &listener_name,
+                                "C->S",
+                                &target_label,
+                                tls_flag,
+                                "auto",
+                                &tail,
+                                false,
+                            );
                         }
                         c2s_out.mark_eof();
                         let _ = c2s_out
@@ -3004,7 +2580,12 @@ pub fn handle_unified_tunnel(
                         while let Some(frame) =
                             protocols::pop_next_frame(&mut c2s_buf, "auto", "auto")
                         {
-                            match maybe_intercept_packet(
+                            c2s_out.push(&frame);
+                            c2s_out.flush_nonblocking(
+                                &mut upstream_ep,
+                                RELAY_WRITE_STALL_TIMEOUT,
+                            )?;
+                            push_tcp_packet(
                                 &state,
                                 0,
                                 conn_id,
@@ -3013,30 +2594,9 @@ pub fn handle_unified_tunnel(
                                 &target_label,
                                 tls_flag,
                                 "auto",
-                                frame,
-                                None,
-                            ) {
-                                InterceptDecision::Forward(out_bytes, edited) => {
-                                    c2s_out.push(&out_bytes);
-                                    c2s_out.flush_nonblocking(
-                                        &mut upstream_ep,
-                                        RELAY_WRITE_STALL_TIMEOUT,
-                                    )?;
-                                    push_tcp_packet(
-                                        &state,
-                                        0,
-                                        conn_id,
-                                        &listener_name,
-                                        "C->S",
-                                        &target_label,
-                                        tls_flag,
-                                        "auto",
-                                        &out_bytes,
-                                        edited,
-                                    );
-                                }
-                                InterceptDecision::Drop => {}
-                            }
+                                &frame,
+                                false,
+                            );
                         }
                     }
                     Err(e)
@@ -3056,36 +2616,21 @@ pub fn handle_unified_tunnel(
                         upstream_eof = true;
                         if !s2c_buf.is_empty() {
                             let tail = std::mem::take(&mut s2c_buf);
-                            if let InterceptDecision::Forward(out_bytes, edited) =
-                                maybe_intercept_packet(
-                                    &state,
-                                    0,
-                                    conn_id,
-                                    &listener_name,
-                                    "S->C",
-                                    &target_label,
-                                    tls_flag,
-                                    "auto",
-                                    tail,
-                                    None,
-                                )
-                            {
-                                s2c_out.push(&out_bytes);
-                                let _ = s2c_out
-                                    .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
-                                push_tcp_packet(
-                                    &state,
-                                    0,
-                                    conn_id,
-                                    &listener_name,
-                                    "S->C",
-                                    &target_label,
-                                    tls_flag,
-                                    "auto",
-                                    &out_bytes,
-                                    edited,
-                                );
-                            }
+                            s2c_out.push(&tail);
+                            let _ = s2c_out
+                                .flush_nonblocking(&mut client_ep, RELAY_WRITE_STALL_TIMEOUT);
+                            push_tcp_packet(
+                                &state,
+                                0,
+                                conn_id,
+                                &listener_name,
+                                "S->C",
+                                &target_label,
+                                tls_flag,
+                                "auto",
+                                &tail,
+                                false,
+                            );
                         }
                         s2c_out.mark_eof();
                         let _ = s2c_out
@@ -3098,7 +2643,12 @@ pub fn handle_unified_tunnel(
                         while let Some(frame) =
                             protocols::pop_next_frame(&mut s2c_buf, "auto", "auto")
                         {
-                            match maybe_intercept_packet(
+                            s2c_out.push(&frame);
+                            s2c_out.flush_nonblocking(
+                                &mut client_ep,
+                                RELAY_WRITE_STALL_TIMEOUT,
+                            )?;
+                            push_tcp_packet(
                                 &state,
                                 0,
                                 conn_id,
@@ -3107,30 +2657,9 @@ pub fn handle_unified_tunnel(
                                 &target_label,
                                 tls_flag,
                                 "auto",
-                                frame,
-                                None,
-                            ) {
-                                InterceptDecision::Forward(out_bytes, edited) => {
-                                    s2c_out.push(&out_bytes);
-                                    s2c_out.flush_nonblocking(
-                                        &mut client_ep,
-                                        RELAY_WRITE_STALL_TIMEOUT,
-                                    )?;
-                                    push_tcp_packet(
-                                        &state,
-                                        0,
-                                        conn_id,
-                                        &listener_name,
-                                        "S->C",
-                                        &target_label,
-                                        tls_flag,
-                                        "auto",
-                                        &out_bytes,
-                                        edited,
-                                    );
-                                }
-                                InterceptDecision::Drop => {}
-                            }
+                                &frame,
+                                false,
+                            );
                         }
                     }
                     Err(e)
@@ -3658,8 +3187,6 @@ pub fn stop_all_tcp_listeners(state: &AppState) {
         }
         l.running = false;
     }
-    drop(list);
-    resolve_all_intercepts(state, "forward");
 }
 
 pub fn execute_tcp_repeater(
@@ -3931,7 +3458,6 @@ pub fn tcp_listener_toggle(
             entry.running = false;
             entry.last_error = None;
             drop(list);
-            release_listener_intercepts(&state, id);
             state
                 .tcp
                 .emit_event("tcp-status-changed", current_tcp_status(&state));
@@ -4117,7 +3643,6 @@ pub fn delete_listener(state: &Arc<AppState>, id: u64) -> bool {
     };
     drop(list);
     if removed_any {
-        release_listener_intercepts(state, id);
         state
             .tcp
             .emit_event("tcp-listeners-updated", list_tcp_listeners(state));
@@ -4133,28 +3658,6 @@ pub fn delete_listener(state: &Arc<AppState>, id: u64) -> bool {
 pub fn tcp_listener_delete(state: State<'_, Arc<AppState>>, id: u64) -> Vec<TcpListenerDto> {
     let _ = delete_listener(&state, id);
     list_tcp_listeners(&state)
-}
-
-#[tauri::command]
-pub fn tcp_set_intercept(
-    state: State<'_, Arc<AppState>>,
-    enabled: bool,
-    c2s: Option<bool>,
-    s2c: Option<bool>,
-) -> TcpStatusDto {
-    state.tcp.intercept_enabled.store(enabled, Ordering::SeqCst);
-    if let Some(v) = c2s {
-        state.tcp.intercept_c2s.store(v, Ordering::SeqCst);
-    }
-    if let Some(v) = s2c {
-        state.tcp.intercept_s2c.store(v, Ordering::SeqCst);
-    }
-    if !enabled {
-        resolve_all_intercepts(&state, "forward");
-    }
-    let st = current_tcp_status(&state);
-    state.tcp.emit_event("tcp-status-changed", st.clone());
-    st
 }
 
 #[tauri::command]
@@ -4176,33 +3679,6 @@ pub fn tcp_history_clear(state: State<'_, Arc<AppState>>) {
         .tcp
         .emit_event("tcp-status-changed", current_tcp_status(&state));
     state.attack_surface.bump_and_emit("tcp_cleared");
-}
-
-#[tauri::command]
-pub fn tcp_intercept_list(state: State<'_, Arc<AppState>>) -> Vec<TcpInterceptItemDto> {
-    state
-        .tcp
-        .pending
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|p| p.dto.clone())
-        .collect()
-}
-
-#[tauri::command]
-pub fn tcp_intercept_resolve(
-    state: State<'_, Arc<AppState>>,
-    id: u64,
-    action: String,
-    edited_base64: Option<String>,
-) -> Result<(), String> {
-    resolve_intercept_item(&state, id, &action, edited_base64.as_deref())
-}
-
-#[tauri::command]
-pub fn tcp_intercept_resolve_all(state: State<'_, Arc<AppState>>, action: String) {
-    resolve_all_intercepts(&state, &action);
 }
 
 #[tauri::command]
@@ -4457,7 +3933,7 @@ mod tcp_proxy_tests {
     }
 
     #[test]
-    fn tcp_forward_proxy_captures_and_intercept_edits_mqtt_publish() {
+    fn tcp_forward_proxy_relays_mqtt_publish_unchanged() {
         let state = make_tcp_test_state();
 
         // Spawn mock upstream MQTT echo server that returns CONNACK / PUBACK
@@ -4495,10 +3971,6 @@ mod tcp_proxy_tests {
         )
         .expect("start listener");
 
-        // Turn on live C->S intercept
-        state.tcp.intercept_enabled.store(true, Ordering::SeqCst);
-        state.tcp.intercept_c2s.store(true, Ordering::SeqCst);
-
         let proxy_port = listener.listen_port;
         let client_thread = thread::spawn(move || {
             let mut c = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
@@ -4511,42 +3983,20 @@ mod tcp_proxy_tests {
             reply[..n].to_vec()
         });
 
-        // Wait for packet to hit intercept queue, then tamper "lock" -> "unlock"!
-        let mut held_id = None;
-        for _ in 0..80 {
-            let q = state.tcp.pending.lock().unwrap();
-            if let Some(first) = q.first() {
-                assert_eq!(first.dto.protocol, "mqtt");
-                assert_eq!(
-                    first.dto.parsed.mqtt.as_ref().unwrap().topic.as_deref(),
-                    Some("home/lock")
-                );
-                held_id = Some(first.dto.id);
-                break;
-            }
-            drop(q);
-            thread::sleep(Duration::from_millis(25));
-        }
-        let id = held_id.expect("packet should be held in intercept queue");
-        let tampered =
-            protocols::build_mqtt_publish("home/lock", b"unlock", 1, false, false, Some(9));
-        let tampered_b64 = base64::engine::general_purpose::STANDARD.encode(&tampered);
-        resolve_intercept_item(&state, id, "forward", Some(&tampered_b64)).unwrap();
-
         let reply = client_thread.join().unwrap();
         up_thread.join().unwrap();
         assert_eq!(reply, vec![0x40, 0x02, 0x00, 0x09]);
 
-        // Verify upstream actually received the tampered "unlock" payload
+        // Verify upstream received the original payload.
         let server_got = received_on_server.lock().unwrap().clone();
         assert_eq!(server_got.len(), 1);
         let parsed_srv = protocols::parse_mqtt_packet(&server_got[0]).unwrap();
-        assert_eq!(parsed_srv.payload_utf8.as_deref(), Some("unlock"));
+        assert_eq!(parsed_srv.payload_utf8.as_deref(), Some("lock"));
 
-        // Verify history logged both edited C->S PUBLISH and S->C PUBACK
+        // Verify history logged both unmodified C->S PUBLISH and S->C PUBACK
         let hist = list_tcp_history(&state);
         assert!(hist.len() >= 2);
-        assert!(hist.iter().any(|p| p.direction == "C->S" && p.edited && p.protocol == "mqtt"));
+        assert!(hist.iter().any(|p| p.direction == "C->S" && !p.edited && p.protocol == "mqtt"));
         assert!(hist.iter().any(|p| p.direction == "S->C" && p.summary.contains("PUBACK")));
 
         stop_all_tcp_listeners(&state);
@@ -5401,19 +4851,19 @@ mod tcp_proxy_tests {
         }
 
         // 4. Authenticated RS-TUN/1 HTTP handoff with synthetic PID + base64 process name ("Google Chrome")
-        //    Also add `localhost` to TlsPassThrough to prove plain HTTP:80/plain over TUN is STILL captured!
+        // An unresolvable Host still reaches the original IP and is preserved in history.
         let prev_pt = state.ctx.settings().get(TlsPassThrough::LIST_KEY, "");
-        TlsPassThrough::add(&state.ctx.settings(), "localhost");
+        TlsPassThrough::add(&state.ctx.settings(), "tun-authority.invalid");
         let proc_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("Google Chrome");
         {
             let mut tun_http = TcpStream::connect(("127.0.0.1", unified_port)).unwrap();
             let header = format!(
-                "RS-TUN/1 {} localhost {} 42424 {}\r\n",
+                "RS-TUN/1 {} 127.0.0.1 {} 42424 {}\r\n",
                 token, http_up_port, proc_b64
             );
             tun_http.write_all(header.as_bytes()).unwrap();
             let req = format!(
-                "GET /via-tun HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n",
+                "GET /via-tun HTTP/1.1\r\nHost: tun-authority.invalid:{}\r\nConnection: close\r\n\r\n",
                 http_up_port
             );
             tun_http.write_all(req.as_bytes()).unwrap();
@@ -5474,6 +4924,7 @@ mod tcp_proxy_tests {
             .find(|e| e.request().is_some_and(|r| r.path() == "/via-tun"))
             .expect("RS-TUN/1 HTTP entry logged");
         assert_eq!(tun_entry.client_pid(), Some(42424));
+        assert_eq!(tun_entry.service().host(), "tun-authority.invalid");
         assert_eq!(tun_entry.client_process(), "Google Chrome");
 
         // Verify TCP History PID/process attribution
@@ -5594,46 +5045,8 @@ mod tcp_proxy_tests {
     }
 
     #[test]
-    fn intercept_bad_base64_self_loop_repeater_framing_and_plaintext_passthrough() {
+    fn self_loop_repeater_framing_and_plaintext_passthrough() {
         let state = make_tcp_test_state();
-
-        // 1. P1-18: resolve_intercept_item with invalid base64 must NOT drop pending item
-        let decision_pair = Arc::new((Mutex::new(None), Condvar::new()));
-        let orig_b64 = base64::engine::general_purpose::STANDARD.encode(b"orig");
-        {
-            let mut q = state.tcp.pending.lock().unwrap();
-            q.push(PendingTcpIntercept {
-                dto: TcpInterceptItemDto {
-                    id: 9001,
-                    listener_id: 1,
-                    connection_id: 1,
-                    packet_seq: 1,
-                    listener_name: "Test".to_string(),
-                    held_at: "00:00:00".to_string(),
-                    direction: "C->S".to_string(),
-                    target: "127.0.0.1:9000".to_string(),
-                    tls: false,
-                    protocol: "text".to_string(),
-                    summary: "orig".to_string(),
-                    length: 4,
-                    raw_base64: orig_b64,
-                    parsed: protocols::inspect_payload(b"orig", "auto"),
-                    decrypted_base64: None,
-                    decrypted_parsed: None,
-                    decrypt_error: None,
-                    decrypted_algorithm: None,
-                },
-                decision: Arc::clone(&decision_pair),
-            });
-        }
-        assert!(resolve_intercept_item(&state, 9001, "forward", Some("!!!not-base64!!!")).is_err());
-        assert_eq!(
-            state.tcp.pending.lock().unwrap().len(),
-            1,
-            "bad base64 must keep pending item intact"
-        );
-        assert!(resolve_intercept_item(&state, 9001, "forward", None).is_ok());
-        assert!(state.tcp.pending.lock().unwrap().is_empty());
 
         // 2. P1-19: forward listener self-loop rejected on add
         let self_fwd = add_and_start_listener(
@@ -5809,7 +5222,7 @@ mod tcp_proxy_tests {
     }
 
     #[test]
-    fn tls_passthrough_logs_as_tls_passthrough_in_tcp_history_without_mitm_or_intercept() {
+    fn tls_passthrough_logs_as_tls_passthrough_in_tcp_history_without_mitm() {
         let state = make_tcp_test_state();
 
         let probe = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -5826,8 +5239,6 @@ mod tcp_proxy_tests {
         let token = "tun-pt-token-777";
         state.proxy.set_tun_handoff_token(Some(token.to_string()));
 
-        // Turn TCP intercept ON to verify pass-through NEVER hangs on intercept!
-        state.tcp.intercept_enabled.store(true, Ordering::SeqCst);
         let prev_pt = state.ctx.settings().get(TlsPassThrough::LIST_KEY, "");
         TlsPassThrough::add(&state.ctx.settings(), "pinned.game.test");
 
@@ -5898,7 +5309,6 @@ mod tcp_proxy_tests {
         up_thread.join().unwrap();
         thread::sleep(Duration::from_millis(60));
         state.ctx.settings().set(TlsPassThrough::LIST_KEY, &prev_pt);
-        state.tcp.intercept_enabled.store(false, Ordering::SeqCst);
 
         let hist = list_tcp_history(&state);
         let c2s = hist

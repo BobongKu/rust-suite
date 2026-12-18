@@ -62,13 +62,14 @@ export function useMacTrafficLightInset(): boolean {
 
 interface WindowControlsProps {
   className?: string;
+  onRequestClose?: () => void;
 }
 
 /**
  * Frameless Windows / Linux caption controls (Minimize, Maximize/Restore, Close)
  * integrated seamlessly into Rust Suite's 40px outer shell header.
  */
-export function WindowControls({ className }: WindowControlsProps) {
+export function WindowControls({ className, onRequestClose }: WindowControlsProps) {
   const { t } = useI18n();
   const frameless = isFramelessDesktopWindow();
   const [maximized, setMaximized] = React.useState(false);
@@ -126,6 +127,10 @@ export function WindowControls({ className }: WindowControlsProps) {
   };
 
   const handleClose = () => {
+    if (onRequestClose) {
+      onRequestClose();
+      return;
+    }
     void loadCurrentWindow()
       .then((win) => win.close())
       .catch(() => {});

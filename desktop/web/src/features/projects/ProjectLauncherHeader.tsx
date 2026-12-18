@@ -1,18 +1,9 @@
-import { Check, Moon, Palette, Sun, X } from "lucide-react";
+import { Moon, Sun, X } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { usePreferences } from "@/lib/preferences";
-import { THEME_PRESETS } from "@/lib/themes";
+import { ThemeMenu } from "@/components/workbench/ThemeMenu";
 import { BrandMark } from "@/components/workbench/BrandMark";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 
 interface ProjectLauncherHeaderProps {
   dark: boolean;
@@ -23,7 +14,6 @@ interface ProjectLauncherHeaderProps {
 
 export function ProjectLauncherHeader({ isSwitcher, dark, onToggleTheme, onCancel }: ProjectLauncherHeaderProps) {
   const { locale, setLocale, t } = useI18n();
-  const { prefs, updatePrefs } = usePreferences();
 
   return (
     <div className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border bg-[var(--chrome)] px-5">
@@ -35,7 +25,7 @@ export function ProjectLauncherHeader({ isSwitcher, dark, onToggleTheme, onCance
               Rust Suite
             </h1>
             <Badge variant="outline" className="font-mono text-xs bg-background">
-              v0.3.0
+              v0.4.0
             </Badge>
           </div>
           <p className="truncate text-xs text-muted-foreground">
@@ -61,84 +51,7 @@ export function ProjectLauncherHeader({ isSwitcher, dark, onToggleTheme, onCance
           {locale === "ko" ? "KO" : "EN"}
         </Button>
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label={t("shell.colorTheme")}
-              title={t("shell.colorTheme")}
-            >
-              <Palette className="h-4 w-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuLabel className="text-xs text-muted-foreground">
-              {t("shell.lightThemes")}
-            </DropdownMenuLabel>
-            {THEME_PRESETS.filter((p) => p.mode === "light").map((preset) => (
-              <DropdownMenuItem
-                key={preset.id}
-                onClick={() => updatePrefs({ colorTheme: preset.id })}
-                className="flex items-center justify-between gap-2 text-xs"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-xs border"
-                    style={{
-                      backgroundColor: preset.preview.canvas,
-                      borderColor: preset.preview.border,
-                    }}
-                  >
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: preset.preview.accent }}
-                    />
-                  </span>
-                  <span className="truncate">
-                    {locale === "ko" ? preset.koName : preset.name}
-                  </span>
-                </span>
-                {prefs.colorTheme === preset.id && (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--selection-solid)]" />
-                )}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-xs text-muted-foreground">
-              {t("shell.darkThemes")}
-            </DropdownMenuLabel>
-            {THEME_PRESETS.filter((p) => p.mode === "dark").map((preset) => (
-              <DropdownMenuItem
-                key={preset.id}
-                onClick={() => updatePrefs({ colorTheme: preset.id })}
-                className="flex items-center justify-between gap-2 text-xs"
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-xs border"
-                    style={{
-                      backgroundColor: preset.preview.canvas,
-                      borderColor: preset.preview.border,
-                    }}
-                  >
-                    <span
-                      className="h-1.5 w-1.5 rounded-full"
-                      style={{ backgroundColor: preset.preview.accent }}
-                    />
-                  </span>
-                  <span className="truncate">
-                    {locale === "ko" ? preset.koName : preset.name}
-                  </span>
-                </span>
-                {prefs.colorTheme === preset.id && (
-                  <Check className="h-3.5 w-3.5 shrink-0 text-[var(--selection-solid)]" />
-                )}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ThemeMenu />
 
         <Button
           type="button"

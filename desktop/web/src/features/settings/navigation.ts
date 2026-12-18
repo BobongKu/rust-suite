@@ -1,4 +1,5 @@
 import type { TranslationKey } from "@/lib/i18n/types";
+import { THEME_PRESETS } from "@/lib/themes";
 
 interface TreeChild<Page> {
   id: Page;
@@ -178,12 +179,7 @@ export const TREE = defineTree([
           "palette",
           "dark",
           "light",
-          "github",
-          "solarized",
-          "vscode",
-          "catppuccin",
-          "tokyo",
-          "nord",
+          ...THEME_PRESETS.flatMap((preset) => [preset.id, preset.name, preset.koName]),
           "색상",
           "테마",
           "색상 테마",

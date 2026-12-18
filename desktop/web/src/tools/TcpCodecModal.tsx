@@ -284,6 +284,7 @@ export function TcpCodecModal({
   const [scopeMode, setScopeMode] = React.useState<"listener" | "connection">("listener");
   const [redecryptHistory, setRedecryptHistory] = React.useState(true);
   const [saving, setSaving] = React.useState(false);
+  const [saveError, setSaveError] = React.useState("");
 
   // Profile save inline bar
   const [profileNameOpen, setProfileNameOpen] = React.useState(false);
@@ -306,15 +307,10 @@ export function TcpCodecModal({
 
   const selectModalTab = React.useCallback((id: ModalTab) => {
     setTab(id);
-    setDraft((prev) => {
-      if (id === "script" && prev.mode !== "script") {
-        return { ...prev, mode: "script" };
-      }
-      if (id !== "script" && prev.mode === "script") {
-        return { ...prev, mode: "pipeline" };
-      }
-      return prev;
-    });
+    // Framing and scope are settings, not a choice of codec engine.
+    if (id === "script" || id === "pipeline") {
+      setDraft((prev) => prev.mode === id ? prev : { ...prev, mode: id });
+    }
   }, []);
 
   // Live preview state
@@ -337,6 +333,7 @@ export function TcpCodecModal({
     if (!open) return;
     const cloned = structuredClone(initialCodec ?? createDefaultTcpCodec());
     setDraft(cloned);
+    setSaveError("");
     setTab(cloned.mode === "script" ? "script" : "pipeline");
     setScopeMode("listener");
     setRedecryptHistory(true);
@@ -563,10 +560,13 @@ export function TcpCodecModal({
   }, [initialConnectionId, connOverrideRows, onPacketsUpdated]);
 
   const handleApplyAndClose = React.useCallback(async () => {
+    setSaveError("");
     setSaving(true);
     try {
       await onSaved(draft, listenerId, redecryptHistory);
       onOpenChange(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
@@ -878,7 +878,12 @@ export function TcpCodecModal({
                     </div>
                   </div>
 
-                  {/* 4 Mode Tabs */}
+                  <p className="text-xs text-muted-foreground" role="status">
+                    {t("tcp.codecSelectedMode", {
+                      mode: t(draft.mode === "script" ? "tcp.codecTabScript" : "tcp.codecTabPipeline"),
+                    })}
+                  </p>
+                  {/* Move focus with arrows. Activate explicitly to avoid changing the draft. */}
                   <div
                     role="tablist"
                     aria-label={t("tcp.codecModalTitle")}
@@ -918,7 +923,6 @@ export function TcpCodecModal({
                             if (nextIdx !== null) {
                               e.preventDefault();
                               const nextId = tabList[nextIdx][0];
-                              selectModalTab(nextId);
                               tabRefs.current[nextId]?.focus();
                             }
                           }}
@@ -2207,6 +2211,8 @@ export function TcpCodecModal({
                         }
                         aria-label={t("tcp.codecTabScript")}
                         spellCheck={false}
+                        autoCapitalize="off"
+                        autoCorrect="off"
                         className="min-h-[300px] flex-1 resize-none rounded-md border border-border bg-card p-3 font-mono text-xs leading-relaxed text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       />
                     </div>
@@ -2442,6 +2448,12 @@ export function TcpCodecModal({
           </div>
         </div>
 
+        {saveError && (
+          <div role="alert" className="max-h-24 shrink-0 overflow-auto break-words border-t border-[var(--err-border)] bg-[var(--err-bg)] px-4 py-2 text-xs text-[var(--err-fg)]">
+            <p className="font-semibold">{t("tcp.codecSaveFailed")}</p>
+            <p className="whitespace-pre-wrap font-mono">{saveError}</p>
+          </div>
+        )}
         {/* Footer */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-[var(--chrome)] px-4 py-2.5">
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">

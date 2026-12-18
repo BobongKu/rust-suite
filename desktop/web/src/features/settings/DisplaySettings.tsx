@@ -136,7 +136,7 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
         </div>
 
         <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
-          {/* VS Code-style Color Theme Gallery */}
+          {/* Color theme gallery */}
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-0.5">
               <span className="text-xs font-medium text-foreground">
@@ -147,57 +147,34 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
               </p>
             </div>
 
-            {/* Light themes subsection */}
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                <Sun className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("shell.lightThemes")}</span>
-              </div>
-              <div
-                role="group"
-                aria-label={t("shell.lightThemes")}
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
-              >
-                {THEME_PRESETS.filter((preset) => preset.mode === "light").map(
-                  (preset) => (
-                    <ThemePresetCard
-                      key={preset.id}
-                      preset={preset}
-                      active={prefs.colorTheme === preset.id}
-                      locale={locale}
-                      enabledLabel={t("common.enabled")}
-                      onSelect={() => updatePrefs({ colorTheme: preset.id })}
-                    />
-                  ),
-                )}
-              </div>
-            </div>
-
-            {/* Dark themes subsection */}
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-                <Moon className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("shell.darkThemes")}</span>
-              </div>
-              <div
-                role="group"
-                aria-label={t("shell.darkThemes")}
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-3"
-              >
-                {THEME_PRESETS.filter((preset) => preset.mode === "dark").map(
-                  (preset) => (
-                    <ThemePresetCard
-                      key={preset.id}
-                      preset={preset}
-                      active={prefs.colorTheme === preset.id}
-                      locale={locale}
-                      enabledLabel={t("common.enabled")}
-                      onSelect={() => updatePrefs({ colorTheme: preset.id })}
-                    />
-                  ),
-                )}
-              </div>
-            </div>
+            {(["light", "dark"] as const).map((mode) => {
+              const Icon = mode === "light" ? Sun : Moon;
+              const label = t(mode === "light" ? "shell.lightThemes" : "shell.darkThemes");
+              return (
+                <div key={mode} className="flex flex-col gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <span>{label}</span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label={label}
+                    className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2.5"
+                  >
+                    {THEME_PRESETS.filter((preset) => preset.mode === mode).map((preset) => (
+                      <ThemePresetCard
+                        key={preset.id}
+                        preset={preset}
+                        active={prefs.colorTheme === preset.id}
+                        locale={locale}
+                        enabledLabel={t("common.enabled")}
+                        onSelect={() => updatePrefs({ colorTheme: preset.id })}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {/* UI Font + Change font ... + Font size */}

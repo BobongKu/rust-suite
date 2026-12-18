@@ -4,6 +4,17 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-19
+
+### Added
+- UDP History, Repeater and Listeners tabs. History shows TUN datagrams in both directions.
+- Six desktop theme presets and a save prompt when closing a project with unsaved changes on Windows.
+
+### Fixed
+- UDP history refreshes during active capture and flushes pending records on normal shutdown.
+- TUN follows the active TCP listener and preserves the original destination IP when forwarding connections.
+- On Windows, TUN detects conflicting split routes and stops when the default network interface changes.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

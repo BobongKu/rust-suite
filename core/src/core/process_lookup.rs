@@ -28,25 +28,37 @@ impl ClientProcess {
 /// connected to remote port `peer_port` (e.g., `127.0.0.1:54321 -> *:8080`, or on TUN
 /// `10.198.0.2:54321 -> dst_ip:443`).
 pub fn lookup_tcp_client(client_addr: SocketAddr, peer_port: u16) -> Option<ClientProcess> {
+    lookup(client_addr, peer_port, None)
+}
+
+/// Matches both endpoints of an IPv4 connection observed by the TUN driver.
+pub fn lookup_tcp_ipv4_flow(
+    client: std::net::SocketAddrV4,
+    remote: std::net::SocketAddrV4,
+) -> Option<ClientProcess> {
+    lookup(SocketAddr::V4(client), remote.port(), Some(*remote.ip()))
+}
+
+fn lookup(client_addr: SocketAddr, peer_port: u16, peer_ip: Option<std::net::Ipv4Addr>) -> Option<ClientProcess> {
     let local_port = client_addr.port();
     if local_port == 0 {
         return None;
     }
     #[cfg(target_os = "macos")]
     {
-        macos::lookup_tcp_client(client_addr, peer_port)
+        macos::lookup_tcp_client(client_addr, peer_port, peer_ip)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::lookup_tcp_client(client_addr, peer_port)
+        linux::lookup_tcp_client(client_addr, peer_port, peer_ip)
     }
     #[cfg(target_os = "windows")]
     {
-        windows::lookup_tcp_client(client_addr, peer_port)
+        windows::lookup_tcp_client(client_addr, peer_port, peer_ip)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (client_addr, peer_port);
+        let _ = (client_addr, peer_port, peer_ip);
         None
     }
 }
@@ -68,6 +80,7 @@ mod macos {
     const OFF_INSI_FPORT: usize = 264;
     const OFF_INSI_LPORT: usize = 268;
     const OFF_INSI_VFLAG: usize = 288;
+    const OFF_INSI_FADDR4: usize = 308;
     const OFF_INSI_LADDR4: usize = 324;
     const INI_IPV4: u8 = 1;
     const INI_IPV6: u8 = 2;
@@ -156,7 +169,7 @@ mod macos {
         format!("pid-{}", pid)
     }
 
-    pub fn lookup_tcp_client(client_addr: SocketAddr, peer_port: u16) -> Option<ClientProcess> {
+    pub fn lookup_tcp_client(client_addr: SocketAddr, peer_port: u16, peer_ip: Option<std::net::Ipv4Addr>) -> Option<ClientProcess> {
         let want_lport = client_addr.port();
         let want_v4 = match client_addr {
             SocketAddr::V4(v4) => Some(v4.ip().octets()),
@@ -242,6 +255,15 @@ mod macos {
                     continue;
                 }
                 let vflag = sinfo[OFF_INSI_VFLAG];
+                if let Some(remote) = peer_ip {
+                    // The IPv4 fields occupy the low 32 bits of the two in_sockinfo address unions.
+                    if (vflag & INI_IPV4) == 0
+                        || sinfo[OFF_INSI_FADDR4..OFF_INSI_FADDR4 + 4] != remote.octets()
+                        || Some(&sinfo[OFF_INSI_LADDR4..OFF_INSI_LADDR4 + 4]) != want_v4.as_ref().map(|ip| ip.as_slice())
+                    {
+                        continue;
+                    }
+                }
                 if let Some(w4) = want_v4 {
                     if (vflag & INI_IPV4) != 0 {
                         let l4 = [
@@ -278,18 +300,17 @@ mod linux {
     use std::fs;
     use std::net::{IpAddr, SocketAddr};
 
-    fn find_socket_inode(client_addr: SocketAddr, peer_port: u16) -> Option<u64> {
+    fn find_socket_inode(client_addr: SocketAddr, peer_port: u16, peer_ip: Option<std::net::Ipv4Addr>) -> Option<u64> {
         let (path, want_hex_ip) = match client_addr.ip() {
             IpAddr::V4(v4) => {
-                let o = v4.octets();
-                // /proc/net/tcp prints IPv4 in host-endian 32-bit hex (little-endian on x86/arm64)
-                let hex = format!("{:02X}{:02X}{:02X}{:02X}", o[3], o[2], o[1], o[0]);
+                let hex = format!("{:08X}", u32::from_ne_bytes(v4.octets()));
                 ("/proc/net/tcp", Some(hex))
             }
             IpAddr::V6(_) => ("/proc/net/tcp6", None),
         };
         let text = fs::read_to_string(path).ok()?;
         let want_lport = format!("{:04X}", client_addr.port());
+        let want_remote = peer_ip.map(|ip| format!("{:08X}", u32::from_ne_bytes(ip.octets())));
         let want_rport = format!("{:04X}", peer_port);
         for line in text.lines().skip(1) {
             let cols: Vec<&str> = line.split_whitespace().collect();
@@ -299,7 +320,7 @@ mod linux {
             let Some((lip, lp)) = cols[1].split_once(':') else {
                 continue;
             };
-            let Some((_, rp)) = cols[2].split_once(':') else {
+            let Some((rip, rp)) = cols[2].split_once(':') else {
                 continue;
             };
             if !lp.eq_ignore_ascii_case(&want_lport) {
@@ -308,8 +329,11 @@ mod linux {
             if peer_port != 0 && !rp.eq_ignore_ascii_case(&want_rport) {
                 continue;
             }
+            if want_remote.as_ref().is_some_and(|ip| !rip.eq_ignore_ascii_case(ip)) {
+                continue;
+            }
             if let Some(ref w) = want_hex_ip {
-                if !lip.eq_ignore_ascii_case(w) && lip != "00000000" {
+                if !lip.eq_ignore_ascii_case(w) && (peer_ip.is_some() || lip != "00000000") {
                     continue;
                 }
             }
@@ -322,8 +346,8 @@ mod linux {
         None
     }
 
-    pub fn lookup_tcp_client(client_addr: SocketAddr, peer_port: u16) -> Option<ClientProcess> {
-        let inode = find_socket_inode(client_addr, peer_port)?;
+    pub fn lookup_tcp_client(client_addr: SocketAddr, peer_port: u16, peer_ip: Option<std::net::Ipv4Addr>) -> Option<ClientProcess> {
+        let inode = find_socket_inode(client_addr, peer_port, peer_ip)?;
         let target = format!("socket:[{}]", inode);
         let self_pid = std::process::id();
         let mut fallback_self = None;
@@ -407,7 +431,7 @@ mod windows {
         }
     }
 
-    pub fn lookup_tcp_client(client_addr: SocketAddr, peer_port: u16) -> Option<ClientProcess> {
+    pub fn lookup_tcp_client(client_addr: SocketAddr, peer_port: u16, peer_ip: Option<std::net::Ipv4Addr>) -> Option<ClientProcess> {
         let IpAddr::V4(v4) = client_addr.ip() else {
             return None;
         };
@@ -484,7 +508,8 @@ mod windows {
                 let rport = u16::from_be((row.dwRemotePort & 0xFFFF) as u16);
                 if lport == want_lport
                     && (peer_port == 0 || rport == peer_port)
-                    && (row.dwLocalAddr == want_ip || row.dwLocalAddr == 0)
+                    && (row.dwLocalAddr == want_ip || (peer_ip.is_none() && row.dwLocalAddr == 0))
+                    && peer_ip.is_none_or(|ip| row.dwRemoteAddr == u32::from_ne_bytes(ip.octets()))
                 {
                     let pid = row.dwOwningPid;
                     if pid == 0 {
@@ -523,6 +548,11 @@ mod tests {
         let found = lookup_tcp_client(peer_addr, srv_port).expect("should resolve live socket PID");
         assert_eq!(found.pid, std::process::id());
         assert!(!found.name.is_empty(), "process name should not be empty");
+        let SocketAddr::V4(local) = peer_addr else { unreachable!() };
+        let SocketAddr::V4(remote) = srv.local_addr().unwrap() else { unreachable!() };
+        assert_eq!(lookup_tcp_ipv4_flow(local, remote).unwrap().pid, found.pid);
+        let different = std::net::SocketAddrV4::new("127.0.0.2".parse().unwrap(), remote.port());
+        assert!(lookup_tcp_ipv4_flow(local, different).is_none());
         drop(client);
     }
 }

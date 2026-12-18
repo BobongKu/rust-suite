@@ -6,7 +6,7 @@
    RUST SUITE: UNIFIED MODERN WORKBENCH DESIGN SYSTEM
    Reference anchors: Linear (layered surfaces, translucent hairlines, crisp
    500/600 hierarchy) + Vercel (tinted shell framing crisp elevated canvas)
-   resolved across 8 VS Code-inspired single-accent color themes.
+   shared across the original eight themes and six accent palettes.
    ========================================================================== */
 
 /* 1. Rust Suite Light (Default): Monochrome-first cool slate shell + crisp white inset canvas */
@@ -766,6 +766,218 @@
   --syn-query-key: #b8aab8;
   --syn-query-val: #a3be9d;
   --syn-dim: #9aa7bd;
+}
+
+/* Accent palettes share their surface, selection and syntax relationships. */
+:root[data-color-theme="carbon-lime"] {
+  --sidebar: #0d100f;
+  --background: #171b19;
+  --chrome: #1d231f;
+  --foreground: #eff5ed;
+  --primary: #c1fa5b;
+  --primary-foreground: #132004;
+  --secondary: #252b27;
+  --muted-foreground: #b2bfb4;
+  --border: #3b463c;
+  --input: #758577;
+  --selection-bg: #304224;
+  --selection-fg: #e0ffb3;
+  --grid-header: #2c342e;
+  --ok-fg: #87e0bd;
+  --warn-fg: #f8ca7e;
+  --err-fg: #ff9996;
+}
+
+:root[data-color-theme="klein-blue"] {
+  --sidebar: #e5ebf9;
+  --background: #fcfdff;
+  --chrome: #f3f6ff;
+  --foreground: #131e3a;
+  --primary: #234bdd;
+  --primary-foreground: #ffffff;
+  --secondary: #eaf0fd;
+  --muted-foreground: #4b5c7c;
+  --border: #cbd6ee;
+  --input: #7483a6;
+  --selection-bg: #dbe6ff;
+  --selection-fg: #102e93;
+  --grid-header: #e4ebf9;
+  --ok-fg: #156440;
+  --warn-fg: #80500b;
+  --err-fg: #a2233a;
+}
+
+:root[data-color-theme="dark-roast"] {
+  --sidebar: #1b1310;
+  --background: #271e1a;
+  --chrome: #302420;
+  --foreground: #f9ebe2;
+  --primary: #ffa96a;
+  --primary-foreground: #321707;
+  --secondary: #3c2d26;
+  --muted-foreground: #ccb6a7;
+  --border: #514038;
+  --input: #997d70;
+  --selection-bg: #533322;
+  --selection-fg: #ffd6b8;
+  --grid-header: #41312b;
+  --ok-fg: #9edbb1;
+  --warn-fg: #ffda7c;
+  --err-fg: #ff9f9f;
+}
+
+:root[data-color-theme="matcha"] {
+  --sidebar: #dce8da;
+  --background: #f9fcf5;
+  --chrome: #eff5e9;
+  --foreground: #162c20;
+  --primary: #196347;
+  --primary-foreground: #ffffff;
+  --secondary: #e5efdf;
+  --muted-foreground: #475f50;
+  --border: #c6d5c4;
+  --input: #718671;
+  --selection-bg: #d2e9cf;
+  --selection-fg: #10472e;
+  --grid-header: #e0eadc;
+  --ok-fg: #125c3c;
+  --warn-fg: #714900;
+  --err-fg: #982c42;
+}
+
+:root[data-color-theme="black-cherry"] {
+  --sidebar: #190f1c;
+  --background: #251827;
+  --chrome: #2e1e32;
+  --foreground: #f9edf9;
+  --primary: #f499dd;
+  --primary-foreground: #340d2b;
+  --secondary: #3a2740;
+  --muted-foreground: #ccb4d0;
+  --border: #503855;
+  --input: #94769d;
+  --selection-bg: #4e2849;
+  --selection-fg: #ffd6f3;
+  --grid-header: #402d47;
+  --ok-fg: #8fdfca;
+  --warn-fg: #f7ce88;
+  --err-fg: #ff9b90;
+}
+
+:root[data-color-theme="papaya"] {
+  --sidebar: #f6e4db;
+  --background: #fffcf8;
+  --chrome: #fff4ed;
+  --foreground: #36201c;
+  --primary: #ba3918;
+  --primary-foreground: #ffffff;
+  --secondary: #fbe9df;
+  --muted-foreground: #725348;
+  --border: #e6cfc4;
+  --input: #a37e70;
+  --selection-bg: #ffdfcd;
+  --selection-fg: #882309;
+  --grid-header: #f5dfd4;
+  --ok-fg: #1c6241;
+  --warn-fg: #744709;
+  --err-fg: #9b193d;
+}
+
+:root:is(
+  [data-color-theme="carbon-lime"],
+  [data-color-theme="klein-blue"],
+  [data-color-theme="dark-roast"],
+  [data-color-theme="matcha"],
+  [data-color-theme="black-cherry"],
+  [data-color-theme="papaya"]
+) {
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--selection-bg);
+  --sidebar-accent-foreground: var(--selection-fg);
+  --sidebar-border: var(--border);
+  --card: var(--background);
+  --popover: var(--background);
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --chrome-foreground: var(--foreground);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--secondary);
+  --accent: var(--selection-bg);
+  --accent-foreground: var(--selection-fg);
+  --ring: var(--primary);
+  --brand-accent: var(--primary);
+  --brand-accent-fg: var(--primary-foreground);
+  --brand-accent-tint: color-mix(in srgb, var(--primary) 9%, transparent);
+  --tab-indicator: var(--primary);
+  --selection-border: var(--border);
+  --selection-solid: var(--primary);
+  --selection-solid-fg: var(--primary-foreground);
+
+  --grid-header-fg: var(--muted-foreground);
+  --grid-line: color-mix(in srgb, var(--border) 57%, var(--background));
+  --grid-col-line: color-mix(in srgb, var(--border) 33%, var(--background));
+  --grid-hover: var(--secondary);
+  --grid-zebra: var(--chrome);
+
+  --info-fg: var(--primary);
+  --info-bg: var(--brand-accent-tint);
+  --info-border: color-mix(in srgb, var(--info-fg) 25%, transparent);
+  --ok-bg: color-mix(in srgb, var(--ok-fg) 8%, transparent);
+  --ok-border: color-mix(in srgb, var(--ok-fg) 25%, transparent);
+  --warn-bg: color-mix(in srgb, var(--warn-fg) 8%, transparent);
+  --warn-border: color-mix(in srgb, var(--warn-fg) 25%, transparent);
+  --err-bg: color-mix(in srgb, var(--err-fg) 8%, transparent);
+  --err-border: color-mix(in srgb, var(--err-fg) 25%, transparent);
+  --diff-add-border: var(--ok-border);
+  --diff-del-border: var(--err-border);
+  --diff-mod-border: var(--warn-border);
+
+  --method-get-fg: var(--muted-foreground);
+  --method-post-fg: var(--foreground);
+  --method-put-fg: var(--selection-fg);
+  --method-delete-fg: var(--err-fg);
+  --method-other-fg: var(--muted-foreground);
+  --syn-method: var(--foreground);
+  --syn-header: var(--primary);
+  --syn-key: var(--selection-fg);
+  --syn-string: var(--ok-fg);
+  --syn-number: var(--warn-fg);
+  --syn-bool: var(--primary);
+  --syn-null: var(--err-fg);
+  --syn-escape: var(--warn-fg);
+  --syn-punc: var(--muted-foreground);
+  --syn-tag: var(--primary);
+  --syn-cookie-key: var(--syn-key);
+  --syn-cookie-val: var(--syn-string);
+  --syn-query-key: var(--syn-key);
+  --syn-query-val: var(--syn-string);
+  --syn-payload-bg: var(--err-bg);
+  --syn-payload-fg: var(--err-fg);
+  --syn-dim: var(--muted-foreground);
+
+  .rs-tool-tabs [aria-selected="true"],
+  .rs-view-options [aria-pressed="true"] {
+    background-color: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  .rs-tool-tabs [aria-selected="true"] > span {
+    color: inherit;
+  }
+
+  .rs-tool-tabs [aria-selected="true"] > [aria-hidden="true"] {
+    background-color: currentColor;
+  }
+
+  .rs-subtabs [aria-selected="true"] {
+    color: var(--primary);
+  }
+
+  table.rs-grid tr[data-selected="true"] > td:first-child {
+    box-shadow: inset 3px 0 var(--primary);
+  }
 }
 
 @theme inline {

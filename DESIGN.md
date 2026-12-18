@@ -5,7 +5,7 @@
 
 ## 1. 3-Step Tonal Architecture & Hairline Surfaces
 
-Rust Suite uses a quiet three-step layered tonal surface model across all 8 built-in palettes (3 light + 5 dark):
+Rust Suite uses the same three surface levels across 14 built-in palettes (6 light and 8 dark).
 
 1. **Outer Shell (`--sidebar`)**: Top 40px integrated OS titlebar with project save status (macOS native `Overlay` traffic lights with fullscreen-aware left clearance; Windows/Linux frameless `WindowControls` flush top-right; `data-tauri-drag-region` drag strip; OS theme sync), left collapsible tool rail, bottom 28px status bar.
 2. **Inset Workspace Canvas (`--background` / `--card`)**: Elevated rounded-xl inset container hosting the active tool.
@@ -16,26 +16,29 @@ Rust Suite uses a quiet three-step layered tonal surface model across all 8 buil
 - Avoid nested "box-inside-box" card stacking. Use a single outer container divided by `divide-y divide-border` hairlines or place sibling cards directly on the workspace canvas.
 - Theme swaps (`Light` ↔ `Dark` and palette switching) suppress transitions for one frame via `html[data-theme-switching="true"]` so color changes are crisp and flash-free.
 
-## 2. 8-Theme WCAG 2.2 AA Token Contract
+## 2. Theme tokens and WCAG 2.2 AA
 
-Authoritative tokens live in `desktop/web/src/index.css` and synchronize with `desktop/web/src/lib/themes.ts`:
-- **Light**: `rust-light` (default), `github-light`, `solarized-light`
-- **Dark**: `rust-dark`, `vscode-dark-plus`, `catppuccin-mocha`, `tokyo-night`, `nord`
+Keep the colors in `desktop/web/src/index.css` in sync with the gallery previews in `desktop/web/src/lib/themes.ts`.
+
+| Mode | Default | Additional presets | Accent presets |
+| --- | --- | --- | --- |
+| Light | `rust-light` | `github-light`, `solarized-light` | `klein-blue`, `matcha`, `papaya` |
+| Dark | `rust-dark` | `vscode-dark-plus`, `catppuccin-mocha`, `tokyo-night`, `nord` | `carbon-lime`, `dark-roast`, `black-cherry` |
 
 **Strict token rules:**
 - Every body/control text pair meets >=4.5:1 AA contrast; every icon/control boundary meets >=3.0:1.
 - Never hardcode hex colors or raw Tailwind palette utilities (`bg-green-500`, `text-red-400`, `#...`) in components.
 - Never use `text-destructive` as body/error text ink — always use `text-[var(--err-fg)]`.
 - Never borrow `--hl-*` row-highlight tints or `--diff-*-border` for status badges — always use semantic triads (`--ok-*`, `--warn-*`, `--err-*`, `--info-*`) or `<Badge variant="success|warning|info|destructive">`.
-- **Monochrome-first restraint across all 8 palettes**: Both default themes (`rust-light`, `rust-dark`) and all 6 optional palettes (`github-light`, `solarized-light`, `vscode-dark-plus`, `catppuccin-mocha`, `tokyo-night`, `nord`) keep their signature surface atmosphere while desaturating selection rows, tabs, HTTP methods, semantic inks, and syntax tokens so every preset feels calm and cohesive.
-- **Semantic ink discipline**: Reserve muted desaturated semantic tints (`--ok-*`, `--warn-*`, `--err-*`) strictly for live connection dots, warnings, 4xx/5xx HTTP errors, and destructive actions; keep routine protocol labels, HTTP methods, switches, active tabs, KPI tick strips, and table selections monochrome neutral.
+- The original eight palettes keep neutral controls. The six accent presets use the primary color on selected tools, tab indicators and controls. Selected rows use a tinted background and a narrow accent at the leading edge.
+- Reserve semantic tints (`--ok-*`, `--warn-*`, `--err-*`) for status, warnings, errors and destructive actions.
 - Standardize HTTP status rendering across all tables on `.rs-status-pill` (crisp neutral code + muted semantic 6px dot for 2xx/3xx; desaturated ochre/crimson for 4xx/5xx).
 
 ## 3. Unified Chrome & Primary CTA Hierarchy
 
 - **Top bars**: Every tool opens with a 40px (`h-10`) `bg-[var(--chrome)] border-b border-border` chrome strip (`SubTabStrip`, `DynamicTabStrip`, `ToolHeader`, or Attack Surface's aligned 2-tier header).
 - **Secondary filter toolbars**: `min-h-9` / `min-h-10`, `bg-[var(--chrome)]/50`, `flex-wrap`, zero horizontal clipping at 1120px and 1440px in both EN and KO.
-- **One primary action per view**: Reserve `Button variant="default"` (high-contrast monochrome `bg-primary text-primary-foreground`) for the single primary action per view (e.g., `Forward`, `Send`, `Start attack`, `Smart decode`, `Open sitemap board`). Side-panel actions and secondary generators use `variant="secondary"` or `variant="outline"`.
+- Use `Button variant="default"` for the primary action in a view. Secondary actions use `variant="secondary"` or `variant="outline"`.
 - **Standardized modals**: `bg-[var(--chrome)] border-b/border-t border-border px-5 py-3` headers/footers, `<DialogTitle className="text-sm font-semibold">`, `<DialogDescription>`, `overscroll-contain` scrollable body, and `--overlay-scrim` backdrop.
 
 ## 4. Typography & Numeric Precision

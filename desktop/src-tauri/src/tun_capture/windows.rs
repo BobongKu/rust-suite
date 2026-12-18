@@ -11,6 +11,9 @@
 //!   `0.0.0.0/0` default gateway. When `--tun-helper` stops or crashes, Wintun destroys the virtual
 //!   adapter and Windows automatically deletes every LUID-bound route in 0ms.
 
+mod session;
+pub(super) use session::{read_session_file, verify_session_owner, write_session_file};
+
 use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Read};
@@ -220,8 +223,66 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
     }
 }
 
+fn check_route_owner(
+    ip: Ipv4Addr, length: u8, name: &str, active_adapter: Option<&str>, halves: &mut [bool; 2],
+) -> io::Result<()> {
+    if length != 1 && !super::driver::route_conflicts_with_management(ip, length) {
+        return Ok(());
+    }
+    if Some(name) != active_adapter {
+        return Err(io::Error::new(io::ErrorKind::AddrInUse,
+            format!("IPv4 route {ip}/{length} on {name} overlaps TUN routes")));
+    }
+    if length == 1 {
+        halves[usize::from(ip.octets()[0] >= 128)] = true;
+    }
+    Ok(())
+}
+
+/// Refuse foreign split-default routes before setup, and check that both owned
+/// halves are still present while running. Never adopt an existing route.
+pub(super) fn validate_routes(active_adapter: Option<&str>) -> io::Result<()> {
+    unsafe {
+        let mut table = std::ptr::null_mut();
+        let status = GetIpForwardTable2(AF_INET, &mut table);
+        if status != NO_ERROR {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        if table.is_null() {
+            return Err(io::Error::other("Windows returned no IPv4 routing table"));
+        }
+        let rows = std::slice::from_raw_parts(
+            std::ptr::addr_of!((*table).Table).cast::<MIB_IPFORWARD_ROW2>(),
+            (*table).NumEntries as usize,
+        );
+        let result = (|| {
+            let mut owned_halves = [false; 2];
+            for row in rows {
+                let length = row.DestinationPrefix.PrefixLength;
+                let ip = Ipv4Addr::from(row.DestinationPrefix.Prefix.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes());
+                if length != 1 && !super::driver::route_conflicts_with_management(ip, length) {
+                    continue;
+                }
+                let mut alias = [0u16; 257];
+                let status = ConvertInterfaceLuidToAlias(&row.InterfaceLuid, alias.as_mut_ptr(), alias.len());
+                if status != NO_ERROR {
+                    return Err(io::Error::from_raw_os_error(status as i32));
+                }
+                let name = wide_slice_to_string(&alias);
+                check_route_owner(ip, length, &name, active_adapter, &mut owned_halves)?;
+            }
+            if active_adapter.is_some() && owned_halves != [true, true] {
+                return Err(io::Error::other("A TUN split-default route disappeared"));
+            }
+            Ok(())
+        })();
+        FreeMibTable(table.cast());
+        result
+    }
+}
+
 pub fn platform_install_summary() -> &'static str {
-    "Windows용 공식 Wintun 가상 네트워크 드라이버(wintun.dll, WireGuard 서명 · SHA-256 검증)를 설치합니다. 실행 시 관리자 권한(UAC) 승인 후 Split Route(0.0.0.0/1, 128.0.0.0/1)와 IP_UNICAST_IF로 동작하며, 종료/크래시 시 커널이 즉시 어댑터와 라우트를 원복합니다."
+    "Windows용 공식 Wintun 가상 네트워크 드라이버(wintun.dll, WireGuard 서명 · SHA-256 검증)를 설치합니다. 실행 시 관리자 권한(UAC) 승인 후 Split Route(0.0.0.0/1, 128.0.0.0/1)와 IP_UNICAST_IF로 동작하며, 정상 종료 시 앱이 추가한 IPv4 경로와 어댑터를 정리합니다."
 }
 
 fn verify_dll_file_sha256(path: &Path, expected_hex: &str) -> Result<bool, String> {
@@ -335,8 +396,7 @@ pub fn install_tun_prerequisites(runtime_dir: &Path) -> Result<String, String> {
 }
 
 pub fn uninstall_tun_prerequisites(runtime_dir: &Path) -> Result<(), String> {
-    let _ = fs::remove_dir_all(runtime_dir.join("tun"));
-    Ok(())
+    super::driver::remove_runtime_directory(runtime_dir)
 }
 
 fn is_process_elevated() -> bool {
@@ -588,6 +648,7 @@ unsafe impl Send for WinTunDriver {}
 
 impl WinTunDriver {
     pub fn open_and_configure(runtime_tun_dir: Option<&Path>) -> io::Result<Self> {
+        validate_routes(None)?;
         let dll_path = locate_wintun_dll(runtime_tun_dir)?;
         let api = load_verified_wintun_api(&dll_path)?;
 
@@ -670,7 +731,9 @@ impl WinTunDriver {
                 TUN_LOCAL_IP, ip_rc
             )));
         }
-        driver.ip_row = Some(ip_row);
+        if ip_rc == NO_ERROR {
+            driver.ip_row = Some(ip_row);
+        }
 
         // 2. Configure IPv4 MTU (1500), low interface metric (5), and Weak Host send/receive ONLY on
         //    the virtual Wintun adapter so Windows delivers our synthesized TCP RSTs (for pre-TUN
@@ -681,14 +744,19 @@ impl WinTunDriver {
             InitializeIpInterfaceEntry(&mut if_row);
             if_row.Family = AF_INET;
             if_row.InterfaceLuid = luid;
-            if GetIpInterfaceEntry(&mut if_row) == NO_ERROR {
-                if_row.SitePrefixLength = 0; // Required by MSDN for IPv4 SetIpInterfaceEntry
-                if_row.NlMtu = TUN_MTU as u32;
-                if_row.UseAutomaticMetric = 0;
-                if_row.Metric = 5;
-                if_row.WeakHostSend = 1;
-                if_row.WeakHostReceive = 1;
-                let _ = SetIpInterfaceEntry(&mut if_row);
+            let read_status = GetIpInterfaceEntry(&mut if_row);
+            if read_status != NO_ERROR {
+                return Err(io::Error::other(format!("GetIpInterfaceEntry failed ({read_status})")));
+            }
+            if_row.SitePrefixLength = 0;
+            if_row.NlMtu = TUN_MTU as u32;
+            if_row.UseAutomaticMetric = 0;
+            if_row.Metric = 5;
+            if_row.WeakHostSend = 1;
+            if_row.WeakHostReceive = 1;
+            let write_status = SetIpInterfaceEntry(&mut if_row);
+            if write_status != NO_ERROR {
+                return Err(io::Error::other(format!("SetIpInterfaceEntry failed ({write_status})")));
             }
         }
 
@@ -717,7 +785,7 @@ impl WinTunDriver {
             route.NextHop = ipv4_sockaddr_inet(Ipv4Addr::UNSPECIFIED);
             route.Metric = 0;
             let rc = unsafe { CreateIpForwardEntry2(&route) };
-            if rc != NO_ERROR && rc != ERROR_OBJECT_ALREADY_EXISTS {
+            if rc != NO_ERROR {
                 driver.teardown();
                 return Err(io::Error::other(format!(
                     "CreateIpForwardEntry2({}/{}) failed with Win32 error {}",
@@ -727,6 +795,7 @@ impl WinTunDriver {
             driver.routes.push(route);
         }
 
+        validate_routes(Some(&driver.name))?;
         Ok(driver)
     }
 }
@@ -738,7 +807,7 @@ impl TunDriver for WinTunDriver {
 
     fn try_read_packet(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>> {
         if self.session.is_null() {
-            return Ok(None);
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "Wintun session closed"));
         }
         let mut pkt_size: u32 = 0;
         let ptr = unsafe { (self.api.receive_packet)(self.session, &mut pkt_size) };
@@ -761,14 +830,17 @@ impl TunDriver for WinTunDriver {
     }
 
     fn write_packet(&mut self, packet: &[u8]) -> io::Result<()> {
-        if self.session.is_null() || packet.is_empty() || packet.len() > TUN_MTU + 64 {
-            return Ok(());
+        if self.session.is_null() {
+            return Err(io::Error::new(io::ErrorKind::NotConnected, "Wintun session closed"));
+        }
+        if packet.is_empty() || packet.len() > TUN_MTU + 64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid TUN packet size"));
         }
         let ptr = unsafe { (self.api.allocate_send_packet)(self.session, packet.len() as u32) };
         if ptr.is_null() {
             let code = unsafe { GetLastError() };
             if code == ERROR_BUFFER_OVERFLOW {
-                return Ok(());
+                return Err(io::ErrorKind::WouldBlock.into());
             }
             return Err(io::Error::from_raw_os_error(code as i32));
         }
@@ -824,6 +896,20 @@ impl Drop for WinTunDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vpn_and_management_conflicts_are_refused_before_and_after_startup() {
+        let mut halves = [false; 2];
+        let low = Ipv4Addr::UNSPECIFIED;
+        let high = Ipv4Addr::new(128, 0, 0, 0);
+        assert!(check_route_owner(low, 1, "VPN", None, &mut halves).is_err());
+        assert!(check_route_owner(TUN_LOCAL_IP, 24, "Ethernet", None, &mut halves).is_err());
+        let active = Some("RustSuiteTUN");
+        assert!(check_route_owner(high, 1, "VPN", active, &mut halves).is_err());
+        check_route_owner(low, 1, "RustSuiteTUN", active, &mut halves).unwrap();
+        check_route_owner(high, 1, "RustSuiteTUN", active, &mut halves).unwrap();
+        assert_eq!(halves, [true, true]);
+    }
 
     #[test]
     fn windows_wintun_sha256_pin_and_interface_detection_work() {

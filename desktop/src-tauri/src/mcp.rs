@@ -2608,6 +2608,10 @@ pub(crate) fn active_proxy_listener_port(state: &AppState) -> Option<i32> {
     None
 }
 
+pub(crate) fn active_tun_listener(state: &AppState) -> Option<std::net::SocketAddr> {
+    state.proxy.tun_listener_endpoint()
+}
+
 pub(crate) fn execute_tool(
     state: &Arc<AppState>,
     tool_name: &str,

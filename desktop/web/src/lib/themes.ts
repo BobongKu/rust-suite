@@ -6,7 +6,13 @@ export type ThemePresetId =
   | "vscode-dark-plus"
   | "catppuccin-mocha"
   | "tokyo-night"
-  | "nord";
+  | "nord"
+  | "carbon-lime"
+  | "klein-blue"
+  | "dark-roast"
+  | "matcha"
+  | "black-cherry"
+  | "papaya";
 
 export interface ThemePresetMeta {
   id: ThemePresetId;
@@ -180,6 +186,120 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
       text: "#eceff4",
       syntaxA: "#9eb3c2",
       syntaxB: "#a3be9d",
+    },
+  },
+  {
+    id: "carbon-lime",
+    name: "Carbon Lime",
+    koName: "카본 라임",
+    mode: "dark",
+    description: "Charcoal with lime highlights on active tabs and controls.",
+    koDescription: "차콜 바탕에 라임색으로 선택한 메뉴를 강조합니다.",
+    preview: {
+      canvas: "#171b19",
+      chrome: "#1d231f",
+      sidebar: "#0d100f",
+      border: "#3b463c",
+      accent: "#c1fa5b",
+      selection: "#304224",
+      text: "#eff5ed",
+      syntaxA: "#c1fa5b",
+      syntaxB: "#87e0bd",
+    },
+  },
+  {
+    id: "klein-blue",
+    name: "Klein Blue",
+    koName: "클라인 블루",
+    mode: "light",
+    description: "A cool white workspace with bold cobalt accents.",
+    koDescription: "푸른빛이 도는 흰색에 선명한 코발트색을 더했습니다.",
+    preview: {
+      canvas: "#fcfdff",
+      chrome: "#f3f6ff",
+      sidebar: "#e5ebf9",
+      border: "#cbd6ee",
+      accent: "#234bdd",
+      selection: "#dbe6ff",
+      text: "#131e3a",
+      syntaxA: "#234bdd",
+      syntaxB: "#156440",
+    },
+  },
+  {
+    id: "dark-roast",
+    name: "Dark Roast",
+    koName: "다크 로스트",
+    mode: "dark",
+    description: "Deep espresso with warm apricot highlights.",
+    koDescription: "에스프레소색 배경에 따뜻한 살구색이 어우러집니다.",
+    preview: {
+      canvas: "#271e1a",
+      chrome: "#302420",
+      sidebar: "#1b1310",
+      border: "#514038",
+      accent: "#ffa96a",
+      selection: "#533322",
+      text: "#f9ebe2",
+      syntaxA: "#ffa96a",
+      syntaxB: "#9edbb1",
+    },
+  },
+  {
+    id: "matcha",
+    name: "Matcha",
+    koName: "말차",
+    mode: "light",
+    description: "Pale sage surfaces with deep green controls.",
+    koDescription: "연한 세이지색 바탕에 짙은 녹색으로 선택 위치를 표시합니다.",
+    preview: {
+      canvas: "#f9fcf5",
+      chrome: "#eff5e9",
+      sidebar: "#dce8da",
+      border: "#c6d5c4",
+      accent: "#196347",
+      selection: "#d2e9cf",
+      text: "#162c20",
+      syntaxA: "#196347",
+      syntaxB: "#125c3c",
+    },
+  },
+  {
+    id: "black-cherry",
+    name: "Black Cherry",
+    koName: "블랙 체리",
+    mode: "dark",
+    description: "Deep plum with bright orchid pink accents.",
+    koDescription: "짙은 자주색에 오키드 핑크로 탭과 선택 행을 강조합니다.",
+    preview: {
+      canvas: "#251827",
+      chrome: "#2e1e32",
+      sidebar: "#190f1c",
+      border: "#503855",
+      accent: "#f499dd",
+      selection: "#4e2849",
+      text: "#f9edf9",
+      syntaxA: "#f499dd",
+      syntaxB: "#8fdfca",
+    },
+  },
+  {
+    id: "papaya",
+    name: "Papaya",
+    koName: "파파야",
+    mode: "light",
+    description: "Warm porcelain with a red-orange accent.",
+    koDescription: "따뜻한 백색 바탕에 붉은 오렌지색을 더했습니다.",
+    preview: {
+      canvas: "#fffcf8",
+      chrome: "#fff4ed",
+      sidebar: "#f6e4db",
+      border: "#e6cfc4",
+      accent: "#ba3918",
+      selection: "#ffdfcd",
+      text: "#36201c",
+      syntaxA: "#ba3918",
+      syntaxB: "#1c6241",
     },
   },
 ] as const;

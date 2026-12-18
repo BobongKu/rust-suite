@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Search,
   Send,
-  Shield,
   Trash2,
   X,
 } from "lucide-react";
@@ -30,7 +29,6 @@ import type {
   ProtocolInspectionDto,
   TcpCodecConfigDto,
   TcpCodecProfileDto,
-  TcpInterceptItemDto,
   TcpListenerConfigDto,
   TcpListenerDto,
   TcpPacketDto,
@@ -41,7 +39,8 @@ import type {
 import { createDefaultTcpCodec, summarizeTcpCodec } from "@/lib/tcpCodecHelpers";
 import { TcpCodecModal } from "@/tools/TcpCodecModal";
 import { TunInstallFlowDialogs } from "@/components/workbench/CaptureControl";
-import { SubTabStrip } from "@/components/workbench/SubTabStrip";
+import { TransportTabs, type TransportTab } from "@/components/workbench/TransportTabs";
+import { bytesToBase64, formatHexDump, formatPlainHex } from "@/lib/packetDisplay";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -69,14 +68,12 @@ interface TcpViewProps {
   status: TcpStatusDto;
   listeners: TcpListenerDto[];
   packets: TcpPacketDto[];
-  interceptQueue: TcpInterceptItemDto[];
   codec: TcpCodecConfigDto;
   profiles: TcpCodecProfileDto[];
   onStatusChange: (next: TcpStatusDto) => void;
   onListenersChange: React.Dispatch<React.SetStateAction<TcpListenerDto[]>>;
   onPacketsChange: (next: TcpPacketDto[]) => void;
   onPacketsCleared: () => void;
-  onInterceptQueueChange: React.Dispatch<React.SetStateAction<TcpInterceptItemDto[]>>;
   onCodecChange: (next: TcpCodecConfigDto) => void;
   onProfilesChange: (next: TcpCodecProfileDto[]) => void;
   certificateTrusted?: boolean;
@@ -85,7 +82,6 @@ interface TcpViewProps {
   onNotifyError?: (message: string) => void;
 }
 
-type TcpSubTab = "history" | "intercept" | "repeater" | "listeners";
 type ProtocolFilter = string;
 type DirFilter = "all" | "C->S" | "S->C";
 type InspectorMode = "decrypted" | "parsed" | "stream" | "hex" | "utf8" | "euckr";
@@ -129,27 +125,6 @@ function formatProtocolLabel(protocol: string): string {
   return PROTOCOL_DISPLAY_LABELS[key] ?? (key ? key.toUpperCase() : "Binary");
 }
 
-function base64ToBytes(b64: string): Uint8Array {
-  try {
-    const bin = atob(b64.trim());
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) {
-      out[i] = bin.charCodeAt(i);
-    }
-    return out;
-  } catch {
-    return new Uint8Array();
-  }
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 1) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin);
-}
-
 function hexStringToBytes(hex: string): Uint8Array | null {
   const cleaned = hex.replace(/[\s:-]+/g, "");
   if (!cleaned) return new Uint8Array();
@@ -161,46 +136,6 @@ function hexStringToBytes(hex: string): Uint8Array | null {
     out[i] = Number.parseInt(cleaned.slice(i * 2, i * 2 + 2), 16);
   }
   return out;
-}
-
-function formatHexDump(b64: string): string {
-  const bytes = base64ToBytes(b64);
-  if (bytes.length === 0) return "(0 bytes)";
-  const lines: string[] = [];
-  const limit = Math.min(bytes.length, 4096);
-  for (let off = 0; off < limit; off += 16) {
-    const chunk = bytes.slice(off, Math.min(off + 16, limit));
-    const addr = off.toString(16).padStart(8, "0");
-    const hexParts: string[] = [];
-    for (let i = 0; i < 16; i += 1) {
-      if (i < chunk.length) {
-        hexParts.push(chunk[i].toString(16).padStart(2, "0"));
-      } else {
-        hexParts.push("  ");
-      }
-    }
-    const leftHex = hexParts.slice(0, 8).join(" ");
-    const rightHex = hexParts.slice(8).join(" ");
-    let ascii = "";
-    for (let i = 0; i < chunk.length; i += 1) {
-      const c = chunk[i];
-      ascii += c >= 32 && c <= 126 ? String.fromCharCode(c) : ".";
-    }
-    lines.push(`${addr}  ${leftHex}  ${rightHex}  |${ascii}|`);
-  }
-  if (bytes.length > limit) {
-    lines.push(`... (+${bytes.length - limit} more bytes)`);
-  }
-  return lines.join("\n");
-}
-
-function formatPlainHex(b64: string): string {
-  const bytes = base64ToBytes(b64);
-  const parts: string[] = [];
-  for (let i = 0; i < bytes.length; i += 1) {
-    parts.push(bytes[i].toString(16).padStart(2, "0"));
-  }
-  return parts.join(" ");
 }
 
 function fieldsToEdits(fields: ProtobufFieldDto[]): ProtobufFieldEditDto[] {
@@ -781,14 +716,12 @@ export function TcpView({
   status,
   listeners,
   packets,
-  interceptQueue,
   codec,
   profiles,
   onStatusChange,
   onListenersChange,
   onPacketsChange,
   onPacketsCleared,
-  onInterceptQueueChange,
   onCodecChange,
   onProfilesChange,
   certificateTrusted,
@@ -800,7 +733,7 @@ export function TcpView({
   const [tunBusy, setTunBusy] = React.useState(false);
   const [tunInstallOpen, setTunInstallOpen] = React.useState(false);
   const [demoBusy, setDemoBusy] = React.useState(false);
-  const [subTab, setSubTab] = React.useState<TcpSubTab>("history");
+  const [subTab, setSubTab] = React.useState<TransportTab>("history");
   const [localError, setLocalError] = React.useState<string | null>(null);
   const [clearHistoryConfirmOpen, setClearHistoryConfirmOpen] = React.useState(false);
   const [listenerToDelete, setListenerToDelete] = React.useState<TcpListenerDto | null>(null);
@@ -880,68 +813,6 @@ export function TcpView({
   const [dirFilter, setDirFilter] = React.useState<DirFilter>("all");
   const [selectedPacketId, setSelectedPacketId] = React.useState<number | null>(null);
   const [inspectorMode, setInspectorMode] = React.useState<InspectorMode>("parsed");
-
-  // Intercept editor state
-  const currentHeld = interceptQueue[0] ?? null;
-  const [interceptEditMode, setInterceptEditMode] = React.useState<
-    "decrypted" | "mqtt" | "protobuf" | "hex" | "utf8"
-  >("hex");
-  const [interceptDecryptedText, setInterceptDecryptedText] = React.useState("");
-  const [interceptHex, setInterceptHex] = React.useState("");
-  const [interceptUtf8, setInterceptUtf8] = React.useState("");
-  const [interceptMqttTopic, setInterceptMqttTopic] = React.useState("");
-  const [interceptMqttQos, setInterceptMqttQos] = React.useState("0");
-  const [interceptMqttRetain, setInterceptMqttRetain] = React.useState(false);
-  const [interceptMqttPayload, setInterceptMqttPayload] = React.useState("");
-  const [interceptPbFields, setInterceptPbFields] = React.useState<ProtobufFieldEditDto[]>([]);
-
-  React.useEffect(() => {
-    if (!currentHeld) {
-      setInterceptHex("");
-      setInterceptUtf8("");
-      setInterceptDecryptedText("");
-      setInterceptMqttTopic("");
-      setInterceptMqttQos("0");
-      setInterceptMqttRetain(false);
-      setInterceptMqttPayload("");
-      setInterceptPbFields([]);
-      setInterceptEditMode("hex");
-      return;
-    }
-    setInterceptHex(formatPlainHex(currentHeld.rawBase64));
-    setInterceptUtf8(currentHeld.parsed.textUtf8);
-    setInterceptDecryptedText(currentHeld.decryptedParsed?.textUtf8 ?? "");
-    if (currentHeld.parsed.mqtt && currentHeld.parsed.mqtt.packetType === "PUBLISH") {
-      setInterceptMqttTopic(currentHeld.parsed.mqtt.topic ?? "");
-      setInterceptMqttQos(String(currentHeld.parsed.mqtt.qos));
-      setInterceptMqttRetain(currentHeld.parsed.mqtt.retain);
-      setInterceptMqttPayload(currentHeld.parsed.mqtt.payloadUtf8 ?? "");
-    } else {
-      setInterceptMqttTopic("");
-      setInterceptMqttQos("0");
-      setInterceptMqttRetain(false);
-      setInterceptMqttPayload("");
-    }
-    if (currentHeld.parsed.grpc && currentHeld.parsed.grpc.fields.length > 0) {
-      setInterceptPbFields(fieldsToEdits(currentHeld.parsed.grpc.fields));
-    } else if (currentHeld.parsed.protobuf && currentHeld.parsed.protobuf.length > 0) {
-      setInterceptPbFields(fieldsToEdits(currentHeld.parsed.protobuf));
-    } else {
-      setInterceptPbFields([]);
-    }
-    if (currentHeld.decryptedBase64 && currentHeld.decryptedParsed) {
-      setInterceptEditMode("decrypted");
-    } else if (currentHeld.parsed.mqtt && currentHeld.parsed.mqtt.packetType === "PUBLISH") {
-      setInterceptEditMode("mqtt");
-    } else if (
-      (currentHeld.parsed.grpc && currentHeld.parsed.grpc.fields.length > 0) ||
-      (currentHeld.parsed.protobuf && currentHeld.parsed.protobuf.length > 0)
-    ) {
-      setInterceptEditMode("protobuf");
-    } else {
-      setInterceptEditMode("hex");
-    }
-  }, [currentHeld?.id]);
 
   // TCP Repeater state
   const tcpHistoryGridCols = React.useMemo<
@@ -1122,105 +993,18 @@ export function TcpView({
         setLCodec(nextCodec);
         return;
       }
-      try {
-        const res = await backend.tcpCodecSave(nextCodec, listenerId, redecryptHistory);
-        if (res.listener) {
-          const updatedListener = res.listener;
-          onListenersChange((prev) =>
-            prev.map((l) => (l.id === updatedListener.id ? updatedListener : l)),
-          );
-        } else {
-          onCodecChange(res.config);
-        }
-        onPacketsChange(res.packets);
-      } catch (err) {
-        reportError(err);
+      const res = await backend.tcpCodecSave(nextCodec, listenerId, redecryptHistory);
+      if (res.listener) {
+        const updatedListener = res.listener;
+        onListenersChange((prev) =>
+          prev.map((l) => (l.id === updatedListener.id ? updatedListener : l)),
+        );
+      } else {
+        onCodecChange(res.config);
       }
+      onPacketsChange(res.packets);
     },
-    [codecModal?.mode, onListenersChange, onCodecChange, onPacketsChange, reportError],
-  );
-
-  const handleToggleIntercept = React.useCallback(
-    async (enabled: boolean, c2s?: boolean, s2c?: boolean) => {
-      setLocalError(null);
-      try {
-        const next = await backend.tcpSetIntercept(enabled, c2s, s2c);
-        onStatusChange(next);
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [onStatusChange, reportError],
-  );
-
-  const handleResolveIntercept = React.useCallback(
-    async (action: "forward" | "drop") => {
-      if (!currentHeld) return;
-      setLocalError(null);
-      try {
-        let editedBase64: string | null = null;
-        if (action === "forward") {
-          if (interceptEditMode === "decrypted") {
-            const ptB64 = bytesToBase64(new TextEncoder().encode(interceptDecryptedText));
-            const heldListener = listeners.find((l) => l.id === currentHeld.listenerId);
-            const effectiveCodec = heldListener?.codec.enabled ? heldListener.codec : codec;
-            editedBase64 = await backend.tcpCodecEncryptPayload(
-              ptB64,
-              currentHeld.rawBase64,
-              effectiveCodec,
-              currentHeld.listenerId,
-              currentHeld.direction,
-              currentHeld.connectionId,
-            );
-          } else if (interceptEditMode === "mqtt") {
-            editedBase64 = await backend.protocolBuildMqttPublish({
-              topic: interceptMqttTopic,
-              payload: interceptMqttPayload,
-              qos: Number.parseInt(interceptMqttQos, 10) || 0,
-              retain: interceptMqttRetain,
-              packetId: currentHeld.parsed.mqtt?.packetId ?? 1,
-            });
-          } else if (interceptEditMode === "protobuf") {
-            editedBase64 = await backend.protocolEncodeProtobuf(
-              interceptPbFields,
-              Boolean(currentHeld.parsed.grpc),
-              Boolean(currentHeld.parsed.grpc?.compressed),
-            );
-          } else if (interceptEditMode === "utf8") {
-            editedBase64 = bytesToBase64(new TextEncoder().encode(interceptUtf8));
-          } else {
-            const parsedHex = hexStringToBytes(interceptHex);
-            if (!parsedHex) {
-              setLocalError(t("tcp.invalidHexError"));
-              return;
-            }
-            editedBase64 = bytesToBase64(parsedHex);
-          }
-        }
-        const heldId = currentHeld.id;
-        await backend.tcpInterceptResolve(heldId, action, editedBase64);
-        onInterceptQueueChange((prev) => prev.filter((item) => item.id !== heldId));
-      } catch (err) {
-        reportError(err);
-      }
-    },
-    [
-      currentHeld,
-      interceptEditMode,
-      interceptDecryptedText,
-      codec,
-      listeners,
-      interceptMqttTopic,
-      interceptMqttPayload,
-      interceptMqttQos,
-      interceptMqttRetain,
-      interceptPbFields,
-      interceptUtf8,
-      interceptHex,
-      onInterceptQueueChange,
-      reportError,
-      t,
-    ],
+    [codecModal?.mode, onListenersChange, onCodecChange, onPacketsChange],
   );
 
   const handleSendToRepeater = React.useCallback(
@@ -1531,110 +1315,18 @@ export function TcpView({
     return codec;
   }, [repCodecSource, listeners, codec]);
 
-  const subTabs = React.useMemo(
-    () => [
-      {
-        id: "history",
-        label:
-          packets.length > 0 ? `${t("tcp.tabHistory")} (${packets.length})` : t("tcp.tabHistory"),
-      },
-      {
-        id: "intercept",
-        label:
-          interceptQueue.length > 0
-            ? `${t("tcp.tabIntercept")} (${interceptQueue.length})`
-            : t("tcp.tabIntercept"),
-        dot: status.interceptEnabled || interceptQueue.length > 0,
-      },
-      { id: "repeater", label: t("tcp.tabRepeater") },
-      {
-        id: "listeners",
-        label: `${t("tcp.tabListeners")} (${status.runningListeners}/${listeners.length})`,
-      },
-    ],
-    [t, packets.length, interceptQueue.length, status.interceptEnabled, status.runningListeners, listeners.length],
-  );
-
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <SubTabStrip
-        tabs={subTabs}
-        activeId={subTab}
-        onSelect={(id) => setSubTab(id as TcpSubTab)}
-        rightSlot={
-          <div className="flex items-center gap-2">
-            {tunStatus && (tunStatus.supported || tunInstalled) && (
-              <Button
-                type="button"
-                size="xs"
-                variant={tunRunning ? "outline" : "default"}
-                disabled={tunBusy || (!tunInstalled && !tunStatus.supported)}
-                onClick={() => void handleTunPrimaryAction()}
-                className="gap-1.5 tabular-nums"
-              >
-                {tunBusy ? (
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                ) : (
-                  <span
-                    className={cn(
-                      "h-1.5 w-1.5 rounded-full",
-                      tunRunning ? "bg-[var(--ok-fg)]" : "bg-current opacity-70",
-                    )}
-                    aria-hidden="true"
-                  />
-                )}
-                <span>
-                  {tunRunning
-                    ? t("tcp.tunHeaderRunning", {
-                        iface: tunStatus.interfaceName ?? "utun",
-                      })
-                    : tunInstalled
-                      ? tunBusy
-                        ? t("tcp.tunEnablingBtn")
-                        : t("tcp.tunHeaderEnable")
-                      : t("tcp.tunHeaderInstall")}
-                </span>
-              </Button>
-            )}
-
-            {listeners.length > 0 && (
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium leading-none tabular-nums",
-                  status.runningListeners > 0
-                    ? "border-border bg-background text-foreground"
-                    : "border-border bg-secondary text-muted-foreground",
-                )}
-              >
-                <span
-                  className={cn(
-                    "h-1.5 w-1.5 rounded-full",
-                    status.runningListeners > 0 ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
-                  )}
-                  aria-hidden="true"
-                />
-                <span>
-                  {t("tcp.listenersRunning", {
-                    running: status.runningListeners,
-                    total: listeners.length,
-                  })}
-                </span>
-              </span>
-            )}
-
-            <Button
-              type="button"
-              size="xs"
-              variant={status.interceptEnabled ? "default" : "outline"}
-              aria-pressed={status.interceptEnabled}
-              onClick={() => void handleToggleIntercept(!status.interceptEnabled)}
-              className="gap-1.5"
-            >
-              <Shield className="h-3 w-3" aria-hidden="true" />
-              <span>{status.interceptEnabled ? t("tcp.interceptOn") : t("tcp.interceptOff")}</span>
-            </Button>
-          </div>
-        }
+      <TransportTabs
+        protocol="tcp"
+        active={subTab}
+        onSelect={setSubTab}
+        count={packets.length}
+        running={status.runningListeners}
+        total={listeners.length}
+        tunStatus={tunStatus}
+        tunBusy={tunBusy}
+        onTunAction={handleTunPrimaryAction}
       />
 
       {localError && (
@@ -1657,8 +1349,8 @@ export function TcpView({
         </div>
       )}
 
-      {/* Compact TUN activation notice when TUN is supported, off, no listeners are running, and viewing captured history / intercept */}
-      {tunStatus && tunStatus.supported && !tunRunning && status.runningListeners === 0 && (packets.length > 0 || subTab === "intercept") && (
+      {/* Compact TUN activation notice when TUN is supported, off, no listeners are running, and viewing captured history */}
+      {tunStatus && tunStatus.supported && !tunRunning && status.runningListeners === 0 && packets.length > 0 && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-1.5 text-xs text-[var(--warn-fg)]">
           <div className="flex min-w-0 items-center gap-2">
             <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -2297,305 +1989,7 @@ export function TcpView({
         </div>
       )}
 
-      {/* 2. LIVE TCP INTERCEPT */}
-      {subTab === "intercept" && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                size="xs"
-                variant="default"
-                disabled={!currentHeld}
-                onClick={() => void handleResolveIntercept("forward")}
-              >
-                {t("tcp.forward")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={!currentHeld}
-                onClick={() => void handleResolveIntercept("drop")}
-              >
-                {t("tcp.drop")}
-              </Button>
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                disabled={interceptQueue.length === 0}
-                onClick={() => {
-                  void backend.tcpInterceptResolveAll("forward");
-                  onInterceptQueueChange([]);
-                }}
-              >
-                {t("tcp.forwardAll")}
-              </Button>
-            </div>
-
-            <div className="flex items-center gap-4">
-              <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
-                <Switch
-                  checked={status.interceptC2s}
-                  onCheckedChange={(v) =>
-                    void handleToggleIntercept(status.interceptEnabled, v, status.interceptS2c)
-                  }
-                  aria-label={t("tcp.interceptC2s")}
-                />
-                <span>{t("tcp.interceptC2s")}</span>
-              </label>
-              <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
-                <Switch
-                  checked={status.interceptS2c}
-                  onCheckedChange={(v) =>
-                    void handleToggleIntercept(status.interceptEnabled, status.interceptC2s, v)
-                  }
-                  aria-label={t("tcp.interceptS2c")}
-                />
-                <span>{t("tcp.interceptS2c")}</span>
-              </label>
-            </div>
-          </div>
-
-          {!currentHeld ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
-              <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-border bg-[var(--chrome)] text-muted-foreground">
-                <Shield className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <div className="max-w-md space-y-1">
-                <h2 className="text-sm font-semibold text-foreground">
-                  {status.interceptEnabled ? t("tcp.interceptOn") : t("tcp.interceptOff")}
-                </h2>
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {t("tcp.interceptEmpty")}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                {!status.interceptEnabled && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="default"
-                    onClick={() => void handleToggleIntercept(true)}
-                  >
-                    {t("proxy.enableIntercept")}
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setSubTab("listeners")}
-                >
-                  {t("tcp.goListeners")}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => setSubTab("repeater")}
-                >
-                  {t("tcp.tabRepeater")}
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex min-h-0 flex-1 flex-col p-4 gap-3 overflow-auto">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)] px-3 py-2 text-xs">
-                <div className="flex items-center gap-2">
-                  <ProtocolBadge protocol={currentHeld.protocol} />
-                  <DirectionBadge direction={currentHeld.direction} />
-                  <span className="font-mono font-medium text-foreground">
-                    {currentHeld.target}
-                  </span>
-                  <span className="font-mono text-muted-foreground">
-                    {currentHeld.summary}
-                  </span>
-                </div>
-
-                <div className="inline-flex items-center rounded-md border border-border bg-muted p-0.5">
-                  {(
-                    [
-                      ...(currentHeld.decryptedBase64
-                        ? ([["decrypted", t("tcp.editModeDecrypted")]] as [
-                            "decrypted" | "mqtt" | "protobuf" | "hex" | "utf8",
-                            string,
-                          ][])
-                        : []),
-                      ["mqtt", t("tcp.editModeMqtt")],
-                      ["protobuf", t("tcp.editModeProtobuf")],
-                      ["hex", t("tcp.editModeHex")],
-                      ["utf8", t("tcp.editModeUtf8")],
-                    ] as ["decrypted" | "mqtt" | "protobuf" | "hex" | "utf8", string][]
-                  ).map(([m, label]) => (
-                    <button
-                      key={m}
-                      type="button"
-                      aria-pressed={interceptEditMode === m}
-                      onClick={() => setInterceptEditMode(m)}
-                      className={cn(
-                        "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        interceptEditMode === m
-                          ? "bg-background text-foreground shadow-xs"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {interceptEditMode === "decrypted" && (
-                <textarea
-                  aria-label={t("tcp.editModeDecrypted")}
-                  value={interceptDecryptedText}
-                  onChange={(e) => setInterceptDecryptedText(e.target.value)}
-                  rows={10}
-                  spellCheck={false}
-                  className="w-full flex-1 rounded-md border border-input bg-background p-3 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              )}
-
-              {interceptEditMode === "mqtt" && (
-                <div className="space-y-3 rounded-lg border border-border bg-card p-4">
-                  <div className="grid grid-cols-12 gap-3">
-                    <div className="col-span-6 space-y-1">
-                      <label htmlFor="int-mqtt-topic" className="block text-xs text-muted-foreground">
-                        {t("tcp.mqttTopic")}
-                      </label>
-                      <Input
-                        id="int-mqtt-topic"
-                        value={interceptMqttTopic}
-                        onChange={(e) => setInterceptMqttTopic(e.target.value)}
-                        className="h-8 font-mono text-xs"
-                      />
-                    </div>
-                    <div className="col-span-3 space-y-1">
-                      <span className="block text-xs text-muted-foreground">{t("tcp.mqttQos")}</span>
-                      <Select value={interceptMqttQos} onValueChange={setInterceptMqttQos}>
-                        <SelectTrigger aria-label={t("tcp.mqttQos")} className="h-8 text-xs">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="0">QoS 0</SelectItem>
-                          <SelectItem value="1">QoS 1</SelectItem>
-                          <SelectItem value="2">QoS 2</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="col-span-3 flex items-end pb-1">
-                      <label className="inline-flex h-6 cursor-pointer items-center gap-2 text-xs text-foreground">
-                        <Switch
-                          checked={interceptMqttRetain}
-                          onCheckedChange={setInterceptMqttRetain}
-                          aria-label={t("tcp.mqttRetain")}
-                        />
-                        <span>{t("tcp.mqttRetain")}</span>
-                      </label>
-                    </div>
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="int-mqtt-payload" className="block text-xs text-muted-foreground">
-                      {t("tcp.mqttPayload")}
-                    </label>
-                    <textarea
-                      id="int-mqtt-payload"
-                      value={interceptMqttPayload}
-                      onChange={(e) => setInterceptMqttPayload(e.target.value)}
-                      rows={8}
-                      spellCheck={false}
-                      className="w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {interceptEditMode === "protobuf" && (
-                <div className="space-y-2 rounded-lg border border-border bg-card p-4">
-                  {interceptPbFields.map((f, idx) => (
-                    <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                      <Input
-                        type="number"
-                        value={f.fieldNumber}
-                        aria-label={`${t("tcp.pbFieldNum")} ${idx + 1}`}
-                        onChange={(e) => {
-                          const n = Number.parseInt(e.target.value, 10) || 1;
-                          setInterceptPbFields((prev) =>
-                            prev.map((item, i) => (i === idx ? { ...item, fieldNumber: n } : item)),
-                          );
-                        }}
-                        className="col-span-2 h-8 font-mono text-xs tabular-nums"
-                      />
-                      <div className="col-span-3">
-                        <Select
-                          value={f.wireType}
-                          onValueChange={(v) =>
-                            setInterceptPbFields((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? { ...item, wireType: v as ProtobufFieldEditDto["wireType"] }
-                                  : item,
-                              ),
-                            )
-                          }
-                        >
-                          <SelectTrigger aria-label={t("tcp.pbWireType")} className="h-8 text-xs">
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="length_delimited">length_delimited</SelectItem>
-                            <SelectItem value="varint">varint</SelectItem>
-                            <SelectItem value="fixed32">fixed32</SelectItem>
-                            <SelectItem value="fixed64">fixed64</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <Input
-                        value={f.value}
-                        aria-label={`${t("tcp.pbValue")} ${idx + 1}`}
-                        onChange={(e) =>
-                          setInterceptPbFields((prev) =>
-                            prev.map((item, i) =>
-                              i === idx ? { ...item, value: e.target.value } : item,
-                            ),
-                          )
-                        }
-                        className="col-span-7 h-8 font-mono text-xs"
-                      />
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {interceptEditMode === "hex" && (
-                <textarea
-                  aria-label={t("tcp.editModeHex")}
-                  value={interceptHex}
-                  onChange={(e) => setInterceptHex(e.target.value)}
-                  rows={10}
-                  spellCheck={false}
-                  className="w-full flex-1 rounded-md border border-input bg-background p-3 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              )}
-
-              {interceptEditMode === "utf8" && (
-                <textarea
-                  aria-label={t("tcp.editModeUtf8")}
-                  value={interceptUtf8}
-                  onChange={(e) => setInterceptUtf8(e.target.value)}
-                  rows={10}
-                  spellCheck={false}
-                  className="w-full flex-1 rounded-md border border-input bg-background p-3 font-mono text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                />
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 3. TCP / MQTT / gRPC REPEATER */}
+      {/* 2. TCP / MQTT / gRPC REPEATER */}
       {subTab === "repeater" && (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
@@ -3065,7 +2459,7 @@ export function TcpView({
         </div>
       )}
 
-      {/* 4. LISTENERS */}
+      {/* 3. LISTENERS */}
       {subTab === "listeners" && (
         <div className="flex min-h-0 flex-1 flex-col overflow-auto p-4">
           <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-4">

@@ -76,6 +76,7 @@ interface SubTabStripProps {
   onSelect: (id: string) => void;
   rightSlot?: React.ReactNode;
   ariaLabel?: string;
+  wrap?: boolean;
 }
 
 /**
@@ -89,6 +90,7 @@ export function SubTabStrip({
   onSelect,
   rightSlot,
   ariaLabel,
+  wrap = false,
 }: SubTabStripProps) {
   const { t } = useI18n();
   const mainTabs = tabs.filter((tab) => !tab.isSettingsLauncher);
@@ -123,9 +125,15 @@ export function SubTabStrip({
   };
 
   return (
-    <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3">
+    <div className={cn(
+      "flex shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3",
+      wrap ? "min-h-10 flex-wrap gap-x-2" : "h-10 gap-2",
+    )}>
       <div
-        className="rs-scrollbar-slim flex h-full min-w-0 items-center gap-1 overflow-x-auto"
+        className={cn(
+          "rs-subtabs rs-scrollbar-slim flex min-w-0 items-center gap-x-1",
+          wrap ? "flex-wrap" : "h-full overflow-x-auto",
+        )}
         role="tablist"
         aria-label={ariaLabel ?? t("settings.toolTabs")}
         onKeyDown={handleTabKeyDown}
@@ -141,7 +149,8 @@ export function SubTabStrip({
               aria-selected={active}
               onClick={() => onSelect(tab.id)}
               className={cn(
-                "relative inline-flex h-full shrink-0 items-center gap-1.5 px-2.5 text-xs whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                "relative inline-flex shrink-0 items-center gap-1.5 px-2.5 text-xs whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                wrap ? "h-[calc(2.5rem-1px)]" : "h-full",
                 active
                   ? "font-semibold text-foreground"
                   : "font-medium text-muted-foreground hover:text-foreground",
@@ -171,7 +180,7 @@ export function SubTabStrip({
         })}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className={cn("flex items-center gap-1.5", wrap ? "flex-wrap py-1.5 empty:hidden" : "shrink-0")}>
         {rightSlot}
         {settingsTabs.map((tab) => (
           <Button

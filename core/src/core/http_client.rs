@@ -442,7 +442,7 @@ impl HttpClient {
         opt: &Options,
     ) -> Result {
         let mut r = Result::new();
-        let mut cur = HttpService::new(svc.host().to_string(), svc.port(), svc.secure());
+        let mut cur = svc.clone();
         let mut req = request.copy();
         let start = Instant::now();
 
@@ -459,7 +459,7 @@ impl HttpClient {
                 copy_options(opt, &mut kept);
                 kept.keep_alive = true; // an NTLM handshake lives on one connection
                 kept.mode = HttpMode::Http1;
-                let target = HttpService::new(cur.host().to_string(), cur.port(), cur.secure());
+                let target = cur.clone();
                 let target_ref = &target;
                 let kept_ref = &kept;
                 let mut sender = |m: &HttpMessage| -> Result {
@@ -518,7 +518,7 @@ impl HttpClient {
                 .map(|p| p as i32)
                 .unwrap_or(if sec { 443 } else { 80 });
             let Some(host) = next.host_str() else { break };
-            let to = HttpService::new(host.to_string(), port, sec);
+            let mut to = HttpService::new(host.to_string(), port, sec);
             if let Some(filter) = &opt.redirect_filter {
                 if !filter(&cur, &to) {
                     break;
@@ -541,6 +541,9 @@ impl HttpClient {
             } else {
                 None
             };
+            if !elsewhere {
+                to.original_ip = cur.original_ip;
+            }
             cur = to;
             let mut target = match next.path() {
                 "" => "/".to_string(),
@@ -636,10 +639,11 @@ impl HttpClient {
 
     fn idle_key(svc: &HttpService, opt: &Options) -> String {
         format!(
-            "{}:{}:{}{}",
+            "{}:{}:{}:{:?}{}",
             svc.host().to_ascii_lowercase(),
             svc.port(),
             svc.secure(),
+            svc.original_ip,
             match &opt.upstream {
                 None => String::new(),
                 Some(u) => format!(
@@ -708,6 +712,10 @@ impl HttpClient {
         opt: &Options,
         mode: Option<HttpMode>,
     ) -> Result {
+        // Captured HTTP/1.x needs the socket path which binds the physical interface.
+        if svc.original_ip.is_some() && mode != Some(HttpMode::Http1) {
+            return self.send_once(svc, request, opt, Some(HttpMode::Http1));
+        }
         // The HTTP/2 client connects straight to the host. Where the settings route the host through a proxy
         // or to another address, HTTP/1 is used, so the request goes the way the user set, and the result says so.
         let routed =
@@ -1504,10 +1512,13 @@ fn connect_via(
     let tcp = match &up {
         None => {
             // Settings > Network > DNS: overrides, and the preferred address family.
-            let resolved = net::resolve(svc.host())
-                .map_err(|_| ConnectError::UnknownHost(svc.host().to_string()))?;
+            let ip = match svc.original_ip {
+                Some(ip) if !net::overridden(svc.host()) => ip,
+                _ => net::resolve(svc.host())
+                    .map_err(|_| ConnectError::UnknownHost(svc.host().to_string()))?.addr,
+            };
             connect_tcp(
-                SocketAddr::new(resolved.addr, target_port),
+                SocketAddr::new(ip, target_port),
                 timeout,
                 svc,
             )?

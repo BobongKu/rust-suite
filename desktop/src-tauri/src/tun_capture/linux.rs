@@ -33,7 +33,7 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
 }
 
 pub fn platform_install_summary() -> &'static str {
-    "Linux 내장 /dev/net/tun을 사용합니다. 시작 시 pkexec으로 --tun-helper만 권한 상승해 Split Route(0.0.0.0/1, 128.0.0.0/1)와 SO_BINDTODEVICE로 동작하며, 종료/크래시 시 커널이 즉시 라우트를 원복합니다."
+    "Linux 내장 /dev/net/tun을 사용합니다. 시작 시 pkexec으로 --tun-helper만 권한 상승해 Split Route(0.0.0.0/1, 128.0.0.0/1)와 SO_BINDTODEVICE로 동작하며, 정상 종료 시 앱이 추가한 IPv4 경로를 삭제합니다."
 }
 
 pub fn install_tun_prerequisites(runtime_dir: &Path) -> Result<String, String> {
@@ -63,30 +63,9 @@ pub fn install_tun_prerequisites(runtime_dir: &Path) -> Result<String, String> {
 }
 
 pub fn uninstall_tun_prerequisites(runtime_dir: &Path) -> Result<(), String> {
-    let _ = std::fs::remove_dir_all(runtime_dir.join("tun"));
-    // Strip any legacy cap_net_admin/cap_net_raw file capabilities left on the main binary by older versions.
-    if let Ok(exe) = std::env::current_exe() {
-        let has_legacy_caps = Command::new("getcap")
-            .arg(&exe)
-            .output()
-            .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
-            .unwrap_or(false);
-        if has_legacy_caps {
-            let stripped = Command::new("setcap")
-                .args(["-r"])
-                .arg(&exe)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if !stripped {
-                let _ = Command::new("pkexec")
-                    .args(["setcap", "-r"])
-                    .arg(&exe)
-                    .status();
-            }
-        }
-    }
-    Ok(())
+    // The current installer grants no file capabilities. An unmarked capability
+    // set may belong to the administrator, even if it matches an older release.
+    super::driver::remove_runtime_directory(runtime_dir)
 }
 
 pub fn spawn_elevated_helper(
@@ -120,7 +99,7 @@ pub fn spawn_elevated_helper(
 pub struct LinuxTunDriver {
     fd: libc::c_int,
     name: String,
-    routes_added: bool,
+    routes_added: Vec<&'static str>,
 }
 
 #[cfg(target_os = "linux")]
@@ -138,6 +117,25 @@ impl LinuxTunDriver {
             _pad: [u8; 22],
         }
 
+        let routes = Command::new("ip").args(["-4", "route", "show", "table", "all"]).output()?;
+        if !routes.status.success() {
+            return Err(io::Error::other(format!("Cannot inspect IPv4 routes: {}", String::from_utf8_lossy(&routes.stderr))));
+        }
+        for line in String::from_utf8_lossy(&routes.stdout).lines() {
+            // Local and policy routing tables may start with a route type before the prefix.
+            let mut words = line.split_whitespace();
+            let first = words.next().unwrap_or_default();
+            let prefix = match first {
+                "unicast" | "local" | "broadcast" | "blackhole" | "unreachable" | "prohibit" | "throw" | "anycast" | "multicast" => words.next().unwrap_or_default(),
+                other => other,
+            };
+            let (ip, bits) = prefix.split_once('/').unwrap_or((prefix, "32"));
+            if let (Ok(ip), Ok(bits)) = (ip.parse(), bits.parse()) {
+                if bits == 1 || super::driver::route_conflicts_with_management(ip, bits) {
+                    return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("Existing IPv4 route overlaps TUN: {line}")));
+                }
+            }
+        }
         let path = CString::new("/dev/net/tun").unwrap();
         let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
         if fd < 0 {
@@ -146,7 +144,7 @@ impl LinuxTunDriver {
 
         let mut req = IfReq {
             ifr_name: [0u8; 16],
-            ifr_flags: IFF_TUN | IFF_NO_PI,
+            ifr_flags: IFF_TUN | IFF_NO_PI | libc::IFF_TUN_EXCL as libc::c_short,
             _pad: [0u8; 22],
         };
         let dev_name = b"rsuite0";
@@ -161,32 +159,33 @@ impl LinuxTunDriver {
         let nul = req.ifr_name.iter().position(|&b| b == 0).unwrap_or(16);
         let name = String::from_utf8_lossy(&req.ifr_name[..nul]).into_owned();
 
-        let cidr = format!("{}/24", TUN_LOCAL_IP);
-        let mtu_s = TUN_MTU.to_string();
-        let _ = Command::new("ip").args(["addr", "add", &cidr, "dev", &name]).status();
-        let st = Command::new("ip")
-            .args(["link", "set", "dev", &name, "mtu", &mtu_s, "up"])
-            .status()?;
-        if !st.success() {
-            unsafe { libc::close(fd) };
-            return Err(io::Error::other(format!("ip link set up failed on {}", name)));
-        }
-
         let mut driver = Self {
             fd,
             name,
-            routes_added: false,
+            routes_added: Vec::new(),
         };
+        let cidr = format!("{}/24", TUN_LOCAL_IP);
+        let mtu_s = TUN_MTU.to_string();
+        let addr = Command::new("ip").args(["addr", "add", &cidr, "dev", &driver.name]).status()?;
+        if !addr.success() {
+            return Err(io::Error::other(format!("ip addr add failed on {}", driver.name)));
+        }
+        let st = Command::new("ip")
+            .args(["link", "set", "dev", &driver.name, "mtu", &mtu_s, "up"])
+            .status()?;
+        if !st.success() {
+            return Err(io::Error::other(format!("ip link set up failed on {}", driver.name)));
+        }
         for net in ["0.0.0.0/1", "128.0.0.0/1"] {
             let r = Command::new("ip")
-                .args(["route", "replace", net, "dev", &driver.name])
+                .args(["route", "add", net, "dev", &driver.name])
                 .status()?;
             if !r.success() {
                 driver.teardown();
-                return Err(io::Error::other(format!("ip route replace {} failed", net)));
+                return Err(io::Error::other(format!("ip route add {} failed; another route may already exist", net)));
             }
+            driver.routes_added.push(net);
         }
-        driver.routes_added = true;
         Ok(driver)
     }
 }
@@ -221,23 +220,19 @@ impl TunDriver for LinuxTunDriver {
             )
         };
         if n < 0 {
-            let err = io::Error::last_os_error();
-            if err.kind() == ErrorKind::WouldBlock || err.kind() == ErrorKind::Interrupted {
-                return Ok(());
-            }
-            return Err(err);
+            return Err(io::Error::last_os_error());
+        }
+        if n as usize != packet.len() {
+            return Err(io::Error::new(ErrorKind::WriteZero, "short TUN packet write"));
         }
         Ok(())
     }
 
     fn teardown(&mut self) {
-        if self.routes_added {
-            for net in ["0.0.0.0/1", "128.0.0.0/1"] {
-                let _ = Command::new("ip")
-                    .args(["route", "del", net, "dev", &self.name])
-                    .status();
-            }
-            self.routes_added = false;
+        for net in self.routes_added.drain(..).rev() {
+            let _ = Command::new("ip")
+                .args(["route", "del", net, "dev", &self.name])
+                .status();
         }
         if self.fd >= 0 {
             unsafe { libc::close(self.fd) };

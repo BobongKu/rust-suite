@@ -1,6 +1,6 @@
 {
   "name": "rust-suite",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Rust Suite intercepting proxy, Attack Surface Intelligence, Non-HTTP TCP/gRPC/MQTT codec, and proxied Chromium CDP for authorized security assessments.",
   "author": {
     "name": "Rust Suite Contributors",

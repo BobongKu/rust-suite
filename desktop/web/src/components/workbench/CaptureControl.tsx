@@ -42,7 +42,6 @@ interface CaptureControlProps {
   tunStatus?: TunStatusDto;
   onTunStatusChange?: (next: TunStatusDto) => void;
   tcpRunning?: boolean;
-  tcpInterceptActive?: boolean;
   onOpenTcpTab: () => void;
   onLaunchBrowser: () => void;
   onNotifyError?: (message: string) => void;
@@ -259,7 +258,6 @@ export function CaptureControl({
   tunStatus,
   onTunStatusChange,
   tcpRunning = false,
-  tcpInterceptActive = false,
   onOpenTcpTab,
   onLaunchBrowser,
   onNotifyError,
@@ -438,13 +436,11 @@ export function CaptureControl({
     }
   }, [tunBusy, onTunStatusChange, reportError]);
 
-  const pillLabel = tcpInterceptActive
-    ? t("shell.statusTcpIntercept")
-    : tunRunning
-      ? t("shell.statusTcpTunOn", { iface: tunStatus?.interfaceName ?? "utun" })
-      : tcpRunning
-        ? t("shell.statusTcpActive")
-        : t("shell.statusTcpStandby");
+  const pillLabel = tunRunning
+    ? t("shell.statusTcpTunOn", { iface: tunStatus?.interfaceName ?? "utun" })
+    : tcpRunning
+      ? t("shell.statusTcpActive")
+      : t("shell.statusTcpStandby");
 
   const activeError = localError || tunStatus?.lastError;
 
@@ -466,7 +462,7 @@ export function CaptureControl({
             <span
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
-                tcpInterceptActive || needsAttention
+                needsAttention
                   ? "bg-[var(--warn-fg)]"
                   : tunRunning || tcpRunning
                     ? "bg-[var(--ok-fg)]"
@@ -474,7 +470,7 @@ export function CaptureControl({
               )}
               aria-hidden="true"
             />
-            <span className="max-w-[160px] truncate">{pillLabel}</span>
+            <span className="max-w-48 truncate" title={pillLabel}>{pillLabel}</span>
             <ChevronUp className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
@@ -588,9 +584,9 @@ export function CaptureControl({
                           </div>
                         </div>
                         <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
-                          <div className="text-muted-foreground">{t("tun.statQuic")}</div>
+                          <div className="text-muted-foreground">{t("tun.statUdp")}</div>
                           <div className="font-mono text-xs font-semibold tabular-nums text-foreground">
-                            {tunStatus.droppedQuicPackets}
+                            {tunStatus.udpLatest ?? 0}
                           </div>
                         </div>
                         <div className="rounded-sm border border-border bg-secondary/40 px-2 py-1.5">
@@ -747,7 +743,7 @@ export function CaptureControl({
                             />
                             <span>
                               {diag.ok && diag.hints.length === 0
-                                ? t("capture.diagnoseOk")
+                                ? t(diag.captureMode === "tun" ? "capture.tunLocalChecksOk" : "capture.diagnoseOk")
                                 : t("capture.diagnoseWarn")}
                             </span>
                           </span>
@@ -832,6 +828,15 @@ export function CaptureControl({
                             </span>
                           </div>
                         </div>
+                        {diag.tunControlOk != null && (
+                          <div className="space-y-1 border-t border-border/60 pt-1">
+                            <p>{t(diag.tunControlOk ? "capture.tunControlHealthy" : "capture.tunControlFailed")}</p>
+                            {diag.tunLastHeartbeatMs != null && (
+                              <p>{t("capture.tunLastHeartbeat", { time: new Date(diag.tunLastHeartbeatMs).toLocaleTimeString() })}</p>
+                            )}
+                            <p className="text-muted-foreground">{t("capture.tunProbeScope")}</p>
+                          </div>
+                        )}
                         {diag.hints.map((hint, idx) => (
                           <div key={idx} className="text-[var(--warn-fg)] leading-snug">
                             • {hint}

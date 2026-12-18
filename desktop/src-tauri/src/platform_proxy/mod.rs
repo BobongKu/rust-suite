@@ -57,6 +57,8 @@ impl CaptureMode {
 pub struct CaptureDiagnoseDto {
     pub ok: bool,
     pub capture_mode: String,
+    pub tun_control_ok: Option<bool>,
+    pub tun_last_heartbeat_ms: Option<u64>,
     pub proxy_listening: bool,
     pub proxy_url: Option<String>,
     pub intercept_active: bool,
@@ -1007,7 +1009,12 @@ fn probe_socks5_roundtrip(socks_port: u16) -> (bool, String) {
 }
 
 pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
-    let port = active_proxy_listener_port(state);
+    let tun = crate::tun_capture::current_tun_status(state);
+    let port = if tun.running {
+        crate::mcp::active_tun_listener(state).map(|addr| i32::from(addr.port()))
+    } else {
+        active_proxy_listener_port(state)
+    };
     let proxy_listening = port.is_some();
     let proxy_url = port.map(|p| format!("http://127.0.0.1:{}", p));
     let socks5_port = active_socks5_listener_port(state);
@@ -1095,7 +1102,17 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
     if intercept_active {
         hints.push("Proxy Intercept is ON — captured requests will pause in Proxy > Intercept until forwarded.".to_string());
     }
-    let tun_running = crate::tun_capture::current_tun_status(state).running;
+    let tun_running = tun.running;
+    let tun_control_ok = if tun_running {
+        let now = crate::project::now_epoch_ms().max(0) as u64;
+        Some(tun.last_heartbeat_ms.is_some_and(|last| now.saturating_sub(last) < 15_000)
+            && tun.interface_name.is_some() && tun.outbound_interface.is_some() && port.is_some())
+    } else {
+        tun.last_error.as_ref().map(|_| false)
+    };
+    if let Some(message) = &tun.last_error {
+        hints.push(format!("TUN: {message}"));
+    }
     if (tun_running || mode == CaptureMode::System) && !ca_trusted && os_ca_trust_supported() {
         hints.push(if tun_running {
             "Transparent TUN capture is active, but Rust Suite CA is not yet trusted by the OS. Click Trust CA for browser/app HTTPS capture.".to_string()
@@ -1135,11 +1152,14 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
         && ca_pem_exists
         && ca_bundle_exists
         && (!socks5_listening || socks5_probe_ok)
-        && plugins_out_of_sync_count == 0;
+        && plugins_out_of_sync_count == 0
+        && tun_control_ok.unwrap_or(true);
 
     CaptureDiagnoseDto {
         ok,
-        capture_mode: mode.as_str().to_string(),
+        capture_mode: if tun_running { "tun" } else { mode.as_str() }.to_string(),
+        tun_control_ok,
+        tun_last_heartbeat_ms: tun.last_heartbeat_ms,
         proxy_listening,
         proxy_url,
         intercept_active,

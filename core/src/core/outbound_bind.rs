@@ -71,7 +71,7 @@ pub fn bind_socket_to_interface(
         const IPV6_BOUND_IF: libc::c_int = 125;
         let idx: u32 = iface.index;
         if idx == 0 {
-            return Ok(());
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing outbound interface index"));
         }
         let (level, opt) = if is_ipv6 {
             (libc::IPPROTO_IPV6, IPV6_BOUND_IF)
@@ -95,12 +95,10 @@ pub fn bind_socket_to_interface(
     #[cfg(target_os = "linux")]
     {
         let _ = is_ipv6;
-        if !iface.name.is_empty() {
-            // SO_BINDTODEVICE may return EPERM for unprivileged processes; ignore gracefully if
-            // kernel routing uses fwmark / policy routing instead.
-            let _ = sock.bind_device(Some(iface.name.as_bytes()));
+        if iface.name.is_empty() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty outbound interface"));
         }
-        Ok(())
+        sock.bind_device(Some(iface.name.as_bytes()))
     }
     #[cfg(target_os = "windows")]
     {
@@ -109,7 +107,7 @@ pub fn bind_socket_to_interface(
         const IPV6_UNICAST_IF: i32 = 31;
         let idx = iface.index;
         if idx == 0 {
-            return Ok(());
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "missing outbound interface index"));
         }
         let (level, opt, val) = if is_ipv6 {
             (
@@ -149,7 +147,7 @@ pub fn bind_socket_to_interface(
 /// Connects a TCP stream with timeout, automatically binding to the configured physical outbound
 /// interface whenever TUN mode is active and `addr` is not loopback.
 pub fn connect_tcp_timeout(addr: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
-    if addr.ip().is_loopback() {
+    if addr.is_ipv6() || addr.ip().is_loopback() {
         return TcpStream::connect_timeout(addr, timeout);
     }
     let Some(iface) = outbound_interface() else {

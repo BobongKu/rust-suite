@@ -6,6 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { useWindowClose } from "./useWindowClose";
 
 export type Choice = "save" | "discard" | "cancel";
+type LeaveReason = "switch" | "close";
 type Snapshot = () => Record<string, unknown>;
 
 interface Options {
@@ -24,7 +25,7 @@ export function useProjectPersistence(options: Options) {
   const { t } = useI18n();
   const [saving, setSaving] = React.useState(false);
   const [saveAsOpen, setSaveAsOpen] = React.useState(false);
-  const [promptOpen, setPromptOpen] = React.useState(false);
+  const [promptReason, setPromptReason] = React.useState<LeaveReason | null>(null);
   const [error, setError] = React.useState("");
   const latest = React.useRef(options);
   const lastSaved = React.useRef(snapshot);
@@ -163,13 +164,13 @@ export function useProjectPersistence(options: Options) {
 
   const answer = (value: Choice) => {
     setError("");
-    setPromptOpen(false);
+    setPromptReason(null);
     choice.current?.(value);
     choice.current = null;
   };
 
   // One gate for the switcher, recent menu and native window close.
-  const leave = React.useCallback(async (proceed: () => Promise<void>) => {
+  const leave = React.useCallback(async (proceed: () => Promise<void>, reason: LeaveReason) => {
     if (leaving.current || saveAsOpen) return false;
     leaving.current = true;
     try {
@@ -179,10 +180,10 @@ export function useProjectPersistence(options: Options) {
       const unsaved = (cur?.dirty && cur !== savedSession) || lastSaved.current !== latest.current.snapshot;
       if (cur?.mode === "disk" && cur.autoSave) {
         if (unsaved) await persist();
-      } else if (cur && unsaved) {
+      } else if (cur && (unsaved || (reason === "close" && cur.mode === "temporary"))) {
         const action = await new Promise<Choice>(resolve => {
           choice.current = resolve;
-          setPromptOpen(true);
+          setPromptReason(reason);
         });
         if (action === "cancel") return false;
         if (action === "save") {
@@ -212,14 +213,14 @@ export function useProjectPersistence(options: Options) {
   const open = React.useCallback(async (request: () => Promise<ProjectOpenResultDto>) => {
     const proceed = async () => latest.current.opened(await request());
     if (!latest.current.ready) return proceed();
-    await leave(proceed);
+    await leave(proceed, "switch");
   }, [leave]);
 
-  useWindowClose(ready, leave, showError);
+  const requestClose = useWindowClose(ready, proceed => leave(proceed, "close"), showError);
 
-  const prompt = { open: promptOpen || !!error, error, onAnswer: answer };
+  const prompt = { open: !!promptReason || !!error, closing: promptReason === "close", error, onAnswer: answer };
   const canEditProject = React.useCallback(
     () => !leaving.current && latest.current.epoch === epoch, [epoch],
   );
-  return { open, save, saving, saveAs, saveAsOpen, changeSaveAs, prompt, showError, canEditProject };
+  return { open, requestClose, save, saving, saveAs, saveAsOpen, changeSaveAs, prompt, showError, canEditProject };
 }

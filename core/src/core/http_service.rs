@@ -11,13 +11,15 @@ pub struct HttpService {
     host: String,
     port: i32,
     secure: bool,
+    // Per-connection destination for transparent capture. Host remains the HTTP/TLS authority.
+    pub(crate) original_ip: Option<std::net::IpAddr>,
 }
 
 // Note: Java's serialVersionUID has no Rust equivalent; Java serialization is not ported.
 // Note: the constructor maps a null host to ""; Rust has no null, so `host` is non-nullable.
 impl HttpService {
     pub fn new(host: String, port: i32, secure: bool) -> Self {
-        Self { host, port, secure }
+        Self { host, port, secure, original_ip: None }
     }
 
     pub fn host(&self) -> &str {

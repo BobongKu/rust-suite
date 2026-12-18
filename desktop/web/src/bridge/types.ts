@@ -3,6 +3,7 @@ export type ToolId =
   | "intruder"
   | "proxy"
   | "tcp"
+  | "udp"
   | "repeater"
   | "collaborator"
   | "sequencer"
@@ -732,7 +733,9 @@ export interface AiClientToggleResultDto {
 
 export interface CaptureDiagnoseDto {
   ok: boolean;
-  captureMode: CaptureMode;
+  captureMode: CaptureMode | "tun";
+  tunControlOk?: boolean | null;
+  tunLastHeartbeatMs?: number | null;
   proxyListening: boolean;
   proxyUrl: string | null;
   interceptActive: boolean;
@@ -1148,34 +1151,9 @@ export interface TcpPacketDto {
   clientProcess?: string | null;
 }
 
-export interface TcpInterceptItemDto {
-  id: number;
-  listenerId: number;
-  connectionId: number;
-  packetSeq: number;
-  listenerName: string;
-  heldAt: string;
-  direction: "C->S" | "S->C";
-  target: string;
-  tls: boolean;
-  protocol: string;
-  summary: string;
-  length: number;
-  rawBase64: string;
-  parsed: ProtocolInspectionDto;
-  decryptedBase64?: string | null;
-  decryptedParsed?: ProtocolInspectionDto | null;
-  decryptError?: string | null;
-  decryptedAlgorithm?: string | null;
-}
-
 export interface TcpStatusDto {
   runningListeners: number;
   totalListeners: number;
-  interceptEnabled: boolean;
-  interceptC2s: boolean;
-  interceptS2c: boolean;
-  heldCount: number;
   packetCount: number;
 }
 
@@ -1437,7 +1415,39 @@ export interface SurfaceAnnotationPatchDto {
   author?: "human" | "ai";
 }
 
+export interface UdpEvent {
+  id: number;
+  timeMs: number;
+  inbound: boolean;
+  localPort: number | null;
+  remotePort: number | null;
+  bytes: number | null;
+  outcome: "sent" | "received" | "policyDrop" | "fragment" | "invalid"
+    | "bindError" | "sendError" | "receiveError" | "writeError";
+  remoteIp?: string | null;
+  payloadBase64?: string | null;
+}
+
+export interface UdpSendResult {
+  sentBytes: number;
+  responseBase64: string | null;
+  responseBytes: number;
+  responseFrom: string | null;
+}
+
+export interface UdpListenerDto {
+  id: number;
+  bindAddr: string;
+  targetAddr: string;
+  relayErrors?: number;
+  lastError?: string | null;
+}
+
 export interface TunStatusDto {
+  revision?: number;
+  historyEpoch?: number;
+  lastHeartbeatMs?: number | null;
+  udpLatest?: number;
   supported: boolean;
   platform: string;
   installSummary: string;

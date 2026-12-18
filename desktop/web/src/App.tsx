@@ -21,7 +21,6 @@ import type {
   ScopeRuleDto,
   TcpCodecConfigDto,
   TcpCodecProfileDto,
-  TcpInterceptItemDto,
   TcpListenerDto,
   TcpPacketDto,
   TcpStatusDto,
@@ -50,6 +49,7 @@ import type { SequencerRequestItem } from "@/tools/SequencerAndCollaborator";
 import {
   ProxyView,
   TcpView,
+  UdpView,
   RepeaterView,
   TargetView,
   IntruderView,
@@ -164,6 +164,7 @@ const TOOL_TITLE_KEYS: Record<ToolId, TranslationKey> = {
   intruder: "nav.intruder",
   proxy: "nav.proxy",
   tcp: "nav.tcp",
+  udp: "nav.udp",
   repeater: "nav.repeater",
   collaborator: "nav.collaborator",
   sequencer: "nav.sequencer",
@@ -227,7 +228,7 @@ export default function App() {
     sseUrl: "http://127.0.0.1:9877/sse",
     protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.3.0",
+    serverVersion: "0.4.0",
     totalCalls: 0,
     activeSseSessions: 0,
     lastError: null,
@@ -271,7 +272,7 @@ export default function App() {
     llmBypassHosts: [],
   });
   const [mcpLogs, setMcpLogs] = React.useState<McpLogEntryDto[]>([]);
-  const [tunStatus, setTunStatus] = React.useState<TunStatusDto>({
+  const [tunStatus, applyTunStatus] = React.useState<TunStatusDto>({
     supported: true,
     platform: "macos",
     installSummary: "",
@@ -286,18 +287,16 @@ export default function App() {
     bypassedLlmFlows: 0,
     lastError: null,
   });
+  const setTunStatus = React.useCallback((next: TunStatusDto) => {
+    applyTunStatus(current => (next.revision ?? 0) < (current.revision ?? 0) ? current : next);
+  }, []);
   const [tcpStatus, setTcpStatus] = React.useState<TcpStatusDto>({
     runningListeners: 0,
     totalListeners: 0,
-    interceptEnabled: false,
-    interceptC2s: true,
-    interceptS2c: false,
-    heldCount: 0,
     packetCount: 0,
   });
   const [tcpListeners, setTcpListeners] = React.useState<TcpListenerDto[]>([]);
   const [tcpPackets, setTcpPackets] = React.useState<TcpPacketDto[]>([]);
-  const [tcpInterceptQueue, setTcpInterceptQueue] = React.useState<TcpInterceptItemDto[]>([]);
   const [tcpCodec, setTcpCodec] = React.useState<TcpCodecConfigDto>(() => createDefaultTcpCodec());
   const [tcpCodecProfiles, setTcpCodecProfiles] = React.useState<TcpCodecProfileDto[]>([]);
 
@@ -617,6 +616,7 @@ export default function App() {
   // Initial load + live Tauri events + periodic memory poll
   const refreshAll = React.useCallback(async () => {
     const notesEpoch = noteProject.current;
+    void backend.tunStatus().then(setTunStatus).catch(() => {});
     const [
       st,
       hist,
@@ -633,10 +633,8 @@ export default function App() {
       tcpSt,
       tcpL,
       tcpH,
-      tcpQ,
       tcpC,
       tcpP,
-      tunSt,
     ] = await Promise.all([
       backend.proxyStatus(),
       backend.listHistory(),
@@ -653,10 +651,8 @@ export default function App() {
       backend.tcpStatus(),
       backend.tcpListenersList(),
       backend.tcpHistoryList(),
-      backend.tcpInterceptList(),
       backend.tcpCodecGet(),
       backend.tcpCodecProfilesList(),
-      backend.tunStatus(),
     ]);
     setProxyStatus(st);
     knownEntryIdsRef.current = new Set(hist.map((e) => e.id));
@@ -674,11 +670,9 @@ export default function App() {
     setTcpStatus(tcpSt);
     setTcpListeners(tcpL);
     setTcpPackets(tcpH);
-    setTcpInterceptQueue(tcpQ);
     setTcpCodec(tcpC);
     setTcpCodecProfiles(tcpP);
-    setTunStatus(tunSt);
-  }, []);
+  }, [setTunStatus]);
 
   const entriesRef = React.useRef<HttpEntry[]>(entries);
   entriesRef.current = entries;
@@ -916,12 +910,6 @@ export default function App() {
     register(
       listenEvent<TcpStatusDto>("tcp-status-changed", (st) => {
         if (!disposed) setTcpStatus(st);
-      }),
-    );
-
-    register(
-      listenEvent<TcpInterceptItemDto[]>("tcp-intercept-updated", (queue) => {
-        if (!disposed) setTcpInterceptQueue(queue);
       }),
     );
 
@@ -1337,6 +1325,7 @@ export default function App() {
   return (
     <>
       <WorkbenchShell
+        onRequestClose={persistence.requestClose}
         activeTool={activeTool}
         onSelectTool={selectTool}
         proxyStatus={proxyStatus}
@@ -1346,7 +1335,6 @@ export default function App() {
         onTunStatusChange={setTunStatus}
         onCaptureNotifyError={(msg) => pushAlert("proxy", msg)}
         tcpRunning={tcpStatus.runningListeners > 0}
-        tcpInterceptActive={tcpStatus.interceptEnabled || tcpInterceptQueue.length > 0}
         mcpRunning={mcpStatus.running}
         memory={memory}
         alerts={alerts}
@@ -1395,20 +1383,21 @@ export default function App() {
           />
         )}
 
+        {activeTool === "udp" && (
+          <UdpView key={`${projectEpoch}-${tunStatus.historyEpoch ?? 0}`} status={tunStatus} onStatusChange={setTunStatus} />
+        )}
         {activeTool === "tcp" && (
           <TcpView
             certificateTrusted={mcpStatus.osCaTrustSupported ? mcpStatus.caTrustedInOs : undefined}
             status={tcpStatus}
             listeners={tcpListeners}
             packets={tcpPackets}
-            interceptQueue={tcpInterceptQueue}
             codec={tcpCodec}
             profiles={tcpCodecProfiles}
             onStatusChange={setTcpStatus}
             onListenersChange={setTcpListeners}
             onPacketsChange={setTcpPackets}
             onPacketsCleared={() => setTcpPackets([])}
-            onInterceptQueueChange={setTcpInterceptQueue}
             onCodecChange={setTcpCodec}
             onProfilesChange={setTcpCodecProfiles}
             tunStatus={tunStatus}

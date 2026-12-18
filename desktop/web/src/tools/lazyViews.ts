@@ -4,6 +4,10 @@ import { lazy } from "react";
 export const ProxyView = lazy(() =>
   import("@/tools/ProxyView").then(({ ProxyView }) => ({ default: ProxyView })),
 );
+export const UdpView = lazy(() =>
+  import("@/tools/UdpView").then(({ UdpView }) => ({ default: UdpView })),
+);
+
 export const TcpView = lazy(() =>
   import("@/tools/TcpView").then(({ TcpView }) => ({ default: TcpView })),
 );
