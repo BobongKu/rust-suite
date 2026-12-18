@@ -55,6 +55,7 @@ pub(super) enum DbWriteOp {
     SaveState {
         header_lz4: Vec<u8>,
         state_lz4: Vec<u8>,
+        organizer: super::OrganizerSnapshot,
     },
     Flush {
         reply: mpsc::SyncSender<Result<u64, String>>,
@@ -277,7 +278,9 @@ fn apply_batch(
                 DbWriteOp::SaveState {
                     header_lz4,
                     state_lz4,
+                    organizer: saved_items,
                 } => {
+                    saved_items.write_to(&mut organizer)?;
                     meta_kv
                         .insert(KEY_FORMAT, PROJECT_FORMAT_ID.as_bytes())
                         .map_err(|e| e.to_string())?;

@@ -2360,7 +2360,8 @@ function reverseStep(step: DecoderStep): DecoderStep {
       return {
         ...norm,
         kind: toUnix ? "decode" : "encode",
-        mode: toUnix ? "to_iso" : "to_unix",
+        mode: toUnix ? "to_iso" : norm.unit === "ms" ? "to_unix_ms" : "to_unix",
+        unit: toUnix ? (norm.mode === "to_unix_ms" ? "ms" : "s") : undefined,
       };
     }
     case "number_base": {
@@ -4800,6 +4801,18 @@ export function DecoderView({
                 </SelectItem>
               </SelectContent>
             </Select>
+            {(modeVal === "iso_only" || modeVal === "to_iso") && (
+              <Select value={step.unit ?? "auto"} onValueChange={(unit) => updateStep(step.id, { unit })}>
+                <SelectTrigger aria-label={L("입력 시간 단위", "Input time unit")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="auto">{L("단위 자동 감지", "Detect unit")}</SelectItem>
+                  <SelectItem value="s">{L("초", "Seconds")}</SelectItem>
+                  <SelectItem value="ms">{L("밀리초", "Milliseconds")}</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
           </div>
         );
       }

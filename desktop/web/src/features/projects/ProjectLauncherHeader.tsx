@@ -53,8 +53,8 @@ export function ProjectLauncherHeader({ isSwitcher, dark, onToggleTheme, onCance
           onClick={() => setLocale(locale === "ko" ? "en" : "ko")}
           aria-label={
             locale === "ko"
-              ? `KO - ${t("palette.switchLanguageEn")}`
-              : `EN - ${t("palette.switchLanguageKo")}`
+              ? `KO - ${t("shell.switchLanguageEn")}`
+              : `EN - ${t("shell.switchLanguageKo")}`
           }
           className="h-7 px-2 font-mono text-xs font-semibold text-foreground"
         >

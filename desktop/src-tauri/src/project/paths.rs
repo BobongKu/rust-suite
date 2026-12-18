@@ -27,18 +27,28 @@ pub fn normalize_project_path(raw_path: &str) -> Result<PathBuf, String> {
     if trimmed.is_empty() {
         return Err("Project file path cannot be empty.".to_string());
     }
+    if trimmed == "~"
+        || trimmed.ends_with(std::path::is_separator)
+        || trimmed.rsplit(std::path::is_separator).next() == Some(".")
+    {
+        return Err("Choose a project file, not a folder.".into());
+    }
     let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-        user_home().join(rest)
-    } else if trimmed == "~" {
-        user_home()
+        user_home().join(rest.trim_start_matches('/'))
     } else {
         PathBuf::from(trimmed)
     };
+    if expanded.file_name().is_none() || expanded.is_dir() {
+        return Err("Choose a project file, not a folder.".into());
+    }
     let with_ext = if expanded.extension().is_none() {
         expanded.with_extension("rsuite")
     } else {
         expanded
     };
+    if with_ext != Path::new(trimmed) && with_ext.is_dir() {
+        return Err("Choose a project file, not a folder.".into());
+    }
     Ok(with_ext)
 }
 
@@ -86,5 +96,38 @@ pub(super) fn same_path(a: &Path, b: &Path) -> bool {
     #[cfg(not(windows))]
     {
         ca == cb
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn directories_never_become_sibling_project_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("새 폴더");
+        fs::create_dir(&folder).unwrap();
+        for path in [
+            "~",
+            "~/",
+            ".",
+            "..",
+            "new/.",
+            "new/..",
+            "~/new/",
+            folder.to_str().unwrap(),
+        ] {
+            assert!(normalize_project_path(path).is_err(), "{path}");
+        }
+        assert!(!folder.with_extension("rsuite").exists());
+    }
+
+    #[test]
+    fn expanded_home_preserves_the_requested_filename() {
+        assert_eq!(
+            normalize_project_path("~//notes/연습").unwrap(),
+            user_home().join("notes/연습.rsuite")
+        );
     }
 }

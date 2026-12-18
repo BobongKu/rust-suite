@@ -19,6 +19,7 @@ impl ProjectDbSession {
         dest: &Path,
         header: &ProjectDbHeader,
         state: &ProjectDbStateSnapshot,
+        organizer: &super::OrganizerSnapshot,
         overwrite: bool,
     ) -> Result<u64, String> {
         let header_lz4 = encode_metadata(header)?;
@@ -60,7 +61,8 @@ impl ProjectDbSession {
                 copy_u64_table(&rtx, &wtx, HTTP_BODIES)?;
                 copy_u64_table(&rtx, &wtx, WS_META)?;
                 copy_u64_table(&rtx, &wtx, WS_PAYLOADS)?;
-                copy_u64_table(&rtx, &wtx, ORGANIZER_ITEMS)?;
+                let mut items = wtx.open_table(ORGANIZER_ITEMS).map_err(|e| e.to_string())?;
+                organizer.write_to(&mut items)?;
                 copy_u64_table(&rtx, &wtx, TCP_PACKETS)?;
             }
             wtx.commit()

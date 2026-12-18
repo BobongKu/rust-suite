@@ -28,6 +28,8 @@ const STORAGE_KEY = "rustsuite.ui.preferences.v1";
 interface PreferencesContextValue {
   prefs: UiPreferences;
   writeError: boolean;
+  readError: boolean;
+  retrySync: () => Promise<void>;
   updatePrefs: (patch: Partial<UiPreferences>) => void;
   resetPrefs: () => void;
   pushClipboardHistory: (text: string) => void;
@@ -38,119 +40,160 @@ const PreferencesProvidedContext = React.createContext<boolean>(false);
 const PreferencesContext = React.createContext<PreferencesContextValue>({
   prefs: DEFAULT_PREFERENCES,
   writeError: false,
+  readError: false,
+  retrySync: async () => {},
   updatePrefs: () => {},
   resetPrefs: () => {},
   pushClipboardHistory: () => {},
 });
 
-export function PreferencesProvider({ children }: { children: React.ReactNode }) {
-  const [prefs, setPrefs] = React.useState<UiPreferences>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      const legacySidePanel = localStorage.getItem("rustsuite.ui.sidepanel.displayMode");
-      const parsed: Partial<UiPreferences> = raw
-        ? (JSON.parse(raw) as Partial<UiPreferences>)
-        : {};
-      if (
-        !parsed.sidePanelDisplayMode &&
-        (legacySidePanel === "auto-expanded" || legacySidePanel === "always-collapsed")
-      ) {
-        parsed.sidePanelDisplayMode = legacySidePanel;
-      }
-      if (Object.keys(parsed).length > 0) {
-        return mergePreferences(DEFAULT_PREFERENCES, parsed);
-      }
-    } catch {
-      /* ignore corrupt storage */
+type PreferenceKey = keyof UiPreferences;
+interface Snapshot {
+  prefs: UiPreferences;
+  pendingKeys: PreferenceKey[];
+}
+
+function readCache(): Snapshot {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    const { _pendingKeys, ...parsed } = JSON.parse(raw ?? "{}") as Partial<UiPreferences> & {
+      _pendingKeys?: PreferenceKey[];
+    };
+    const legacySidePanel = localStorage.getItem("rustsuite.ui.sidepanel.displayMode");
+    if (!parsed.sidePanelDisplayMode &&
+        (legacySidePanel === "auto-expanded" || legacySidePanel === "always-collapsed")) {
+      parsed.sidePanelDisplayMode = legacySidePanel;
     }
-    return DEFAULT_PREFERENCES;
-  });
+    const prefs = mergePreferences(DEFAULT_PREFERENCES, parsed);
+    const pendingKeys = Array.isArray(_pendingKeys)
+      ? _pendingKeys.filter(key => Object.hasOwn(DEFAULT_PREFERENCES, key) && Object.hasOwn(parsed, key))
+      : [];
+    return { prefs, pendingKeys };
+  } catch {
+    return { prefs: DEFAULT_PREFERENCES, pendingKeys: [] };
+  }
+}
 
-  const [writeError, setWriteError] = React.useState(false);
-  const current = React.useRef(prefs);
-  const edited = React.useRef(false);
-  const writes = React.useRef(Promise.resolve());
-
-  // Hydrate persisted charset/preferences from Rust Settings store on boot
-  React.useEffect(() => {
-    let alive = true;
-    void backend.getSettings().then((s) => {
-      if (!alive || edited.current) return;
-      const patch: Partial<UiPreferences> = {};
-      if (s["ui.prefs.json"]) {
-        try {
-          Object.assign(patch, JSON.parse(s["ui.prefs.json"]) as Partial<UiPreferences>);
-        } catch {
-          /* ignore */
-        }
-      }
-      if (isLocaleId(s["ui.language"])) {
-        patch.language = s["ui.language"];
-      }
-      if (isThemePresetId(s["ui.colorTheme"])) {
-        patch.colorTheme = s["ui.colorTheme"];
-      }
-      if (
-        s["ui.charset.mode"] === "auto" ||
-        s["ui.charset.mode"] === "utf8" ||
-        s["ui.charset.mode"] === "raw" ||
-        s["ui.charset.mode"] === "specific"
-      ) {
-        patch.charsetMode = s["ui.charset.mode"];
-      }
-      if (s["ui.charset.specific"]) {
-        patch.charsetSpecific = s["ui.charset.specific"];
-      }
-      if (Object.keys(patch).length > 0) {
-        current.current = mergePreferences(current.current, patch);
-        setPrefs(current.current);
-      }
-    }).catch(() => { if (alive) setWriteError(true); });
-    return () => { alive = false; };
-  }, []);
-
-  React.useEffect(() => {
-    applyPreferencesToDom(prefs);
+function storedPreferences(s: Record<string, string>) {
+  const patch: Partial<UiPreferences> = {};
+  if (s["ui.prefs.json"]) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
-      localStorage.setItem("rustsuite.ui.sidepanel.displayMode", prefs.sidePanelDisplayMode);
+      Object.assign(patch, JSON.parse(s["ui.prefs.json"]) as Partial<UiPreferences>);
     } catch {
       /* ignore */
     }
-  }, [prefs]);
+  }
+  if (isLocaleId(s["ui.language"])) {
+    patch.language = s["ui.language"];
+  }
+  if (isThemePresetId(s["ui.colorTheme"])) {
+    patch.colorTheme = s["ui.colorTheme"];
+  }
+  if (
+    s["ui.charset.mode"] === "auto" ||
+    s["ui.charset.mode"] === "utf8" ||
+    s["ui.charset.mode"] === "raw" ||
+    s["ui.charset.mode"] === "specific"
+  ) {
+    patch.charsetMode = s["ui.charset.mode"];
+  }
+  if (s["ui.charset.specific"]) {
+    patch.charsetSpecific = s["ui.charset.specific"];
+  }
+  return patch;
+}
 
-  const commit = React.useCallback((next: UiPreferences) => {
-    edited.current = true;
-    current.current = next;
-    setPrefs(next);
-    // The native store commits the preference JSON and its indexed keys together.
+export function PreferencesProvider({ children }: { children: React.ReactNode }) {
+  const [snapshot, setSnapshot] = React.useState(readCache);
+  const { prefs, pendingKeys } = snapshot;
+  const [syncError, setSyncError] = React.useState<"read" | "write" | null>(null);
+  const current = React.useRef(snapshot);
+  const mounted = React.useRef(false);
+  const hydrated = React.useRef(false);
+  const writes = React.useRef(Promise.resolve());
+
+  const sync = React.useCallback(() => {
+    const requested = current.current;
     writes.current = writes.current.then(async () => {
-      if (current.current !== next) return;
-      try {
-        await backend.setSetting("ui.prefs.json", JSON.stringify(next));
-        setWriteError(false);
-      } catch {
-        setWriteError(true);
+      if (!mounted.current || current.current !== requested) return;
+      if (!hydrated.current) {
+        // Never replace unread settings with defaults. Replay only unsaved edits,
+        // including any made while the native read was in flight.
+        const saved = storedPreferences(await backend.getSettings());
+        if (!mounted.current) return;
+        const { prefs, pendingKeys } = current.current;
+        const pending = Object.fromEntries(pendingKeys.map(key => [key, prefs[key]]));
+        const restored = mergePreferences(mergePreferences(prefs, saved), pending);
+        current.current = { prefs: restored, pendingKeys };
+        hydrated.current = true;
+        setSnapshot(current.current);
       }
+      const next = current.current;
+      if (next.pendingKeys.length) {
+        await backend.setSetting("ui.prefs.json", JSON.stringify(next.prefs));
+        if (!mounted.current || current.current !== next) return;
+        current.current = { prefs: next.prefs, pendingKeys: [] };
+        setSnapshot(current.current);
+      }
+      setSyncError(null);
+    }).catch(() => {
+      if (mounted.current) setSyncError(hydrated.current ? "write" : "read");
     });
+    return writes.current;
   }, []);
 
+  React.useEffect(() => {
+    mounted.current = true;
+    sync();
+    return () => { mounted.current = false; };
+  }, [sync]);
+  React.useEffect(() => applyPreferencesToDom(prefs), [prefs]);
+
+  React.useEffect(() => {
+    try {
+      // Keep the retry marker and its values in the same local storage write.
+      const cache = pendingKeys.length ? { ...prefs, _pendingKeys: pendingKeys } : prefs;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cache));
+      localStorage.setItem("rustsuite.ui.sidepanel.displayMode", prefs.sidePanelDisplayMode);
+    } catch {
+      // The native store can still persist settings when the cache is unavailable.
+    }
+  }, [prefs, pendingKeys]);
+
   const updatePrefs = React.useCallback((patch: Partial<UiPreferences>) => {
-    commit(mergePreferences(current.current, patch));
-  }, [commit]);
+    const prev = current.current;
+    const prefs = mergePreferences(prev.prefs, patch);
+    const pending = new Set(prev.pendingKeys);
+    // Track explicit choices, not values derived during normalization.
+    for (const key of Object.keys(patch) as PreferenceKey[]) {
+      if (Object.hasOwn(DEFAULT_PREFERENCES, key)) pending.add(key);
+    }
+    if (patch.colorTheme) {
+      pending.add(prefs.theme === "dark" ? "lastDarkTheme" : "lastLightTheme");
+    } else if (patch.theme) {
+      // A mode switch should use the saved preset once loading completes.
+      pending.delete("colorTheme");
+    }
+    current.current = { prefs, pendingKeys: [...pending] };
+    setSnapshot(current.current);
+    sync();
+  }, [sync]);
 
   const pushClipboardHistory = React.useCallback((text: string) => {
-    const prev = current.current;
+    const prev = current.current.prefs;
     if (!text || prev.clipboardHistory[0] === text) return;
     const clipboardHistory = [text, ...prev.clipboardHistory.filter(item => item !== text)].slice(0, 20);
-    commit({ ...prev, clipboardHistory });
-  }, [commit]);
+    updatePrefs({ clipboardHistory });
+  }, [updatePrefs]);
 
-  const resetPrefs = React.useCallback(() => commit(DEFAULT_PREFERENCES), [commit]);
+  const resetPrefs = React.useCallback(() => updatePrefs(DEFAULT_PREFERENCES), [updatePrefs]);
 
   return (
     <PreferencesProvidedContext.Provider value={true}>
-      <PreferencesContext.Provider value={{ prefs, writeError, updatePrefs, resetPrefs, pushClipboardHistory }}>
+      <PreferencesContext.Provider value={{
+        prefs, writeError: syncError !== null, readError: syncError === "read", retrySync: sync,
+        updatePrefs, resetPrefs, pushClipboardHistory,
+      }}>
         {children}
       </PreferencesContext.Provider>
     </PreferencesProvidedContext.Provider>

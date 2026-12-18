@@ -1,5 +1,5 @@
 use super::{
-    ProjectDbHeader, ProjectDbLoader, ProjectDbSession, ProjectDbStateSnapshot,
+    OrganizerSnapshot, ProjectDbHeader, ProjectDbLoader, ProjectDbSession, ProjectDbStateSnapshot,
     SavedOrganizerRecord, TEMP_DB_SEQ,
 };
 use rustsuite_core::core::log_entry::LogEntry;
@@ -69,10 +69,12 @@ impl ProjectDbManager {
         dest: &Path,
         header: &ProjectDbHeader,
         snapshot: &ProjectDbStateSnapshot,
+        organizer: &OrganizerSnapshot,
         overwrite: bool,
     ) -> Result<(Arc<ProjectDbSession>, u64), String> {
         let mut current = self.active.write().unwrap_or_else(|e| e.into_inner());
-        let size = current.export_compacted_to_path(dest, header, snapshot, overwrite)?;
+        let size =
+            current.export_compacted_to_path(dest, header, snapshot, organizer, overwrite)?;
         let next = ProjectDbSession::open_disk_reusing_blooms(dest, current.snapshot_blooms())?;
         *current = Arc::clone(&next);
         Ok((next, size))

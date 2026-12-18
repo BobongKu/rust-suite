@@ -39,11 +39,12 @@ Tauri 명령 등록 (main.rs)
 | 책임 | 프론트엔드 | Rust |
 | --- | --- | --- |
 | 시작 정보와 활성 세션 | `features/projects/useProjectSession.ts` | `project/session.rs`, `project/recents.rs` |
-| 이름과 파일 선택 | `paths.ts`, `ProjectStartupScreen.tsx`, `ProjectSaveAsDialog.tsx` | `project/paths.rs`, `project/picker.rs` |
+| 이름과 파일 선택 | `paths.ts`, `ProjectFileFields.tsx`, `ProjectStartupScreen.tsx`, `ProjectSaveAsDialog.tsx` | `project/paths.rs`, `project/picker.rs` |
 | 저장과 전환 결정 | `useProjectPersistence.ts`, `ProjectLeaveDialog.tsx` | `project.rs`, `project/save.rs`, `project/load.rs` |
 | 단축키와 창 닫기 | `useProjectShortcuts.ts`, `useWindowClose.ts` | 앱 종료 시 `project::auto_save_on_exit` |
 | 명령과 미리보기 | `bridge/projectApi.ts`, `bridge/previewProjects.ts` | `main.rs`에서 등록한 `project.rs` 명령 |
 
+- 새 프로젝트와 다른 이름으로 저장은 같은 입력란을 사용한다. 프로젝트 이름에 맞춰 파일명을 제안하다가 사용자가 경로를 직접 입력하거나 파일 선택기에서 결정하면 두 값을 독립적으로 유지한다.
 - 최근 목록, 전환 창, 네이티브 창 닫기는 같은 저장 확인 절차를 거친다. 열기 요청은 함수로 전달해 사용자가 취소하거나 저장이 실패하면 실행되지 않게 한다.
 - `projectEpoch`는 프로젝트가 열린 뒤 바뀐다. 저장한 시점의 워크스페이스와 현재 편집본을 구분하기 위해 `App.tsx`가 넘기는 스냅샷 함수는 편집 내용이 바뀔 때만 새로 만든다.
 - Rust에서는 저장과 전환을 `PROJECT_SAVE_LOCK`으로 직렬화한다. 이미 잠금을 가진 호출자는 `save_project_locked`를 사용한다. `project_db/manager.rs`가 내보내기와 활성 DB 교체를 조정하며 실패 시 기존 세션을 유지한다.

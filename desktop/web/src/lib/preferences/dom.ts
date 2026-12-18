@@ -42,7 +42,7 @@ export function applyPreferencesToDom(p: UiPreferences) {
   root.setAttribute("data-zebra", p.zebraStripe ? "true" : "false");
   root.setAttribute("data-density", p.tableDensity);
 
-  const clampedUiSize = Math.max(10, Math.min(20, p.uiFontSize));
+  const clampedUiSize = Math.max(11, Math.min(20, p.uiFontSize));
   root.style.setProperty("--ui-font-family", fontStackForUi(p.uiFontFamily));
   root.style.setProperty("--ui-font-size", `${clampedUiSize}px`);
   root.style.setProperty("--ui-font-ratio", String(clampedUiSize / 13));

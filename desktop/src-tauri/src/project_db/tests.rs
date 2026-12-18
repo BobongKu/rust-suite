@@ -43,11 +43,11 @@ fn desktop_metadata_limit_preserves_last_readable_state() {
     assert!(ProjectDbSession::create_disk(&target, &sample_header("new"), &state).is_err());
     state.workspace_state = serde_json::Value::String("x".repeat(MAX_DECOMPRESSED_META_BLOB));
     assert!(db
-        .save_state_and_flush(&hdr, &state)
+        .save_state_and_flush(&hdr, &state, OrganizerSnapshot::default())
         .unwrap_err()
         .contains("64 MiB"));
     assert!(db
-        .export_compacted_to_path(&target, &hdr, &state, true)
+        .export_compacted_to_path(&target, &hdr, &state, &OrganizerSnapshot::default(), true)
         .is_err());
     db.shutdown_writer();
     let (disk, loaded) = ProjectDbSession::open_existing_disk(&target).unwrap();
@@ -65,7 +65,7 @@ fn desktop_writer_retries_a_failed_transaction_in_order() {
     let hdr = sample_header("retry");
     let state = sample_state();
     let db = ProjectDbSession::create_disk(&target, &hdr, &state).unwrap();
-    db.put_organizer_item(&SavedOrganizerRecord {
+    let notes = OrganizerSnapshot::encode(std::iter::once(SavedOrganizerRecord {
         id: 7,
         notes: "one".into(),
         time: 1,
@@ -75,11 +75,13 @@ fn desktop_writer_retries_a_failed_transaction_in_order() {
         tool: String::new(),
         request_raw_b64: String::new(),
         response_raw_b64: String::new(),
-    });
-    db.flush().unwrap();
+    }))
+    .unwrap();
+    db.save_state_and_flush(&hdr, &state, notes).unwrap();
     // No Flush is waiting when this transaction fails.
     let (tx, rx) = mpsc::sync_channel(1);
-    db.delete_organizer_item(7);
+    db.enqueue_state(&hdr, &state, OrganizerSnapshot::default())
+        .unwrap();
     db.tx
         .send(DbWriteOp::FailOnce(
             std::sync::atomic::AtomicBool::new(true),
@@ -87,7 +89,7 @@ fn desktop_writer_retries_a_failed_transaction_in_order() {
         ))
         .unwrap();
     rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    db.save_state_and_flush(&hdr, &state).unwrap();
+    db.flush().unwrap();
     db.shutdown_writer();
     let (disk, loaded) = ProjectDbSession::open_existing_disk(&target).unwrap();
     assert!(loaded.organizer_items.is_empty());
@@ -167,7 +169,11 @@ fn redb_roundtrip_offload_inflight_read_and_export_compaction() {
     // 2. Flush to redb and verify post-commit on-demand read from disk!
     let _sz = mgr
         .active()
-        .save_state_and_flush(&sample_header("Temp"), &sample_state())
+        .save_state_and_flush(
+            &sample_header("Temp"),
+            &sample_state(),
+            OrganizerSnapshot::default(),
+        )
         .expect("flush temp db");
     let loaded_req_disk = entry.request().expect("disk body load");
     assert!(String::from_utf8_lossy(loaded_req_disk.raw()).contains("/graphql"));
@@ -182,6 +188,7 @@ fn redb_roundtrip_offload_inflight_read_and_export_compaction() {
             &export_path,
             &sample_header("Exported"),
             &sample_state(),
+            &OrganizerSnapshot::default(),
             false,
         )
         .expect("export compacted v2");
@@ -251,6 +258,7 @@ fn redb_scale_2000_entries_zero_ram_open_fast_flush_and_bloom_skip() {
             &disk_path,
             &sample_header("Scale2k"),
             &sample_state(),
+            &OrganizerSnapshot::default(),
             false,
         )
         .expect("export 2000 entries");
@@ -271,7 +279,11 @@ fn redb_scale_2000_entries_zero_ram_open_fast_flush_and_bloom_skip() {
     // Measure incremental state-only flush (equivalent to 30s auto-save)
     let t_flush = Instant::now();
     let _ = opened
-        .save_state_and_flush(&sample_header("Scale2k"), &sample_state())
+        .save_state_and_flush(
+            &sample_header("Scale2k"),
+            &sample_state(),
+            OrganizerSnapshot::default(),
+        )
         .expect("incremental state flush");
     let flush_ms = t_flush.elapsed().as_millis();
 

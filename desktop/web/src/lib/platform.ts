@@ -11,7 +11,7 @@ export const MOD_KEY: string = IS_MAC ? "Cmd" : "Ctrl";
 export const ALT_KEY: string = IS_MAC ? "Opt" : "Alt";
 
 /**
- * Formats a canonical shortcut specification such as `"Mod+K"`, `"Mod+Shift+S"`,
+ * Formats a canonical shortcut specification such as `"Mod+S"`, `"Mod+Shift+S"`,
  * or `"Mod+Alt+C"` for the active operating system.
  */
 export function formatShortcut(keys: string): string {

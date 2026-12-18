@@ -52,6 +52,8 @@ pub struct ProjectSessionDto {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecentProjectDto {
+    #[serde(default)]
+    pub auto_save: bool,
     pub name: String,
     pub file_path: String,
     pub last_accessed_ms: i64,
@@ -64,6 +66,8 @@ pub struct RecentProjectDto {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectStartupInfoDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_projects_error: Option<String>,
     pub default_dir: String,
     pub default_project_name: String,
     pub current_session: ProjectSessionDto,

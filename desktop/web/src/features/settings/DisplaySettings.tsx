@@ -11,7 +11,7 @@ import {
   Sun,
 } from "lucide-react";
 import { useI18n, type LocaleId, type TranslationKey } from "@/lib/i18n";
-import { usePreferences, type TableDensity, type ToolTabsMode } from "@/lib/preferences";
+import { DEFAULT_PREFERENCES, usePreferences, type TableDensity, type ToolTabsMode } from "@/lib/preferences";
 import { THEME_PRESETS } from "@/lib/themes";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -24,19 +24,30 @@ const SCALE_FACTORS = [0.85, 1.0, 1.1, 1.25, 1.5] as const;
 
 interface DisplaySettingsProps {
   onChooseFont: () => void;
-  onCharsetChanged?: () => void;
 }
 
-export function DisplaySettings({ onChooseFont, onCharsetChanged }: DisplaySettingsProps) {
-  const { prefs, updatePrefs, resetPrefs, writeError } = usePreferences();
+export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
+  const { prefs, updatePrefs, writeError } = usePreferences();
   const { locale, setLocale, availableLocales, t } = useI18n();
-  const [displaySavedMsg, setDisplaySavedMsg] = React.useState<string | null>(null);
+  const [restored, setRestored] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!restored) return;
+    const timer = window.setTimeout(() => setRestored(false), 2200);
+    return () => window.clearTimeout(timer);
+  }, [restored]);
 
   const handleResetUiDefaults = () => {
-    resetPrefs();
-    onCharsetChanged?.();
-    setDisplaySavedMsg("Restored default user interface preferences.");
-    window.setTimeout(() => setDisplaySavedMsg(null), 2200);
+    const defaults = DEFAULT_PREFERENCES;
+    updatePrefs({
+      colorTheme: defaults.colorTheme,
+      lastLightTheme: defaults.lastLightTheme,
+      lastDarkTheme: defaults.lastDarkTheme,
+      uiFontFamily: defaults.uiFontFamily,
+      uiFontSize: defaults.uiFontSize,
+      scaleFactor: defaults.scaleFactor,
+    });
+    setRestored(true);
   };
 
   return (
@@ -108,19 +119,18 @@ export function DisplaySettings({ onChooseFont, onCharsetChanged }: DisplaySetti
           </Button>
         </div>
         <p className="text-xs text-muted-foreground max-w-[78ch]">
-          Configure the shared theme, UI font stack, font size, and global scaling
-          factor across all workbench tools and tables.
+          {t("settings.appearanceDescription")}
         </p>
 
         <div
           role="status"
           aria-live="polite"
-          className={displaySavedMsg ? undefined : "sr-only"}
+          className={restored ? undefined : "sr-only"}
         >
-          {!writeError && displaySavedMsg && (
+          {!writeError && restored && (
             <div className="inline-flex items-center gap-1.5 rounded-sm border border-[var(--ok-border)] bg-[var(--ok-bg)] px-3 py-1.5 text-xs font-medium text-[var(--ok-fg)]">
               <Check className="h-3.5 w-3.5 shrink-0" />
-              <span>{displaySavedMsg}</span>
+              <span>{t("settings.appearanceRestored")}</span>
             </div>
           )}
         </div>
@@ -197,7 +207,7 @@ export function DisplaySettings({ onChooseFont, onCharsetChanged }: DisplaySetti
               <div className="flex items-center gap-2">
                 <div
                   className="flex-1 truncate rounded-sm border border-input bg-card px-2.5 py-1.5 text-xs tabular-nums text-foreground"
-                  aria-label="Current UI font"
+                  aria-label={t("settings.fontFamily")}
                 >
                   {prefs.uiFontFamily} {prefs.uiFontSize}px
                 </div>
@@ -230,7 +240,7 @@ export function DisplaySettings({ onChooseFont, onCharsetChanged }: DisplaySetti
                       uiFontSize: Math.max(11, prefs.uiFontSize - 1),
                     })
                   }
-                  aria-label="Decrease UI font size"
+                  aria-label={t("settings.decreaseFont")}
                 >
                   <Minus className="h-3 w-3" />
                 </Button>
@@ -263,7 +273,7 @@ export function DisplaySettings({ onChooseFont, onCharsetChanged }: DisplaySetti
                       uiFontSize: Math.min(20, prefs.uiFontSize + 1),
                     })
                   }
-                  aria-label="Increase UI font size"
+                  aria-label={t("settings.increaseFont")}
                 >
                   <Plus className="h-3 w-3" />
                 </Button>
@@ -280,7 +290,7 @@ export function DisplaySettings({ onChooseFont, onCharsetChanged }: DisplaySetti
             {t("settings.scaling")}
           </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Scale typography and spacing across high-DPI displays.
+            {t("settings.scaleDescription")}
           </p>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-background/50 p-4">

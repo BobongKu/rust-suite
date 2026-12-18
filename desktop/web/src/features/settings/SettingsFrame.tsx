@@ -18,22 +18,41 @@ interface SettingsFrameProps {
 
 export function SettingsFrame({ open, onOpenChange, selected, onSelect, children }: SettingsFrameProps) {
   const { t } = useI18n();
-  const { writeError } = usePreferences();
+  const { writeError, readError, retrySync } = usePreferences();
+  const [retrying, setRetrying] = React.useState(false);
   const [filterScope, setFilterScope] = React.useState<"All" | "User" | "Project">("All");
   const [query, setQuery] = React.useState("");
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
 
-  const breadcrumb = React.useMemo(() => {
-    for (const g of TREE) {
-      const child = g.children.find((c) => c.id === selected);
-      if (child) {
-        const gLabel = g.labelKey ? t(g.labelKey) : g.label;
-        const cLabel = child.labelKey ? t(child.labelKey) : child.label;
-        return `${gLabel} > ${cLabel}`;
-      }
+  React.useEffect(() => {
+    if (!open) {
+      setQuery("");
+      setFilterScope("All");
+      setExpanded({});
     }
-    return `${t("settings.tools")} > ${t("nav.proxy")}`;
-  }, [selected, t]);
+  }, [open]);
+
+  const search = query.trim().toLowerCase();
+  const matches = TREE.map(group => {
+    const label = group.labelKey ? t(group.labelKey) : group.label;
+    const kids = group.children.filter(child => {
+      if (filterScope !== "All" && child.scope !== filterScope) return false;
+      const localized = child.labelKey ? t(child.labelKey) : child.label;
+      return !search || [group.label, label, child.label, localized, ...child.keywords]
+        .some(value => value.toLowerCase().includes(search));
+    });
+    return { group, label, kids };
+  }).filter(group => group.kids.length > 0);
+  const current = matches.find(({ kids }) => kids.some(child => child.id === selected));
+  const item = current?.kids.find(child => child.id === selected);
+  const breadcrumb = current && item
+    ? [current.label, item.labelKey ? t(item.labelKey) : item.label].join(" > ")
+    : t("settings.title");
+  const first = matches[0]?.kids[0]?.id;
+
+  React.useEffect(() => {
+    if (open && !item && first) onSelect(first);
+  }, [open, item, first, onSelect]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -41,16 +60,19 @@ export function SettingsFrame({ open, onOpenChange, selected, onSelect, children
         <div className="flex shrink-0 items-center justify-center border-b border-border bg-[var(--chrome)] px-5 py-3">
           <DialogTitle className="text-sm font-semibold">{t("settings.title")}</DialogTitle>
           <DialogDescription className="sr-only">
-            Configure proxy listeners, TLS pass-through, CA certificate, request and response
-            interception rules, response modification rules, browser flags, Collaborator OAST,
-            network connections, side panel widgets, message editor, character sets, display
-            appearance, and keyboard shortcuts.
+            {t("settings.dialogDescription")}
           </DialogDescription>
         </div>
 
         {writeError && (
-          <div role="alert" className="border-b border-destructive/40 px-4 py-2 text-xs text-destructive">
-            {t("settings.writeError")}
+          <div role="alert" className="flex items-center justify-between gap-3 border-b border-destructive/40 px-4 py-2 text-xs text-destructive">
+            <span>{t(readError ? "settings.readError" : "settings.writeError")}</span>
+            <Button type="button" size="xs" disabled={retrying} onClick={() => {
+              setRetrying(true);
+              void retrySync().finally(() => setRetrying(false));
+            }}>
+              {t(retrying ? "common.loading" : "settings.retrySync")}
+            </Button>
           </div>
         )}
         <div className="flex flex-1 min-h-0">
@@ -61,7 +83,7 @@ export function SettingsFrame({ open, onOpenChange, selected, onSelect, children
                 <Input
                   type="search"
                   value={query}
-                  onChange={(e) => setQuery(e.target.value)}
+                  onChange={(e) => { setQuery(e.target.value); setExpanded({}); }}
                   placeholder={t("settings.searchPlaceholder")}
                   aria-label={t("settings.searchPlaceholder")}
                   className="pr-7 text-xs"
@@ -82,7 +104,7 @@ export function SettingsFrame({ open, onOpenChange, selected, onSelect, children
                     type="button"
                     variant={filterScope === pill.id ? "default" : "ghost"}
                     size="xs"
-                    onClick={() => setFilterScope(pill.id)}
+                    onClick={() => { setFilterScope(pill.id); setExpanded({}); }}
                     aria-pressed={filterScope === pill.id}
                     className="h-6 rounded-xs px-1 text-xs"
                   >
@@ -97,22 +119,7 @@ export function SettingsFrame({ open, onOpenChange, selected, onSelect, children
               aria-label={t("settings.title")}
               className="flex-1 overflow-y-auto overscroll-contain p-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
-              {TREE.map((g) => {
-                const qLower = query.trim().toLowerCase();
-                const gLabel = g.labelKey ? t(g.labelKey) : g.label;
-                const kids = g.children.filter((c) => {
-                  const cLabel = c.labelKey ? t(c.labelKey) : c.label;
-                  const scopeOk = filterScope === "All" || c.scope === filterScope;
-                  const qOk =
-                    !qLower ||
-                    c.label.toLowerCase().includes(qLower) ||
-                    cLabel.toLowerCase().includes(qLower) ||
-                    g.label.toLowerCase().includes(qLower) ||
-                    gLabel.toLowerCase().includes(qLower) ||
-                    c.keywords.some((kw) => kw.includes(qLower));
-                  return scopeOk && qOk;
-                });
-                if (kids.length === 0) return null;
+              {matches.map(({ group: g, label: gLabel, kids }) => {
                 const openGroup = expanded[g.id] ?? true;
 
                 return (
@@ -170,9 +177,7 @@ export function SettingsFrame({ open, onOpenChange, selected, onSelect, children
           <div className="flex flex-1 flex-col min-w-0 bg-card">
             <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-5">
               <span className="text-xs font-medium text-foreground">{breadcrumb}</span>
-              <span className="text-xs text-muted-foreground">
-                Live workspace configuration
-              </span>
+
             </div>
 
             <div
@@ -181,7 +186,11 @@ export function SettingsFrame({ open, onOpenChange, selected, onSelect, children
               aria-label={breadcrumb}
               className="flex-1 overflow-y-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
-              {children}
+              {item ? children : (
+                <p role="status" className="p-5 text-sm text-muted-foreground">
+                  {t("settings.emptySearch")}
+                </p>
+              )}
             </div>
           </div>
         </div>

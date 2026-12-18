@@ -1,6 +1,15 @@
-export function joinDirAndFile(dir: string, fileName: string): string {
+function normalizeSeparators(path: string): string {
+  return path
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\/, "")
+    .replace(/\\/g, "/");
+}
+
+export function joinDirAndFile(directory: string, fileName: string): string {
+  const dir = normalizeSeparators(directory);
   const cleanDir = dir.replace(/\/+$/, "");
   const cleanFile = fileName.replace(/^\/+/, "");
+  if (!cleanDir && dir.startsWith("/")) return `/${cleanFile}`;
   return cleanDir ? `${cleanDir}/${cleanFile}` : cleanFile;
 }
 
@@ -11,12 +20,12 @@ export function baseNameNoExt(filePath: string): string {
 }
 
 export function dirOf(filePath: string, fallbackDir: string): string {
-  const normalized = filePath
-    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
-    .replace(/^\\\\\?\\/, "")
-    .replace(/\\/g, "/");
+  const normalized = normalizeSeparators(filePath);
   const idx = normalized.lastIndexOf("/");
-  if (idx <= 0) return fallbackDir;
+  if (idx < 0) return fallbackDir;
+  if (idx === 0 || (idx === 2 && /^[a-z]:\//i.test(normalized))) {
+    return normalized.slice(0, idx + 1);
+  }
   return normalized.slice(0, idx);
 }
 
@@ -28,5 +37,5 @@ export function sanitizeFileSlug(name: string): string {
 }
 
 export function withProjectExtension(path: string): string {
-  return path.endsWith(".rsuite") || path.endsWith(".json") ? path : path + ".rsuite";
+  return /\.(rsuite|json)$/i.test(path) ? path : path + ".rsuite";
 }

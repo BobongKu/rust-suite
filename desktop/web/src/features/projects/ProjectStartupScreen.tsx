@@ -1,4 +1,5 @@
 import * as React from "react";
+import { projectErrorMessage } from "./errors";
 import {
   AlertCircle,
   ArrowRight,
@@ -19,15 +20,10 @@ import type { ProjectOpenResultDto, ProjectStartupInfoDto, RecentProjectDto } fr
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import {
-  joinDirAndFile,
-  baseNameNoExt,
-  dirOf,
-  sanitizeFileSlug,
-  withProjectExtension,
-} from "./paths";
+import { baseNameNoExt } from "./paths";
+import { ProjectAutoSave, ProjectFileFields, useProjectFile } from "./ProjectFileFields";
 import { ProjectLauncherHeader } from "./ProjectLauncherHeader";
 import { RecentProjectsTable } from "./RecentProjectsTable";
 
@@ -37,6 +33,7 @@ interface ProjectStartupScreenProps {
   /** True when launched from inside an active workbench to switch projects. */
   isSwitcher?: boolean;
   startupInfo: ProjectStartupInfoDto | null;
+  startupError?: string;
   dark: boolean;
   onToggleTheme: () => void;
   onOpen: (request: () => Promise<ProjectOpenResultDto>) => Promise<void>;
@@ -47,6 +44,7 @@ interface ProjectStartupScreenProps {
 export function ProjectStartupScreen({
   isSwitcher = false,
   startupInfo,
+  startupError,
   dark,
   onToggleTheme,
   onOpen,
@@ -62,67 +60,29 @@ export function ProjectStartupScreen({
     () => startupInfo?.recentProjects ?? [],
   );
   const [mode, setMode] = React.useState<ProjectStartMode>("temporary");
-  const [newName, setNewName] = React.useState(defaultName);
-  const [newFile, setNewFile] = React.useState(() =>
-    joinDirAndFile(defaultDir, `${defaultName}.rsuite`),
-  );
+  const file = useProjectFile(defaultDir, defaultName);
   const [openFile, setOpenFile] = React.useState(
     () => startupInfo?.recentProjects?.find((r) => r.exists)?.filePath ?? "",
   );
-  const [autoSave, setAutoSave] = React.useState(true);
+  // Respect each document's saved choice unless the user changes the switch.
+  const [autoSaveOverride, setAutoSave] = React.useState<boolean>();
+  const autoSaveFor = (path: string) =>
+    autoSaveOverride ?? recents.find(item => item.filePath === path)?.autoSave ?? true;
+  const autoSave = autoSaveFor(mode === "open" ? openFile.trim() : "");
+  const quickFiles = recents.slice(0, 5);
+  const quickModes = new Set(quickFiles.map(item => autoSaveFor(item.filePath)));
   const [pauseIntercept, setPauseIntercept] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
-  const userEditedPathRef = React.useRef(false);
-
   React.useEffect(() => {
     if (!startupInfo) return;
     setRecents(startupInfo.recentProjects);
-    if (!userEditedPathRef.current) {
-      setNewName(startupInfo.defaultProjectName);
-      setNewFile(
-        joinDirAndFile(startupInfo.defaultDir, `${startupInfo.defaultProjectName}.rsuite`),
-      );
-    }
     setOpenFile((prev) => {
       if (prev) return prev;
       return startupInfo.recentProjects.find((r) => r.exists)?.filePath ?? "";
     });
   }, [startupInfo]);
-
-  const handleNewNameChange = (nextName: string) => {
-    userEditedPathRef.current = true;
-    setNewName(nextName);
-    const parent = dirOf(newFile, defaultDir);
-    const slug = sanitizeFileSlug(nextName) || defaultName;
-    setNewFile(joinDirAndFile(parent, `${slug}.rsuite`));
-    if (errorMsg) setErrorMsg(null);
-  };
-
-  const handleNewFileChange = (nextPath: string) => {
-    userEditedPathRef.current = true;
-    setNewFile(nextPath);
-    const stem = baseNameNoExt(nextPath);
-    if (stem) setNewName(stem);
-    if (errorMsg) setErrorMsg(null);
-  };
-
-  const handleBrowseNew = async () => {
-    try {
-      const picked = await backend.projectPickFile(
-        "save",
-        sanitizeFileSlug(newName) || defaultName,
-        dirOf(newFile, defaultDir),
-      );
-      if (picked) {
-        const normalized = withProjectExtension(picked);
-        handleNewFileChange(normalized);
-      }
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   const handleBrowseOpen = async () => {
     try {
@@ -133,11 +93,12 @@ export function ProjectStartupScreen({
         setErrorMsg(null);
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      setErrorMsg(projectErrorMessage(err, t));
     }
   };
 
   const handleRemoveRecent = async (filePath: string) => {
+    setErrorMsg(null);
     try {
       const updated = await backend.projectRemoveRecent(filePath);
       setRecents(updated);
@@ -145,8 +106,8 @@ export function ProjectStartupScreen({
       if (openFile === filePath) {
         setOpenFile(updated.find((r) => r.exists)?.filePath ?? "");
       }
-    } catch {
-      /* ignore */
+    } catch (err) {
+      setErrorMsg(projectErrorMessage(err, t));
     }
   };
 
@@ -159,8 +120,7 @@ export function ProjectStartupScreen({
     try {
       await onOpen(request);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setErrorMsg(message === "PROJECT_FILE_EXISTS" ? t("project.exists") : message);
+      setErrorMsg(projectErrorMessage(err, t));
     } finally {
       opening.current = false;
       setBusy(false);
@@ -168,20 +128,20 @@ export function ProjectStartupScreen({
   };
 
   const openSpecificPath = (path: string) =>
-    runOpen(() => backend.projectOpenDisk(path, autoSave, pauseIntercept));
+    runOpen(() => backend.projectOpenDisk(path, autoSaveFor(path), pauseIntercept));
 
   const handleSubmit = () => {
     if (mode === "temporary") return runOpen(() => backend.projectStartTemporary(pauseIntercept));
     if (mode === "open") return openSpecificPath(openFile.trim());
     return runOpen(() => backend.projectCreateDisk(
-      newName.trim() || baseNameNoExt(newFile), newFile.trim(), autoSave, pauseIntercept,
+      file.name.trim() || baseNameNoExt(file.filePath), file.filePath.trim(), autoSave, pauseIntercept,
     ));
   };
 
   const canSubmit =
     !busy &&
     (mode === "temporary" ||
-      (mode === "new" && newFile.trim().length > 0) ||
+      (mode === "new" && file.filePath.trim().length > 0) ||
       (mode === "open" && openFile.trim().length > 0));
 
   const ctaLabel =
@@ -290,7 +250,7 @@ export function ProjectStartupScreen({
                         </Badge>
                       )}
                     </div>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                    <p className="mt-1 break-keep text-xs leading-relaxed text-muted-foreground">
                       {opt.desc}
                     </p>
                   </div>
@@ -299,47 +259,31 @@ export function ProjectStartupScreen({
             })}
           </div>
 
-          {/* Startup Options */}
-          <div className="flex flex-col gap-2.5 border-t border-border pt-3">
-            <span className="text-xs font-semibold text-muted-foreground">
-              {t("project.options")}
-            </span>
-            <label className="flex items-center justify-between gap-2 text-xs text-foreground cursor-pointer select-none">
-              <span>{t("project.pauseIntercept")}</span>
-              <Switch
-                checked={pauseIntercept}
-                onCheckedChange={(v) => setPauseIntercept(Boolean(v))}
-                aria-label={t("project.pauseIntercept")}
-              />
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+            <label htmlFor="rs-start-intercept" className="text-xs font-medium">
+              {t("project.startIntercept")}
             </label>
-            <label
-              className={cn(
-                "flex items-center justify-between gap-2 text-xs select-none",
-                mode === "temporary"
-                  ? "text-muted-foreground cursor-not-allowed"
-                  : "text-foreground cursor-pointer",
-              )}
-            >
-              <span>{t("project.autoSave")}</span>
-              <Switch
-                checked={autoSave}
-                disabled={mode === "temporary"}
-                onCheckedChange={(v) => setAutoSave(Boolean(v))}
-                aria-label={t("project.autoSave")}
-              />
-            </label>
+            <Select value={pauseIntercept ? "off" : "keep"} onValueChange={v => setPauseIntercept(v === "off")}>
+              <SelectTrigger id="rs-start-intercept" className="w-auto">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="keep">{t("project.keepSettings")}</SelectItem>
+                <SelectItem value="off">{t("project.pauseIntercept")}</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
         </div>
 
         {/* Right Detail Surface */}
         <div className="flex min-w-0 flex-auto flex-col overscroll-contain p-5 md:flex-1 md:overflow-y-auto">
-          {errorMsg && (
+          {(errorMsg || startupError) && (
             <div
               role="alert"
               className="mb-4 flex items-start gap-2 rounded-lg border border-[var(--err-border)] bg-[var(--err-bg)] px-3 py-2 text-xs text-[var(--err-fg)]"
             >
               <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="break-all">{errorMsg}</span>
+              <span className="break-all">{errorMsg || projectErrorMessage(startupError, t)}</span>
             </div>
           )}
 
@@ -367,6 +311,11 @@ export function ProjectStartupScreen({
                   )}
                 </div>
 
+                {quickModes.size === 1 && (
+                  <p className="text-xs text-muted-foreground">
+                    {quickModes.has(true) ? t("project.quickResumeAuto") : t("project.quickResumeManual")}
+                  </p>
+                )}
                 {recents.length === 0 ? (
                   <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border px-4 py-8 text-center">
                     <HardDrive className="h-5 w-5 text-muted-foreground" />
@@ -376,7 +325,7 @@ export function ProjectStartupScreen({
                   </div>
                 ) : (
                   <div className="flex flex-col gap-1.5 overflow-y-auto overscroll-contain">
-                    {recents.slice(0, 5).map((item) => (
+                    {quickFiles.map((item) => (
                       <div
                         key={item.filePath}
                         className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2 transition-colors hover:bg-accent/60"
@@ -393,6 +342,12 @@ export function ProjectStartupScreen({
                               <span className="truncate text-xs font-semibold text-foreground">
                                 {item.name}
                               </span>
+                              {quickModes.size > 1 && item.exists && (
+                                <Badge variant="secondary" className="text-xs">
+                                  {autoSaveFor(item.filePath) ? t("project.autoSave")
+                                    : t("project.manualSave", { shortcut: formatShortcut("Mod+S") })}
+                                </Badge>
+                              )}
                               {!item.exists && (
                                 <Badge variant="destructive" className="text-xs">
                                   {t("project.missingFile")}
@@ -427,48 +382,7 @@ export function ProjectStartupScreen({
           {mode === "new" && (
             <div className="flex flex-1 flex-col gap-4">
               <div className="flex flex-col gap-3">
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="rs-new-project-name"
-                    className="text-xs font-semibold text-foreground"
-                  >
-                    {t("project.nameLabel")}
-                  </label>
-                  <Input
-                    id="rs-new-project-name"
-                    value={newName}
-                    onChange={(e) => handleNewNameChange(e.target.value)}
-                    placeholder={t("project.namePlaceholder")}
-                    className="h-8 bg-background"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1.5">
-                  <label
-                    htmlFor="rs-new-project-file"
-                    className="text-xs font-semibold text-foreground"
-                  >
-                    {t("project.fileLabel")}
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id="rs-new-project-file"
-                      value={newFile}
-                      onChange={(e) => handleNewFileChange(e.target.value)}
-                      placeholder={t("project.filePlaceholder")}
-                      className="h-8 flex-1 bg-background font-mono text-xs"
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void handleBrowseNew()}
-                    >
-                      <FolderOpen className="h-3.5 w-3.5" />
-                      <span>{t("project.browse")}</span>
-                    </Button>
-                  </div>
-                </div>
+                <ProjectFileFields prefix="rs-new-project" file={file} onError={setErrorMsg} />
               </div>
 
               <div className="rounded-xl border border-border bg-[var(--chrome)]/50 p-4">
@@ -532,10 +446,8 @@ export function ProjectStartupScreen({
 
       {/* Bottom Action Bar */}
       <div className="flex shrink-0 items-center justify-between gap-3 border-t border-border bg-[var(--chrome)] px-5 py-3">
-        <span className="text-xs text-muted-foreground truncate">
-          {t("project.enterHint")}
-        </span>
-        <div className="flex shrink-0 items-center gap-2">
+        {mode !== "temporary" && <ProjectAutoSave checked={autoSave} onChange={setAutoSave} />}
+        <div className="ms-auto flex shrink-0 items-center gap-2">
           {isSwitcher && onCancel && (
             <Button type="button" variant="outline" size="default" onClick={onCancel}>
               {t("common.cancel")}

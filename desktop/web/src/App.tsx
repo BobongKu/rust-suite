@@ -1,7 +1,7 @@
 import * as React from "react";
 import { backend, isTauri, listenEvent } from "@/bridge/client";
 import { clearEntryDetailCache, fetchEntryDetail } from "@/lib/entryDetailCache";
-import { usePreferences, type ToolTabsMode } from "@/lib/preferences";
+import { usePreferences } from "@/lib/preferences";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import type {
   AlertItem,
@@ -31,7 +31,6 @@ import type {
 } from "@/bridge/types";
 import { createDefaultTcpCodec } from "@/lib/tcpCodecHelpers";
 import { WorkbenchShell, type BottomDrawerTab } from "@/components/workbench/WorkbenchShell";
-import { CommandPalette } from "@/components/workbench/CommandPalette";
 import {
   ProjectSaveAsDialog,
   ProjectStartupScreen,
@@ -41,21 +40,27 @@ import {
   useProjectShortcuts,
 } from "@/features/projects";
 import type { MessageContextActions } from "@/components/workbench/MessageViewer";
-import { ProxyView } from "@/tools/ProxyView";
-import { TcpView } from "@/tools/TcpView";
-import { RepeaterView, type RepeaterTabModel } from "@/tools/RepeaterView";
-import { TargetView } from "@/tools/TargetView";
-import { IntruderView, type IntruderTabModel } from "@/tools/IntruderView";
-import { DecoderView, type DecoderTabModel } from "@/tools/DecoderView";
-import { ComparerView, type ComparerItemModel } from "@/tools/ComparerView";
-import { LoggerView } from "@/tools/LoggerView";
-import { OrganizerView } from "@/tools/OrganizerView";
-import { McpView } from "@/tools/McpView";
+import type { RepeaterTabModel } from "@/tools/RepeaterView";
+import type { IntruderTabModel } from "@/tools/IntruderView";
+import type { DecoderTabModel } from "@/tools/DecoderView";
+import type { ComparerItemModel } from "@/tools/ComparerView";
+import { mergeNoteColors } from "@/features/projects/legacyNoteColors";
+import { afterCollectionRemoval, restoreLocalDocuments, withNoteHighlight, type NoteHighlights } from "@/features/projects/localDocuments";
+import type { SequencerRequestItem } from "@/tools/SequencerAndCollaborator";
 import {
+  ProxyView,
+  TcpView,
+  RepeaterView,
+  TargetView,
+  IntruderView,
+  DecoderView,
+  ComparerView,
+  LoggerView,
+  OrganizerView,
+  McpView,
   CollaboratorView,
   SequencerView,
-  type SequencerRequestItem,
-} from "@/tools/SequencerAndCollaborator";
+} from "@/tools/lazyViews";
 
 const SettingsDialog = React.lazy(() =>
   import("@/features/settings/SettingsDialog").then(({ SettingsDialog }) => ({ default: SettingsDialog })),
@@ -180,7 +185,6 @@ export default function App() {
   );
   const [activeTool, setActiveTool] = React.useState<ToolId>("proxy");
   const [unreadTools, setUnreadTools] = React.useState<Partial<Record<ToolId, boolean>>>({});
-  const [commandOpen, setCommandOpen] = React.useState(false);
   // Defer the settings bundle until first use, then retain the navigation state.
   const [settingsOpen, setSettingsOpen] = React.useState<boolean | null>(null);
   const [settingsPage, setSettingsPage] = React.useState("tools.proxy");
@@ -188,15 +192,8 @@ export default function App() {
 
   const {
     sessionReady, projectEpoch, projectSession, setProjectSession, activate,
-    startupInfo, recentProjects, setRecentProjects, projectSwitcherOpen, setProjectSwitcherOpen,
+    startupInfo, startupError, recentProjects, setRecentProjects, projectSwitcherOpen, setProjectSwitcherOpen,
   } = useProjectSession();
-
-  const cycleToolTabsMode = React.useCallback(() => {
-    const order: ToolTabsMode[] = ["vertical", "text-icon", "text", "icon"];
-    const idx = order.indexOf(prefs.toolTabsMode);
-    const next = order[(idx + 1) % order.length];
-    updatePrefs({ toolTabsMode: next });
-  }, [prefs.toolTabsMode, updatePrefs]);
 
   // Live backend state
   const [proxyStatus, setProxyStatus] = React.useState<ProxyStatusDto>({
@@ -213,6 +210,8 @@ export default function App() {
   const [matchReplaceRules, setMatchReplaceRules] = React.useState<MatchReplaceRuleDto[]>([]);
   const [scopeRules, setScopeRules] = React.useState<ScopeRuleDto[]>([]);
   const [scopeRevision, setScopeRevision] = React.useState(0);
+  const [organizerHighlights, setOrganizerHighlights] = React.useState<NoteHighlights>({});
+  const noteProject = React.useRef(0);
   const [organizerItems, setOrganizerItems] = React.useState<OrganizerItemDto[]>([]);
   const [alerts, setAlerts] = React.useState<AlertItem[]>([]);
   const [issues, setIssues] = React.useState<IssueItem[]>([]);
@@ -419,6 +418,7 @@ export default function App() {
       decoderTabs,
       activeDecId,
       comparerItems,
+      organizerHighlights,
       sequencerRequests,
     };
   }, [
@@ -430,6 +430,7 @@ export default function App() {
     decoderTabs,
     activeDecId,
     comparerItems,
+    organizerHighlights,
     sequencerRequests,
   ]);
 
@@ -507,6 +508,10 @@ export default function App() {
 
   const applyWorkspaceSnapshot = React.useCallback(
     (ws: Record<string, unknown> | null) => {
+      const local = restoreLocalDocuments(ws);
+      setOrganizerHighlights(local.organizerHighlights);
+      setComparerItems(local.comparerItems);
+      cmpSeq.current = local.lastId;
       if (!ws || typeof ws !== "object") {
         const defaultRep = makeDefaultRepeaterTabs();
         const defaultInt = makeDefaultIntruderTabs();
@@ -527,8 +532,6 @@ export default function App() {
         ]);
         setActiveDecId("dec-1");
         decSeq.current = 1;
-        setComparerItems([]);
-        cmpSeq.current = 0;
         setSequencerRequests([]);
         seqReqCounter.current = 0;
         return;
@@ -567,11 +570,6 @@ export default function App() {
             : tabs[0].id,
         );
       }
-      if (Array.isArray(ws.comparerItems)) {
-        const items = ws.comparerItems as ComparerItemModel[];
-        setComparerItems(items);
-        cmpSeq.current = items.reduce((m, it) => Math.max(m, it.id), 0);
-      }
       if (Array.isArray(ws.sequencerRequests)) {
         const reqs = ws.sequencerRequests as SequencerRequestItem[];
         setSequencerRequests(reqs);
@@ -585,11 +583,7 @@ export default function App() {
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!sessionReady || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setCommandOpen((o) => !o);
-        return;
-      }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key === ",") {
         e.preventDefault();
         setSettingsOpen(true);
@@ -622,6 +616,7 @@ export default function App() {
 
   // Initial load + live Tauri events + periodic memory poll
   const refreshAll = React.useCallback(async () => {
+    const notesEpoch = noteProject.current;
     const [
       st,
       hist,
@@ -670,7 +665,7 @@ export default function App() {
     setInterceptQueue(q);
     setMatchReplaceRules(mr);
     setScopeRules(sc);
-    setOrganizerItems(org);
+    if (notesEpoch === noteProject.current) setOrganizerItems(org);
     setAlerts(al);
     setIssues(iss);
     setMemory(mem);
@@ -992,6 +987,8 @@ export default function App() {
     (result: ProjectOpenResultDto) => {
       resetLiveBatches();
       clearEntryDetailCache();
+      noteProject.current += 1;
+      setOrganizerItems([]);
       activate(result);
       applyWorkspaceSnapshot(result.workspaceState);
       void refreshAll();
@@ -1018,8 +1015,14 @@ export default function App() {
   const { save: handleSaveProject, saving: savingProject, changeSaveAs: setSaveAsOpen } = persistence;
   useProjectShortcuts(sessionReady, handleSaveProject, setSaveAsOpen);
 
-  const handleOpenRecentProject = (filePath: string) =>
-    persistence.open(() => backend.projectOpenDisk(filePath, true, false)).catch(persistence.showError);
+  const handleOpenRecentProject = (filePath: string) => {
+    const autoSave = recentProjects.find(item => item.filePath === filePath)?.autoSave ?? false;
+    return persistence.open(() => backend.projectOpenDisk(filePath, autoSave, false)).catch(persistence.showError);
+  };
+
+  const markOrganizerEdited = () => {
+    setProjectSession(prev => prev ? { ...prev, dirty: true } : prev);
+  };
 
   const handleOpenProjectSwitcher = () => setProjectSwitcherOpen(true);
 
@@ -1263,6 +1266,7 @@ export default function App() {
                 responseRaw,
               })
               .then((added) => {
+                markOrganizerEdited();
                 setOrganizerItems((prev) => [added, ...prev]);
                 setUnreadTools((prev) => ({ ...prev, organizer: activeToolRef.current !== "organizer" }));
               });
@@ -1321,6 +1325,7 @@ export default function App() {
     return (
       <ProjectStartupScreen
         startupInfo={startupInfo}
+        startupError={startupError}
         dark={dark}
         onToggleTheme={toggleTheme}
         onOpen={persistence.open}
@@ -1349,7 +1354,6 @@ export default function App() {
         unreadTools={unreadTools}
         dark={dark}
         onToggleTheme={toggleTheme}
-        onOpenCommand={() => setCommandOpen(true)}
         onLaunchBrowser={handleLaunchBrowser}
         onOpenSettings={openSettings}
         projectSession={projectSession}
@@ -1393,6 +1397,7 @@ export default function App() {
 
         {activeTool === "tcp" && (
           <TcpView
+            certificateTrusted={mcpStatus.osCaTrustSupported ? mcpStatus.caTrustedInOs : undefined}
             status={tcpStatus}
             listeners={tcpListeners}
             packets={tcpPackets}
@@ -1541,6 +1546,7 @@ export default function App() {
 
         {activeTool === "comparer" && (
           <ComparerView
+            key={projectEpoch}
             items={comparerItems}
             onAddItem={(label, data) => {
               cmpSeq.current += 1;
@@ -1568,8 +1574,24 @@ export default function App() {
 
         {activeTool === "organizer" && (
           <OrganizerView
+            key={projectEpoch}
             items={organizerItems}
+            highlights={organizerHighlights}
+            onImportColors={selected => {
+              if (persistence.canEditProject()) {
+                setOrganizerHighlights(prev => mergeNoteColors(prev, selected));
+              }
+            }}
+            setItemHighlight={(id, color) => {
+              setOrganizerHighlights(prev => withNoteHighlight(prev, id, color));
+            }}
+            onCollectionsChanged={removed => {
+              if (!persistence.canEditProject()) return;
+              markOrganizerEdited();
+              if (removed) setOrganizerItems(prev => afterCollectionRemoval(prev, removed));
+            }}
             onUpdateItem={(id, patch) => {
+              markOrganizerEdited();
               setOrganizerItems((prev) =>
                 prev.map((i) => (i.id === id ? { ...i, ...patch } : i)),
               );
@@ -1580,8 +1602,14 @@ export default function App() {
               });
             }}
             onDeleteItem={(id) => {
-              setOrganizerItems((prev) => prev.filter((i) => i.id !== id));
-              void backend.deleteOrganizer(id);
+              // The five-second Undo timer can outlive its original project.
+              if (!persistence.canEditProject()) return;
+              void backend.deleteOrganizer(id).then(() => {
+                if (!persistence.canEditProject()) return;
+                markOrganizerEdited();
+                setOrganizerHighlights(prev => withNoteHighlight(prev, id, null));
+                setOrganizerItems(prev => prev.filter(item => item.id !== id));
+              }).catch(persistence.showError);
             }}
             makeContextActions={makeOrganizerContextActions}
             onOpenSettings={openSettings}
@@ -1615,26 +1643,11 @@ export default function App() {
         )}
       </WorkbenchShell>
 
-      <CommandPalette
-        open={commandOpen}
-        onOpenChange={setCommandOpen}
-        onSelectTool={selectTool}
-        onLaunchBrowser={handleLaunchBrowser}
-        onOpenSettings={openSettings}
-        onOpenEventLog={() => setBottomDrawer("events")}
-        onCycleToolTabsMode={cycleToolTabsMode}
-        toolTabsMode={prefs.toolTabsMode}
-        dark={dark}
-        onToggleTheme={toggleTheme}
-        onSaveProject={() => void handleSaveProject()}
-        onOpenSaveAs={() => setSaveAsOpen(true)}
-        onOpenProjectSwitcher={handleOpenProjectSwitcher}
-      />
-
       {projectSwitcherOpen && (
         <ProjectStartupScreen
           isSwitcher
           startupInfo={startupInfo}
+          startupError={startupError}
           dark={dark}
           onToggleTheme={toggleTheme}
           onOpen={persistence.open}
@@ -1652,6 +1665,7 @@ export default function App() {
             ? projectSession.name
             : startupInfo?.defaultProjectName || "rust-suite-session"
         }
+        sourcePath={projectSession?.filePath}
         initialAutoSave={projectSession?.autoSave ?? true}
         onSave={persistence.saveAs}
       />

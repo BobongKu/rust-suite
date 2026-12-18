@@ -92,6 +92,30 @@ fn lz4_compress(raw: &[u8]) -> Vec<u8> {
     lz4_flex::compress_prepend_size(raw)
 }
 
+/// Organizer edits live in the open document until a successful save. The
+/// complete table belongs to the same transaction as the document metadata.
+#[derive(Default)]
+pub(crate) struct OrganizerSnapshot(Vec<(u64, Vec<u8>)>);
+
+impl OrganizerSnapshot {
+    pub fn encode(items: impl Iterator<Item = SavedOrganizerRecord>) -> Result<Self, String> {
+        items
+            .map(|item| Ok((item.id, encode_metadata(&item)?)))
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    fn write_to(&self, table: &mut redb::Table<'_, u64, &[u8]>) -> Result<(), String> {
+        table.retain(|_, _| false).map_err(|e| e.to_string())?;
+        for (id, data) in &self.0 {
+            table
+                .insert(*id, data.as_slice())
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
 fn encode_metadata(value: &impl Serialize) -> Result<Vec<u8>, String> {
     let json = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     if json.len() > MAX_DECOMPRESSED_META_BLOB {
@@ -653,16 +677,27 @@ impl ProjectDbSession {
         &self,
         header: &ProjectDbHeader,
         state: &ProjectDbStateSnapshot,
+        organizer: OrganizerSnapshot,
     ) -> Result<u64, String> {
+        self.enqueue_state(header, state, organizer)?;
+        self.flush()
+    }
+
+    fn enqueue_state(
+        &self,
+        header: &ProjectDbHeader,
+        state: &ProjectDbStateSnapshot,
+        organizer: OrganizerSnapshot,
+    ) -> Result<(), String> {
         let header_lz4 = encode_metadata(header)?;
         let state_lz4 = encode_metadata(state)?;
         self.tx
             .send(DbWriteOp::SaveState {
                 header_lz4,
                 state_lz4,
+                organizer,
             })
-            .map_err(|_| "Project DB writer thread stopped".to_string())?;
-        self.flush()
+            .map_err(|_| "Project DB writer thread stopped".to_string())
     }
 
     pub fn flush(&self) -> Result<u64, String> {

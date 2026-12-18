@@ -45,18 +45,21 @@ pub(super) fn save_project_locked(
         updated_at: now,
     };
     let state_snap = build_project_db_state_snapshot(state, false);
+    let organizer = super::snapshot::snapshot_organizer(state)?;
     let entry_count = sync_live_stores_to_db(state);
 
     let active = state.project_db.active();
     let file_size = if !active.is_temp() && same_path(active.path(), path) {
-        // Fast path: live traffic is already incrementally persisted in `redb`; only flush
-        // lightweight header + state snapshot (~2-5ms even at 50,000+ entries).
-        active.save_state_and_flush(&header, &state_snap)?
+        // Commit document metadata and notes together to the current file.
+        active.save_state_and_flush(&header, &state_snap, organizer)?
     } else {
-        let (next, size) =
-            state
-                .project_db
-                .export_and_switch(path, &header, &state_snap, overwrite)?;
+        let (next, size) = state.project_db.export_and_switch(
+            path,
+            &header,
+            &state_snap,
+            &organizer,
+            overwrite,
+        )?;
         rebind_all_entries_to_session(state, &next);
         active.shutdown_writer();
         size
@@ -80,7 +83,13 @@ pub(super) fn save_project_locked(
     let store_path = recent_store
         .map(|p| p.to_path_buf())
         .unwrap_or_else(recent_projects_store_path);
-    record_recent_entry_in(&store_path, &display_name, &canonical, entry_count);
+    record_recent_entry_in(
+        &store_path,
+        &display_name,
+        &canonical,
+        entry_count,
+        auto_save,
+    );
     Ok(current_session_dto(state))
 }
 

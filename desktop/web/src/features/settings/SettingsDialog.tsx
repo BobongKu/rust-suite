@@ -49,6 +49,7 @@ export function SettingsDialog({
   React.useEffect(() => {
     if (!open) {
       setFontChooserOpen(false);
+      setHotkeyQuery("");
       return;
     }
     setSelected(normalizePage(initialPage));
@@ -73,7 +74,7 @@ export function SettingsDialog({
     ),
     "ui.hotkeys": <HotkeySettings hotkeyQuery={hotkeyQuery} setHotkeyQuery={setHotkeyQuery} />,
     "ui.display": (
-      <DisplaySettings onChooseFont={() => chooseFont("ui")} onCharsetChanged={onCharsetChanged} />
+      <DisplaySettings onChooseFont={() => chooseFont("ui")} />
     ),
   };
 

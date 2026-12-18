@@ -7,7 +7,7 @@
 
 Rust Suite uses a quiet three-step layered tonal surface model across all 8 built-in palettes (3 light + 5 dark):
 
-1. **Outer Shell (`--sidebar`)**: Top 40px integrated OS titlebar & command bar (macOS native `Overlay` traffic lights with fullscreen-aware left clearance; Windows/Linux frameless `WindowControls` flush top-right; `data-tauri-drag-region` drag strip; OS theme sync), left collapsible tool rail, bottom 28px status bar.
+1. **Outer Shell (`--sidebar`)**: Top 40px integrated OS titlebar with project save status (macOS native `Overlay` traffic lights with fullscreen-aware left clearance; Windows/Linux frameless `WindowControls` flush top-right; `data-tauri-drag-region` drag strip; OS theme sync), left collapsible tool rail, bottom 28px status bar.
 2. **Inset Workspace Canvas (`--background` / `--card`)**: Elevated rounded-xl inset container hosting the active tool.
 3. **Structured Chrome (`--chrome`)**: 40px top tool headers (`ToolHeader`, `SubTabStrip`, `DynamicTabStrip`), 36px pane headers, modal headers/footers, and `RightRailDock`.
 
@@ -68,4 +68,4 @@ Authoritative tokens live in `desktop/web/src/index.css` and synchronize with `d
 
 - All visible copy, empty states, error messages, and accessible names live in `desktop/web/src/lib/i18n/en.ts` and `ko.ts` in strict 1:1 key parity.
 - Canonical KO glossary: `타겟`, `드롭` (Drop) vs `차단` (Block), `히스토리 비우기`, `~로 전송`, `쿠키`, `메모`.
-- Render keyboard shortcuts through `formatShortcut("Mod+K")` in `desktop/web/src/lib/platform.ts` (`Cmd`/`Opt` on macOS, `Ctrl`/`Alt` on Windows/Linux).
+- Render keyboard shortcuts through `formatShortcut("Mod+S")` in `desktop/web/src/lib/platform.ts` (`Cmd`/`Opt` on macOS, `Ctrl`/`Alt` on Windows/Linux).

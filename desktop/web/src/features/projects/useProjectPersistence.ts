@@ -1,4 +1,5 @@
 import * as React from "react";
+import { projectErrorMessage } from "./errors";
 import { backend } from "@/bridge/client";
 import type { ProjectOpenResultDto, ProjectSessionDto, RecentProjectDto } from "@/bridge/types";
 import { useI18n } from "@/lib/i18n";
@@ -28,14 +29,35 @@ export function useProjectPersistence(options: Options) {
   const latest = React.useRef(options);
   const lastSaved = React.useRef(snapshot);
   const activeEpoch = React.useRef(epoch);
+  const synced = React.useRef(snapshot);
   const leaving = React.useRef(false);
-  const pendingSave = React.useRef<Promise<void> | null>(null);
+  const pendingSave = React.useRef<Promise<ProjectSessionDto | null> | null>(null);
+  const saveRevision = React.useRef(0);
   const choice = React.useRef<((value: Choice) => void) | null>(null);
   const promote = React.useRef<((saved: boolean) => void) | null>(null);
 
   React.useLayoutEffect(() => {
     latest.current = options;
   });
+
+  // A WebView can leave before the debounce fires. Normal window closes
+  // await persist() below, while page teardown can only send a final snapshot.
+  React.useEffect(() => {
+    const syncBeforeExit = () => {
+      const current = latest.current;
+      if (!current.ready || current.session?.mode !== "disk" || !current.session.autoSave ||
+          current.epoch !== activeEpoch.current || current.snapshot === lastSaved.current ||
+          current.snapshot === synced.current || leaving.current) return;
+      const version = current.snapshot;
+      synced.current = version;
+      void backend.projectSyncWorkspace(version()).catch(err => current.notify("project", String(err)));
+    };
+    window.addEventListener("pagehide", syncBeforeExit);
+    return () => {
+      window.removeEventListener("pagehide", syncBeforeExit);
+      syncBeforeExit();
+    };
+  }, []);
 
   // A memoized snapshot builder identifies the exact edit included in a save.
   // A later edit must stay dirty even if the first save completes afterwards.
@@ -49,7 +71,9 @@ export function useProjectPersistence(options: Options) {
     setSession(prev => prev && !prev.dirty ? { ...prev, dirty: true } : prev);
     const timer = window.setTimeout(() => {
       if (lastSaved.current === snapshot || leaving.current || latest.current.epoch !== epoch) return;
-      void backend.projectSyncWorkspace(snapshot()).catch(err => notify("project", String(err)));
+      void backend.projectSyncWorkspace(snapshot()).then(() => {
+        if (latest.current.snapshot === snapshot) synced.current = snapshot;
+      }).catch(err => notify("project", String(err)));
     }, 900);
     return () => window.clearTimeout(timer);
   }, [ready, epoch, snapshot, setSession, notify]);
@@ -57,6 +81,7 @@ export function useProjectPersistence(options: Options) {
   const persist = React.useCallback((as?: {name: string; path: string; autoSave: boolean; overwrite: boolean}) => {
     if (pendingSave.current) return Promise.reject(new Error(t("project.saving")));
     const { snapshot: version, session } = latest.current;
+    saveRevision.current++;
     setSaving(true);
     const save = async () => {
       const result = as
@@ -69,6 +94,7 @@ export function useProjectPersistence(options: Options) {
       }));
       if (result.recentProjects) latest.current.setRecents(result.recentProjects);
       setError("");
+      return session;
     };
     pendingSave.current = save().finally(() => {
       pendingSave.current = null;
@@ -78,37 +104,47 @@ export function useProjectPersistence(options: Options) {
   }, [setSession, t]);
 
   const showError = React.useCallback((err: unknown) => {
-    const message = err instanceof Error ? err.message : String(err);
+    const message = projectErrorMessage(err, t);
     notify("project", message);
     setError(message);
-  }, [notify]);
+  }, [notify, t]);
 
   React.useEffect(() => {
     if (!ready) return;
     const timer = window.setInterval(() => {
       const cur = latest.current.session;
-      if (cur?.mode !== "disk" || !cur.autoSave || !cur.dirty || leaving.current || pendingSave.current) return;
+      if (cur?.mode !== "disk" || !cur.autoSave || !cur.dirty || leaving.current || pendingSave.current || saveAsOpen) return;
       void persist().catch(showError);
     }, 30000);
     return () => window.clearInterval(timer);
-  }, [ready, epoch, persist, showError]);
+  }, [ready, epoch, persist, showError, saveAsOpen]);
 
   const save = React.useCallback(async () => {
-    if (leaving.current || pendingSave.current) return;
+    if (saveAsOpen || leaving.current || pendingSave.current) return;
     if (latest.current.session?.mode !== "disk") {
       setSaveAsOpen(true);
       return;
     }
+    const savedEpoch = latest.current.epoch;
     try {
       await persist();
-      notify("project", t("project.saved"));
-      const savedEpoch = latest.current.epoch;
-      const info = await backend.projectStartupInfo();
-      if (latest.current.epoch === savedEpoch) latest.current.setRecents(info.recentProjects);
     } catch (err) {
       showError(err);
+      return;
     }
-  }, [notify, persist, showError, t]);
+    notify("project", t("project.saved"));
+    const revision = saveRevision.current;
+    try {
+      const info = await backend.projectStartupInfo();
+      if (latest.current.epoch === savedEpoch && saveRevision.current === revision) {
+        if (info.recentProjectsError) notify("project", projectErrorMessage(info.recentProjectsError, t));
+        else latest.current.setRecents(info.recentProjects);
+      }
+    } catch (err) {
+      // A metadata refresh failure cannot invalidate a completed write.
+      notify("project", err instanceof Error ? err.message : String(err));
+    }
+  }, [notify, persist, saveAsOpen, showError, t]);
 
   const saveAs = async (name: string, path: string, autoSave: boolean, overwrite: boolean) => {
     await persist({ name, path, autoSave, overwrite });
@@ -137,11 +173,13 @@ export function useProjectPersistence(options: Options) {
     if (leaving.current || saveAsOpen) return false;
     leaving.current = true;
     try {
-      if (pendingSave.current) await pendingSave.current;
+      const savedSession = pendingSave.current ? await pendingSave.current : null;
       const { session: cur } = latest.current;
+      // React may still expose the dirty session used by the completed save.
+      const unsaved = (cur?.dirty && cur !== savedSession) || lastSaved.current !== latest.current.snapshot;
       if (cur?.mode === "disk" && cur.autoSave) {
-        await persist();
-      } else if (cur && (cur.dirty || lastSaved.current !== latest.current.snapshot)) {
+        if (unsaved) await persist();
+      } else if (cur && unsaved) {
         const action = await new Promise<Choice>(resolve => {
           choice.current = resolve;
           setPromptOpen(true);
@@ -180,5 +218,8 @@ export function useProjectPersistence(options: Options) {
   useWindowClose(ready, leave, showError);
 
   const prompt = { open: promptOpen || !!error, error, onAnswer: answer };
-  return { open, save, saving, saveAs, saveAsOpen, changeSaveAs, prompt, showError };
+  const canEditProject = React.useCallback(
+    () => !leaving.current && latest.current.epoch === epoch, [epoch],
+  );
+  return { open, save, saving, saveAs, saveAsOpen, changeSaveAs, prompt, showError, canEditProject };
 }

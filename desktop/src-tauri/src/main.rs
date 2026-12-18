@@ -53,6 +53,7 @@ mod attack_surface;
 mod browser_cdp;
 mod browser_home;
 mod desktop_settings;
+mod document_text;
 mod fonts;
 mod mcp;
 mod platform_proxy;
@@ -8511,9 +8512,9 @@ fn reverse_transform(data: &[u8], mode: &str) -> Vec<u8> {
         }
         "lines" => {
             let txt = String::from_utf8_lossy(data);
-            let mut lines: Vec<&str> = txt.split('\n').collect();
-            lines.reverse();
-            lines.join("\n").into_bytes()
+            let mut lines = document_text::Lines::new(&txt);
+            lines.rows.reverse();
+            lines.render().into_bytes()
         }
         _ => {
             let txt = String::from_utf8_lossy(data);
@@ -8716,34 +8717,20 @@ fn split_join_str(input: &str, split_delim: &str, join_delim: &str) -> String {
 
 fn sort_unique_str(input: &str, mode: &str) -> String {
     match mode.trim().to_ascii_lowercase().as_str() {
-        "line_count" => {
-            if input.is_empty() {
-                "0".to_string()
-            } else {
-                input.lines().count().to_string()
-            }
-        }
+        "line_count" => document_text::line_count(input).to_string(),
         "word_count" => input.split_whitespace().count().to_string(),
         "char_count" => input.chars().count().to_string(),
-        "sort_desc" => {
-            let mut lines: Vec<&str> = input.split('\n').collect();
-            lines.sort_by(|a, b| b.cmp(a));
-            lines.join("\n")
-        }
-        "unique" | "dedupe" => {
-            let mut seen = HashSet::new();
-            let mut out = Vec::new();
-            for line in input.split('\n') {
-                if seen.insert(line) {
-                    out.push(line);
-                }
-            }
-            out.join("\n")
-        }
         _ => {
-            let mut lines: Vec<&str> = input.split('\n').collect();
-            lines.sort();
-            lines.join("\n")
+            let mut lines = document_text::Lines::new(input);
+            match mode.trim().to_ascii_lowercase().as_str() {
+                "sort_desc" => lines.rows.sort_by(|a, b| b.cmp(a)),
+                "unique" | "dedupe" => {
+                    let mut seen = HashSet::new();
+                    lines.rows.retain(|line| seen.insert(*line));
+                }
+                _ => lines.rows.sort(),
+            }
+            lines.render()
         }
     }
 }
@@ -8760,13 +8747,10 @@ fn slice_transform(data: &[u8], start: i32, length: Option<usize>, unit: &str) -
     match unit.trim().to_ascii_lowercase().as_str() {
         "lines" => {
             let txt = String::from_utf8_lossy(data);
-            let lines: Vec<&str> = txt.split('\n').collect();
-            let s = resolve_start(lines.len());
-            let end = match length {
-                Some(len) => s.saturating_add(len).min(lines.len()),
-                None => lines.len(),
-            };
-            lines[s..end].join("\n").into_bytes()
+            let mut lines = document_text::Lines::new(&txt);
+            let from = resolve_start(lines.rows.len());
+            lines.select(from, length);
+            lines.render().into_bytes()
         }
         "bytes" => {
             let s = resolve_start(data.len());
@@ -9141,11 +9125,14 @@ fn normalize_op_name(fmt: &str) -> String {
 
 #[tauri::command]
 fn decoder_pipeline(input: String, steps: Vec<DecoderStepDto>) -> String {
+    let mut output_millis = None;
     let mut data = input.into_bytes();
     for step in steps {
         if !step.enabled {
             continue;
         }
+        // A direct date round trip preserves its unit even before September 2001.
+        let input_millis = output_millis.take();
         let kind = step.kind.trim().to_ascii_lowercase();
         let raw_op = step
             .op
@@ -10167,8 +10154,7 @@ fn decoder_pipeline(input: String, steps: Vec<DecoderStepDto>) -> String {
                 let from_enc = lookup_encoding(&from_cs).unwrap_or(encoding_rs::UTF_8);
                 let to_enc = lookup_encoding(&to_cs).unwrap_or(encoding_rs::UTF_8);
                 let (decoded, _, _) = from_enc.decode(&data);
-                let (encoded, _, _) = to_enc.encode(&decoded);
-                data = encoded.into_owned();
+                data = document_text::encode(&decoded, to_enc);
             } else {
                 let enc = lookup_encoding(fmt).unwrap_or(encoding_rs::EUC_KR);
                 if is_decode {
@@ -10176,8 +10162,7 @@ fn decoder_pipeline(input: String, steps: Vec<DecoderStepDto>) -> String {
                     data = decoded.into_owned().into_bytes();
                 } else {
                     let txt = String::from_utf8_lossy(&data);
-                    let (encoded, _, _) = enc.encode(&txt);
-                    data = encoded.into_owned();
+                    data = document_text::encode(&txt, enc);
                 }
             }
             continue;
@@ -10319,9 +10304,10 @@ fn decoder_pipeline(input: String, steps: Vec<DecoderStepDto>) -> String {
                     });
                 match parsed {
                     Ok(dt) => {
-                        let out = if mode.eq_ignore_ascii_case("to_unix_ms")
-                            || mode.eq_ignore_ascii_case("ms")
-                        {
+                        let millis = mode.eq_ignore_ascii_case("to_unix_ms")
+                            || mode.eq_ignore_ascii_case("ms");
+                        output_millis = Some(millis);
+                        let out = if millis {
                             dt.timestamp_millis().to_string()
                         } else {
                             dt.timestamp().to_string()
@@ -10333,7 +10319,12 @@ fn decoder_pipeline(input: String, steps: Vec<DecoderStepDto>) -> String {
             } else {
                 match txt_full.parse::<i64>() {
                     Ok(n) => {
-                        let is_ms = n.abs() >= 1_000_000_000_000;
+                        let unit = step_param_str(&step, step.unit.as_deref(), &["unit"]);
+                        let is_ms = match unit.as_deref() {
+                            Some("ms") => true,
+                            Some("s") => false,
+                            _ => input_millis.unwrap_or(n.unsigned_abs() >= 1_000_000_000_000),
+                        };
                         let dt_opt = if is_ms {
                             DateTime::<Utc>::from_timestamp_millis(n)
                         } else {
@@ -10857,7 +10848,7 @@ fn decoder_smart_decode(input: String) -> SmartDecodeDto {
 
 #[tauri::command]
 fn comparer_diff(left: String, right: String, words: bool) -> Vec<DiffBlockDto> {
-    Diff::compare(left.as_bytes(), right.as_bytes(), words)
+    Diff::compare_text(&left, &right, words)
         .into_iter()
         .map(|b| DiffBlockDto {
             kind: match b.kind() {
@@ -11203,12 +11194,6 @@ fn ensure_collection_registered(state: &AppState, name: &str) {
     let mut cols = state.organizer_collections.write().unwrap();
     if !cols.iter().any(|c| c.eq_ignore_ascii_case(trimmed)) {
         cols.push(trimmed.to_string());
-        if let Ok(json) = serde_json::to_string(&*cols) {
-            state
-                .ctx
-                .settings()
-                .set("organizer.collections.json", &json);
-        }
     }
 }
 
@@ -11227,6 +11212,9 @@ fn organizer_collection_create(
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<Vec<String>, String> {
+    let _guard = project::PROJECT_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let trimmed = name.trim().to_string();
     if trimmed.is_empty() {
         return Err("Collection name cannot be empty".to_string());
@@ -11234,12 +11222,7 @@ fn organizer_collection_create(
     let mut cols = state.organizer_collections.write().unwrap();
     if !cols.iter().any(|c| c.eq_ignore_ascii_case(&trimmed)) {
         cols.push(trimmed);
-        if let Ok(json) = serde_json::to_string(&*cols) {
-            state
-                .ctx
-                .settings()
-                .set("organizer.collections.json", &json);
-        }
+        project::mark_project_dirty(&state);
     }
     Ok(cols.clone())
 }
@@ -11249,22 +11232,24 @@ fn organizer_collection_delete(
     state: State<'_, Arc<AppState>>,
     name: String,
 ) -> Result<Vec<String>, String> {
+    let _guard = project::PROJECT_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let trimmed = name.trim();
     if trimmed.eq_ignore_ascii_case("Inbox") {
         return Err("Cannot delete the default Inbox collection".to_string());
     }
     let updated_cols = {
         let mut cols = state.organizer_collections.write().unwrap();
+        let count = cols.len();
         cols.retain(|c| !c.eq_ignore_ascii_case(trimmed));
+        if cols.len() == count {
+            return Ok(cols.clone());
+        }
         if !cols.iter().any(|c| c == "Inbox") {
             cols.insert(0, "Inbox".to_string());
         }
-        if let Ok(json) = serde_json::to_string(&*cols) {
-            state
-                .ctx
-                .settings()
-                .set("organizer.collections.json", &json);
-        }
+
         cols.clone()
     };
     {
@@ -11301,6 +11286,7 @@ fn organizer_collection_delete(
             }
         }
     }
+    project::mark_project_dirty(&state);
     Ok(updated_cols)
 }
 
@@ -11310,34 +11296,7 @@ fn organizer_item_set_collection(
     id: u64,
     collection: String,
 ) -> Option<OrganizerItemDto> {
-    let target = if collection.trim().is_empty() {
-        "Inbox".to_string()
-    } else {
-        collection.trim().to_string()
-    };
-    ensure_collection_registered(&state, &target);
-    state
-        .organizer_item_collection
-        .write()
-        .unwrap()
-        .insert(id, target.clone());
-    let mut idx = state.organizer_index.lock().unwrap();
-    let pos = idx.iter().position(|(eid, _)| *eid == id)?;
-    let old = Arc::clone(&idx[pos].1);
-    let mut updated = OrganizerItem::new();
-    updated.collection = Some(target);
-    updated.source_tool = old.source_tool.clone();
-    updated.status = old.status.clone();
-    updated.notes = old.notes.clone();
-    updated.service = old.service.clone();
-    updated.request = old.request.as_ref().map(|r| r.copy());
-    updated.response = old.response.as_ref().map(|r| r.copy());
-    updated.time = old.time;
-    let new_arc = Arc::new(updated);
-    state.ctx.organizer().remove(&old);
-    state.ctx.organizer().add(&new_arc);
-    idx[pos].1 = Arc::clone(&new_arc);
-    Some(organizer_item_to_dto(id, &state, &new_arc))
+    organizer_update(state, id, Some(collection), None, None)
 }
 
 #[tauri::command]
@@ -11351,6 +11310,9 @@ fn organizer_list(state: State<'_, Arc<AppState>>) -> Vec<OrganizerItemDto> {
 
 #[tauri::command]
 fn organizer_add(state: State<'_, Arc<AppState>>, item: NewOrganizerItemDto) -> OrganizerItemDto {
+    let _guard = project::PROJECT_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -11384,8 +11346,7 @@ fn organizer_add(state: State<'_, Arc<AppState>>, item: NewOrganizerItemDto) -> 
         .lock()
         .unwrap()
         .push((id, Arc::clone(&arc)));
-    let rec = project::organizer_item_to_saved_record(&state, id, &arc);
-    state.project_db.put_organizer_item(&rec);
+    project::mark_project_dirty(&state);
     organizer_item_to_dto(id, &state, &arc)
 }
 
@@ -11397,6 +11358,11 @@ fn organizer_update(
     status: Option<String>,
     notes: Option<String>,
 ) -> Option<OrganizerItemDto> {
+    let _guard = project::PROJECT_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let mut idx = state.organizer_index.lock().unwrap();
+    let pos = idx.iter().position(|(eid, _)| *eid == id)?;
     let next_col = collection.map(|c| {
         if c.trim().is_empty() {
             "Inbox".to_string()
@@ -11412,8 +11378,6 @@ fn organizer_update(
             .unwrap()
             .insert(id, c.clone());
     }
-    let mut idx = state.organizer_index.lock().unwrap();
-    let pos = idx.iter().position(|(eid, _)| *eid == id)?;
     let old = Arc::clone(&idx[pos].1);
     let mut updated = OrganizerItem::new();
     updated.collection = next_col.or_else(|| old.collection.clone());
@@ -11429,21 +11393,23 @@ fn organizer_update(
     state.ctx.organizer().add(&new_arc);
     idx[pos].1 = Arc::clone(&new_arc);
     drop(idx);
-    let rec = project::organizer_item_to_saved_record(&state, id, &new_arc);
-    state.project_db.put_organizer_item(&rec);
+    project::mark_project_dirty(&state);
     Some(organizer_item_to_dto(id, &state, &new_arc))
 }
 
 #[tauri::command]
 fn organizer_delete(state: State<'_, Arc<AppState>>, id: u64) {
-    state.organizer_item_collection.write().unwrap().remove(&id);
+    let _guard = project::PROJECT_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut idx = state.organizer_index.lock().unwrap();
     if let Some(pos) = idx.iter().position(|(eid, _)| *eid == id) {
         let (_, old) = idx.remove(pos);
+        drop(idx);
+        state.organizer_item_collection.write().unwrap().remove(&id);
         state.ctx.organizer().remove(&old);
+        project::mark_project_dirty(&state);
     }
-    drop(idx);
-    state.project_db.delete_organizer_item(id);
 }
 
 // ---- Settings, Alerts, Issues, Memory ----
@@ -12019,7 +11985,10 @@ fn main() {
 
     let state_for_exit = Arc::clone(&state);
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = project::quit::with_quit_menu(builder);
+    builder
         .manage(Arc::clone(&state))
         .setup(move |app| {
             #[cfg(any(unix, target_os = "windows"))]
@@ -12351,6 +12320,50 @@ mod tests {
             op: Some(op.to_string()),
             params: Some(params),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn desktop_documents_preserve_dates_lines_and_unicode() {
+        assert_eq!(sort_unique_str("하나\r둘\r\n셋\n", "line_count"), "3");
+        let date = "2000-01-01T00:00:00.000Z";
+        let millis = mk_step(
+            "encode",
+            "unix_timestamp",
+            serde_json::json!({"mode":"to_unix_ms"}),
+        );
+        let iso = mk_step(
+            "decode",
+            "unix_timestamp",
+            serde_json::json!({"mode":"iso_only"}),
+        );
+        assert_eq!(decoder_pipeline(date.into(), vec![millis, iso]), date);
+        let unit = mk_step(
+            "decode",
+            "unix_timestamp",
+            serde_json::json!({"mode":"iso_only","unit":"ms"}),
+        );
+        assert_eq!(decoder_pipeline("946684800000".into(), vec![unit]), date);
+        let unique = mk_step(
+            "transform",
+            "sort_unique",
+            serde_json::json!({"mode":"unique"}),
+        );
+        assert_eq!(
+            decoder_pipeline("가\r\n나\r\n가".into(), vec![unique]),
+            "가\r\n나"
+        );
+        for words in [false, true] {
+            let blocks = comparer_diff("서울 🙂".into(), "서울 🌷".into(), words);
+            assert_eq!(
+                blocks.iter().map(|b| b.left.as_str()).collect::<String>(),
+                "서울 🙂"
+            );
+            assert_eq!(
+                blocks.iter().map(|b| b.right.as_str()).collect::<String>(),
+                "서울 🌷"
+            );
+            assert!(blocks.iter().any(|b| b.kind == "modified"));
         }
     }
 

@@ -7,7 +7,6 @@ import { fontStackForMono, fontStackForUi } from "@/lib/preferences";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { UI_FONT_SIZES, CURATED_MONO_FONTS, CURATED_UI_FONTS } from "./fonts";
 
@@ -118,6 +117,8 @@ export function FontChooserDialog({
     });
   }, [allFonts, monoOnly, knownMonoLower, search]);
 
+  const selectedIndex = filteredFonts.findIndex(f => f.toLowerCase() === family.toLowerCase());
+
   const hasExactMatch = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return true;
@@ -131,18 +132,17 @@ export function FontChooserDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className="max-w-2xl p-0 overflow-hidden flex flex-col">
+      <DialogContent className="max-w-2xl max-h-[90vh] p-0 overflow-hidden flex flex-col">
         <div className="flex shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-5 py-3">
           <DialogTitle className="text-sm font-semibold">
-            {mode === "editor" ? "Choose HTTP message editor font" : "Choose user interface font"}
+            {mode === "editor" ? t("settings.chooseEditorFont") : t("settings.chooseUiFont")}
           </DialogTitle>
           <DialogDescription className="sr-only">
-            Search installed system fonts across macOS and Windows, choose font size and line
-            height, and preview syntax-highlighted HTTP and Korean text.
+            {t("settings.fontDescription")}
           </DialogDescription>
         </div>
 
-        <div className="flex flex-col gap-4 p-4">
+        <div className="flex min-h-0 flex-col gap-4 overflow-y-auto p-4">
           {/* Search + Monospace filter + Size + Line Height */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-12 sm:items-end">
             <div className="flex flex-col gap-1.5 sm:col-span-5">
@@ -150,7 +150,7 @@ export function FontChooserDialog({
                 htmlFor="font-chooser-search"
                 className="text-xs font-medium text-foreground"
               >
-                Font family
+                {t("settings.fontFamily")}
               </label>
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
@@ -160,7 +160,7 @@ export function FontChooserDialog({
                   type="search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search fonts (e.g. JetBrainsMonoNL, D2Coding)..."
+                  placeholder={t("settings.findFont")}
                   className="pl-7 text-xs"
                 />
               </div>
@@ -168,7 +168,7 @@ export function FontChooserDialog({
 
             <div className="flex flex-col gap-1.5 sm:col-span-3">
               <label htmlFor="font-chooser-size" className="text-xs font-medium text-foreground">
-                Size ({mode === "editor" ? "9 to 28pt" : "11 to 20pt"})
+                {t("settings.fontSize")} ({sizeOptions[0]}–{sizeOptions[sizeOptions.length - 1]}px)
               </label>
               <div className="flex items-center gap-1">
                 <Button
@@ -177,7 +177,7 @@ export function FontChooserDialog({
                   size="icon-xs"
                   disabled={size <= sizeOptions[0]}
                   onClick={() => setSize((s) => Math.max(sizeOptions[0], s - 1))}
-                  aria-label="Decrease font size"
+                  aria-label={t("settings.decreaseFont")}
                 >
                   <Minus className="h-3 w-3" />
                 </Button>
@@ -192,7 +192,7 @@ export function FontChooserDialog({
                     <SelectContent>
                       {sizeOptions.map((sz) => (
                         <SelectItem key={sz} value={String(sz)} className="tabular-nums">
-                          {sz}pt
+                          {sz}px
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -206,7 +206,7 @@ export function FontChooserDialog({
                   onClick={() =>
                     setSize((s) => Math.min(sizeOptions[sizeOptions.length - 1], s + 1))
                   }
-                  aria-label="Increase font size"
+                  aria-label={t("settings.increaseFont")}
                 >
                   <Plus className="h-3 w-3" />
                 </Button>
@@ -216,7 +216,7 @@ export function FontChooserDialog({
             {mode === "editor" ? (
               <div className="flex flex-col gap-1.5 sm:col-span-4">
                 <label htmlFor="font-chooser-lh" className="text-xs font-medium text-foreground">
-                  Line height
+                  {t("settings.lineHeight")}
                 </label>
                 <div className="flex items-center gap-1.5">
                   <div className="flex-1">
@@ -243,7 +243,7 @@ export function FontChooserDialog({
                     aria-pressed={monoOnly}
                     onClick={() => setMonoOnly((v) => !v)}
                   >
-                    Mono
+                    {t("settings.monoOnly")}
                   </Button>
                 </div>
               </div>
@@ -257,7 +257,7 @@ export function FontChooserDialog({
                   onClick={() => setMonoOnly((v) => !v)}
                   className="w-full"
                 >
-                  Monospace only
+                  {t("settings.monoOnly")}
                 </Button>
               </div>
             )}
@@ -266,44 +266,54 @@ export function FontChooserDialog({
           {/* Font family scrollable list */}
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-xs tabular-nums text-muted-foreground">
-              <span>Installed fonts ({filteredFonts.length})</span>
+              <span>{t("settings.fontChoices")} ({filteredFonts.length})</span>
               <span className="font-mono text-xs tabular-nums text-foreground">
-                Selected: {family} {size}pt
+                {t("settings.fontSelected")} · {family} {size}px
               </span>
             </div>
+            {!hasExactMatch && search.trim() && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setFamily(search.trim())}
+                className="justify-start px-2.5 text-left font-normal"
+              >
+                <span className="truncate">{t("settings.useCustomFont")} · {search.trim()}</span>
+              </Button>
+            )}
             <div
               role="listbox"
-              aria-label="Font families"
+              aria-label={t("settings.fontChoices")}
               className="h-44 overflow-y-auto overscroll-contain rounded-md border border-border bg-background/50 p-1 flex flex-col gap-0.5"
             >
-              {!hasExactMatch && search.trim() && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setFamily(search.trim())}
-                  className="justify-between px-2.5 text-left font-normal"
-                >
-                  <span>Use custom font: {search.trim()}</span>
-                  <Badge variant="secondary" className="text-xs">
-                    Custom
-                  </Badge>
-                </Button>
-              )}
               {filteredFonts.length === 0 ? (
-                <div className="py-8 text-center text-xs text-muted-foreground">
-                  No matching installed fonts. Use the custom font button above to apply any
-                  family name.
+                <div role="status" className="py-8 text-center text-xs text-muted-foreground">
+                  {t(monoOnly ? "settings.filteredFonts" : "settings.noFonts")}
                 </div>
               ) : (
-                filteredFonts.map((f) => {
-                  const active = f.toLowerCase() === family.toLowerCase();
+                filteredFonts.map((f, index) => {
+                  const active = index === selectedIndex;
                   return (
                     <Button
                       key={f}
                       type="button"
                       role="option"
                       aria-selected={active}
+                      tabIndex={index === Math.max(0, selectedIndex) ? 0 : -1}
+                      onKeyDown={(event) => {
+                        let next: number;
+                        switch (event.key) {
+                          case "ArrowDown": next = Math.min(index + 1, filteredFonts.length - 1); break;
+                          case "ArrowUp": next = Math.max(index - 1, 0); break;
+                          case "Home": next = 0; break;
+                          case "End": next = filteredFonts.length - 1; break;
+                          default: return;
+                        }
+                        event.preventDefault();
+                        setFamily(filteredFonts[next]);
+                        event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="option"]')[next]?.focus();
+                      }}
                       variant="ghost"
                       size="sm"
                       onClick={() => setFamily(f)}
@@ -336,13 +346,13 @@ export function FontChooserDialog({
           {/* Live Syntax-Highlighted HTTP + Korean (쇼핑블록) Preview */}
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-foreground">Live preview</span>
+              <span className="font-medium text-foreground">{t("settings.fontPreview")}</span>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {family} {size}pt{mode === "editor" ? ` / lh ${lineHeight}` : ""}
+                {family} {size}px{mode === "editor" ? ` / lh ${lineHeight}` : ""}
               </span>
             </div>
             <div
-              className="overflow-auto overscroll-contain rounded-md border border-border bg-card p-3"
+              className="max-h-[30vh] overflow-auto overscroll-contain rounded-md border border-border bg-card p-3"
               style={{
                 fontFamily: previewFontCss,
                 fontSize: `${size}px`,
@@ -416,7 +426,7 @@ export function FontChooserDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)] px-5 py-3">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-[var(--chrome)] px-5 py-3">
           <Button type="button" variant="outline" size="sm" onClick={onClose}>
             {t("common.cancel")}
           </Button>

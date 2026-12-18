@@ -11,12 +11,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// Serialize the full read-modify-write, including removal from the launcher.
+static RECENTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const MAX_RECENT_PROJECTS: usize = 20;
 static PROJECT_ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredRecentEntry {
+    #[serde(default)]
+    auto_save: bool,
     name: String,
     file_path: String,
     last_accessed_ms: i64,
@@ -34,12 +38,35 @@ pub(super) fn recent_projects_store_path() -> PathBuf {
     user_home().join(".rustsuite").join("recent-projects.json")
 }
 
+fn read_entries(store_path: &Path) -> Result<Vec<StoredRecentEntry>, String> {
+    match fs::read(store_path) {
+        Ok(raw) => serde_json::from_slice(&raw)
+            .map_err(|e| format!("Invalid recent projects file {}: {e}", store_path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!(
+            "Cannot read recent projects {}: {e}",
+            store_path.display()
+        )),
+    }
+}
+
+fn write_entries(store_path: &Path, entries: &[StoredRecentEntry]) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(entries).map_err(|e| e.to_string())?;
+    write_file_atomic(store_path, &json)
+}
+
+pub(super) fn try_load_recent_entries_from(
+    store_path: &Path,
+) -> Result<Vec<RecentProjectDto>, String> {
+    read_entries(store_path).map(recent_dtos)
+}
+
+// Opening or saving a project can succeed independently of the launcher index.
 pub(super) fn load_recent_entries_from(store_path: &Path) -> Vec<RecentProjectDto> {
-    let raw = match fs::read_to_string(store_path) {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-    let stored: Vec<StoredRecentEntry> = serde_json::from_str(&raw).unwrap_or_default();
+    try_load_recent_entries_from(store_path).unwrap_or_default()
+}
+
+fn recent_dtos(stored: Vec<StoredRecentEntry>) -> Vec<RecentProjectDto> {
     let mut out = Vec::with_capacity(stored.len());
     for item in stored {
         let clean_path = strip_windows_verbatim_prefix(&item.file_path);
@@ -49,6 +76,7 @@ pub(super) fn load_recent_entries_from(store_path: &Path) -> Vec<RecentProjectDt
             _ => (false, 0),
         };
         out.push(RecentProjectDto {
+            auto_save: item.auto_save,
             name: item.name,
             file_path: clean_path,
             last_accessed_ms: item.last_accessed_ms,
@@ -67,51 +95,49 @@ pub(super) fn record_recent_entry_in(
     name: &str,
     file_path: &Path,
     entry_count: usize,
+    auto_save: bool,
 ) {
     let canonical = display_canonical_path(file_path);
     let path_str = canonical.to_string_lossy().to_string();
-    let mut list: Vec<StoredRecentEntry> = fs::read_to_string(store_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let _guard = RECENTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = match read_entries(store_path) {
+        Ok(entries) => entries,
+        Err(error) => {
+            eprintln!("{error}");
+            return;
+        }
+    };
     list.retain(|e| !same_path(Path::new(&e.file_path), &canonical));
     list.insert(
         0,
         StoredRecentEntry {
+            auto_save,
             name: project_display_name(name, &canonical),
             file_path: path_str,
             last_accessed_ms: now_epoch_ms(),
             entry_count,
         },
     );
-    if list.len() > MAX_RECENT_PROJECTS {
-        list.truncate(MAX_RECENT_PROJECTS);
-    }
-    if let Some(parent) = store_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(json) = serde_json::to_string_pretty(&list) {
-        let _ = write_file_atomic(store_path, json.as_bytes());
+    list.truncate(MAX_RECENT_PROJECTS);
+    if let Err(error) = write_entries(store_path, &list) {
+        eprintln!("Cannot update recent projects: {error}");
     }
 }
 
 pub(super) fn remove_recent_entry_from(
     store_path: &Path,
     file_path: &str,
-) -> Vec<RecentProjectDto> {
+) -> Result<Vec<RecentProjectDto>, String> {
     let target = display_canonical_path(Path::new(file_path));
-    let mut list: Vec<StoredRecentEntry> = fs::read_to_string(store_path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let _guard = RECENTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = read_entries(store_path)?;
+    let before = list.len();
     list.retain(|e| !same_path(Path::new(&e.file_path), &target));
-    if let Some(parent) = store_path.parent() {
-        let _ = fs::create_dir_all(parent);
+    if list.len() != before {
+        write_entries(store_path, &list)?;
     }
-    if let Ok(json) = serde_json::to_string_pretty(&list) {
-        let _ = write_file_atomic(store_path, json.as_bytes());
-    }
-    load_recent_entries_from(store_path)
+    drop(_guard);
+    Ok(recent_dtos(list))
 }
 
 fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -209,4 +235,72 @@ fn write_file_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
             e
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_index_survives_removal_and_new_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("recent.json");
+        let broken = br#"[{"filePath":"unfinished"#;
+        fs::write(&store, broken).unwrap();
+        assert!(try_load_recent_entries_from(&store).is_err());
+        assert!(remove_recent_entry_from(&store, "unrelated").is_err());
+        record_recent_entry_in(&store, "new", &dir.path().join("new.rsuite"), 0, true);
+        assert_eq!(fs::read(&store).unwrap(), broken);
+    }
+
+    #[test]
+    fn unreadable_index_is_distinct_from_first_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("recent.json");
+        assert!(remove_recent_entry_from(&store, "absent")
+            .unwrap()
+            .is_empty());
+        assert!(!store.exists());
+        fs::create_dir(&store).unwrap();
+        assert!(remove_recent_entry_from(&store, "absent").is_err());
+        assert!(try_load_recent_entries_from(&store).is_err());
+    }
+
+    #[test]
+    fn removal_persists_without_touching_the_document() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("recent.json");
+        let doc = dir.path().join("메모.rsuite");
+        fs::write(&doc, b"keep").unwrap();
+        record_recent_entry_in(&store, "old", &doc, 1, false);
+        record_recent_entry_in(&store, "new", &doc, 2, true);
+        let recent = try_load_recent_entries_from(&store).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert!(recent[0].auto_save);
+        assert_eq!(recent[0].name, "new");
+        assert!(remove_recent_entry_from(&store, &recent[0].file_path)
+            .unwrap()
+            .is_empty());
+        assert!(try_load_recent_entries_from(&store).unwrap().is_empty());
+        assert_eq!(fs::read(doc).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn concurrent_index_updates_keep_other_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("recent.json");
+        let old = dir.path().join("old.rsuite");
+        record_recent_entry_in(&store, "old", &old, 0, false);
+        std::thread::scope(|scope| {
+            let index = &store;
+            for id in 1..=8 {
+                let doc = dir.path().join(format!("{id}.rsuite"));
+                scope.spawn(move || record_recent_entry_in(index, &id.to_string(), &doc, 0, false));
+            }
+            scope.spawn(|| remove_recent_entry_from(index, old.to_str().unwrap()).unwrap());
+        });
+        let recent = try_load_recent_entries_from(&store).unwrap();
+        assert_eq!(recent.len(), 8);
+        assert!(!recent.iter().any(|r| r.name == "old"));
+    }
 }

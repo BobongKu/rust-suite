@@ -32,6 +32,9 @@ export function RecentProjectsTable({ recents, openFile, onSelect, onOpen, onRem
         </Badge>
       </div>
 
+      {recents.length > 0 && (
+        <p className="text-xs text-muted-foreground">{t("project.enterHint")}</p>
+      )}
       <div className="rs-grid-scroll flex-1 min-h-[180px] max-h-64 overflow-auto overscroll-contain rounded-xl border border-border bg-card">
         <table className="rs-grid text-left text-xs">
           <thead>
@@ -52,7 +55,7 @@ export function RecentProjectsTable({ recents, openFile, onSelect, onOpen, onRem
                   colSpan={5}
                   className="px-4 py-8 text-center text-xs text-muted-foreground"
                 >
-                  {t("project.recentEmpty")}
+                  {t("project.browseEmpty")}
                 </td>
               </tr>
             ) : (

@@ -32,6 +32,20 @@ interface ComparerViewProps {
   onClearItems: () => void;
 }
 
+function documentPreview(data: string) {
+  let preview = "";
+  let count = 0;
+  let whitespace = false;
+  for (const char of data) {
+    const space = /\s/.test(char);
+    if (space && whitespace) continue;
+    preview += space ? " " : char;
+    whitespace = space;
+    if (++count === 64) break;
+  }
+  return preview;
+}
+
 type CompareMode = "words" | "bytes" | "semantic";
 type SemanticRowKind = "equal" | "modified" | "added" | "deleted";
 
@@ -432,15 +446,17 @@ export function ComparerView({
       return;
     }
     const leftValid = leftId != null && items.some((i) => i.id === leftId);
-    const nextLeft = leftValid ? leftId : items[0].id;
+    const nextLeft = leftValid
+      ? leftId
+      : items.find((item) => item.id !== rightId)?.id ?? items[0].id;
     if (nextLeft !== leftId) {
       setLeftId(nextLeft);
     }
 
     const rightValid = rightId != null && items.some((i) => i.id === rightId);
     const fallbackRight =
-      items.find((i) => i.id !== nextLeft)?.id ?? items[1]?.id ?? null;
-    const nextRight = rightValid ? rightId : fallbackRight;
+      items.find((i) => i.id !== nextLeft)?.id ?? null;
+    const nextRight = items.length < 2 ? null : rightValid ? rightId : fallbackRight;
     if (nextRight !== rightId) {
       setRightId(nextRight);
     }
@@ -468,7 +484,7 @@ export function ComparerView({
     try {
       const txt = await navigator.clipboard.readText();
       if (txt) {
-        onAddItem(`Pasted (${txt.length} B)`, txt);
+        onAddItem(`Pasted (${new TextEncoder().encode(txt).byteLength} B)`, txt);
       } else {
         setComposerOpen(true);
       }
@@ -490,6 +506,7 @@ export function ComparerView({
         setComparing(false);
         return;
       }
+      setBlocks(null);
       setComparing(true);
       try {
         const res = await backend.comparerDiff(a.data, b.data, mode === "words");
@@ -512,11 +529,18 @@ export function ComparerView({
 
   // Auto-run diff whenever 2+ valid items are selected or changed
   React.useEffect(() => {
-    if (leftId == null || rightId == null) return;
+    if (items.length < 2 || leftId == null || rightId == null) {
+      setComparing(false);
+      return;
+    }
     const hasLeft = items.some((i) => i.id === leftId);
     const hasRight = items.some((i) => i.id === rightId);
     if (!hasLeft || !hasRight) return;
     void runCompareWithIds(leftId, rightId, diffMode);
+    return () => {
+      // Ignore results for documents removed while comparison was running.
+      ++diffReqSeqRef.current;
+    };
   }, [items, leftId, rightId, diffMode, runCompareWithIds]);
 
   const handleSwap = () => {
@@ -529,7 +553,7 @@ export function ComparerView({
   const submitNewItem = (e: React.FormEvent) => {
     e.preventDefault();
     if (!draftData) return;
-    const label = draftLabel.trim() || `Item ${items.length + 1}`;
+    const label = draftLabel.trim() || t("comparer.itemNumber", { number: items.length + 1 });
     onAddItem(label, draftData);
     setDraftLabel("");
     setDraftData("");
@@ -570,13 +594,13 @@ export function ComparerView({
               htmlFor="comparer-item-label"
               className="text-xs font-medium text-muted-foreground"
             >
-              Label (optional)
+              {t("comparer.optionalLabel")}
             </label>
             <Input
               id="comparer-item-label"
               value={draftLabel}
               onChange={(e) => setDraftLabel(e.target.value)}
-              placeholder={`Item ${items.length + 1}`}
+              placeholder={t("comparer.itemNumber", { number: items.length + 1 })}
             />
           </div>
           <div className="flex flex-col gap-1">
@@ -584,7 +608,7 @@ export function ComparerView({
               htmlFor="comparer-item-content"
               className="text-xs font-medium text-muted-foreground"
             >
-              Content
+              {t("comparer.content")}
             </label>
             <textarea
               id="comparer-item-content"
@@ -592,7 +616,7 @@ export function ComparerView({
               value={draftData}
               onChange={(e) => setDraftData(e.target.value)}
               spellCheck={false}
-              placeholder="Paste or type raw text, HTTP request/response, or JSON..."
+              placeholder={t("comparer.pasteText")}
               className="h-48 w-full rounded-md border border-input bg-background p-2.5 font-mono text-xs text-foreground placeholder:text-muted-foreground overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             />
           </div>
@@ -841,7 +865,7 @@ export function ComparerView({
                           {it.label}
                         </span>
                         <span className="font-mono text-muted-foreground truncate">
-                          {it.data.replace(/\s+/g, " ").slice(0, 64)}
+                          {documentPreview(it.data)}
                         </span>
                       </button>
                       <Button
@@ -934,7 +958,7 @@ export function ComparerView({
                   {t("comparer.deleted")}: {deletedCount}
                 </Badge>
                 <Badge variant="secondary">
-                  {diffCount} {diffCount === 1 ? "difference" : "differences"}
+                  {t(diffCount === 1 ? "comparer.oneDifference" : "comparer.differences", { count: diffCount })}
                 </Badge>
               </div>
             </div>
@@ -1080,7 +1104,7 @@ export function ComparerView({
                   {t("comparer.added")}: {addedCount}
                 </Badge>
                 <Badge variant="secondary">
-                  {diffCount} {diffCount === 1 ? "difference" : "differences"}
+                  {t(diffCount === 1 ? "comparer.oneDifference" : "comparer.differences", { count: diffCount })}
                 </Badge>
               </div>
             </div>

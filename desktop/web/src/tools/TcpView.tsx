@@ -79,6 +79,7 @@ interface TcpViewProps {
   onInterceptQueueChange: React.Dispatch<React.SetStateAction<TcpInterceptItemDto[]>>;
   onCodecChange: (next: TcpCodecConfigDto) => void;
   onProfilesChange: (next: TcpCodecProfileDto[]) => void;
+  certificateTrusted?: boolean;
   tunStatus?: TunStatusDto;
   onTunStatusChange?: (next: TunStatusDto) => void;
   onNotifyError?: (message: string) => void;
@@ -790,6 +791,7 @@ export function TcpView({
   onInterceptQueueChange,
   onCodecChange,
   onProfilesChange,
+  certificateTrusted,
   tunStatus,
   onTunStatusChange,
   onNotifyError,
@@ -3486,6 +3488,7 @@ export function TcpView({
         }}
       />
       <TunInstallFlowDialogs
+        certificateTrusted={certificateTrusted}
         tunStatus={tunStatus}
         installOpen={tunInstallOpen}
         onInstallOpenChange={setTunInstallOpen}

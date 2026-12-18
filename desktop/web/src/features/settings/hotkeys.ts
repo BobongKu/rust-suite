@@ -20,7 +20,6 @@ export const HOTKEYS: HotkeyEntry[] = [
   { category: "hotkeys.search", shortcut: formatShortcut("Ctrl+,"), context: "hotkeys.editor", action: "hotkeys.previous" },
   { category: "hotkeys.search", shortcut: formatShortcut("Enter"), context: "hotkeys.input", action: "hotkeys.nextMatch" },
   { category: "hotkeys.search", shortcut: formatShortcut("Shift+Enter"), context: "hotkeys.input", action: "hotkeys.previousMatch" },
-  { category: "hotkeys.nav", shortcut: formatShortcut("Mod+K"), context: "hotkeys.global", action: "hotkeys.palette" },
   { category: "hotkeys.nav", shortcut: formatShortcut("Mod+,"), context: "hotkeys.global", action: "hotkeys.settings" },
   { category: "hotkeys.nav", shortcut: formatShortcut("Ctrl+Shift+T"), context: "hotkeys.global", action: "hotkeys.target" },
   { category: "hotkeys.nav", shortcut: formatShortcut("Ctrl+Shift+P"), context: "hotkeys.global", action: "hotkeys.proxyTab" },
@@ -33,7 +32,8 @@ export const HOTKEYS: HotkeyEntry[] = [
   { category: "hotkeys.tools", shortcut: formatShortcut("Ctrl+F"), context: "hotkeys.intercept", action: "hotkeys.forward" },
   { category: "hotkeys.tools", shortcut: formatShortcut("Ctrl+Space"), context: "hotkeys.repeater", action: "hotkeys.send" },
   { category: "hotkeys.tools", shortcut: formatShortcut("Mod+Enter"), context: "hotkeys.repeater", action: "hotkeys.send" },
-  { category: "hotkeys.tools", shortcut: formatShortcut("Mod+Shift+S"), context: "hotkeys.decoder", action: "hotkeys.smart" },
+  { category: "hotkeys.tools", shortcut: formatShortcut("Mod+Shift+D"), context: "hotkeys.decoder", action: "hotkeys.smart" },
+  { category: "hotkeys.nav", shortcut: formatShortcut("Mod+Shift+S"), context: "hotkeys.global", action: "project.saveAs" },
   { category: "hotkeys.nav", shortcut: formatShortcut("Mod+S"), context: "hotkeys.global", action: "project.save" },
 ];
 

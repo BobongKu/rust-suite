@@ -5,6 +5,8 @@ mod paths;
 mod picker;
 #[cfg(test)]
 pub(crate) mod project_tests;
+#[cfg(target_os = "macos")]
+pub(crate) mod quit;
 mod recents;
 mod save;
 mod session;
@@ -24,7 +26,7 @@ pub(crate) use snapshot::{
 use crate::AppState;
 use paths::{
     default_project_name, default_projects_dir, display_canonical_path, normalize_project_path,
-    project_display_name, same_path,
+    project_display_name,
 };
 use picker::project_pick_file_blocking;
 use recents::{
@@ -40,14 +42,19 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use tauri::State;
 
-static PROJECT_SAVE_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static PROJECT_SAVE_LOCK: Mutex<()> = Mutex::new(());
 
 // ---- Tauri Commands ----
 
 #[tauri::command]
 pub fn project_startup_info(state: State<'_, Arc<AppState>>) -> ProjectStartupInfoDto {
-    let recents = load_recent_entries_from(&recent_projects_store_path());
+    let (recents, recent_projects_error) =
+        match recents::try_load_recent_entries_from(&recent_projects_store_path()) {
+            Ok(entries) => (entries, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
     ProjectStartupInfoDto {
+        recent_projects_error,
         default_dir: default_projects_dir().to_string_lossy().to_string(),
         default_project_name: default_project_name(),
         current_session: current_session_dto(&state),
@@ -156,7 +163,7 @@ fn create_disk_project_at_path(
     let store_path = recent_store
         .map(|p| p.to_path_buf())
         .unwrap_or_else(recent_projects_store_path);
-    record_recent_entry_in(&store_path, &display_name, &canonical, 0);
+    record_recent_entry_in(&store_path, &display_name, &canonical, 0, auto_save);
     Ok(ProjectOpenResultDto {
         session: current_session_dto(state),
         workspace_state: serde_json::Value::Null,
@@ -230,10 +237,7 @@ pub fn project_save_as(
     let target = normalize_project_path(&file_path)?;
     let overwrite = overwrite.unwrap_or(false);
     if !overwrite && target.is_file() {
-        let active = state.project_db.active();
-        if active.is_temp() || !same_path(active.path(), &target) {
-            return Err("PROJECT_FILE_EXISTS".into());
-        }
+        return Err("PROJECT_FILE_EXISTS".into());
     }
     let session = save_project_locked(&state, &target, &name, auto_save, None, overwrite)?;
     let ws = state.workspace_state.read().unwrap().clone();
@@ -252,7 +256,7 @@ pub fn project_sync_workspace(state: State<'_, Arc<AppState>>, workspace_state: 
 }
 
 #[tauri::command]
-pub fn project_remove_recent(file_path: String) -> Vec<RecentProjectDto> {
+pub fn project_remove_recent(file_path: String) -> Result<Vec<RecentProjectDto>, String> {
     remove_recent_entry_from(&recent_projects_store_path(), &file_path)
 }
 

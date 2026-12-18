@@ -66,20 +66,26 @@ impl Diff {
         let left = bytes::str(Some(a));
         let right = bytes::str(Some(b));
 
+        Self::compare_text(&left, &right, words)
+    }
+
+    /// Keep each Unicode scalar intact when returning text for display.
+    /// The byte API above retains its one-code-point-per-byte representation.
+    pub fn compare_text(left: &str, right: &str, words: bool) -> Vec<Block> {
         // count before splitting: one String per byte of a big input is the memory cost
         let mut blocks: Option<Vec<Block>> = None;
-        if Diff::token_count(&left, words) <= MAX_TOKENS
-            && Diff::token_count(&right, words) <= MAX_TOKENS
+        if Diff::token_count(left, words) <= MAX_TOKENS
+            && Diff::token_count(right, words) <= MAX_TOKENS
         {
             blocks = if words {
-                Diff::token_diff(&Diff::split_words(&left), &Diff::split_words(&right))
+                Diff::token_diff(&Diff::split_words(left), &Diff::split_words(right))
             } else {
-                Diff::token_diff(&Diff::split_bytes(&left), &Diff::split_bytes(&right))
+                Diff::token_diff(&Diff::split_units(left), &Diff::split_units(right))
             };
         }
         if blocks.is_none() {
-            let left_lines = Diff::split_lines(&left);
-            let right_lines = Diff::split_lines(&right);
+            let left_lines = Diff::split_lines(left);
+            let right_lines = Diff::split_lines(right);
             // One line on each side is one token each, which can only say the whole
             // item changed. Leave that to the prefix/suffix split below.
             if left_lines.len() > 1 || right_lines.len() > 1 {
@@ -88,7 +94,7 @@ impl Diff {
         }
         match blocks {
             Some(blocks) => blocks,
-            None => Diff::coarse(&left, &right),
+            None => Diff::coarse(left, right),
         }
     }
 
@@ -106,8 +112,6 @@ impl Diff {
 
     /// How many tokens the split would give, stopping once it is past the cap.
     fn token_count(s: &str, words: bool) -> usize {
-        // Note: Java measures the UTF-16 length; text here comes from Bytes.str, one
-        // BMP character per byte, so the character count is the same.
         if !words {
             return s.chars().count();
         }
@@ -147,14 +151,8 @@ impl Diff {
         out
     }
 
-    fn split_bytes(s: &str) -> Vec<String> {
-        // Note: Java builds one token per UTF-16 code unit; text here comes from Bytes.str,
-        // one BMP character per byte, so one token per character is the same split.
-        let mut out: Vec<String> = Vec::new();
-        for c in s.chars() {
-            out.push(c.to_string());
-        }
-        out
+    fn split_units(s: &str) -> Vec<String> {
+        s.chars().map(|c| c.to_string()).collect()
     }
 
     fn split_lines(s: &str) -> Vec<String> {
@@ -387,8 +385,6 @@ fn is_whitespace(c: char) -> bool {
     }
 }
 
-// Note: Java's String.substring counts UTF-16 units; this counts the characters Bytes.str
-// produces, one per byte, which is the same split.
 fn char_slice(s: &str, from: usize, to: usize) -> String {
     s.chars().skip(from).take(to - from).collect()
 }

@@ -35,3 +35,10 @@ it("keeps an independent preset for each theme mode", () => {
   expect(mergePreferences(dark, { theme: "light" }).colorTheme).toBe("github-light");
   expect(dark.lastDarkTheme).toBe("nord");
 });
+
+it("assigns Save As its own shortcut", () => {
+  const rows = filterHotkeys("", key => ko[key]);
+  const saveAs = rows.find(row => row.action === "project.saveAs");
+  expect(saveAs).toBeDefined();
+  expect(rows.filter(row => row.shortcut === saveAs!.shortcut)).toHaveLength(1);
+});

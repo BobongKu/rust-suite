@@ -57,9 +57,15 @@ import { InspectorPanel, NotesPanel } from "@/components/workbench/InspectorPane
 import type { MessageContextActions } from "@/components/workbench/MessageViewer";
 import { backend } from "@/bridge/client";
 import type { HighlightColor, OrganizerItemDto } from "@/bridge/types";
+import { ImportNoteColors } from "@/features/projects/ImportNoteColors";
+import { HIGHLIGHT_OPTIONS, type NoteHighlights } from "@/features/projects/localDocuments";
 
 interface OrganizerViewProps {
+  highlights: NoteHighlights;
+  onImportColors: (selected: NoteHighlights) => void;
+  setItemHighlight: (id: number, color: HighlightColor | null) => void;
   items: OrganizerItemDto[];
+  onCollectionsChanged: (removed?: string) => void;
   onUpdateItem: (id: number, patch: Partial<OrganizerItemDto>) => void;
   onDeleteItem?: (id: number) => void;
   makeContextActions?: (item: OrganizerItemDto) => MessageContextActions;
@@ -73,45 +79,6 @@ const STATUS_OPTIONS: OrganizerItemDto["status"][] = [
   "Done",
   "Ignored",
 ];
-
-const HIGHLIGHT_OPTIONS: Array<{
-  id: HighlightColor;
-  labelEn: string;
-  labelKo: string;
-  cssVar: string;
-}> = [
-  { id: "red", labelEn: "Red", labelKo: "빨강", cssVar: "var(--hl-red)" },
-  { id: "orange", labelEn: "Orange", labelKo: "주황", cssVar: "var(--hl-orange)" },
-  { id: "yellow", labelEn: "Yellow", labelKo: "노랑", cssVar: "var(--hl-yellow)" },
-  { id: "green", labelEn: "Green", labelKo: "초록", cssVar: "var(--hl-green)" },
-  { id: "cyan", labelEn: "Cyan", labelKo: "청록", cssVar: "var(--hl-cyan)" },
-  { id: "blue", labelEn: "Blue", labelKo: "파랑", cssVar: "var(--hl-blue)" },
-  { id: "pink", labelEn: "Pink", labelKo: "분홍", cssVar: "var(--hl-pink)" },
-  { id: "magenta", labelEn: "Magenta", labelKo: "자주", cssVar: "var(--hl-magenta)" },
-  { id: "gray", labelEn: "Gray", labelKo: "회색", cssVar: "var(--hl-gray)" },
-];
-
-const HIGHLIGHTS_STORAGE_KEY = "rustsuite.organizer.highlights.v1";
-
-function loadOrganizerHighlights(): Record<number, HighlightColor> {
-  try {
-    const raw = window.localStorage.getItem(HIGHLIGHTS_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return parsed as Record<number, HighlightColor>;
-  } catch {
-    return {};
-  }
-}
-
-function saveOrganizerHighlights(map: Record<number, HighlightColor>) {
-  try {
-    window.localStorage.setItem(HIGHLIGHTS_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    /* localStorage unavailable */
-  }
-}
 
 const SUB_TRIGGER_CLASS =
   "relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-xs outline-none focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent data-[state=open]:text-accent-foreground [&_svg]:size-3.5";
@@ -150,6 +117,10 @@ function renderStatusPill(statusCode: number) {
 /** Organizer workspace: Collapsible Left Collections sidebar + Right Contents table with status/highlight filters. */
 export function OrganizerView({
   items,
+  highlights,
+  onImportColors,
+  setItemHighlight,
+  onCollectionsChanged,
   onUpdateItem,
   onDeleteItem,
   makeContextActions,
@@ -217,9 +188,11 @@ export function OrganizerView({
       if (pendingDeleteItemRef.current && pendingDeleteItemRef.current.id !== item.id) {
         onDeleteItem(pendingDeleteItemRef.current.id);
       }
+      pendingDeleteItemRef.current = item;
       setPendingDeleteItem(item);
       pendingDeleteTimerRef.current = window.setTimeout(() => {
         pendingDeleteTimerRef.current = null;
+        pendingDeleteItemRef.current = null;
         setPendingDeleteItem(null);
         onDeleteItemRef.current?.(item.id);
       }, 5000);
@@ -232,6 +205,7 @@ export function OrganizerView({
       window.clearTimeout(pendingDeleteTimerRef.current);
       pendingDeleteTimerRef.current = null;
     }
+    pendingDeleteItemRef.current = null;
     setPendingDeleteItem(null);
   }, []);
 
@@ -241,6 +215,7 @@ export function OrganizerView({
       pendingDeleteTimerRef.current = null;
     }
     const target = pendingDeleteItemRef.current;
+    pendingDeleteItemRef.current = null;
     setPendingDeleteItem(null);
     if (target) {
       onDeleteItemRef.current?.(target.id);
@@ -251,10 +226,7 @@ export function OrganizerView({
   const [itemSearch, setItemSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState<string>("all");
   const [highlightFilter, setHighlightFilter] = React.useState<string>("all");
-  const [highlights, setHighlights] = React.useState<Record<number, HighlightColor>>(() =>
-    loadOrganizerHighlights(),
-  );
-
+  const [collectionError, setCollectionError] = React.useState("");
   const [selectedId, setSelectedId] = React.useState<number | null>(items[0]?.id ?? null);
 
   const organizerGridCols = React.useMemo<
@@ -296,6 +268,8 @@ export function OrganizerView({
       if (!alive || !Array.isArray(cols) || cols.length === 0) return;
       const merged = cols.includes("Inbox") ? cols : ["Inbox", ...cols];
       setCollections(merged);
+    }).catch(error => {
+      if (alive) setCollectionError(String(error));
     });
     return () => {
       alive = false;
@@ -359,27 +333,12 @@ export function OrganizerView({
   const activeItem =
     filteredItems.find((i) => i.id === selectedId) ?? filteredItems[0] ?? null;
 
-  const setItemHighlight = (id: number, color: HighlightColor | null) => {
-    setHighlights((prev) => {
-      const next = { ...prev };
-      if (color) next[id] = color;
-      else delete next[id];
-      saveOrganizerHighlights(next);
-      return next;
-    });
-  };
-
-  const moveItemToCollection = async (id: number, targetCol: string) => {
-    const clean = targetCol.trim() || "Inbox";
-    onUpdateItem(id, { collection: clean });
-    try {
-      await backend.setOrganizerItemCollection(id, clean);
-    } catch {
-      /* backend update best-effort; onUpdateItem already triggers organizer_update */
-    }
+  const moveItemToCollection = (id: number, targetCol: string) => {
+    onUpdateItem(id, { collection: targetCol.trim() || "Inbox" });
   };
 
   const submitNewCollection = async () => {
+    setCollectionError("");
     const trimmed = newColName.trim();
     if (!trimmed) return;
     const existing = allCollections.find(
@@ -390,9 +349,11 @@ export function OrganizerView({
     } else {
       try {
         const updated = await backend.createOrganizerCollection(trimmed);
+        onCollectionsChanged();
         setCollections(updated.includes("Inbox") ? updated : ["Inbox", ...updated]);
-      } catch {
-        setCollections((prev) => [...prev, trimmed]);
+      } catch (error) {
+        setCollectionError(String(error));
+        return;
       }
       setActiveCollection(trimmed);
     }
@@ -402,17 +363,15 @@ export function OrganizerView({
 
   const deleteCollection = async (name: string) => {
     if (name.toLowerCase() === "inbox") return;
-    const affected = items.filter(
-      (i) => (i.collection?.trim() || "Inbox").toLowerCase() === name.toLowerCase(),
-    );
+    setCollectionError("");
     try {
       const updated = await backend.deleteOrganizerCollection(name);
+      // Deleting the collection already moves its notes in the same backend operation.
+      onCollectionsChanged(name);
       setCollections(updated.includes("Inbox") ? updated : ["Inbox", ...updated]);
-    } catch {
-      setCollections((prev) => prev.filter((c) => c.toLowerCase() !== name.toLowerCase()));
-    }
-    for (const item of affected) {
-      onUpdateItem(item.id, { collection: "Inbox" });
+    } catch (error) {
+      setCollectionError(String(error));
+      return;
     }
     if (activeCollection.toLowerCase() === name.toLowerCase()) {
       setActiveCollection("Inbox");
@@ -1214,26 +1173,32 @@ export function OrganizerView({
           </Badge>
         }
         rightSlot={
-          <Button
-            variant="ghost"
-            size="xs"
-            aria-label={t("organizer.toggleCollections")}
-            aria-pressed={sidebarOpen}
-            title={t("organizer.toggleCollections")}
-            onClick={() => setSidebarOpen((v) => !v)}
-          >
-            {sidebarOpen ? (
-              <PanelLeftClose className="h-3.5 w-3.5" />
-            ) : (
-              <PanelLeftOpen className="h-3.5 w-3.5" />
-            )}
-            <span>{t("organizer.collections")}</span>
-          </Button>
+          <>
+            <ImportNoteColors items={visibleItems} highlights={highlights} onImport={onImportColors} />
+            <Button
+              variant="ghost"
+              size="xs"
+              aria-label={t("organizer.toggleCollections")}
+              aria-pressed={sidebarOpen}
+              title={t("organizer.toggleCollections")}
+              onClick={() => setSidebarOpen((v) => !v)}
+            >
+              {sidebarOpen ? (
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              ) : (
+                <PanelLeftOpen className="h-3.5 w-3.5" />
+              )}
+              <span>{t("organizer.collections")}</span>
+            </Button>
+          </>
         }
         onOpenSettings={() => onOpenSettings("ui.display")}
         settingsLabel={t("settings.title")}
       />
 
+      {collectionError && (
+        <p role="alert" className="break-words px-3 py-2 text-xs text-destructive">{collectionError}</p>
+      )}
       {!sidebarOpen ? (
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <div className="flex-1 min-w-0">{rightContentsPanel}</div>

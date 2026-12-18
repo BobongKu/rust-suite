@@ -685,6 +685,7 @@ export interface ProjectSessionDto {
 }
 
 export interface RecentProjectDto {
+  autoSave?: boolean;
   name: string;
   filePath: string;
   lastAccessedMs: number;
@@ -695,6 +696,7 @@ export interface RecentProjectDto {
 }
 
 export interface ProjectStartupInfoDto {
+  recentProjectsError?: string;
   defaultDir: string;
   defaultProjectName: string;
   currentSession: ProjectSessionDto;

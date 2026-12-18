@@ -10,6 +10,19 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          // Keep shared UI dependencies cacheable across independently loaded views.
+          if (id.includes("commonjsHelpers") || /\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
+          if (id.includes("/node_modules/lucide-react/")) return "icons";
+          if (/\/node_modules\/(@radix-ui|@floating-ui)\//.test(id)) return "primitives";
+        },
+      },
+    },
+  },
   clearScreen: false,
   server: {
     port: 5273,

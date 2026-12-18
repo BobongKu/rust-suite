@@ -319,6 +319,17 @@ pub(super) fn clear_live_session_stores(state: &AppState) {
     state.attack_surface.clear();
 }
 
+pub(super) fn snapshot_organizer(
+    state: &AppState,
+) -> Result<crate::project_db::OrganizerSnapshot, String> {
+    let items = state.organizer_index.lock().unwrap().clone();
+    crate::project_db::OrganizerSnapshot::encode(
+        items
+            .iter()
+            .map(|(id, item)| organizer_item_to_saved_record(state, *id, item)),
+    )
+}
+
 pub(crate) fn organizer_item_to_saved_record(
     state: &AppState,
     id: u64,
@@ -437,12 +448,6 @@ pub(super) fn sync_live_stores_to_db(state: &AppState) -> usize {
         if !frame.offloaded() {
             active.put_ws_frame(*id, frame);
         }
-    }
-
-    let org_snap: Vec<(u64, Arc<OrganizerItem>)> = state.organizer_index.lock().unwrap().clone();
-    for (id, item) in &org_snap {
-        let rec = organizer_item_to_saved_record(state, *id, item);
-        active.put_organizer_item(&rec);
     }
 
     let tcp_pkts = crate::tcp_proxy::list_tcp_history(state);

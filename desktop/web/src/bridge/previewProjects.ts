@@ -67,15 +67,32 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
   function normalizePreviewPath(rawPath: string): string {
     const trimmed = rawPath.trim();
     if (!trimmed) throw new Error("Project file path cannot be empty.");
-    return trimmed.includes(".") ? trimmed : `${trimmed}.rsuite`;
+    const name = trimmed.split(/[\\/]/).pop() ?? "";
+    if (!name || name === "." || name === ".." || trimmed === "~" ||
+        /^[a-z]:$/i.test(trimmed) || trimmed.includes("\0")) {
+      throw new Error("Project path must include a file name.");
+    }
+    return name.lastIndexOf(".") > 0 ? trimmed : `${trimmed}.rsuite`;
   }
 
-  function loadPreviewProjectsMap(): Record<string, PreviewStoredProject> {
+  function projectName(name: string, filePath: string): string {
+    return name.trim() || filePath.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "Untitled";
+  }
+
+  function loadPreviewProjectsMap(forWrite = false): Record<string, PreviewStoredProject> {
     try {
       const raw = window.localStorage.getItem(PREVIEW_PROJECTS_KEY);
-      if (raw) return JSON.parse(raw) as Record<string, PreviewStoredProject>;
-    } catch {
-      /* ignore */
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Invalid project storage");
+        }
+        return parsed;
+      }
+    } catch (err) {
+      // Keep temporary sessions available, but never replace unreadable files with samples.
+      if (forWrite) throw err;
+      return {};
     }
     const now = Date.now();
     return {
@@ -103,22 +120,17 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
   }
 
   function savePreviewProjectsMap(map: Record<string, PreviewStoredProject>): void {
-    try {
-      window.localStorage.setItem(PREVIEW_PROJECTS_KEY, JSON.stringify(map));
-    } catch {
-      /* ignore */
-    }
+    window.localStorage.setItem(PREVIEW_PROJECTS_KEY, JSON.stringify(map));
   }
 
-  function loadPreviewRecents(): RecentProjectDto[] {
-    try {
-      const raw = window.localStorage.getItem(PREVIEW_RECENTS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as RecentProjectDto[];
-        if (Array.isArray(parsed)) return parsed;
+  function readStoredRecents(): RecentProjectDto[] {
+    const raw = window.localStorage.getItem(PREVIEW_RECENTS_KEY);
+    if (raw !== null) {
+      const parsed = JSON.parse(raw) as RecentProjectDto[];
+      if (!Array.isArray(parsed) || !parsed.every(r => typeof r?.filePath === "string")) {
+        throw new Error("Invalid recent project list");
       }
-    } catch {
-      /* ignore */
+      return parsed;
     }
     const map = loadPreviewProjectsMap();
     return Object.values(map)
@@ -134,11 +146,28 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
       }));
   }
 
-  function savePreviewRecents(list: RecentProjectDto[]): void {
+  // Keep only failed updates, so a retry also honors changes made by other sessions.
+  let pendingRecents: RecentProjectDto[] = [];
+  let recentWriteError: string | undefined;
+
+  function loadPreviewRecents(): RecentProjectDto[] {
+    const stored = readStoredRecents();
+    if (!pendingRecents.length) return stored;
+    const paths = new Set(pendingRecents.map(item => item.filePath));
+    return [...pendingRecents, ...stored.filter(item => !paths.has(item.filePath))].slice(0, 20);
+  }
+
+  function writePreviewRecents(next: RecentProjectDto[]) {
+    window.localStorage.setItem(PREVIEW_RECENTS_KEY, JSON.stringify(next));
+    pendingRecents = [];
+    recentWriteError = undefined;
+  }
+
+  function recentInfo(): Pick<ProjectStartupInfoDto, "recentProjects" | "recentProjectsError"> {
     try {
-      window.localStorage.setItem(PREVIEW_RECENTS_KEY, JSON.stringify(list));
-    } catch {
-      /* ignore */
+      return { recentProjects: loadPreviewRecents(), recentProjectsError: recentWriteError };
+    } catch (err) {
+      return { recentProjects: [...pendingRecents], recentProjectsError: err instanceof Error ? err.message : String(err) };
     }
   }
 
@@ -156,21 +185,21 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
     fileSizeBytes: 0,
   };
 
-  function recordPreviewRecent(name: string, filePath: string, entryCount: number, size: number): RecentProjectDto[] {
+  function recordPreviewRecent(name: string, filePath: string, entryCount: number, size: number, autoSave: boolean): RecentProjectDto[] {
     const now = Date.now();
-    const next = [
-      {
-        name,
-        filePath,
-        lastAccessedMs: now,
-        lastAccessedLabel: formatPreviewDateTime(now),
-        fileSizeBytes: size,
-        entryCount,
-        exists: true,
-      },
-      ...loadPreviewRecents().filter((r) => r.filePath !== filePath),
+    pendingRecents = [
+      { name, filePath, autoSave, lastAccessedMs: now, lastAccessedLabel: formatPreviewDateTime(now),
+        fileSizeBytes: size, entryCount, exists: true },
+      ...pendingRecents.filter(item => item.filePath !== filePath),
     ].slice(0, 20);
-    savePreviewRecents(next);
+    let next = [...pendingRecents];
+    try {
+      next = loadPreviewRecents();
+      writePreviewRecents(next);
+    } catch (err) {
+      // The project write already succeeded. Retry the list on the next update.
+      recentWriteError = err instanceof Error ? err.message : String(err);
+    }
     return next;
   }
 
@@ -184,7 +213,7 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
         wsCount: data.wsFrames.length,
         organizerCount: data.organizerItems.length,
       },
-      recentProjects: loadPreviewRecents(),
+      ...recentInfo(),
     };
   }
 
@@ -207,7 +236,7 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
     return {
       session: { ...previewSession },
       workspaceState: null,
-      recentProjects: loadPreviewRecents(),
+      recentProjects: recentInfo().recentProjects,
     };
   }
 
@@ -218,26 +247,26 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
     _pauseIntercept: boolean,
   ): ProjectOpenResultDto {
     const normalized = normalizePreviewPath(filePath);
-    if (loadPreviewProjectsMap()[normalized]) throw new Error("PROJECT_FILE_EXISTS");
-    const displayName = name.trim() || normalized.split("/").pop()?.replace(/\.[^.]+$/, "") || "Untitled";
-    data.entries = [...demoEntries];
-    data.wsFrames = [];
+    const map = loadPreviewProjectsMap(true);
+    if (map[normalized]) throw new Error("PROJECT_FILE_EXISTS");
+    const displayName = projectName(name, normalized);
     const now = Date.now();
     const stored: PreviewStoredProject = {
       name: displayName,
       filePath: normalized,
-      entries: [...data.entries],
-      wsFrames: [...data.wsFrames],
+      entries: [...demoEntries],
+      wsFrames: [],
       scopeRules: [...data.scopeRules],
       organizerItems: [...data.organizerItems],
       workspaceState: null,
       updatedAt: now,
     };
-    const map = loadPreviewProjectsMap();
     map[normalized] = stored;
     savePreviewProjectsMap(map);
+    data.entries = stored.entries;
+    data.wsFrames = stored.wsFrames;
     const size = JSON.stringify(stored).length;
-    const recents = recordPreviewRecent(displayName, normalized, stored.entries.length, size);
+    const recents = recordPreviewRecent(displayName, normalized, stored.entries.length, size, autoSave);
     previewWorkspaceState = null;
     previewSession = {
       mode: "disk",
@@ -269,13 +298,20 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
     if (!stored) {
       throw new Error(`Project file not found: ${normalized}`);
     }
+    if (stored.filePath !== normalized || typeof stored.name !== "string" ||
+        !Number.isFinite(stored.updatedAt) || !Array.isArray(stored.entries) ||
+        !Array.isArray(stored.wsFrames) || !Array.isArray(stored.scopeRules) ||
+        !Array.isArray(stored.organizerItems) ||
+        (stored.workspaceState !== null && (typeof stored.workspaceState !== "object" || Array.isArray(stored.workspaceState)))) {
+      throw new Error("Invalid project file.");
+    }
     data.entries = [...stored.entries];
     data.wsFrames = [...stored.wsFrames];
     data.scopeRules = [...stored.scopeRules];
     data.organizerItems = [...stored.organizerItems];
     previewWorkspaceState = stored.workspaceState;
     const size = JSON.stringify(stored).length;
-    const recents = recordPreviewRecent(stored.name, normalized, stored.entries.length, size);
+    const recents = recordPreviewRecent(stored.name, normalized, stored.entries.length, size, autoSave);
     previewSession = {
       mode: "disk",
       name: stored.name,
@@ -299,9 +335,8 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
     if (previewSession.mode !== "disk" || !previewSession.filePath) {
       throw new Error("Temporary project has no disk file yet. Use Save As.");
     }
-    if (workspaceState !== null) {
-      previewWorkspaceState = workspaceState;
-    }
+    // A regular save can run before the debounced workspace sync. Keep the draft on failure.
+    if (workspaceState !== null) syncWorkspace(workspaceState);
     const now = Date.now();
     const stored: PreviewStoredProject = {
       name: previewSession.name,
@@ -313,11 +348,11 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
       workspaceState: previewWorkspaceState,
       updatedAt: now,
     };
-    const map = loadPreviewProjectsMap();
+    const map = loadPreviewProjectsMap(true);
     map[previewSession.filePath] = stored;
     savePreviewProjectsMap(map);
     const size = JSON.stringify(stored).length;
-    recordPreviewRecent(stored.name, stored.filePath, stored.entries.length, size);
+    recordPreviewRecent(stored.name, stored.filePath, stored.entries.length, size, previewSession.autoSave);
     previewSession = {
       ...previewSession,
       dirty: false,
@@ -338,13 +373,11 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
     overwrite: boolean,
   ): ProjectOpenResultDto {
     const normalized = normalizePreviewPath(filePath);
-    if (!overwrite && normalized !== previewSession.filePath && loadPreviewProjectsMap()[normalized]) {
+    const map = loadPreviewProjectsMap(true);
+    if (!overwrite && map[normalized]) {
       throw new Error("PROJECT_FILE_EXISTS");
     }
-    const displayName = name.trim() || normalized.split("/").pop()?.replace(/\.[^.]+$/, "") || "Untitled";
-    if (workspaceState !== null) {
-      previewWorkspaceState = workspaceState;
-    }
+    const displayName = projectName(name, normalized);
     const now = Date.now();
     const stored: PreviewStoredProject = {
       name: displayName,
@@ -353,14 +386,14 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
       wsFrames: [...data.wsFrames],
       scopeRules: [...data.scopeRules],
       organizerItems: [...data.organizerItems],
-      workspaceState: previewWorkspaceState,
+      workspaceState: workspaceState ?? previewWorkspaceState,
       updatedAt: now,
     };
-    const map = loadPreviewProjectsMap();
     map[normalized] = stored;
     savePreviewProjectsMap(map);
+    previewWorkspaceState = stored.workspaceState;
     const size = JSON.stringify(stored).length;
-    const recents = recordPreviewRecent(displayName, normalized, stored.entries.length, size);
+    const recents = recordPreviewRecent(displayName, normalized, stored.entries.length, size, autoSave);
     previewSession = {
       mode: "disk",
       name: displayName,
@@ -387,7 +420,7 @@ export function createPreviewProjects(demoEntries: HttpEntry[]) {
 
   function removeRecent(filePath: string) {
     const next = loadPreviewRecents().filter((r) => r.filePath !== filePath);
-    savePreviewRecents(next);
+    writePreviewRecents(next);
     return next;
   }
 

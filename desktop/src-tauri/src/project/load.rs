@@ -321,7 +321,13 @@ fn load_project_v2_from_path(
     let store_path = recent_store
         .map(|p| p.to_path_buf())
         .unwrap_or_else(recent_projects_store_path);
-    record_recent_entry_in(&store_path, &display_name, &canonical, entry_count);
+    record_recent_entry_in(
+        &store_path,
+        &display_name,
+        &canonical,
+        entry_count,
+        auto_save,
+    );
 
     Ok(ProjectOpenResultDto {
         session: current_session_dto(state),
@@ -511,7 +517,13 @@ fn load_project_v1_from_path(
     let store_path = recent_store
         .map(|p| p.to_path_buf())
         .unwrap_or_else(recent_projects_store_path);
-    record_recent_entry_in(&store_path, &display_name, &canonical, parsed.entries.len());
+    record_recent_entry_in(
+        &store_path,
+        &display_name,
+        &canonical,
+        parsed.entries.len(),
+        auto_save,
+    );
 
     Ok(ProjectOpenResultDto {
         session: current_session_dto(state),

@@ -226,6 +226,23 @@ function reconcileInspectorWidgets(
 
 export function mergePreferences(base: UiPreferences, patch: Partial<UiPreferences>): UiPreferences {
   const merged = { ...base, ...patch };
+  // Persisted JSON can contain stale sizes or invalid family names.
+  for (const key of ["uiFontFamily", "editorFontFamily"] as const) {
+    merged[key] = typeof merged[key] === "string" && merged[key].trim()
+      ? merged[key].trim() : base[key];
+  }
+  for (const key of ["uiFontSize", "editorFontSize"] as const) {
+    const [min, max] = key === "uiFontSize" ? [11, 20] : [9, 28];
+    merged[key] = Number.isFinite(merged[key])
+      ? Math.max(min, Math.min(max, Math.round(merged[key]))) : base[key];
+  }
+  if (!Number.isFinite(merged.scaleFactor) || merged.scaleFactor < 0.85 || merged.scaleFactor > 1.5) {
+    merged.scaleFactor = base.scaleFactor;
+  }
+  if (!Number.isFinite(merged.editorLineHeight) || merged.editorLineHeight < 1.15 || merged.editorLineHeight > 2) {
+    merged.editorLineHeight = base.editorLineHeight;
+  }
+  if (merged.theme !== "dark" && merged.theme !== "light") merged.theme = base.theme;
   if (!isLocaleId(merged.language)) {
     merged.language = DEFAULT_LOCALE;
   }
@@ -241,7 +258,7 @@ export function mergePreferences(base: UiPreferences, patch: Partial<UiPreferenc
     merged.theme = preset.mode;
     if (preset.mode === "light") merged.lastLightTheme = preset.id;
     else merged.lastDarkTheme = preset.id;
-  } else if (patch.theme && !patch.colorTheme) {
+  } else if ((patch.theme === "light" || patch.theme === "dark") && !patch.colorTheme) {
     merged.colorTheme =
       patch.theme === "dark" ? merged.lastDarkTheme : merged.lastLightTheme;
     merged.theme = patch.theme;

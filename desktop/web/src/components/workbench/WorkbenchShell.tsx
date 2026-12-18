@@ -16,7 +16,6 @@ import {
   Globe,
   HardDrive,
   Info,
-  Loader2,
   Moon,
   Palette,
   PanelLeftClose,
@@ -28,7 +27,6 @@ import {
   Search,
   Settings,
   Sun,
-  Terminal,
   Trash2,
   Waypoints,
   X,
@@ -39,6 +37,7 @@ import { usePreferences } from "@/lib/preferences";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { THEME_PRESETS } from "@/lib/themes";
 import { formatShortcut } from "@/lib/platform";
+import { ProjectSaveBar } from "@/features/projects/ProjectSaveBar";
 import { BrandMark } from "@/components/workbench/BrandMark";
 import { CaptureControl } from "@/components/workbench/CaptureControl";
 import {
@@ -194,7 +193,6 @@ interface WorkbenchShellProps {
   unreadTools: Partial<Record<ToolId, boolean>>;
   dark: boolean;
   onToggleTheme: () => void;
-  onOpenCommand: () => void;
   onLaunchBrowser: () => void;
   onOpenSettings: (page?: string) => void;
   projectSession?: ProjectSessionDto | null;
@@ -212,7 +210,7 @@ interface WorkbenchShellProps {
 
 /**
  * Rust Suite workbench shell geometry styled with shadcn/ui tokens:
- * - 38px TopBar with centered Search pill + right Browser / Console / Theme / Settings
+ * - 40px title bar with project save status and window controls
  * - Configurable Tool Tabs (Vertical collapsible sidebar with optional hover expand,
  *   or Horizontal top bar in Text and icon / Text / Icon modes)
  * - Main workspace slot
@@ -238,7 +236,6 @@ export function WorkbenchShell({
   unreadTools,
   dark,
   onToggleTheme,
-  onOpenCommand,
   onLaunchBrowser,
   onOpenSettings,
   projectSession,
@@ -380,6 +377,14 @@ export function WorkbenchShell({
     window.addEventListener("mouseup", onUp);
   };
 
+  const toolTabs = React.useRef<HTMLElement>(null);
+  React.useLayoutEffect(() => {
+    const nav = toolTabs.current;
+    if (nav?.contains(document.activeElement)) {
+      nav.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+    }
+  }, [activeTool]);
+
   const handleNavKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLElement>, orientation: "horizontal" | "vertical") => {
       const prevKey = orientation === "vertical" ? "ArrowUp" : "ArrowLeft";
@@ -436,7 +441,7 @@ export function WorkbenchShell({
                   <span className="hidden md:inline-flex items-center gap-1 truncate rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
                     <span className="truncate max-w-[110px]">
                       {projectSession.mode === "temporary"
-                        ? t("project.temporaryBadge")
+                        ? t("project.modeTemporary")
                         : projectSession.name}
                     </span>
                     {projectSession.mode === "disk" && projectSession.dirty && (
@@ -463,7 +468,7 @@ export function WorkbenchShell({
                         : projectSession.name}
                     </span>
                     <span className="font-mono text-xs font-normal text-muted-foreground truncate">
-                      {projectSession.filePath ?? t("project.temporaryBadge")}
+                      {projectSession.filePath ?? t("project.temporaryHintTitle")}
                     </span>
                   </DropdownMenuLabel>
                   <DropdownMenuSeparator />
@@ -472,6 +477,7 @@ export function WorkbenchShell({
               {onSaveProject && (
                 <DropdownMenuItem
                   onClick={onSaveProject}
+                  disabled={savingProject}
                   className="flex items-center justify-between gap-2 text-xs"
                 >
                   <span className="flex items-center gap-2">
@@ -527,43 +533,14 @@ export function WorkbenchShell({
                   ))}
                 </>
               )}
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={onOpenCommand}
-                className="flex items-center justify-between gap-2 text-xs"
-              >
-                <span className="flex items-center gap-2">
-                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
-                  <span>{t("shell.commandPalette")}</span>
-                </span>
-                <span className="font-mono text-xs text-muted-foreground">
-                  {formatShortcut("Mod+K")}
-                </span>
-              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
 
-        {/* Centered Global Command Trigger (Cmd+K) */}
-        <div
-          data-tauri-drag-region
-          className="flex flex-1 min-w-0 items-center justify-center px-1"
-        >
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={onOpenCommand}
-            className="h-7 w-full max-w-md justify-between gap-2 rounded-md border-border/80 bg-background/90 px-2.5 text-xs font-normal text-muted-foreground shadow-2xs hover:bg-background hover:text-foreground"
-          >
-            <span className="flex items-center gap-2 truncate">
-              <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t("shell.searchPlaceholder")}</span>
-            </span>
-            <span className="hidden sm:inline-flex items-center rounded-xs border border-border bg-muted px-1.5 py-0.5 font-mono text-xs leading-none text-muted-foreground shrink-0">
-              {formatShortcut("Mod+K")}
-            </span>
-          </Button>
+        <div data-tauri-drag-region className="flex min-w-0 flex-1 justify-center">
+          {projectSession && onSaveProject && (
+            <ProjectSaveBar session={projectSession} saving={savingProject} onSave={onSaveProject} />
+          )}
         </div>
 
         {/* Top-Right Action Icons + Integrated OS Window Controls */}
@@ -589,13 +566,13 @@ export function WorkbenchShell({
             onClick={() => setLocale(locale === "ko" ? "en" : "ko")}
             aria-label={
               locale === "ko"
-                ? `KO ${t("palette.switchLanguageEn")}`
-                : `EN ${t("palette.switchLanguageKo")}`
+                ? `KO ${t("shell.switchLanguageEn")}`
+                : `EN ${t("shell.switchLanguageKo")}`
             }
             title={
               locale === "ko"
-                ? t("palette.switchLanguageEn")
-                : t("palette.switchLanguageKo")
+                ? t("shell.switchLanguageEn")
+                : t("shell.switchLanguageKo")
             }
             className="h-7 px-1.5 font-mono text-xs font-semibold text-foreground"
           >
@@ -717,6 +694,7 @@ export function WorkbenchShell({
         <div className="rs-scrollbar-slim flex h-9 shrink-0 items-center bg-sidebar px-2 overflow-x-auto">
           <nav
             aria-label={t("settings.toolTabs")}
+            ref={toolTabs}
             role="tablist"
             aria-orientation="horizontal"
             onKeyDown={(e) => handleNavKeyDown(e, "horizontal")}
@@ -796,6 +774,7 @@ export function WorkbenchShell({
           >
             <nav
               className="flex flex-col gap-0.5"
+              ref={toolTabs}
               role="tablist"
               aria-orientation="vertical"
               aria-label={t("settings.toolTabs")}
@@ -878,7 +857,13 @@ export function WorkbenchShell({
         <div className={cn("flex flex-1 min-w-0 min-h-0 pb-1 pr-2", !isVerticalMode && "pl-2")}>
           <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl border border-border bg-background shadow-2xs">
             <main id="main-content" tabIndex={-1} className="flex-1 min-h-0 overflow-hidden outline-none">
-              {children}
+              <React.Suspense fallback={
+                <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
+                  {t("common.loading")}
+                </div>
+              }>
+                {children}
+              </React.Suspense>
             </main>
 
             {drawer && (
@@ -1312,38 +1297,6 @@ export function WorkbenchShell({
         </div>
 
         <div className="flex items-center gap-2.5">
-          {projectSession && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={savingProject}
-              onClick={onSaveProject}
-              title={
-                projectSession.filePath
-                  ? `${projectSession.filePath} (${formatShortcut("Mod+S")})`
-                  : t("project.saveAs")
-              }
-              className="h-6 gap-1.5 px-2 text-xs font-medium text-foreground/85 hover:bg-sidebar-accent/60"
-            >
-              {savingProject ? (
-                <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
-              ) : (
-                <HardDrive className="h-3 w-3 text-muted-foreground" />
-              )}
-              <span className="tabular-nums">
-                {savingProject
-                  ? t("project.saving")
-                  : projectSession.mode === "temporary"
-                    ? t("project.temporaryBadge")
-                    : projectSession.dirty
-                      ? t("project.unsavedChanges")
-                      : projectSession.lastSavedAt
-                        ? t("project.savedAt", { time: projectSession.lastSavedAt })
-                        : projectSession.name}
-              </span>
-            </Button>
-          )}
           <Info className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
           <span className="text-xs text-foreground tabular-nums">
             {t("shell.memoryStatus", {

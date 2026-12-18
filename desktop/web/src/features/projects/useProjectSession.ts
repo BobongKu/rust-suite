@@ -12,6 +12,7 @@ export function useProjectSession() {
   const [sessionReady, setSessionReady] = React.useState(false);
   const [projectSwitcherOpen, setProjectSwitcherOpen] = React.useState(false);
   const [startupInfo, setStartupInfo] = React.useState<ProjectStartupInfoDto | null>(null);
+  const [startupError, setStartupError] = React.useState("");
   const [projectSession, setProjectSession] = React.useState<ProjectSessionDto | null>(null);
   const [projectEpoch, setProjectEpoch] = React.useState(0);
   const [recentProjects, setRecentProjects] = React.useState<RecentProjectDto[]>([]);
@@ -19,13 +20,15 @@ export function useProjectSession() {
   React.useEffect(() => {
     if (sessionReady && !projectSwitcherOpen) return;
     let active = true;
+    setStartupError("");
     void backend.projectStartupInfo().then(info => {
       if (!active) return;
       setStartupInfo(info);
+      setStartupError(info.recentProjectsError ?? "");
       if (!sessionReady) setProjectSession(info.currentSession);
       setRecentProjects(info.recentProjects);
     }).catch(error => {
-      if (active) console.warn("Unable to load project launcher defaults", error);
+      if (active) setStartupError(error instanceof Error ? error.message : String(error));
     });
     return () => { active = false; };
   }, [sessionReady, projectSwitcherOpen]);
@@ -40,6 +43,6 @@ export function useProjectSession() {
 
   return {
     sessionReady, projectEpoch, projectSession, setProjectSession, activate,
-    startupInfo, recentProjects, setRecentProjects, projectSwitcherOpen, setProjectSwitcherOpen,
+    startupInfo, startupError, recentProjects, setRecentProjects, projectSwitcherOpen, setProjectSwitcherOpen,
   };
 }

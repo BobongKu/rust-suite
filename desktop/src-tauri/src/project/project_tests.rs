@@ -393,7 +393,7 @@ fn project_round_trip_persists_entries_scope_organizer_and_workspace() {
     assert!(recents[0].exists);
     assert_eq!(recents[0].entry_count, 1);
 
-    let after_rm = remove_recent_entry_from(&recent_store, &recents[0].file_path);
+    let after_rm = remove_recent_entry_from(&recent_store, &recents[0].file_path).unwrap();
     assert!(after_rm.is_empty());
 
     let _ = state_b.project_db.reset_to_fresh_temporary();
@@ -640,4 +640,48 @@ fn scope_roundtrip_and_append_preserve_subdomains_flag_and_advanced_rules() {
     );
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn desktop_organizer_save_as_and_discard_keep_source_notes() {
+    use rustsuite_core::organizer::organizer_item::OrganizerItem;
+    let dir = unique_test_temp_dir("rsuite-notes");
+    let first = dir.join("original.rsuite");
+    let second = dir.join("copy.rsuite");
+    let recent = dir.join("recent.json");
+    let state = make_test_state();
+    create_disk_project_at_path(&state, "original", &first, false, false, Some(&recent)).unwrap();
+    let edit = |notes: &str| {
+        let mut item = OrganizerItem::new();
+        item.notes = notes.to_string();
+        *state.organizer_index.lock().unwrap() = vec![(101, Arc::new(item))];
+        mark_project_dirty(&state);
+    };
+    let reopen = |path: &std::path::Path| {
+        load_project_from_path(&state, path, false, false, Some(&recent)).unwrap();
+        state
+            .organizer_index
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, item)| item.notes.clone())
+            .collect::<Vec<_>>()
+    };
+    edit("원문");
+    save_project_to_path(&state, &first, "original", false, Some(&recent)).unwrap();
+    edit("사본");
+    save_project_to_path(&state, &second, "copy", false, Some(&recent)).unwrap();
+    assert_eq!(reopen(&first), ["원문"]);
+    edit("버릴 편집");
+    assert_eq!(reopen(&second), ["사본"]);
+    state.organizer_index.lock().unwrap().clear();
+    mark_project_dirty(&state);
+    save_project_to_path(&state, &second, "copy", false, Some(&recent)).unwrap();
+    assert_eq!(reopen(&first), ["원문"]);
+    assert!(reopen(&second).is_empty());
+    let recents = load_recent_entries_from(&recent);
+    assert_eq!(recents.len(), 2);
+    assert!(recents.iter().all(|project| !project.auto_save));
+    state.project_db.reset_to_fresh_temporary().unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }

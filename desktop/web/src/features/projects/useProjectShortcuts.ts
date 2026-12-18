@@ -11,6 +11,7 @@ export function useProjectShortcuts(
       if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s") return;
       event.preventDefault();
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
       if (event.shiftKey) changeSaveAs(true);
       else save();
     };
