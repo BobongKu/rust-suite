@@ -113,7 +113,7 @@ if-addrs = "0.13"
 base64 = "0.22"
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
-zip = "2"
+zip = "9"
 rcgen = "0.12"
 rustls-pemfile = "2"
 hmac = "0.12"
