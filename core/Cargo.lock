@@ -2250,7 +2250,7 @@ dependencies = [
 name = "rustsuite_core"
 version = "0.4.0"
 dependencies = [
- "aes 0.8.4",
+ "aes 0.9.4",
  "base64 0.22.1",
  "brotli",
  "chrono",
