@@ -57,6 +57,7 @@ const host = document.querySelector(".app-host");
 const frame = document.querySelector("#desktop");
 const expand = document.querySelector("#expand");
 const fit = document.querySelector("#fit");
+const pan = document.querySelector("#pan");
 const canvasArea = document.querySelector(".canvas-area");
 const phone = matchMedia("(max-width: 700px)");
 const tools = [...document.querySelectorAll("[data-tool]")];
@@ -92,7 +93,7 @@ function setExpanded(value) {
   const label = value ? translate("축소", "Exit fullscreen") : translate("전체 화면", "Fullscreen");
   expand.setAttribute("aria-label", label);
   expand.querySelector("span").textContent = label;
-  expand.querySelector("use").setAttribute("href", "assets/icons.svg#" + (value ? "minimize" : "expand"));
+  expand.querySelector("use").setAttribute("href", "assets/icons.svg?v=5#" + (value ? "minimize" : "expand"));
   resizeFrame();
 }
 function closeExpanded() {
@@ -128,9 +129,18 @@ function resizeFrame() {
   frame.style.height = Math.floor(height / scale) + "px";
   frame.style.transform = "scale(" + scale + ")";
   fit.setAttribute("aria-pressed", String(fitted));
-  fit.setAttribute("aria-label", fitted ? translate("확대", "Zoom in") : translate("화면 맞춤", "Fit to width"));
-  fit.querySelector("use").setAttribute("href", "assets/icons.svg#" + (fitted ? "zoom-in" : "zoom-out"));
+  const fitLabel = fitted ? translate("확대", "Zoom in") : translate("화면 맞춤", "Fit to width");
+  fit.setAttribute("aria-label", fitLabel);
+  fit.querySelector("span").textContent = fitLabel;
+  const overflow = Math.max(0, Math.floor(frameWidth * scale) - width);
+  pan.hidden = !phone.matches || overflow < 2;
+  pan.max = overflow;
+  pan.style.setProperty("--thumb-width", (width / (width + overflow) * 100) + "%");
+  pan.value = host.scrollLeft;
+  fit.querySelector("use").setAttribute("href", "assets/icons.svg?v=5#" + (fitted ? "zoom-in" : "zoom-out"));
 }
+host.addEventListener("scroll", () => { pan.value = host.scrollLeft; }, {passive:true});
+pan.addEventListener("input", () => { host.scrollLeft = pan.valueAsNumber; });
 new ResizeObserver(resizeFrame).observe(host);
 setExpanded(false);
 window.addEventListener("message", event => {
@@ -165,7 +175,11 @@ function compose() {
   const p = reduce.matches ? 1 : progress;
   hero.style.setProperty("--copy-shift", -progress * (reduce.matches ? 0 : 54) + "px");
   hero.style.setProperty("--copy-fade", Math.max(0, 1 - progress * 2.8));
-  hero.style.setProperty("--type-scale", 1 + progress * (reduce.matches ? 0 : .43));
+  hero.style.setProperty("--copy-visible", progress >= .36 ? "hidden" : "visible");
+  hero.style.setProperty("--type-opacity", Math.max(0, 1 - progress * 1.85));
+  hero.style.setProperty("--type-scale", 1 + progress * (reduce.matches ? 0 : .16));
+  hero.style.setProperty("--stage-opacity", 1 - Math.min(1, progress * 1.06) ** 2);
+  workspace.classList.toggle("settled", distance <= 1);
   workspace.style.setProperty("--tilt", (1-p)*10 + "deg");
   workspace.style.setProperty("--zoom", 1 - .19*(1-p));
 }
@@ -178,11 +192,16 @@ window.addEventListener("scroll", onScroll, {passive:true});
 window.addEventListener("resize", onScroll);
 reduce.addEventListener("change", onScroll);
 compose();
+document.querySelector(".example").addEventListener("click", () => {
+  host.scrollLeft = 0;
+  requestTool("mcp");
+});
 const gallery = document.querySelector(".gallery");
 if (location.hash === "#features") gallery.open = true;
 const jump = document.querySelector("#try-view");
 jump.addEventListener("click", () => {
   const view = document.querySelector("[data-view][aria-selected=true]").dataset.view;
+  host.scrollLeft = 0;
   requestTool(view === "http" ? "proxy" : view);
 });
 
@@ -251,12 +270,12 @@ const enlarged = document.querySelector("#enlarged");
 document.querySelectorAll(".image-open").forEach(button => {
   button.addEventListener("click", () => {
     const source = button.querySelector("img");
-    enlarged.src = source.src;
-    enlarged.alt = source.alt;
+    enlarged.src = button.dataset.source || source.src;
+    enlarged.alt = button.dataset.source ? translate("Rust Suite의 통신 경로와 읽기 전용 MCP 연동 구조", "Rust Suite traffic flow and read-only MCP architecture") : source.alt;
     document.querySelector("#source-caption").textContent = source === viewImage
       ? document.querySelector('[role="tab"][aria-selected="true"]').textContent.trim()
       : translate("Rust Suite 아키텍처", "Rust Suite architecture");
-    document.querySelector("#full-img").href = source.src;
+    document.querySelector("#full-img").href = enlarged.src;
     lightbox.showModal();
     lightbox.querySelector(".image-viewer").scrollLeft = 0;
   });
