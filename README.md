@@ -1,24 +1,79 @@
-<div align="center">
-
-<img src="desktop/src-tauri/icons/128x128@2x.png" alt="" width="64" height="64" />
-
 # Rust Suite
 
-**What did your app send when you clicked that button?**
+[한국어](README.ko.md)
 
-Rust Suite is an open-source proxy for macOS, Windows, and Linux. Inspect HTTP requests, WebSocket messages, TCP streams, and UDP datagrams from your desktop.
+**Your agent says the test passed. What did the server say?**
 
-**[Download v0.4.0](#download)** · [Send your first packet](#quick-start) · [AI & MCP](#ai--mcp-integration) · [한국어](README.ko.md)
+If you’ve used Burp Suite to trace a browser request, bring that same habit to your agent’s work. Rust Suite is an open-source desktop proxy for macOS, Windows, and Linux. Its virtual network interface (TUN) can pick up IPv4 traffic from a CLI or desktop app without per-app proxy setup. Open the recorded exchange to see which endpoint the agent called and what came back.
 
-</div>
+## Architecture
 
-[![HTTP history in Rust Suite. Checkout returned 201, and the selected receipt request returned 409 with a JSON response.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
+Follow one exchange through Rust Suite. Open a route, then pick a message to inspect. The shaded part of each diagram runs on your machine.
 
-In this local demo, checkout succeeded (`201 Created`). So why didn’t the receipt open? Select the receipt request to see its `409 Conflict` response. The body says `receipt_pending` and asks the client to retry in five seconds.
+<details>
+<summary><strong>HTTP · Did the order go through?</strong><br><picture><img src="docs/assets/packet-path-http.svg" width="660" alt="Agent → TUN → local HTTP proxy → order API" /></picture></summary>
+
+The local order example has two entries in **Proxy → HTTP history**. Which one explains the missing receipt?
+
+<details>
+<summary>Inspect the checkout request</summary>
+
+`POST /api/checkout` returned **201 Created**. The API accepted the order. The receipt is a separate request.
+
+</details>
+<details>
+<summary>Inspect the receipt request</summary>
+
+`GET /api/orders/42/receipt` returned **409 Conflict**. The body reports `receipt_pending` and asks the client to retry in five seconds. [View the recorded exchange](docs/assets/readme-http-en.png).
+
+</details>
+</details>
+
+<details>
+<summary><strong>TCP · Who sent the reply on this connection?</strong><br><picture><img src="docs/assets/packet-path-tcp.svg" width="660" alt="App → TUN → local proxy → TCP peer" /></picture></summary>
+
+For a captured non-HTTP connection, TUN hands the stream to the local proxy. In **TCP → Stream history**, you can follow the bytes in both directions. The built-in MQTT demo gives you a local example via the proxy’s SOCKS5 listener.
+
+<details>
+<summary>Read client → server</summary>
+
+The demo client publishes to `rustsuite/demo/ping`. The topic and payload travel together in an MQTT PUBLISH message.
+
+</details>
+<details>
+<summary>Read server → client</summary>
+
+The local server publishes back on `rustsuite/demo/ack`. Its JSON body contains `"status":"captured"`. That reply is visible on the same connection.
+
+</details>
+</details>
+
+<details>
+<summary><strong>UDP · Did anything come back?</strong><br><picture><img src="docs/assets/packet-path-udp.svg" width="660" alt="App → TUN → UDP relay → remote peer" /></picture></summary>
+
+TUN forwards datagrams through a UDP relay. A reply from the peer travels back through the relay to the app. **UDP → Datagram history** records each direction separately.
+
+<details>
+<summary>Inspect an outgoing datagram</summary>
+
+In the built-in loopback example, **Sent** shows the 19-byte message `Rust Suite UDP demo`. This row tells you what left the client.
+
+</details>
+<details>
+<summary>Inspect the return datagram</summary>
+
+**Received** shows the same 19 bytes coming back from the local echo socket. The two rows together show a round trip. You can try this example with TUN off.
+
+</details>
+</details>
+
+The diagrams follow traffic routed through TUN for capture. IPv6 uses the operating system’s existing routes. The **Bypass LLM & IDE APIs** setting can send matching connections directly, outside the proxy history.
 
 ## Quick Start
 
-Try a round trip on your own machine. The built-in UDP demo runs entirely on loopback.
+To follow your agent, start a temporary project and turn on TUN. Have the agent request a known HTTP endpoint on your test server once. In **Proxy → HTTP history**, find the host and path, then compare the response body with what the agent reported.
+
+For a first round trip entirely on your own machine, try the built-in UDP demo.
 
 1. Open Rust Suite and choose **Start temporary project**.
 2. Open **UDP → Datagram history** and select **Send 1 test packet**.
@@ -86,21 +141,6 @@ Choose **Save to file** to keep HTTP and WebSocket history, notes, and compariso
 With a read-only MCP connection, your AI assistant can answer questions about traffic already recorded in a project. For the order example above, try asking, “Which request returned 409, and what did the response body say?”
 
 The **AI** tab manages the connection and shows a history of tool calls. [Supported clients and configuration](plugin/README.md).
-
-## Architecture
-
-TUN routes IPv4 traffic from desktop apps into the workbench. Rust Suite handles TCP streams and UDP datagrams separately. IPv6 follows the operating system’s existing routes.
-
-<details>
-<summary>View the TUN architecture diagram</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-tun-architecture.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ai-tun-architecture-light.png" />
-  <img src="docs/assets/ai-tun-architecture.png" alt="Rust Suite Full-Stack TCP and HTTP Capture Underneath Every AI Agent" width="100%" />
-</picture>
-
-</details>
 
 ## Capabilities
 

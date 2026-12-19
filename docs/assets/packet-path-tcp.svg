@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="550" height="94" viewBox="0 0 550 94" role="img" aria-labelledby="title desc">
+  <title id="title">TCP traffic path</title>
+  <desc id="desc">App to IPv4 TUN to local proxy to peer. The shaded area is Rust Suite.</desc>
+  <defs>
+    <pattern id="grid" width="10" height="10" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="0.7" fill="#547088" opacity=".38"/>
+    </pattern>
+  </defs>
+  <rect width="550" height="94" rx="11" fill="#101b29"/>
+  <rect x="1" y="1" width="548" height="92" rx="10" fill="none" stroke="#334457"/>
+  <path d="M102 1v92" stroke="#334457"/>
+  <rect x="204" y="8" width="218" height="78" rx="7" fill="#1b3041" stroke="#446071"/>
+  <rect x="205" y="9" width="216" height="76" rx="6" fill="url(#grid)"/>
+  <g font-family="system-ui, sans-serif">
+    <text x="14" y="42" font-weight="750" font-size="29" fill="#a9bcff">TCP</text>
+    <text x="313" y="28" text-anchor="middle" font-size="15" font-weight="600" fill="#b9d1e1">Rust Suite</text>
+    <g font-size="19" font-weight="650" fill="#f4f7fa" text-anchor="middle">
+      <text x="151" y="49">App</text>
+      <text x="258" y="56">TUN</text>
+      <text x="365" y="56">Proxy</text>
+      <text x="481" y="49">Peer</text>
+    </g>
+  </g>
+  <g transform="translate(17 56)" stroke="#a9bcff" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0 9h8v-6h8v12h8V6h12v3h6"/>
+  </g>
+  <g stroke="#a9bcff" stroke-width="2.7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M151 68H481"/>
+    <path d="m188 64 5 4-5 4m251-8 5 4-5 4"/>
+    <circle cx="151" cy="68" r="5" fill="#101b29"/>
+    <circle cx="258" cy="68" r="5" fill="#1b3041"/>
+    <circle cx="365" cy="68" r="5" fill="#1b3041"/>
+    <circle cx="481" cy="68" r="5" fill="#a9bcff"/>
+  </g>
+</svg>

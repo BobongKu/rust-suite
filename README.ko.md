@@ -1,24 +1,79 @@
-<div align="center">
-
-<img src="desktop/src-tauri/icons/128x128@2x.png" alt="" width="64" height="64" />
-
 # Rust Suite
 
-**버튼을 눌렀을 때, 내 앱은 어떤 요청을 보냈을까요?**
+[English](README.md)
 
-Rust Suite는 macOS·Windows·Linux용 오픈소스 데스크톱 프록시입니다. HTTP 요청과 WebSocket 메시지부터 TCP 스트림과 UDP 데이터그램까지 앱이 주고받은 데이터를 확인할 수 있습니다.
+**에이전트는 테스트를 통과했다고 합니다. 서버는 뭐라고 답했을까요?**
 
-**[v0.4.0 다운로드](#다운로드)** · [테스트 패킷 보내기](#빠른-시작) · [AI · MCP 연동](#ai--mcp-연동) · [English](README.md)
+Burp Suite에서 브라우저가 보낸 요청을 열어 보던 방식으로, AI 에이전트가 내 테스트 서버와 주고받은 통신을 살펴보세요. Rust Suite는 macOS·Windows·Linux용 오픈소스 데스크톱 프록시입니다. 가상 네트워크 인터페이스(TUN) 덕분에 CLI나 데스크톱 앱마다 프록시를 설정할 필요 없이 IPv4 통신을 받아올 수 있습니다. 기록을 열면 어느 API를 호출했고 어떤 응답이 돌아왔는지 직접 읽을 수 있습니다.
 
-</div>
+## 아키텍처
 
-[![Rust Suite HTTP 히스토리. 주문 생성은 201로 성공했고, 선택한 영수증 요청의 409 응답과 JSON 본문이 보인다.](docs/assets/readme-http-ko.png)](docs/assets/readme-http-ko.png)
+궁금한 경로의 그림을 펼치고, 읽어 볼 메시지를 골라 보세요. 그림 가운데 밝은 영역이 내 컴퓨터에서 Rust Suite가 처리하는 구간입니다.
 
-로컬 주문 API 예시입니다. 주문 생성은 `201 Created`로 성공했는데 영수증은 왜 열리지 않을까요? 영수증 요청을 선택하면 `409 Conflict` 응답이 보입니다. 본문에는 영수증을 준비하는 중이니(`receipt_pending`) 5초 뒤에 다시 요청하라고 적혀 있습니다.
+<details>
+<summary><strong>HTTP · 주문은 정말 접수됐을까?</strong><br><picture><img src="docs/assets/packet-path-http.svg" width="660" alt="에이전트 → TUN → 로컬 HTTP 프록시 → 주문 API" /></picture></summary>
+
+로컬 주문 API 예시에서는 **프록시 → HTTP 히스토리**에 요청 두 건이 남습니다. 영수증이 열리지 않은 이유는 어느 쪽에서 알 수 있을까요?
+
+<details>
+<summary>주문 생성 요청 열기</summary>
+
+`POST /api/checkout`의 응답은 **201 Created**입니다. 서버가 주문을 접수했습니다. 영수증은 별도 요청으로 가져옵니다.
+
+</details>
+<details>
+<summary>영수증 요청 열기</summary>
+
+`GET /api/orders/42/receipt`의 응답은 **409 Conflict**입니다. 본문의 `receipt_pending`은 영수증을 준비 중이라는 뜻입니다. 서버는 5초 뒤에 다시 요청하라고 안내합니다. [앱에서 이 응답이 보이는 모습](docs/assets/readme-http-ko.png)
+
+</details>
+</details>
+
+<details>
+<summary><strong>TCP · 이 연결에서 누가 답을 보냈을까?</strong><br><picture><img src="docs/assets/packet-path-tcp.svg" width="660" alt="앱 → TUN → 로컬 프록시 → TCP 서버" /></picture></summary>
+
+TUN으로 들어온 일반 TCP 연결은 로컬 프록시를 거칩니다. **TCP → 스트림 히스토리**를 열면 한 연결에서 양쪽이 보낸 바이트를 따라갈 수 있습니다. 내장 MQTT 데모는 프록시의 SOCKS5 리스너를 통해 로컬에서 이 대화를 재현합니다.
+
+<details>
+<summary>클라이언트가 보낸 메시지 읽기</summary>
+
+데모 클라이언트가 `rustsuite/demo/ping` 토픽에 메시지를 보냅니다. MQTT PUBLISH 메시지 안에 토픽과 본문이 함께 들어 있습니다.
+
+</details>
+<details>
+<summary>서버가 돌려준 메시지 읽기</summary>
+
+로컬 서버는 `rustsuite/demo/ack` 토픽으로 답합니다. 같은 연결의 반대 방향을 열면 JSON 본문에서 `"status":"captured"`를 읽을 수 있습니다.
+
+</details>
+</details>
+
+<details>
+<summary><strong>UDP · 보낸 데이터그램이 돌아왔을까?</strong><br><picture><img src="docs/assets/packet-path-udp.svg" width="660" alt="앱 → TUN → UDP 릴레이 → 상대 서버" /></picture></summary>
+
+TUN은 데이터그램을 UDP 릴레이로 전달합니다. 상대가 답하면 릴레이를 거쳐 앱으로 돌아옵니다. **UDP → 데이터그램 히스토리**에는 두 방향이 각각 한 건씩 기록됩니다.
+
+<details>
+<summary>보낸 데이터그램 열기</summary>
+
+내장 루프백 예시의 **전송 완료** 행에는 `Rust Suite UDP demo`라는 19바이트 메시지가 보입니다. 클라이언트가 무엇을 보냈는지 여기에서 확인합니다.
+
+</details>
+<details>
+<summary>돌아온 데이터그램 열기</summary>
+
+**수신 완료** 행에는 로컬 에코 소켓이 돌려준 같은 19바이트가 보입니다. 두 행을 함께 보면 왕복이 확인됩니다. 이 예시는 TUN을 끈 상태에서도 실행할 수 있습니다.
+
+</details>
+</details>
+
+그림은 TUN을 거쳐 기록되는 통신의 경로입니다. IPv6는 운영체제의 기존 경로를 따르며, **LLM · IDE API 제외** 설정에 해당하는 연결은 프록시 히스토리를 거치지 않고 직접 연결될 수 있습니다.
 
 ## 빠른 시작
 
-먼저 내 컴퓨터 안에서 패킷을 한 번 주고받아 보세요. 내장 UDP 데모는 TUN이 꺼진 상태에서도 동작합니다.
+에이전트의 통신을 보려면 임시 프로젝트를 열고 TUN을 켜세요. 에이전트에게 내 테스트 서버의 HTTP API 하나를 호출하게 한 뒤, **프록시 → HTTP 히스토리**에서 해당 호스트와 경로를 찾으세요. 응답 본문을 열어 에이전트가 보고한 내용과 대조할 수 있습니다.
+
+내 컴퓨터 안에서 먼저 한 번 왕복해 보려면 내장 UDP 데모를 사용하세요.
 
 1. Rust Suite를 열고 **임시 프로젝트 시작**을 선택합니다.
 2. **UDP → 데이터그램 히스토리**에서 **테스트 패킷 1건 보내기**를 누릅니다.
@@ -86,21 +141,6 @@ macOS 앱은 임시 서명(ad-hoc) 방식으로 배포되며 Windows에서는 �
 읽기 전용 MCP 연결을 쓰면 프로젝트에 기록된 통신에 대해 AI 도우미에게 물어볼 수 있습니다. 위 주문 예시라면 “어느 요청에서 409가 났고, 응답 본문에는 뭐라고 적혀 있어?”처럼 질문할 수 있습니다.
 
 **AI** 탭에서 연결을 관리하고 도구 호출 기록을 확인할 수 있습니다. [지원 클라이언트와 설정 방법](plugin/README.md).
-
-## 아키텍처
-
-TUN은 데스크톱 앱의 IPv4 트래픽을 워크벤치로 전달합니다. Rust Suite는 TCP 스트림과 UDP 데이터그램을 각각 처리하며, IPv6는 운영체제의 기존 경로를 따릅니다.
-
-<details>
-<summary>TUN 아키텍처 그림 보기</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ai-tun-architecture-ko.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/ai-tun-architecture-ko-light.png" />
-  <img src="docs/assets/ai-tun-architecture-ko.png" alt="모든 AI 에이전트 아래에서 HTTP 및 TCP 행동을 투명 수집하는 Rust Suite 아키텍처" width="100%" />
-</picture>
-
-</details>
 
 ## 주요 기능
 
