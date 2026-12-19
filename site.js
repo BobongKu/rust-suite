@@ -92,12 +92,21 @@ const views = {
 const tabs = [...document.querySelectorAll(".screen-tabs button")];
 const screen = document.querySelector("#screen");
 const viewImage = document.querySelector("#view-img");
+const tryView = document.querySelector("#try-view");
+const demoPage = new URL("demo/", location.href);
+if (english) demoPage.searchParams.set("lang", "en");
+document.querySelector("#try").href = demoPage;
 function selectView(tab) {
   tabs.forEach(button => {
     button.setAttribute("aria-selected", String(button === tab));
     button.tabIndex = button === tab ? 0 : -1;
   });
   const view = tab.dataset.view;
+  const demo = new URL(demoPage);
+  if (view !== "http") demo.searchParams.set("view", view);
+  tryView.href = demo;
+  const protocol = view.toUpperCase();
+  tryView.querySelector("span").textContent = translate(protocol + " 직접 체험하기", "Try the " + protocol + " simulator");
   screen.setAttribute("aria-labelledby", tab.id);
   viewImage.src = "assets/readme-" + view + "-" + lang + ".png";
   viewImage.alt = views[view].alt;
@@ -144,57 +153,4 @@ document.querySelectorAll("dialog").forEach(dialog => {
     if (event.clientX < box.left || event.clientX > box.right ||
         event.clientY < box.top || event.clientY > box.bottom) dialog.close();
   });
-});
-
-// The sample is the local checkout captured in the product screenshot.
-const entries = [
-  {
-    request: "POST /api/checkout",
-    status: "201 Created",
-    body: { orderId: 42 },
-    note: translate("서버가 42번 주문을 만들었습니다. 주문 조회를 선택해 결제 상태를 확인하세요.",
-      "The server created order 42. Select the order lookup to check its payment status.")
-  },
-  {
-    request: "GET /api/orders/42",
-    status: "200 OK",
-    body: { id: 42, status: "paid" },
-    note: translate("결제는 끝났습니다. 영수증을 가져오는 마지막 요청도 확인해 보세요.",
-      "Payment went through. Check the last request to see if the receipt is ready.")
-  },
-  {
-    request: "GET /api/orders/42/receipt",
-    status: "409 Conflict",
-    body: { error: "receipt_pending", orderId: 42, retryAfterSeconds: 5 },
-    note: translate("영수증은 아직 준비 중입니다. 서버는 5초 후에 다시 요청하라고 안내했습니다.",
-      "The receipt is still being prepared. The server asks the client to retry in five seconds.")
-  }
-];
-const demo = document.querySelector("#demo");
-const requests = document.querySelector("#requests");
-function showEntry(entry, current) {
-  for (const row of requests.children) row.setAttribute("aria-pressed", String(row === current));
-  document.querySelector("#status").textContent = entry.status;
-  document.querySelector("#payload").textContent = JSON.stringify(entry.body, null, 2);
-  document.querySelector("#explain").textContent = entry.note;
-}
-entries.forEach(entry => {
-  const button = document.createElement("button");
-  const [method, path] = entry.request.split(" ");
-  const label = document.createElement("strong");
-  const route = document.createElement("span");
-  const code = document.createElement("b");
-  label.textContent = method;
-  route.textContent = path;
-  code.textContent = entry.status.slice(0,3);
-  code.classList.toggle("pending", entry.status.startsWith("409"));
-  button.append(label, route, code);
-  button.addEventListener("click", () => showEntry(entry, button));
-  requests.append(button);
-});
-document.querySelector("#try").addEventListener("click", () => {
-  showEntry(entries[0], requests.firstElementChild);
-  demo.showModal();
-  requests.firstElementChild.focus({preventScroll:true});
-  demo.scrollTop = 0;
 });

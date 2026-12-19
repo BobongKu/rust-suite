@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rust Suite 시뮬레이터</title>
+  <meta name="description" content="설치 없이 샘플 주문의 요청과 응답을 따라가고, TCP와 UDP 메시지를 보내고, MCP 조회 결과를 살펴보세요.">
+  <link rel="icon" type="image/png" href="../assets/rust-suite.png">
+  <link rel="preload" href="../assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../assets/fonts/pretendard.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../styles.css?v=2">
+  <link rel="stylesheet" href="demo.css">
+  <script src="demo.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="shell bar">
+      <a class="brand" href="../" id="home"><svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#arrow-left"></use></svg><img src="../assets/rust-suite.png" alt="" width="38" height="38">Rust Suite</a>
+      <strong class="title" data-en="Simulator">시뮬레이터</strong>
+      <strong class="mini-title" data-en="Demo">체험판</strong>
+      <span class="safety" data-en="Sample data only. No live traffic is captured.">샘플 데이터로만 동작합니다. 실제 통신은 수집하지 않습니다.</span>
+      <label class="language">
+        <svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#globe"></use></svg>
+        <select id="language" aria-label="언어 선택" data-label="Select language">
+          <option value="ko">KO</option>
+          <option value="en">EN</option>
+        </select>
+        <svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#chevron-down"></use></svg>
+      </label>
+      <a class="install" href="../#download" id="install">
+        <svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#download"></use></svg>
+        <span data-en="Download">다운로드</span>
+      </a>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="scenario" aria-labelledby="task">
+      <div class="brief">
+        <h1 id="task"></h1>
+        <p id="hint" aria-live="polite"></p>
+        <form id="control">
+          <label class="pick" hidden>
+            <select id="choice"></select>
+            <svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#chevron-down"></use></svg>
+          </label>
+          <input id="message" type="text" required maxlength="64" autocomplete="off" aria-label="보낼 메시지" data-label="Message to send" hidden>
+          <button type="submit" id="run">
+            <svg class="icon" aria-hidden="true"><use></use></svg><span></span>
+          </button>
+        </form>
+      </div>
+      <div class="flow" aria-hidden="true">
+        <div class="node"><div><svg class="icon"><use href="../assets/sim-icons.svg#bot"></use></svg></div><span id="from"></span></div>
+        <div class="wire"><b></b></div>
+        <div class="node rs"><img src="../assets/rust-suite.png" alt="" width="68" height="68"><span>Rust Suite</span></div>
+        <div class="wire"><b></b></div>
+        <div class="node"><div><svg class="icon"><use href="../assets/sim-icons.svg#server"></use></svg></div><span id="to"></span></div>
+      </div>
+    </section>
+    <section class="workbench" aria-label="작업 화면" data-label="Workbench">
+      <nav aria-label="체험 메뉴" data-label="Simulator menu" class="rail">
+        <button data-mode="http"><svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#network"></use></svg><span data-en="Proxy">프록시</span></button>
+        <button data-mode="tcp"><svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#cable"></use></svg>TCP</button>
+        <button data-mode="udp"><svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#activity"></use></svg>UDP</button>
+        <button data-mode="mcp"><svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#bot"></use></svg>AI · MCP</button>
+      </nav>
+      <div class="desk">
+        <div class="tools">
+          <h2 id="history"></h2>
+          <span id="count"></span>
+          <span id="capture"></span>
+          <label class="search">
+            <svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#search"></use></svg>
+            <input type="search" id="query" autocomplete="off" aria-label="기록 검색" data-label="Search history">
+          </label>
+          <button id="reset" type="button"><svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#rotate-ccw"></use></svg><span data-en="Restart">처음부터</span></button>
+        </div>
+        <div id="log" role="group" aria-labelledby="history">
+          <div id="labels" aria-hidden="true"></div>
+          <div id="rows"></div>
+          <p id="empty" hidden data-en="No matches. Try another search.">일치하는 기록이 없습니다. 검색어를 바꿔 보세요.</p>
+        </div>
+        <div class="inspect">
+          <section>
+            <div class="panel-head">
+              <h3 id="left-label"></h3>
+              <span id="left-tag"></span>
+            </div>
+            <pre id="left"></pre>
+          </section>
+          <section>
+            <div class="panel-head">
+              <h3 id="right-label"></h3>
+              <span id="right-tag"></span>
+              <button type="button" id="format" aria-pressed="false"></button>
+            </div>
+            <pre id="right"></pre>
+          </section>
+        </div>
+        <div class="insight" aria-live="polite">
+          <svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#scan-line"></use></svg>
+          <p id="explain"></p>
+          <button type="button" id="follow" hidden></button>
+        </div>
+      </div>
+    </section>
+    <div class="footnote">
+      <span data-en="This simulator runs in your browser. All requests, messages and AI answers are simulated.">브라우저에서 실행되는 시뮬레이션입니다. 요청과 메시지, AI 답변은 모두 예시입니다.</span>
+      <a id="guide" href="../#features"><span data-en="See the real app">실제 앱 화면 보기</span><svg class="icon" aria-hidden="true"><use href="../assets/sim-icons.svg#arrow-right"></use></svg></a>
+    </div>
+  </main>
+</body>
+</html>

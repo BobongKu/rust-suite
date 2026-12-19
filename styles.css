@@ -52,7 +52,7 @@ button, a, summary { -webkit-tap-highlight-color: transparent; }
 }
 .nav, .brand, .nav-actions, .nav nav, .github, .language, .actions,
 .platforms, .platforms li, .button, .brands, .brands li, .footer,
-.text-link, .dialog-bar, .result-bar, .screen-tabs, .screen-tabs button {
+.text-link, .dialog-bar, .screen-tabs, .screen-tabs button {
   display: flex;
   align-items: center;
 }
@@ -308,30 +308,7 @@ dialog::backdrop { background: #10161fc2; backdrop-filter: blur(5px); }
 #lightbox { width: fit-content; }
 .image-viewer { overflow: auto; }
 #enlarged { width: min(92vw,142vh,1440px); max-height: 76dvh; object-fit: contain; }
-.demo-guide { padding: 24px; line-height: 1.5; color: var(--text); }
-.sample { margin: 0 24px; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
-.sample button {
-  width: 100%;
-  display: grid;
-  align-items: center;
-  grid-template-columns: 55px 1fr auto;
-  text-align: left;
-  padding: 12px 15px;
-  font-family: Consolas,monospace;
-  letter-spacing: 0;
-  font-size: .98rem;
-}
-.sample button:focus-visible { outline-offset: -3px; }
-.sample button + button { border-top: 1px solid var(--line); }
-.sample button:hover { background: var(--tint); }
-.sample button[aria-pressed="true"] { background: #fff3e6; box-shadow: inset 3px 0 var(--orange); }
-.sample b { color: #22704f; font-weight: 600; }
-.sample .pending { color: var(--rust); }
-.result { margin: 24px; }
-.result-bar { justify-content: space-between; margin-bottom: 12px; }
-.result code { font-size: 1rem; color: #404855; }
-.result pre { white-space: pre-wrap; border-radius: 10px; padding: 18px; font: 1rem/1.45 Consolas,monospace; background: #171b20; color: #fafbfc; min-height: 160px; }
-.result p { line-height: 1.6; margin-top: 14px; }
+.launch { margin: 36px auto 0; width: fit-content; }
 @media (max-width: 1100px) {
   .wrap { width: 90%; }
   .hero-wrap { min-height: 520px; }
@@ -421,11 +398,7 @@ dialog::backdrop { background: #10161fc2; backdrop-filter: blur(5px); }
   .footer .brand { width: 100%; }
   .dialog-bar { gap: 12px; padding: 12px 16px; }
   .dialog-bar strong { font-size: 1rem; }
-  .demo-guide { padding: 17px 16px; }
-  .sample { margin: 0 16px; }
-  .sample button { padding: 12px 8px; font-size: .84rem; grid-template-columns: 42px 1fr auto; gap: 4px; }
-  .result { margin: 16px; }
-  .result pre { min-height: 132px; padding: 12px; font-size: .88rem; }
+  .launch { margin-top: 24px; }
   #enlarged { max-width: none; width: 860px; max-height: none; }
 }
 @media (max-width: 380px) {

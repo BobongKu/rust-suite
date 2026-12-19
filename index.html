@@ -15,8 +15,8 @@
   <link rel="icon" type="image/png" href="assets/rust-suite.png">
   <link rel="preload" href="assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/pretendard.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css">
-  <script src="site.js" defer></script>
+  <link rel="stylesheet" href="styles.css?v=2">
+  <script src="site.js?v=2" defer></script>
 </head>
 <body id="top">
   <a class="skip" href="#main" data-en="Skip to content">본문으로 이동</a>
@@ -57,7 +57,7 @@
           <p class="lead" data-en="Rust Suite is an open-source desktop proxy. Capture HTTP, TCP and UDP traffic across apps, then review it with your AI assistant over MCP.">앱마다 프록시를 설정할 필요 없이 HTTP, TCP, UDP 통신을 기록하고 MCP로 AI와 함께 살펴보세요.</p>
           <div class="actions">
             <a class="button primary" href="#download"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#download"></use></svg><span data-en="Download free">무료 다운로드</span></a>
-            <button class="button secondary" id="try" aria-haspopup="dialog"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#circle-play"></use></svg><span data-en="Try the demo">데모 체험하기</span></button>
+            <a class="button secondary" id="try" href="demo/"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#circle-play"></use></svg><span data-en="Try simulator">직접 체험하기</span></a>
           </div>
           <ul class="platforms" aria-label="지원 운영체제" data-label="Supported platforms">
             <li><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#windows"></use></svg>Windows</li>
@@ -97,6 +97,7 @@
             <img id="view-img" src="assets/readme-http-ko.png" alt="영수증 요청과 409 응답이 나란히 보이는 HTTP 히스토리" width="1240" height="680" loading="lazy">
             <span class="expand"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#expand"></use></svg></span>
           </button>
+          <a class="button primary launch" id="try-view" href="demo/"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#circle-play"></use></svg><span>HTTP 직접 체험하기</span></a>
         </div>
       </div>
     </section>
@@ -180,19 +181,6 @@
       <button class="dismiss" aria-label="닫기" data-label="Close"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#x"></use></svg></button>
     </div>
     <div class="image-viewer"><img id="enlarged" alt=""></div>
-  </dialog>
-  <dialog id="demo" aria-labelledby="demo-title">
-    <div class="dialog-bar">
-      <strong id="demo-title" data-en="HTTP history demo">HTTP 히스토리 데모</strong>
-      <button class="dismiss" aria-label="닫기" data-label="Close"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#x"></use></svg></button>
-    </div>
-    <p class="demo-guide" data-en="Select a request from this recorded order to inspect the server’s reply.">주문 예시에서 요청을 선택해 서버가 보낸 응답을 확인하세요.</p>
-    <div class="sample" id="requests" role="group" aria-label="주문 요청" data-label="Order requests"></div>
-    <div class="result" aria-live="polite">
-      <div class="result-bar"><strong data-en="Response">응답</strong><code id="status"></code></div>
-      <pre id="payload"></pre>
-      <p id="explain"></p>
-    </div>
   </dialog>
 </body>
 </html>
