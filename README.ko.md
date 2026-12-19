@@ -32,6 +32,14 @@
 
 설치 파일은 공개 소스에서 [GitHub Actions](.github/workflows/release.yml)를 통해 투명하게 빌드되며 [GitHub Releases](https://github.com/BobongKu/rust-suite/releases/latest)에서 내려받을 수 있습니다.
 
+| 플랫폼 | 설치 파일 (v0.4.0) |
+|---|---|
+| macOS Apple Silicon | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_aarch64.dmg) |
+| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_x64_en-US.msi) |
+| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_amd64.deb) |
+
+이전 릴리스:
+
 | 플랫폼 | 아키텍처 | 설치 파일 (`v0.3.0`) | 용량 | VirusTotal 검증 |
 |---|---|---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | [`Rust.Suite_0.3.0_aarch64.dmg`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_aarch64.dmg) | 13.4 MB | [**0 / 59 안전 (미탐지)**](https://www.virustotal.com/gui/file/43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3) |
@@ -58,7 +66,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 
 </details>
 
-> **첫 실행 OS 경고 안내 (미공증 오픈소스 빌드):** 초기 릴리즈는 유료 Apple Developer ID 공증 및 EV 코드 서명 인증서 없이 공개 소스에서 GitHub Actions로 직접 빌드되므로 OS 경고가 표시될 수 있습니다(양 플랫폼 설치 파일 모두 **VirusTotal 탐지 0건** 검증 완료).
+> **첫 실행 OS 경고 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증 및 EV 코드 서명 인증서 없이 빌드되어 OS 경고가 표시될 수 있습니다. 위에 링크한 v0.3.0 설치 파일의 VirusTotal 결과는 탐지 0건입니다.
 > - **macOS (Apple Silicon `arm64`):** `Rust Suite.app`을 `/Applications`에 복사한 뒤 터미널에서 격리 속성을 한 번만 해제하세요:
 >   ```sh
 >   xattr -cr "/Applications/Rust Suite.app"

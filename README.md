@@ -32,6 +32,14 @@
 
 Prebuilt desktop installers are built transparently from public source via [GitHub Actions](.github/workflows/release.yml) and published on [GitHub Releases](https://github.com/BobongKu/rust-suite/releases/latest):
 
+| Platform | Installer (v0.4.0) |
+|---|---|
+| macOS Apple Silicon | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_aarch64.dmg) |
+| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_x64_en-US.msi) |
+| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_amd64.deb) |
+
+Previous release:
+
 | Platform | Architecture | Installer (`v0.3.0`) | Size | VirusTotal Scan |
 |---|---|---|---|---|
 | **macOS** | Apple Silicon (`arm64`) | [`Rust.Suite_0.3.0_aarch64.dmg`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_aarch64.dmg) | 13.4 MB | [**0 / 59 Clean**](https://www.virustotal.com/gui/file/43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3) |
@@ -58,7 +66,7 @@ Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
 
 </details>
 
-> **Why Gatekeeper / SmartScreen warns (unnotarized open-source build):** Early releases are ad-hoc signed without a paid Apple Developer ID or EV code-signing certificate, so OS warnings appear even though every release is built directly from public source on GitHub Actions and scans **0 detections on VirusTotal**.
+> **Why Gatekeeper / SmartScreen warns (unnotarized open-source build):** Early releases are ad-hoc signed without a paid Apple Developer ID or EV code-signing certificate, so OS warnings may appear. The v0.3.0 installers linked above had 0 detections on VirusTotal.
 > - **macOS (Apple Silicon `arm64`):** Drag `Rust Suite.app` to `/Applications`, then clear the browser quarantine attribute once:
 >   ```sh
 >   xattr -cr "/Applications/Rust Suite.app"

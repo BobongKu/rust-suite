@@ -9,11 +9,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 - UDP History, Repeater and Listeners tabs. History shows TUN datagrams in both directions.
 - Six desktop theme presets and a save prompt when closing a project with unsaved changes on Windows.
+- A shared TCP and UDP workbench layout, with UDP process names and PIDs on macOS, Windows and Linux when the socket has a unique owner.
 
 ### Fixed
 - UDP history refreshes during active capture and flushes pending records on normal shutdown.
 - TUN follows the active TCP listener and preserves the original destination IP when forwarding connections.
 - On Windows, TUN detects conflicting split routes and stops when the default network interface changes.
+- Linux detects missing or changed split routes during capture and restores its interface routes when the TUN closes.
 
 ## [0.3.0] - 2026-12-17
 

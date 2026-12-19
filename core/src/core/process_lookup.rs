@@ -10,6 +10,12 @@ use std::net::SocketAddr;
 
 #[cfg(target_os = "macos")]
 pub mod macos_udp;
+#[cfg(target_os = "macos")]
+pub use macos_udp::UdpOwners;
+#[cfg(any(windows, target_os = "linux"))]
+mod udp;
+#[cfg(any(windows, target_os = "linux"))]
+pub use udp::UdpOwners;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ClientProcess {
@@ -414,7 +420,7 @@ mod windows {
             && std::mem::align_of::<MIB_TCPROW_OWNER_PID>() <= std::mem::align_of::<u32>()
     );
 
-    fn process_name(pid: u32) -> String {
+    pub(super) fn process_name(pid: u32) -> String {
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if handle.is_null() {

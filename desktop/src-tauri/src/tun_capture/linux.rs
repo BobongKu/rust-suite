@@ -32,6 +32,47 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
     None
 }
 
+pub(super) fn validate_routes(adapter: Option<&str>) -> io::Result<()> {
+    let routes = Command::new("ip").args(["-4", "-o", "route", "show", "table", "all"]).output()?;
+    if !routes.status.success() {
+        return Err(io::Error::other(format!("Cannot inspect IPv4 routes: {}", String::from_utf8_lossy(&routes.stderr))));
+    }
+    check_routes(&String::from_utf8_lossy(&routes.stdout), adapter)
+}
+
+fn check_routes(table: &str, adapter: Option<&str>) -> io::Result<()> {
+    let mut halves = [false; 2];
+    for line in table.lines() {
+        let mut words = line.split_whitespace();
+        let first = words.next().unwrap_or_default();
+        let prefix = match first {
+            "unicast" | "local" | "broadcast" | "blackhole" | "unreachable" | "prohibit" | "throw" | "anycast" | "multicast" => words.next().unwrap_or_default(),
+            other => other,
+        };
+        let (ip, bits) = prefix.split_once('/').unwrap_or((prefix, "32"));
+        let (Ok(ip), Ok(bits)) = (ip.parse::<std::net::Ipv4Addr>(), bits.parse::<u8>()) else { continue };
+        if bits != 1 && !super::driver::route_conflicts_with_management(ip, bits) { continue; }
+        let fields: Vec<_> = words.collect();
+        let field = |key| fields.windows(2).find(|pair| pair[0] == key).map(|pair| pair[1]);
+        if adapter.is_none() || field("dev") != adapter {
+            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("IPv4 route overlaps TUN: {line}")));
+        }
+        if bits == 1 {
+            if !(first == prefix || first == "unicast") || field("via").is_some()
+                || !matches!(field("table"), None | Some("main" | "254"))
+                || fields.iter().any(|f| matches!(*f, "linkdown" | "nexthop" | "nhid"))
+            {
+                return Err(io::Error::other(format!("TUN split route changed: {line}")));
+            }
+            halves[usize::from(ip.octets()[0] >= 128)] = true;
+        }
+    }
+    if adapter.is_some() && halves != [true, true] {
+        return Err(io::Error::other("A TUN split-default route disappeared"));
+    }
+    Ok(())
+}
+
 pub fn platform_install_summary() -> &'static str {
     "Linux 내장 /dev/net/tun을 사용합니다. 시작 시 pkexec으로 --tun-helper만 권한 상승해 Split Route(0.0.0.0/1, 128.0.0.0/1)와 SO_BINDTODEVICE로 동작하며, 정상 종료 시 앱이 추가한 IPv4 경로를 삭제합니다."
 }
@@ -99,7 +140,6 @@ pub fn spawn_elevated_helper(
 pub struct LinuxTunDriver {
     fd: libc::c_int,
     name: String,
-    routes_added: Vec<&'static str>,
 }
 
 #[cfg(target_os = "linux")]
@@ -117,27 +157,9 @@ impl LinuxTunDriver {
             _pad: [u8; 22],
         }
 
-        let routes = Command::new("ip").args(["-4", "route", "show", "table", "all"]).output()?;
-        if !routes.status.success() {
-            return Err(io::Error::other(format!("Cannot inspect IPv4 routes: {}", String::from_utf8_lossy(&routes.stderr))));
-        }
-        for line in String::from_utf8_lossy(&routes.stdout).lines() {
-            // Local and policy routing tables may start with a route type before the prefix.
-            let mut words = line.split_whitespace();
-            let first = words.next().unwrap_or_default();
-            let prefix = match first {
-                "unicast" | "local" | "broadcast" | "blackhole" | "unreachable" | "prohibit" | "throw" | "anycast" | "multicast" => words.next().unwrap_or_default(),
-                other => other,
-            };
-            let (ip, bits) = prefix.split_once('/').unwrap_or((prefix, "32"));
-            if let (Ok(ip), Ok(bits)) = (ip.parse(), bits.parse()) {
-                if bits == 1 || super::driver::route_conflicts_with_management(ip, bits) {
-                    return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("Existing IPv4 route overlaps TUN: {line}")));
-                }
-            }
-        }
+        validate_routes(None)?;
         let path = CString::new("/dev/net/tun").unwrap();
-        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK) };
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -162,7 +184,6 @@ impl LinuxTunDriver {
         let mut driver = Self {
             fd,
             name,
-            routes_added: Vec::new(),
         };
         let cidr = format!("{}/24", TUN_LOCAL_IP);
         let mtu_s = TUN_MTU.to_string();
@@ -184,8 +205,8 @@ impl LinuxTunDriver {
                 driver.teardown();
                 return Err(io::Error::other(format!("ip route add {} failed; another route may already exist", net)));
             }
-            driver.routes_added.push(net);
         }
+        validate_routes(Some(&driver.name))?;
         Ok(driver)
     }
 }
@@ -229,11 +250,8 @@ impl TunDriver for LinuxTunDriver {
     }
 
     fn teardown(&mut self) {
-        for net in self.routes_added.drain(..).rev() {
-            let _ = Command::new("ip")
-                .args(["route", "del", net, "dev", &self.name])
-                .status();
-        }
+        // Closing our exclusive, non-persistent TUN removes its interface and routes
+        // together, including during partial setup or after an external route change.
         if self.fd >= 0 {
             unsafe { libc::close(self.fd) };
             self.fd = -1;
@@ -245,5 +263,29 @@ impl TunDriver for LinuxTunDriver {
 impl Drop for LinuxTunDriver {
     fn drop(&mut self) {
         self.teardown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running_tun_requires_both_on_link_main_table_routes() {
+        let low = "0.0.0.0/1 dev rsuite0 scope link";
+        let high = "128.0.0.0/1 dev rsuite0 scope link";
+        let table = format!("{low}\n{high}\nlocal 10.198.0.1 dev rsuite0 table local");
+        let active = Some("rsuite0");
+        assert!(check_routes(&table, active).is_ok());
+        assert!(check_routes(&table, None).is_err());
+        assert!(check_routes(low, active).is_err());
+        for changed in [
+            "128.0.0.0/1 dev vpn0", "128.0.0.0/1 dev rsuite0 table 100",
+            "128.0.0.0/1 via 10.198.0.9 dev rsuite0", "128.0.0.0/1 dev rsuite0 linkdown",
+            "blackhole 128.0.0.0/1",
+        ] {
+            assert!(check_routes(&format!("{low}\n{changed}"), active).is_err(), "{changed}");
+        }
+        assert!(check_routes(&format!("{table}\n0.0.0.0/1 dev vpn0"), active).is_err());
     }
 }

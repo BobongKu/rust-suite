@@ -1,4 +1,4 @@
-name: Release Rust Suite Desktop (macOS & Windows)
+name: Release Rust Suite Desktop (macOS, Windows & Linux)
 
 on:
   push:
@@ -22,6 +22,7 @@ on:
           - all
           - macos
           - windows
+          - linux
       macos_runner:
         description: "GitHub-hosted macOS runner pool"
         type: choice
@@ -73,6 +74,13 @@ jobs:
               args: "--target x86_64-pc-windows-msvc --bundles msi",
               label: "Windows (x64 MSI)",
             },
+            {
+              os_key: "linux",
+              platform: "ubuntu-24.04",
+              target: "x86_64-unknown-linux-gnu",
+              args: "--bundles deb --config tauri.linux.conf.json",
+              label: "Linux (x64 DEB)",
+            },
           ];
           const include = only === "all" ? all : all.filter((item) => item.os_key === only);
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include })}\n`);
@@ -108,6 +116,7 @@ jobs:
             '  xattr -cr "/Applications/Rust Suite.app"',
             "  ```",
             "- **Windows (`x64`)**: If SmartScreen prompts, click **More info -> Run anyway**.",
+            "- **Linux (`x64`)**: Install the DEB with your system package manager. The package declares `iproute2`, `pkexec` and desktop runtime dependencies.",
             "",
             "---",
             "Licensed under **GNU AGPL-3.0-or-later**. See `CHANGELOG.md` for full version history.",
@@ -154,6 +163,7 @@ jobs:
               // Remove stale assets for the platform(s) being rebuilt so tauri-action never fails with 422 already_exists.
               const isMacAsset = (name) => /\.(dmg|app\.tar\.gz(\.sig)?)$/i.test(name);
               const isWinAsset = (name) => /\.(msi|exe|nsis\.zip|msi\.zip)(\.sig)?$/i.test(name);
+              const isLinuxAsset = (name) => /\.(deb|rpm|appimage)(\.sig)?$/i.test(name);
               const assets = await github.paginate(github.rest.repos.listReleaseAssets, {
                 owner,
                 repo,
@@ -164,7 +174,8 @@ jobs:
                 const shouldDelete =
                   onlyPlatform === "all" ||
                   (onlyPlatform === "macos" && isMacAsset(asset.name)) ||
-                  (onlyPlatform === "windows" && isWinAsset(asset.name));
+                  (onlyPlatform === "windows" && isWinAsset(asset.name)) ||
+                  (onlyPlatform === "linux" && isLinuxAsset(asset.name));
                 if (shouldDelete) {
                   core.info(`Deleting stale release asset before rebuild: ${asset.name}`);
                   await github.rest.repos.deleteReleaseAsset({
@@ -223,6 +234,12 @@ jobs:
           workspaces: |
             desktop/src-tauri -> target
             core -> target
+
+      - name: Install Linux desktop build dependencies
+        if: matrix.os_key == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libxdo-dev pkg-config patchelf
 
       - name: Install frontend dependencies & verify TypeScript
         working-directory: desktop/web

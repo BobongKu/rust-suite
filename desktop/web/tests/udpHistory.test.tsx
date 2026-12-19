@@ -82,7 +82,7 @@ it("shows the final UDP error count when a paused session stops and clears it on
   }
 });
 
-it("filters UDP endpoints and processes and inspects both directions without replaying a truncated datagram", async () => {
+it.each(["macos", "windows", "linux"])("%s filters UDP endpoints and processes and inspects both directions without replaying a truncated datagram", async (platform) => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -102,7 +102,7 @@ it("filters UDP endpoints and processes and inspects both directions without rep
     });
   }
   try {
-    await act(async () => root.render(<UdpView status={{ running: true, platform: "macos", udpLatest: 3 } as TunStatusDto} onStatusChange={vi.fn()} />));
+    await act(async () => root.render(<UdpView status={{ running: true, platform, udpLatest: 3 } as TunStatusDto} onStatusChange={vi.fn()} />));
     await search("dig");
     expect(document.body.textContent).toContain("dig (123)");
     expect(button(ko["udp.sendToRepeater"]).disabled).toBe(true);

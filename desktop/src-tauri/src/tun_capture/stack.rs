@@ -184,8 +184,8 @@ pub struct TunStack {
     iface: Interface,
     sockets: SocketSet<'static>,
     flows: HashMap<TcpFlowKey, ActiveTcpFlow>,
-    #[cfg(target_os = "macos")]
-    udp_owners: process_lookup::macos_udp::UdpOwners,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    udp_owners: process_lookup::UdpOwners,
     udp_nat: HashMap<(Ipv4Addr, u16), UdpNatEntry>,
     udp_fragments: HashMap<(Ipv4Addr, Ipv4Addr, u16), UdpFragments>,
     dns_cache: HashMap<Ipv4Addr, DnsHint>,
@@ -224,7 +224,7 @@ impl TunStack {
             iface,
             sockets: SocketSet::new(vec![]),
             flows: HashMap::new(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             udp_owners: Default::default(),
             udp_nat: HashMap::new(),
             udp_fragments: HashMap::new(),
@@ -330,7 +330,7 @@ impl TunStack {
         let mut did_work = false;
         let mut pkt_buf = [0u8; TUN_MTU + 64];
 
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         self.udp_owners.begin_batch();
         self.expire_udp_fragments(Instant::now());
 
@@ -526,9 +526,9 @@ impl TunStack {
             return;
         }
         let payload = &pkt[ihl + 8..ihl + udp_len];
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let process = self.udp_owners.lookup(SocketAddrV4::new(src_ip, src_port), SocketAddrV4::new(dst_ip, dst_port));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let process = None;
         let record = |outcome| {
             self.udp_log.record_datagram(false, src_port, dst_port, dst_ip, payload, outcome, process);
@@ -662,9 +662,9 @@ impl TunStack {
                             mtu,
                         );
                         // A DNS client can close its socket as soon as the reply is injected.
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                         let process = self.udp_owners.lookup(SocketAddrV4::new(entry.client_ip, entry.client_port), remote);
-                        #[cfg(not(target_os = "macos"))]
+                        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
                         let process = None;
                         let ok = !packets.is_empty()
                             && packets.iter().all(|pkt| driver.write_packet(pkt).is_ok());
@@ -1788,7 +1788,7 @@ mod tests {
         assert_eq!(rows[1].outcome, Outcome::Received);
         assert_eq!(rows[1].bytes, Some(payload.len()));
         assert_eq!(rows[1].remote_port, Some(port));
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         for row in rows {
             assert_eq!(row.process.as_ref().map(|p| p.pid), Some(std::process::id()));
         }

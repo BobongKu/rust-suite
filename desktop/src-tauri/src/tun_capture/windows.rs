@@ -224,7 +224,7 @@ pub fn detect_default_outbound_interface() -> Option<OutboundInterface> {
 }
 
 fn check_route_owner(
-    ip: Ipv4Addr, length: u8, name: &str, active_adapter: Option<&str>, halves: &mut [bool; 2],
+    ip: Ipv4Addr, length: u8, next_hop: Ipv4Addr, name: &str, active_adapter: Option<&str>, halves: &mut [bool; 2],
 ) -> io::Result<()> {
     if length != 1 && !super::driver::route_conflicts_with_management(ip, length) {
         return Ok(());
@@ -234,6 +234,9 @@ fn check_route_owner(
             format!("IPv4 route {ip}/{length} on {name} overlaps TUN routes")));
     }
     if length == 1 {
+        if !next_hop.is_unspecified() {
+            return Err(io::Error::other(format!("TUN split route {ip}/1 now points to {next_hop}")));
+        }
         halves[usize::from(ip.octets()[0] >= 128)] = true;
     }
     Ok(())
@@ -269,7 +272,8 @@ pub(super) fn validate_routes(active_adapter: Option<&str>) -> io::Result<()> {
                     return Err(io::Error::from_raw_os_error(status as i32));
                 }
                 let name = wide_slice_to_string(&alias);
-                check_route_owner(ip, length, &name, active_adapter, &mut owned_halves)?;
+                let next_hop = Ipv4Addr::from(row.NextHop.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes());
+                check_route_owner(ip, length, next_hop, &name, active_adapter, &mut owned_halves)?;
             }
             if active_adapter.is_some() && owned_halves != [true, true] {
                 return Err(io::Error::other("A TUN split-default route disappeared"));
@@ -902,12 +906,13 @@ mod tests {
         let mut halves = [false; 2];
         let low = Ipv4Addr::UNSPECIFIED;
         let high = Ipv4Addr::new(128, 0, 0, 0);
-        assert!(check_route_owner(low, 1, "VPN", None, &mut halves).is_err());
-        assert!(check_route_owner(TUN_LOCAL_IP, 24, "Ethernet", None, &mut halves).is_err());
+        assert!(check_route_owner(low, 1, Ipv4Addr::UNSPECIFIED, "VPN", None, &mut halves).is_err());
+        assert!(check_route_owner(TUN_LOCAL_IP, 24, Ipv4Addr::UNSPECIFIED, "Ethernet", None, &mut halves).is_err());
         let active = Some("RustSuiteTUN");
-        assert!(check_route_owner(high, 1, "VPN", active, &mut halves).is_err());
-        check_route_owner(low, 1, "RustSuiteTUN", active, &mut halves).unwrap();
-        check_route_owner(high, 1, "RustSuiteTUN", active, &mut halves).unwrap();
+        assert!(check_route_owner(high, 1, Ipv4Addr::UNSPECIFIED, "VPN", active, &mut halves).is_err());
+        assert!(check_route_owner(low, 1, Ipv4Addr::LOCALHOST, "RustSuiteTUN", active, &mut halves).is_err());
+        check_route_owner(low, 1, Ipv4Addr::UNSPECIFIED, "RustSuiteTUN", active, &mut halves).unwrap();
+        check_route_owner(high, 1, Ipv4Addr::UNSPECIFIED, "RustSuiteTUN", active, &mut halves).unwrap();
         assert_eq!(halves, [true, true]);
     }
 

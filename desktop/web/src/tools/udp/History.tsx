@@ -179,7 +179,7 @@ const searchDecoder = new TextDecoder();
 export function History(props: Props) {
   const { rows, status, paused, onPause, onTransfer } = props;
   const { t, formatNumber } = useI18n();
-  const showProcess = status.platform === "macos";
+  const showProcess = ["macos", "windows", "linux"].includes(status.platform);
   const [filter, setFilter] = React.useState<Filter>("all");
   const [dir, setDir] = React.useState<DirectionFilter>("all");
   const [search, setSearch] = React.useState("");
