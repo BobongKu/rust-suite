@@ -14,6 +14,10 @@ export async function listenEvent<T>(_name: string, _handler: (value: T) => void
 const requestedLanguage = new URLSearchParams(location.search).get("lang");
 const locale = requestedLanguage === "en" ? "en" : "ko";
 const settings: Record<string, string> = {"ui.language": locale};
+if (parent !== window) {
+  document.documentElement.dataset.embedded = "true";
+  settings["ui.colorTheme"] = "rust-dark";
+}
 const projects = createPreviewProjects(http);
 const api = createProjectApi(projects);
 const data = projects.data;

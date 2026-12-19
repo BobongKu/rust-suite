@@ -84,11 +84,38 @@ patch("src/App.tsx", "  const persistence = useProjectPersistence({", [
   "  const persistence = useProjectPersistence({"
 ].join("\n"));
 patch("src/tools/McpView.tsx", 'useState<McpSubTab>("plugins")', 'useState<McpSubTab>("activity")');
+// The embedded workbench shares its active view with the landing page toolbar.
+patch("src/App.tsx", "  const persistence = useProjectPersistence({", [
+  '  React.useEffect(() => {',
+  '    if (parent === window || !sessionReady) return;',
+  '    const select = (event: MessageEvent) => {',
+  '      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "rs-select") return;',
+  '      const tool = event.data.tool;',
+  '      if (["proxy","tcp","udp","logger","mcp"].includes(tool)) setActiveTool(tool);',
+  '    };',
+  '    const close = (event: KeyboardEvent) => {',
+  '      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector(`[role="dialog"],[role="menu"],[role="listbox"]`))',
+  '        parent.postMessage({type:"rs-escape"}, location.origin);',
+  '    };',
+  '    window.addEventListener("message", select);',
+  '    window.addEventListener("keydown", close);',
+  '    parent.postMessage({type:"rs-ready"}, location.origin);',
+  '    return () => { window.removeEventListener("message", select); window.removeEventListener("keydown", close); };',
+  '  }, [sessionReady]);',
+  '  React.useEffect(() => {',
+  '    if (parent !== window && sessionReady) parent.postMessage({type:"rs-view", tool: activeTool}, location.origin);',
+  '  }, [activeTool, sessionReady]);',
+  '  const persistence = useProjectPersistence({'
+].join("\n"));
 // Pick the empty desktop tab templates instead of the legacy browser presets.
 patch("src/App.tsx", /native\s*\?\s*\[/g, "true ? [");
+// Start with the desktop sidebar folded on phones. Its own toggle still works.
+patch("src/components/workbench/WorkbenchShell.tsx",
+  "const [collapsed, setCollapsed] = React.useState(false);",
+  'const [collapsed, setCollapsed] = React.useState(() => parent !== window && new URLSearchParams(location.search).has("compact"));');
 patch("src/components/workbench/WorkbenchShell.tsx", "              {onSaveProject && (", [
   '              <DropdownMenuItem asChild className="text-xs">',
-  '                <a href={locale === "ko" ? "../" : "../?lang=en"}>{locale === "ko" ? "홈페이지" : "Homepage"}</a>',
+  '                <a target="_top" href={locale === "ko" ? "../" : "../?lang=en"}>{locale === "ko" ? "홈페이지" : "Homepage"}</a>',
   '              </DropdownMenuItem>',
   '              <DropdownMenuItem asChild className="text-xs">',
   '                <a href="../preview-source/README.txt" target="_blank" rel="noopener">{locale === "ko" ? "소스 코드" : "Source code"}</a>',
@@ -108,7 +135,7 @@ patch("index.html", '<head>', [
   '    <link rel="license" href="https://github.com/BobongKu/rust-suite/blob/main/LICENSE">',
   '    <link rel="alternate" type="text/plain" title="Source" href="../preview-source/README.txt">'
 ].join("\n"));
-write("src/index.css", read("src/index.css") + "\nhtml {min-width: 1040px; min-height: 620px; overflow: auto;}\n");
+write("src/index.css", read("src/index.css") + "\nhtml {min-width: 1040px; min-height: 620px; overflow: auto;}\n"+readFileSync(join(src,"embedded.css"),"utf8"));
 write("tsconfig.json", JSON.stringify({...JSON.parse(read("tsconfig.json")), include: ["src"]}));
 symlinkSync(modules, join(stage,"node_modules"), "junction");
 try {

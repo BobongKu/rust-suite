@@ -51,26 +51,146 @@ document.addEventListener("keydown", event => {
 });
 
 const hero = document.querySelector(".hero");
-const stack = document.querySelector(".stack");
-const motion = matchMedia("(prefers-reduced-motion: no-preference) and (pointer: fine)");
-hero.addEventListener("pointermove", event => {
-  if (!motion.matches) return;
-  const bounds = hero.getBoundingClientRect();
-  const fractionX = (event.clientX - bounds.left) / bounds.width - .5;
-  const fractionY = (event.clientY - bounds.top) / bounds.height - .5;
-  stack.style.setProperty("--offset-x", fractionX * 18 + "px");
-  stack.style.setProperty("--offset-y", fractionY * 16 + "px");
+const section = document.querySelector("#workspace-preview");
+const workspace = document.querySelector(".workspace");
+const host = document.querySelector(".app-host");
+const frame = document.querySelector("#desktop");
+const expand = document.querySelector("#expand");
+const fit = document.querySelector("#fit");
+const canvasArea = document.querySelector(".canvas-area");
+const phone = matchMedia("(max-width: 700px)");
+const tools = [...document.querySelectorAll("[data-tool]")];
+const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+const demoPage = new URL("demo/", location.href);
+if (english) demoPage.searchParams.set("lang", "en");
+document.querySelector(".standalone").href = demoPage;
+let ready = false;
+let pending = null;
+
+function selectTool(tool) {
+  for (const item of tools) item.setAttribute("aria-pressed", String(item.dataset.tool === tool));
+}
+function requestTool(tool) {
+  selectTool(tool);
+  if (ready) {
+    frame.contentWindow.postMessage({type: "rs-select", tool}, location.origin);
+  } else {
+    pending = tool;
+  }
+}
+for (const item of tools) item.addEventListener("click", () => {
+  if (expand.getAttribute("aria-pressed") === "false" && Math.abs(section.getBoundingClientRect().top)>5) {
+    section.scrollIntoView({block:"start"});
+  }
+  host.scrollLeft = 0;
+  requestTool(item.dataset.tool);
 });
-hero.addEventListener("pointerleave", () => {
-  stack.style.removeProperty("--offset-x");
-  stack.style.removeProperty("--offset-y");
+
+function setExpanded(value) {
+  document.documentElement.classList.toggle("expanded", value);
+  expand.setAttribute("aria-pressed", String(value));
+  const label = value ? translate("축소", "Exit fullscreen") : translate("전체 화면", "Fullscreen");
+  expand.setAttribute("aria-label", label);
+  expand.querySelector("span").textContent = label;
+  expand.querySelector("use").setAttribute("href", "assets/icons.svg#" + (value ? "minimize" : "expand"));
+  resizeFrame();
+}
+function closeExpanded() {
+  if (!document.documentElement.classList.contains("expanded")) return;
+  if (document.fullscreenElement === workspace) document.exitFullscreen().catch(() => {});
+  setExpanded(false);
+  expand.focus({preventScroll:true});
+}
+expand.addEventListener("click", () => {
+  if (document.documentElement.classList.contains("expanded")) return closeExpanded();
+  setExpanded(true);
+  // The in-page expansion also works on mobile browsers without the Fullscreen API.
+  if (document.fullscreenEnabled) workspace.requestFullscreen().catch(() => {});
+});
+document.addEventListener("fullscreenchange", () => setExpanded(document.fullscreenElement === workspace));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") closeExpanded();
+});
+let fitted = false;
+fit.addEventListener("click", () => {
+  fitted = !fitted;
+  host.scrollLeft = 0;
+  resizeFrame();
+});
+function resizeFrame() {
+  const width = host.clientWidth, height = host.clientHeight;
+  if (!width || !height) return;
+  const minScale = phone.matches && !fitted ? .78 : 0;
+  const scale = Math.min(1, Math.max(minScale, width / 1090), height / 630);
+  const frameWidth = Math.max(1090,Math.floor(width / scale));
+  canvasArea.style.width = Math.floor(frameWidth * scale) + "px";
+  frame.style.width = frameWidth + "px";
+  frame.style.height = Math.floor(height / scale) + "px";
+  frame.style.transform = "scale(" + scale + ")";
+  fit.setAttribute("aria-pressed", String(fitted));
+  fit.setAttribute("aria-label", fitted ? translate("확대", "Zoom in") : translate("화면 맞춤", "Fit to width"));
+  fit.querySelector("use").setAttribute("href", "assets/icons.svg#" + (fitted ? "zoom-in" : "zoom-out"));
+}
+new ResizeObserver(resizeFrame).observe(host);
+setExpanded(false);
+window.addEventListener("message", event => {
+  if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
+  if (event.data?.type === "rs-ready") {
+    ready = true;
+    if (pending) requestTool(pending);
+    pending = null;
+    workspace.classList.add("ready");
+  }
+  if (event.data?.type === "rs-view" && !pending) selectTool(event.data.tool);
+  if (event.data?.type === "rs-escape") closeExpanded();
+});
+function mountWorkspace() {
+  demoPage.searchParams.set("embed", "1");
+  if (phone.matches) demoPage.searchParams.set("compact", "1");
+  if (!frame.hasAttribute("src")) frame.src = demoPage.href;
+}
+const near = new IntersectionObserver(entries => {
+  if (entries.some(entry => entry.isIntersecting)) {
+    mountWorkspace();
+    near.disconnect();
+  }
+}, {rootMargin:"240px"});
+near.observe(section);
+
+let updating = false;
+function compose() {
+  updating = false;
+  const distance = section.getBoundingClientRect().top;
+  const progress = Math.max(0, Math.min(1, 1 - distance / hero.offsetHeight));
+  const p = reduce.matches ? 1 : progress;
+  hero.style.setProperty("--copy-shift", -progress * (reduce.matches ? 0 : 54) + "px");
+  hero.style.setProperty("--copy-fade", Math.max(0, 1 - progress * 2.8));
+  hero.style.setProperty("--type-scale", 1 + progress * (reduce.matches ? 0 : .43));
+  workspace.style.setProperty("--tilt", (1-p)*10 + "deg");
+  workspace.style.setProperty("--zoom", 1 - .19*(1-p));
+}
+function onScroll() {
+  if (updating) return;
+  updating = true;
+  requestAnimationFrame(compose);
+}
+window.addEventListener("scroll", onScroll, {passive:true});
+window.addEventListener("resize", onScroll);
+reduce.addEventListener("change", onScroll);
+compose();
+const gallery = document.querySelector(".gallery");
+if (location.hash === "#features") gallery.open = true;
+const jump = document.querySelector("#try-view");
+jump.addEventListener("click", () => {
+  const view = document.querySelector("[data-view][aria-selected=true]").dataset.view;
+  requestTool(view === "http" ? "proxy" : view);
 });
 
 const views = {
   http: {
     caption: translate(
-      "주문은 접수됐지만 영수증이 열리지 않았다면, 해당 요청 옆에서 서버가 돌려준 이유를 확인하세요.",
-      "Checkout succeeded, but the receipt didn’t open. Select the receipt request and read the reason in the response."
+      "히스토리에서 요청을 고르면 서버 응답과 주요 필드를 나란히 확인할 수 있습니다.",
+      "Select a request to see the server response and its fields side by side."
     ),
     alt: translate("영수증 요청과 409 응답이 나란히 보이는 HTTP 히스토리", "HTTP history showing a receipt request and its 409 response")
   },
@@ -93,18 +213,14 @@ const tabs = [...document.querySelectorAll(".screen-tabs button")];
 const screen = document.querySelector("#screen");
 const viewImage = document.querySelector("#view-img");
 const tryView = document.querySelector("#try-view");
-const demoPage = new URL("demo/", location.href);
-if (english) demoPage.searchParams.set("lang", "en");
-document.querySelector("#try").href = demoPage;
+
 function selectView(tab) {
   tabs.forEach(button => {
     button.setAttribute("aria-selected", String(button === tab));
     button.tabIndex = button === tab ? 0 : -1;
   });
   const view = tab.dataset.view;
-  const demo = new URL(demoPage);
-  if (view !== "http") demo.searchParams.set("view", view);
-  tryView.href = demo;
+  tryView.href = "#workspace-preview";
   const protocol = view.toUpperCase();
   tryView.querySelector("span").textContent = translate(protocol + " 화면 직접 열기", "Open " + protocol + " in the web demo");
   screen.setAttribute("aria-labelledby", tab.id);

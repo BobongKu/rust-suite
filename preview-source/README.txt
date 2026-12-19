@@ -23,3 +23,11 @@ temporary project and synthetic records. The desktop service is absent.
 The build script stages a copy under target/ and does not change the app.
 The project menu links back to the product site and this source notice.
 Local preferences and projects saved in preview mode stay in browser storage.
+The embedded version uses the built-in dark palette with a translucent background
+and synchronizes the selected view with the parent page on the same origin.
+
+Landing page artwork
+The 3D emblem is defined in emblem.js and rendered with Three.js 0.180.0.
+From the Pages checkout, with three and esbuild installed locally, run
+npx esbuild preview-source/emblem.js --bundle --format=esm --minify --target=es2020 --legal-comments=eof --outfile=assets/emblem.js
+The static first frame in assets/emblem.webp is used when WebGL 2 is unavailable.

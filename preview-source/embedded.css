@@ -1,0 +1,23 @@
+/* Keep the workbench's own layout, panels, controls and alternate themes. */
+:root[data-embedded="true"][data-color-theme="rust-dark"] {
+  --background: #101216ed;
+  --sidebar: #0c0e11ef;
+  --sidebar-border: #303236;
+  --sidebar-accent: #ffffff0d;
+  --chrome: #181b20f2;
+  --border: #ffffff1a;
+  --muted: #ffffff09;
+  --accent: #ffffff10;
+  --foreground: #f3f5f9;
+  --muted-foreground: #adb2bf;
+}
+:root[data-embedded="true"][data-color-theme="rust-dark"] body,
+:root[data-embedded="true"][data-color-theme="rust-dark"] #root {
+  background: transparent;
+}
+:root[data-embedded="true"][data-color-theme="rust-dark"] #root > div.bg-sidebar {
+  background: radial-gradient(ellipse at 74% 140%,#82412959,transparent 70%),linear-gradient(125deg,#101417,#191c21 70%,#181719);
+}
+:root[data-embedded="true"][data-color-theme="rust-dark"] [role="tab"][aria-selected="true"] svg {
+  color: #ff8846;
+}
