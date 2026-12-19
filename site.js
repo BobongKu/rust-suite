@@ -106,7 +106,7 @@ function selectView(tab) {
   if (view !== "http") demo.searchParams.set("view", view);
   tryView.href = demo;
   const protocol = view.toUpperCase();
-  tryView.querySelector("span").textContent = translate(protocol + " 직접 체험하기", "Try the " + protocol + " simulator");
+  tryView.querySelector("span").textContent = translate(protocol + " 화면 직접 열기", "Open " + protocol + " in the web demo");
   screen.setAttribute("aria-labelledby", tab.id);
   viewImage.src = "assets/readme-" + view + "-" + lang + ".png";
   viewImage.alt = views[view].alt;
