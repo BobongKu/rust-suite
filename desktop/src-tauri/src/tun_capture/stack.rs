@@ -886,16 +886,17 @@ impl TunStack {
                 } else {
                     Duration::from_secs(2)
                 };
-                if !matches!(flow.backend.take_error(), Ok(None))
-                    || now.duration_since(flow.connect_started) > connect_limit
-                {
-                    sock.abort();
-                    remove_keys.push(key);
-                    continue;
-                }
-                if flow.backend.peer_addr().is_ok() {
-                    flow.connecting = false;
-                    progressed = true;
+                match outbound_connect_ready(&flow.backend) {
+                    Ok(true) => {
+                        flow.connecting = false;
+                        progressed = true;
+                    }
+                    Ok(false) if now.duration_since(flow.connect_started) < connect_limit => {}
+                    _ => {
+                        sock.abort();
+                        remove_keys.push(key);
+                        continue;
+                    }
                 }
             }
 
@@ -1037,6 +1038,45 @@ fn is_bypassed_ai_agent_process(name: &str) -> bool {
 
 fn is_would_block(e: &std::io::Error) -> bool {
     e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted
+}
+
+fn outbound_connect_ready(stream: &TcpStream) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            WSAGetLastError, WSAPoll, POLLWRNORM, SOCKET_ERROR, WSAPOLLFD,
+        };
+
+        // Winsock can return a peer address and SO_ERROR=0 while the SYN is still in flight.
+        // Wait for writability before the relay attempts its first read or write.
+        let mut fd = WSAPOLLFD {
+            fd: stream.as_raw_socket() as usize,
+            events: POLLWRNORM,
+            revents: 0,
+        };
+        match unsafe { WSAPoll(&mut fd, 1, 0) } {
+            SOCKET_ERROR => {
+                return Err(std::io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+            }
+            0 => return Ok(false),
+            _ => {}
+        }
+        if let Some(error) = stream.take_error()? {
+            return Err(error);
+        }
+        if fd.revents & POLLWRNORM == 0 {
+            return Err(ErrorKind::NotConnected.into());
+        }
+        Ok(true)
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(error) = stream.take_error()? {
+            return Err(error);
+        }
+        Ok(stream.peer_addr().is_ok())
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -2242,6 +2282,43 @@ mod tests {
         stack.step(&mut drv);
         assert_eq!(stack.stats().active_flows, 0);
         assert_eq!(stack.stats().total_tcp_flows, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn pending_windows_connect_does_not_reset_the_tun_client() {
+        // A full accept queue keeps the second loopback handshake pending without an external host.
+        let listener = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        listener.bind(&SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).into()).unwrap();
+        listener.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap().as_socket().unwrap();
+        let _first = TcpStream::connect(addr).unwrap();
+        let mut stack = udp_stack();
+        stack.update_proxy_port(addr.port());
+        let dst = Ipv4Addr::new(192, 0, 2, 46);
+        let syn = build_ipv4_tcp_packet(TUN_LOCAL_IP, 52004, dst, 443, 100, 0, 0x02, &[]);
+        let mut driver = MockTunDriver { inbound: VecDeque::from([syn]), outbound: Vec::new() };
+        stack.step(&mut driver);
+        let flow = stack.flows.values().next().expect("pending handshake must survive the first tick");
+        assert!(flow.connecting);
+        assert!(!driver.outbound.iter().any(|packet| packet[33] & 0x04 != 0));
+        drop(listener.accept().unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            stack.step(&mut driver);
+            let flow = stack.flows.values().next().expect("handshake must complete");
+            if !flow.connecting && flow.to_backend.is_empty() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "queued handoff was never forwarded");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let (peer, _) = listener.accept().unwrap();
+        let mut peer = TcpStream::from(peer);
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let mut prefix = [0; 9];
+        peer.read_exact(&mut prefix).unwrap();
+        assert_eq!(&prefix, b"RS-TUN/1 ");
     }
 
     #[test]
