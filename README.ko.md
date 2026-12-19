@@ -9,8 +9,8 @@
 [English](README.md) | **한국어**
 
 [![Release](https://img.shields.io/github/v/release/BobongKu/rust-suite?style=flat-square&color=1f2937)](https://github.com/BobongKu/rust-suite/releases/latest)
-[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64-1f2937?style=flat-square)](#다운로드)
-[![VirusTotal](https://img.shields.io/badge/VirusTotal-0%20detections-16a34a?style=flat-square)](#다운로드)
+[![Platform](https://img.shields.io/badge/platform-macOS%20arm64%20%7C%20Windows%20x64%20%7C%20Linux%20x64-1f2937?style=flat-square)](#다운로드)
+[![VirusTotal](https://img.shields.io/badge/VirusTotal-v0.4.0%20reports-1f2937?style=flat-square)](#다운로드)
 [![Rust](https://img.shields.io/badge/rust-1.95%2B-1f2937?style=flat-square)](#소스에서-빌드)
 [![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-1f2937?style=flat-square)](LICENSE)
 
@@ -30,43 +30,41 @@
 
 ## 다운로드
 
-설치 파일은 공개 소스에서 [GitHub Actions](.github/workflows/release.yml)를 통해 투명하게 빌드되며 [GitHub Releases](https://github.com/BobongKu/rust-suite/releases/latest)에서 내려받을 수 있습니다.
+[v0.4.0 릴리스](https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0)에서 운영체제에 맞는 파일을 내려받으세요. Windows MSI에는 [`90917ea`](https://github.com/BobongKu/rust-suite/commit/90917eac8514fb8d7f63321849f88fe499a309a0)의 TUN 연결 수정이 포함되어 있습니다.
 
-| 플랫폼 | 설치 파일 (v0.4.0) |
-|---|---|
-| macOS Apple Silicon | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_aarch64.dmg) |
-| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_x64_en-US.msi) |
-| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_amd64.deb) |
-
-이전 릴리스:
-
-| 플랫폼 | 아키텍처 | 설치 파일 (`v0.3.0`) | 용량 | VirusTotal 검증 |
-|---|---|---|---|---|
-| **macOS** | Apple Silicon (`arm64`) | [`Rust.Suite_0.3.0_aarch64.dmg`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_aarch64.dmg) | 13.4 MB | [**0 / 59 안전 (미탐지)**](https://www.virustotal.com/gui/file/43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3) |
-| **Windows** | 64비트 (`x64`) | [`Rust.Suite_0.3.0_x64_en-US.msi`](https://github.com/BobongKu/rust-suite/releases/download/v0.3.0/Rust.Suite_0.3.0_x64_en-US.msi) | 12.8 MB | [**0 / 62 안전 (미탐지)**](https://www.virustotal.com/gui/file/a3b2c930ffcf774e1f2716df0c332aa86c15369fdbaf5b0fb5232ff82d00d095) |
+| 플랫폼 | 다운로드 | 크기 | VirusTotal 탐지 (2026-12-19 UTC) |
+|---|---|---:|---|
+| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_aarch64.dmg) | 13.58 MiB | 공개 보고서 없음 |
+| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_x64_en-US.msi) | 12.95 MiB | [62개 엔진 중 0개](https://www.virustotal.com/gui/file/0c9b7de26f3030b3e1dd6473ba3b491b81123aff6b5d057d7f060fe19736408c/detection) |
+| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_amd64.deb) | 14.43 MiB | [61개 엔진 중 0개](https://www.virustotal.com/gui/file/1715e5e04a2155f02129d428bc561a35d2dfe30196df1a53739ab8e270f9ad37/detection) |
+| macOS (Apple Silicon) | [앱 번들 (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_aarch64.app.tar.gz) | 13.11 MiB | 공개 보고서 없음 |
 
 <details>
-<summary>SHA-256 체크섬 및 VirusTotal 검증 상세 보기 (v0.3.0)</summary>
-
-모든 릴리즈 바이너리는 태그된 공개 소스(`v0.3.0` = `0d09756`)에서 GitHub 호스팅 러너로 직접 빌드됩니다. macOS·Windows 공식 설치 파일 모두 VirusTotal 검사에서 **악성 탐지 0건**을 확인했습니다.
+<summary>v0.4.0 파일별 SHA-256 체크섬 확인</summary>
 
 | 파일명 | SHA-256 |
 |---|---|
-| `Rust.Suite_0.3.0_aarch64.dmg` | `43f056c027cd26690185b937548c9c2a6c70e442ae86ef630a12d08f2042c2a3` |
-| `Rust.Suite_0.3.0_x64_en-US.msi` | `a3b2c930ffcf774e1f2716df0c332aa86c15369fdbaf5b0fb5232ff82d00d095` |
-| `Rust.Suite_aarch64.app.tar.gz` | `e127e8400063e5c7d9e678ca11738c055e41938f94294b2cbd8228de6f744e94` |
+| `Rust.Suite_0.4.0_aarch64.dmg` | `1d4c231c7af66d5e06273ebbc191211cfa697d1c62a87815b0ce729621c9eedb` |
+| `Rust.Suite_0.4.0_x64_en-US.msi` | `0c9b7de26f3030b3e1dd6473ba3b491b81123aff6b5d057d7f060fe19736408c` |
+| `Rust.Suite_0.4.0_amd64.deb` | `1715e5e04a2155f02129d428bc561a35d2dfe30196df1a53739ab8e270f9ad37` |
+| `Rust.Suite_aarch64.app.tar.gz` | `f2b0f10dfb110fe78bdca228aeeaf9343d072e88910914134f0a637d2f49d1e7` |
 
 ```sh
 # macOS
-shasum -a 256 Rust.Suite_0.3.0_aarch64.dmg
+shasum -a 256 Rust.Suite_0.4.0_aarch64.dmg
 
-# Windows (PowerShell)
-Get-FileHash Rust.Suite_0.3.0_x64_en-US.msi -Algorithm SHA256
+# Linux
+sha256sum Rust.Suite_0.4.0_amd64.deb
+```
+
+```powershell
+# Windows
+Get-FileHash Rust.Suite_0.4.0_x64_en-US.msi -Algorithm SHA256
 ```
 
 </details>
 
-> **첫 실행 OS 경고 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증 및 EV 코드 서명 인증서 없이 빌드되어 OS 경고가 표시될 수 있습니다. 위에 링크한 v0.3.0 설치 파일의 VirusTotal 결과는 탐지 0건입니다.
+> **첫 실행 OS 경고 안내 (미공증 오픈소스 빌드):** 초기 릴리스는 유료 Apple Developer ID 공증 및 EV 코드 서명 인증서 없이 빌드되어 OS 경고가 표시될 수 있습니다.
 > - **macOS (Apple Silicon `arm64`):** `Rust Suite.app`을 `/Applications`에 복사한 뒤 터미널에서 격리 속성을 한 번만 해제하세요:
 >   ```sh
 >   xattr -cr "/Applications/Rust Suite.app"
