@@ -16,7 +16,7 @@ Rust Suite brings a familiar Burp Suite workflow to agent-driven development. Se
 
 ## Beneath an agent run
 
-![Agents and the test server sit above Rust Suite. Below them, TUN capture shows the receipt lookup and the server’s 409 reply.](docs/assets/packet-paths.svg)
+![Rust Suite architecture. TUN captures IPv4 traffic between AI agents, apps, and servers. Agents can query the saved records through a read-only MCP connection.](docs/assets/rust-suite-architecture.jpg)
 
 When an agent hands work to a CLI tool or browser, you can still open that tool’s exchanges with your test server if they’re routed through TUN. HTTP, WebSocket, and other TCP streams go through the local proxy. UDP datagrams take a separate relay.
 

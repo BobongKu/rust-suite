@@ -16,7 +16,7 @@ Burp Suite에서 브라우저 요청을 골라 서버 응답을 읽던 방식으
 
 ## 에이전트 아래에서 보이는 통신
 
-![위에는 에이전트와 테스트 서버가, 아래에는 그 사이의 IPv4 통신을 기록하는 Rust Suite가 있습니다. 예시 기록은 영수증 조회 요청과 서버의 409 응답입니다.](docs/assets/packet-paths-ko.svg)
+![Rust Suite 아키텍처. AI 에이전트와 앱이 서버 및 API와 주고받는 IPv4 통신을 TUN으로 기록하고, 에이전트가 읽기 전용 MCP를 통해 저장된 기록을 조회합니다.](docs/assets/rust-suite-architecture.jpg)
 
 에이전트가 CLI나 브라우저에 작업을 맡겨도, 그 도구가 TUN을 통해 내 테스트 서버와 주고받은 통신은 Rust Suite에서 열어 볼 수 있습니다. HTTP·WebSocket과 그 밖의 TCP 연결은 로컬 프록시를 거치고, UDP 데이터그램은 릴레이를 거칩니다.
 
