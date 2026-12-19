@@ -4,9 +4,11 @@
 
 # See what your AI agent sends
 
+**[Website](https://bobongku.github.io/rust-suite/?lang=en) · [Try the interactive demo](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview)** · [한국어](README.ko.md)
+
 Rust Suite brings a familiar Burp Suite workflow to agent-driven development. Select a request and read the server’s reply beside it. A virtual network interface (TUN) brings in IPv4 traffic from CLI tools and desktop apps, even those with no proxy setting. Open source for Windows, macOS, and Linux.
 
-[First capture](#quick-start) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Menu guide](#workbench-menu-guide) · [Installers](#download) · [한국어](README.ko.md)
+[First capture](#quick-start) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Menu guide](#workbench-menu-guide) · [Installers](#download)
 
 [![Rust Suite in its light theme, with the receipt request selected in HTTP history and its JSON response visible alongside.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
 

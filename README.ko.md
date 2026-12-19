@@ -4,9 +4,11 @@
 
 # AI 에이전트가 보낸 요청을 열어 보세요
 
+**[공식 사이트](https://bobongku.github.io/rust-suite/) · [워크스페이스 체험하기](https://bobongku.github.io/rust-suite/#workspace-preview)** · [English](README.md)
+
 Burp Suite에서 브라우저 요청을 골라 서버 응답을 읽던 방식으로, 에이전트가 실행한 CLI의 통신도 따라가 보세요. Rust Suite는 가상 네트워크 인터페이스(TUN)로 앱별 프록시 설정 없이 IPv4 트래픽을 기록하는 Windows·macOS·Linux용 오픈소스 데스크톱 프록시입니다.
 
-[첫 요청 확인하기](#빠른-시작) · [TUN 동작 원리](#아키텍처) · [AI · MCP 연동](#ai--mcp-연동) · [메뉴 가이드](#메뉴-사용-가이드) · [설치 파일](#다운로드) · [English](README.md)
+[첫 요청 확인하기](#빠른-시작) · [TUN 동작 원리](#아키텍처) · [AI · MCP 연동](#ai--mcp-연동) · [메뉴 가이드](#메뉴-사용-가이드) · [설치 파일](#다운로드)
 
 [![Rust Suite 라이트 테마의 HTTP 히스토리. 영수증 요청을 선택하면 요청과 서버의 JSON 응답이 나란히 보입니다.](docs/assets/readme-http-ko.png)](docs/assets/readme-http-ko.png)
 
