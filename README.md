@@ -1,91 +1,71 @@
-# Rust Suite
+<a name="rust-suite"></a>
 
-[한국어](README.ko.md)
+![Rust Suite](docs/assets/rust-suite-wordmark.svg)
 
-**Your agent says the test passed. What did the server say?**
+# See what your AI agent sends
 
-If you’ve used Burp Suite to trace a browser request, bring that same habit to your agent’s work. Rust Suite is an open-source desktop proxy for macOS, Windows, and Linux. Its virtual network interface (TUN) can pick up IPv4 traffic from a CLI or desktop app without per-app proxy setup.
+Rust Suite brings a familiar Burp Suite workflow to agent-driven development. Select a request and read the server’s reply beside it. A virtual network interface (TUN) brings in IPv4 traffic from CLI tools and desktop apps, even those with no proxy setting. Open source for Windows, macOS, and Linux.
 
-[![Rust Suite’s HTTP history shows the checkout and receipt requests above the selected receipt request and its server response.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
+[First capture](#quick-start) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Installers](#download) · [한국어](README.ko.md)
 
-In this recording of a local order API, checkout returned **201** and the receipt request returned **409**. The selected response explains why the receipt didn’t open. It’s still being prepared, and the server asks the client to try again in five seconds.
+[![Rust Suite in its light theme, with the receipt request selected in HTTP history and its JSON response visible alongside.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
 
-## Architecture
+**The order went through. The receipt wasn’t ready.** In this local API capture, checkout returned `201 Created`. The selected receipt request returned `409 Conflict`, and the body tells the client to retry in five seconds.
 
-![IPv4 traffic from an agent enters TUN. HTTP and other TCP connections use the local proxy, while UDP datagrams take the relay to the test server.](docs/assets/packet-paths.svg)
+<a name="architecture"></a>
 
-HTTP and other TCP connections share the local proxy. UDP datagrams take a separate relay. Expand a route below to read an example exchange in both directions.
+## Beneath an agent run
+
+![Agents and the test server sit above Rust Suite. Below them, TUN capture shows the receipt lookup and the server’s 409 reply.](docs/assets/packet-paths.svg)
+
+When an agent hands work to a CLI tool or browser, you can still open that tool’s exchanges with your test server if they’re routed through TUN. HTTP, WebSocket, and other TCP streams go through the local proxy. UDP datagrams take a separate relay.
 
 <details>
-<summary><strong>HTTP · Did the order go through?</strong></summary>
+<summary><strong>HTTP · Read the two calls behind one checkout</strong></summary>
 
-In the screenshot above, checkout and receipt lookup occupy different rows in **Proxy → HTTP history**. Which one explains the missing receipt?
+| Request in the local demo | What the server returned |
+| --- | --- |
+| `POST /api/checkout` | `201 Created` — the order exists. |
+| `GET /api/orders/42/receipt` | `409 Conflict` — the body contains `receipt_pending` and `retryAfterSeconds: 5`. |
 
-<details>
-<summary>Inspect the checkout request</summary>
-
-`POST /api/checkout` returned **201 Created**. The API accepted the order. The receipt is a separate request.
-
-</details>
-<details>
-<summary>Inspect the receipt request</summary>
-
-`GET /api/orders/42/receipt` returned **409 Conflict**. The body reports `receipt_pending` and asks the client to retry in five seconds.
-
-</details>
 </details>
 
 <details>
-<summary><strong>TCP · Who sent the reply on this connection?</strong></summary>
+<summary><strong>TCP · Follow both ends of an MQTT conversation</strong></summary>
 
-For a captured non-HTTP connection, TUN hands the stream to the local proxy. In **TCP → Stream history**, you can follow the bytes in both directions. The built-in MQTT demo gives you a local example via the proxy’s SOCKS5 listener.
+In **TCP → Stream history**, the built-in demo client publishes to `rustsuite/demo/ping`. The local server replies on `rustsuite/demo/ack` with `"status":"captured"`. Both messages belong to the same TCP connection. This example uses the local SOCKS5 listener.
 
-<details>
-<summary>Read client → server</summary>
-
-The demo client publishes to `rustsuite/demo/ping`. The topic and payload travel together in an MQTT PUBLISH message.
-
-</details>
-<details>
-<summary>Read server → client</summary>
-
-The local server publishes back on `rustsuite/demo/ack`. Its JSON body contains `"status":"captured"`. That reply is visible on the same connection.
-
-</details>
 </details>
 
 <details>
-<summary><strong>UDP · Did anything come back?</strong></summary>
+<summary><strong>UDP · See the outgoing datagram and its reply</strong></summary>
 
-TUN forwards datagrams through a UDP relay. A reply from the peer travels back through the relay to the app. **UDP → Datagram history** records each direction separately.
+The **Sent** row records what left the demo client. The **Received** row contains the same 19-byte payload from the loopback echo socket. Select either row to read it.
 
-<details>
-<summary>Inspect an outgoing datagram</summary>
-
-In the built-in loopback example, **Sent** shows the 19-byte message `Rust Suite UDP demo`. This row tells you what left the client.
+[![Rust Suite UDP history in the light theme. The received datagram is selected and its 19-byte payload is visible.](docs/assets/readme-udp-en.png)](docs/assets/readme-udp-en.png)
 
 </details>
-<details>
-<summary>Inspect the return datagram</summary>
 
-**Received** shows the same 19 bytes coming back from the local echo socket. The two rows together show a round trip. You can try this example with TUN off.
-
-</details>
-</details>
-
-The diagram follows traffic routed through TUN for capture. IPv6 uses the operating system’s existing routes. The **Bypass LLM & IDE APIs** setting can send matching connections directly, outside the proxy history.
+IPv6 follows the operating system’s existing routes. Connections matched by **Bypass LLM & IDE APIs** can go directly to their destination, outside the proxy history.
 
 ## Quick Start
 
-To follow your agent, start a temporary project and turn on TUN. Have the agent request a known HTTP endpoint on your test server once. In **Proxy → HTTP history**, find the host and path, then compare the response body with what the agent reported.
+1. **Start a temporary project** and turn on TUN.
+2. Have your agent call a known HTTP endpoint on your test server once.
+3. Open **Proxy → HTTP history** and select that host and path. Read the status and body alongside the request, then compare them with the agent’s report.
 
-For a first round trip entirely on your own machine, try the built-in UDP demo.
+**Try it with no test server.** Open **UDP → Datagram history → Send 1 test packet**. Two local sockets exchange `Rust Suite UDP demo`. You’ll see 19 bytes sent and 19 bytes received. This demo works with TUN off.
 
-1. Open Rust Suite and choose **Start temporary project**.
-2. Open **UDP → Datagram history** and select **Send 1 test packet**.
-3. Look for **Sent** and **Received**. Select either row to inspect the 19-byte message `Rust Suite UDP demo` that went to `127.0.0.1` and came back.
+## In Action
 
-To inspect your own web app, choose **Open browser** in the toolbar, open your app there, and perform one action. In **Proxy → HTTP history**, select the matching request to read its response.
+- **You want to follow a click in your own web app.** Choose **Open browser** in the toolbar, perform the action, then find its request in **Proxy → HTTP history**.
+- **A live page stops updating.** In **Proxy → WebSockets history**, read the last incoming message alongside the one the client sent just before it.
+- **An API changes after a release.** Send the two responses to **Comparer** to see which header, field, or byte changed.
+- **You need the evidence tomorrow.** Choose **Save to file** to keep HTTP and WebSocket history, notes, and comparison tabs together in a local `.rsuite` project.
+
+## AI & MCP Integration
+
+Ask a connected assistant, *“Which request returned 409, and how long did the server say to wait?”* With a read-only MCP connection, it can look up that answer in the same captured history you see. The **AI** tab shows which tools it called. [Supported clients and setup](plugin/README.md).
 
 ## Download
 
@@ -124,29 +104,6 @@ Get-FileHash Rust.Suite_0.4.0_x64_en-US.msi -Algorithm SHA256
 </details>
 
 The macOS app is ad-hoc signed and the Windows installer may show a publisher warning. Platform-specific installation notes are on the [v0.4.0 release page](https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0#installation-notes).
-
-## In Action
-
-| What you see in your app | Where to look in Rust Suite |
-|---|---|
-| The API works, but the page stops updating | Open **Proxy → WebSockets history**. Check the last incoming message and the message your client sent just before it. |
-| A desktop client times out waiting for a reply | Open **TCP** for a stream or **UDP** for individual datagrams. With TUN active, the history shows direction, peer, and the owning process when it can be identified. |
-| The same endpoint behaves differently after a release | Send the two responses to **Comparer**. Use the semantic view to compare HTTP structure or the byte view to pinpoint a payload change. |
-
-Choose **Save to file** to keep HTTP and WebSocket history, notes, and comparison tabs together in a local `.rsuite` project.
-
-<details>
-<summary>Watch the workbench walkthrough</summary>
-
-![Animated tour of the Rust Suite workbench](docs/assets/demo.webp)
-
-</details>
-
-## AI & MCP Integration
-
-With a read-only MCP connection, your AI assistant can answer questions about traffic already recorded in a project. For the order example above, try asking, “Which request returned 409, and what did the response body say?”
-
-The **AI** tab manages the connection and shows a history of tool calls. [Supported clients and configuration](plugin/README.md).
 
 ## Capabilities
 

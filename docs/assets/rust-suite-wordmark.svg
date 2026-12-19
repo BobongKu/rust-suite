@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="144" viewBox="0 0 960 144" role="img" aria-labelledby="name">
+  <title id="name">Rust Suite</title>
+  <defs>
+    <linearGradient id="paper"><stop stop-color="#fff"/><stop offset=".58" stop-color="#f9fafb"/><stop offset="1" stop-color="#e9edf0"/></linearGradient>
+    <linearGradient id="ink"><stop stop-color="#adb3bb" stop-opacity=".12"/><stop offset=".3" stop-color="#9a7956"/><stop offset=".55" stop-color="#b85308"/><stop offset=".76" stop-color="#eb850f"/><stop offset="1" stop-color="#995317"/></linearGradient>
+    <clipPath id="edge"><rect x="1" y="1" width="958" height="142" rx="14"/></clipPath>
+  </defs>
+  <rect x="1" y="1" width="958" height="142" rx="14" fill="url(#paper)" stroke="#d1d5da"/>
+  <g clip-path="url(#edge)" fill="none" stroke="url(#ink)" stroke-width="1.65">
+    <path d="M438 5.0 C522 5.0 537 126.0 611 126.0 S727 14.0 793 14.0 S875 -31.0 966 -31.0"/>
+    <path d="M438 11.2 C522 11.2 537 123.4 611 123.4 S727 17.6 793 17.6 S875 -22.1 966 -22.1"/>
+    <path d="M438 17.4 C522 17.4 537 120.8 611 120.8 S727 21.2 793 21.2 S875 -13.2 966 -13.2"/>
+    <path d="M438 23.6 C522 23.6 537 118.2 611 118.2 S727 24.8 793 24.8 S875 -4.3 966 -4.3"/>
+    <path d="M438 29.8 C522 29.8 537 115.6 611 115.6 S727 28.4 793 28.4 S875 4.6 966 4.6"/>
+    <path d="M438 36.0 C522 36.0 537 113.0 611 113.0 S727 32.0 793 32.0 S875 13.5 966 13.5"/>
+    <path d="M438 42.2 C522 42.2 537 110.4 611 110.4 S727 35.6 793 35.6 S875 22.4 966 22.4"/>
+    <path d="M438 48.4 C522 48.4 537 107.8 611 107.8 S727 39.2 793 39.2 S875 31.3 966 31.3"/>
+    <path d="M438 54.6 C522 54.6 537 105.2 611 105.2 S727 42.8 793 42.8 S875 40.2 966 40.2"/>
+    <path d="M438 60.8 C522 60.8 537 102.6 611 102.6 S727 46.4 793 46.4 S875 49.1 966 49.1"/>
+    <path d="M438 67.0 C522 67.0 537 100.0 611 100.0 S727 50.0 793 50.0 S875 58.0 966 58.0"/>
+    <path d="M438 73.2 C522 73.2 537 97.4 611 97.4 S727 53.6 793 53.6 S875 66.9 966 66.9"/>
+    <path d="M438 79.4 C522 79.4 537 94.8 611 94.8 S727 57.2 793 57.2 S875 75.8 966 75.8"/>
+    <path d="M438 85.6 C522 85.6 537 92.2 611 92.2 S727 60.8 793 60.8 S875 84.7 966 84.7"/>
+    <path d="M438 91.8 C522 91.8 537 89.6 611 89.6 S727 64.4 793 64.4 S875 93.6 966 93.6"/>
+    <path d="M438 98.0 C522 98.0 537 87.0 611 87.0 S727 68.0 793 68.0 S875 102.5 966 102.5"/>
+    <path d="M438 104.2 C522 104.2 537 84.4 611 84.4 S727 71.6 793 71.6 S875 111.4 966 111.4"/>
+    <path d="M438 110.4 C522 110.4 537 81.8 611 81.8 S727 75.2 793 75.2 S875 120.3 966 120.3"/>
+    <path d="M438 116.6 C522 116.6 537 79.2 611 79.2 S727 78.8 793 78.8 S875 129.2 966 129.2"/>
+    <path d="M438 122.8 C522 122.8 537 76.6 611 76.6 S727 82.4 793 82.4 S875 138.1 966 138.1"/>
+    <path d="M438 129.0 C522 129.0 537 74.0 611 74.0 S727 86.0 793 86.0 S875 147.0 966 147.0"/>
+    <path d="M438 135.2 C522 135.2 537 71.4 611 71.4 S727 89.6 793 89.6 S875 155.9 966 155.9"/>
+    <path d="M438 141.4 C522 141.4 537 68.8 611 68.8 S727 93.2 793 93.2 S875 164.8 966 164.8"/>
+  </g>
+  <g transform="translate(32 36)">
+    <rect width="72" height="72" rx="16" fill="#19191b"/>
+    <text x="36" y="45" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-size="33" font-weight="800" letter-spacing="-1.7" fill="#fffaf3">RS</text>
+    <path d="M21 57h30" fill="none" stroke="#fc8534" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <text x="123" y="96" fill="#23211f" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="72" font-weight="720" letter-spacing="-4">Rust Suite</text>
+</svg>

@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="ko" width="1024" height="624" viewBox="0 0 640 390" role="img" aria-labelledby="title desc">
+  <title id="title">AI 에이전트가 실행한 도구의 통신을 Rust Suite에서 확인하는 구조</title>
+  <desc id="desc">에이전트가 실행한 CLI나 브라우저의 IPv4 통신이 Rust Suite의 TUN을 거쳐 테스트 서버에 전달됩니다. 아래에는 영수증 요청과 서버의 409 응답이 함께 보입니다.</desc>
+  <defs>
+    <pattern id="grid" width="12" height="12" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".8" fill="#c5cbd0"/></pattern>
+    <linearGradient id="panel"><stop stop-color="#191e24"/><stop offset="1" stop-color="#282f36"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="638" height="388" rx="14" fill="#f5f6f7" stroke="#c8cdd1"/>
+  <rect x="8" y="8" width="624" height="175" rx="10" fill="url(#grid)" opacity=".7"/>
+  <g font-family="Segoe UI, Malgun Gothic, system-ui, sans-serif">
+    <rect x="16" y="15" width="342" height="93" rx="9" fill="#fff" stroke="#bdc5cc"/>
+    <rect x="387" y="15" width="237" height="93" rx="9" fill="#fff" stroke="#bdc5cc"/>
+    <g fill="none" stroke="#303941" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="31" y="31" width="37" height="28" rx="4"/>
+      <path d="m38 39 5 5-5 5m11 0h8"/>
+      <rect x="402" y="31" width="34" height="12" rx="3"/>
+      <rect x="402" y="47" width="34" height="12" rx="3"/>
+      <path d="M409 37h2m-2 16h2"/>
+    </g>
+    <g fill="#20252a" font-size="27" font-weight="700">
+      <text x="79" y="55">AI 에이전트</text>
+      <text x="446" y="55">테스트 서버</text>
+    </g>
+    <g fill="#3d4751" font-size="19" font-weight="500">
+      <text x="31" y="87">Codex · Claude Code · OpenCode</text>
+      <text x="403" y="87">Orders API</text>
+    </g>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="3">
+      <path d="M43 109v56m-5-6 5 6 5-6" stroke="#ae5c19"/>
+      <path d="M419 165v-55m-5 6 5-6 5 6m14-6v55m-5-6 5 6 5-6" stroke="#536470"/>
+    </g>
+    <g fill="#303a43" font-size="20" font-weight="600">
+      <text x="58" y="146">실행한 CLI · 브라우저</text>
+      <text x="453" y="146">요청과 응답</text>
+    </g>
+    <rect x="14" y="168" width="612" height="208" rx="10" fill="url(#panel)"/>
+    <rect x="31" y="187" width="43" height="43" rx="9" fill="#101216" stroke="#505760"/>
+    <text x="52.5" y="214" fill="#fff" font-size="20" font-weight="800" text-anchor="middle" letter-spacing="-1">RS</text>
+    <path d="M45 222h15" stroke="#fb8a39" stroke-width="3" stroke-linecap="round"/>
+    <text x="84" y="213" fill="#fff" font-size="32" font-weight="700" letter-spacing="-.8">Rust Suite</text>
+    <text x="604" y="211" fill="#ffc187" text-anchor="end" font-size="22" font-weight="650">TUN · IPv4</text>
+    <text x="32" y="253" fill="#e5eaf0" font-size="20" font-weight="550">내 컴퓨터에서 기록한 통신</text>
+    <path d="M32 264h573" stroke="#525c67"/>
+    <g font-size="19" fill="#d3dbe2">
+      <text x="32" y="288">요청</text>
+      <text x="32" y="318">응답</text>
+    </g>
+    <g font-family="Consolas, ui-monospace, monospace" font-size="22" font-weight="600">
+      <text x="128" y="288" fill="#fff">GET /api/orders/42/receipt</text>
+      <text x="128" y="318" fill="#ffc187">409 Conflict</text>
+    </g>
+    <path d="M32 333h573" stroke="#525c67"/>
+    <text x="32" y="359" fill="#e5eaf0" font-size="19" font-weight="550">HTTP / WebSocket    ·    TCP 스트림    ·    UDP 데이터그램</text>
+  </g>
+</svg>
