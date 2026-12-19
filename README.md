@@ -4,16 +4,22 @@
 
 **Your agent says the test passed. What did the server say?**
 
-If you’ve used Burp Suite to trace a browser request, bring that same habit to your agent’s work. Rust Suite is an open-source desktop proxy for macOS, Windows, and Linux. Its virtual network interface (TUN) can pick up IPv4 traffic from a CLI or desktop app without per-app proxy setup. Open the recorded exchange to see which endpoint the agent called and what came back.
+If you’ve used Burp Suite to trace a browser request, bring that same habit to your agent’s work. Rust Suite is an open-source desktop proxy for macOS, Windows, and Linux. Its virtual network interface (TUN) can pick up IPv4 traffic from a CLI or desktop app without per-app proxy setup.
+
+[![Rust Suite’s HTTP history shows the checkout and receipt requests above the selected receipt request and its server response.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
+
+In this recording of a local order API, checkout returned **201** and the receipt request returned **409**. The selected response explains why the receipt didn’t open. It’s still being prepared, and the server asks the client to try again in five seconds.
 
 ## Architecture
 
-Follow one exchange through Rust Suite. Open a route, then pick a message to inspect. The shaded part of each diagram runs on your machine.
+![IPv4 traffic from an agent enters TUN. HTTP and other TCP connections use the local proxy, while UDP datagrams take the relay to the test server.](docs/assets/packet-paths.svg)
+
+HTTP and other TCP connections share the local proxy. UDP datagrams take a separate relay. Expand a route below to read an example exchange in both directions.
 
 <details>
-<summary><strong>HTTP · Did the order go through?</strong><br><picture><img src="docs/assets/packet-path-http.svg" width="660" alt="Agent → TUN → local HTTP proxy → order API" /></picture></summary>
+<summary><strong>HTTP · Did the order go through?</strong></summary>
 
-The local order example has two entries in **Proxy → HTTP history**. Which one explains the missing receipt?
+In the screenshot above, checkout and receipt lookup occupy different rows in **Proxy → HTTP history**. Which one explains the missing receipt?
 
 <details>
 <summary>Inspect the checkout request</summary>
@@ -24,13 +30,13 @@ The local order example has two entries in **Proxy → HTTP history**. Which one
 <details>
 <summary>Inspect the receipt request</summary>
 
-`GET /api/orders/42/receipt` returned **409 Conflict**. The body reports `receipt_pending` and asks the client to retry in five seconds. [View the recorded exchange](docs/assets/readme-http-en.png).
+`GET /api/orders/42/receipt` returned **409 Conflict**. The body reports `receipt_pending` and asks the client to retry in five seconds.
 
 </details>
 </details>
 
 <details>
-<summary><strong>TCP · Who sent the reply on this connection?</strong><br><picture><img src="docs/assets/packet-path-tcp.svg" width="660" alt="App → TUN → local proxy → TCP peer" /></picture></summary>
+<summary><strong>TCP · Who sent the reply on this connection?</strong></summary>
 
 For a captured non-HTTP connection, TUN hands the stream to the local proxy. In **TCP → Stream history**, you can follow the bytes in both directions. The built-in MQTT demo gives you a local example via the proxy’s SOCKS5 listener.
 
@@ -49,7 +55,7 @@ The local server publishes back on `rustsuite/demo/ack`. Its JSON body contains 
 </details>
 
 <details>
-<summary><strong>UDP · Did anything come back?</strong><br><picture><img src="docs/assets/packet-path-udp.svg" width="660" alt="App → TUN → UDP relay → remote peer" /></picture></summary>
+<summary><strong>UDP · Did anything come back?</strong></summary>
 
 TUN forwards datagrams through a UDP relay. A reply from the peer travels back through the relay to the app. **UDP → Datagram history** records each direction separately.
 
@@ -67,7 +73,7 @@ In the built-in loopback example, **Sent** shows the 19-byte message `Rust Suite
 </details>
 </details>
 
-The diagrams follow traffic routed through TUN for capture. IPv6 uses the operating system’s existing routes. The **Bypass LLM & IDE APIs** setting can send matching connections directly, outside the proxy history.
+The diagram follows traffic routed through TUN for capture. IPv6 uses the operating system’s existing routes. The **Bypass LLM & IDE APIs** setting can send matching connections directly, outside the proxy history.
 
 ## Quick Start
 

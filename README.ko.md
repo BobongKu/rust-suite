@@ -4,16 +4,22 @@
 
 **에이전트는 테스트를 통과했다고 합니다. 서버는 뭐라고 답했을까요?**
 
-Burp Suite에서 브라우저가 보낸 요청을 열어 보던 방식으로, AI 에이전트가 내 테스트 서버와 주고받은 통신을 살펴보세요. Rust Suite는 macOS·Windows·Linux용 오픈소스 데스크톱 프록시입니다. 가상 네트워크 인터페이스(TUN) 덕분에 CLI나 데스크톱 앱마다 프록시를 설정할 필요 없이 IPv4 통신을 받아올 수 있습니다. 기록을 열면 어느 API를 호출했고 어떤 응답이 돌아왔는지 직접 읽을 수 있습니다.
+Burp Suite에서 브라우저 요청을 열어 보던 방식으로, AI 에이전트가 내 테스트 서버와 주고받은 통신을 살펴보세요. Rust Suite는 macOS·Windows·Linux용 오픈소스 데스크톱 프록시입니다. 가상 네트워크 인터페이스(TUN)를 통해 앱마다 프록시를 설정하지 않고도 IPv4 통신을 받아올 수 있습니다.
+
+[![Rust Suite의 실제 HTTP 히스토리 화면. 위쪽 목록에는 주문 생성과 영수증 요청이 있고, 아래쪽에는 선택한 영수증 요청과 서버 응답이 나란히 보입니다.](docs/assets/readme-http-ko.png)](docs/assets/readme-http-ko.png)
+
+로컬 주문 API를 기록한 화면입니다. 위쪽 목록에서 주문 생성은 **201**, 영수증 조회는 **409**입니다. 선택한 요청의 응답 본문을 보면 영수증을 준비 중이며 5초 뒤에 다시 요청할 수 있다는 것까지 알 수 있습니다.
 
 ## 아키텍처
 
-궁금한 경로의 그림을 펼치고, 읽어 볼 메시지를 골라 보세요. 그림 가운데 밝은 영역이 내 컴퓨터에서 Rust Suite가 처리하는 구간입니다.
+![에이전트의 IPv4 통신이 TUN에 들어오면 HTTP와 그 밖의 TCP는 로컬 프록시를, UDP는 릴레이를 거쳐 테스트 서버에 도달합니다.](docs/assets/packet-paths.svg)
+
+HTTP와 그 밖의 TCP 연결은 로컬 프록시를 거치고, UDP 데이터그램은 별도 릴레이를 거칩니다. 아래에서 경로를 펼치면 양쪽이 주고받은 메시지 예시를 볼 수 있습니다.
 
 <details>
-<summary><strong>HTTP · 주문은 정말 접수됐을까?</strong><br><picture><img src="docs/assets/packet-path-http.svg" width="660" alt="에이전트 → TUN → 로컬 HTTP 프록시 → 주문 API" /></picture></summary>
+<summary><strong>HTTP · 주문은 정말 접수됐을까?</strong></summary>
 
-로컬 주문 API 예시에서는 **프록시 → HTTP 히스토리**에 요청 두 건이 남습니다. 영수증이 열리지 않은 이유는 어느 쪽에서 알 수 있을까요?
+위 화면에서 주문 생성과 영수증 조회는 **프록시 → HTTP 히스토리**의 서로 다른 행에 있습니다. 영수증이 열리지 않은 이유는 어느 쪽에서 알 수 있을까요?
 
 <details>
 <summary>주문 생성 요청 열기</summary>
@@ -24,13 +30,13 @@ Burp Suite에서 브라우저가 보낸 요청을 열어 보던 방식으로, AI
 <details>
 <summary>영수증 요청 열기</summary>
 
-`GET /api/orders/42/receipt`의 응답은 **409 Conflict**입니다. 본문의 `receipt_pending`은 영수증을 준비 중이라는 뜻입니다. 서버는 5초 뒤에 다시 요청하라고 안내합니다. [앱에서 이 응답이 보이는 모습](docs/assets/readme-http-ko.png)
+`GET /api/orders/42/receipt`의 응답은 **409 Conflict**입니다. 본문의 `receipt_pending`은 영수증을 준비 중이라는 뜻입니다. 서버는 5초 뒤에 다시 요청하라고 안내합니다.
 
 </details>
 </details>
 
 <details>
-<summary><strong>TCP · 이 연결에서 누가 답을 보냈을까?</strong><br><picture><img src="docs/assets/packet-path-tcp.svg" width="660" alt="앱 → TUN → 로컬 프록시 → TCP 서버" /></picture></summary>
+<summary><strong>TCP · 이 연결에서 누가 답을 보냈을까?</strong></summary>
 
 TUN으로 들어온 일반 TCP 연결은 로컬 프록시를 거칩니다. **TCP → 스트림 히스토리**를 열면 한 연결에서 양쪽이 보낸 바이트를 따라갈 수 있습니다. 내장 MQTT 데모는 프록시의 SOCKS5 리스너를 통해 로컬에서 이 대화를 재현합니다.
 
@@ -49,7 +55,7 @@ TUN으로 들어온 일반 TCP 연결은 로컬 프록시를 거칩니다. **TCP
 </details>
 
 <details>
-<summary><strong>UDP · 보낸 데이터그램이 돌아왔을까?</strong><br><picture><img src="docs/assets/packet-path-udp.svg" width="660" alt="앱 → TUN → UDP 릴레이 → 상대 서버" /></picture></summary>
+<summary><strong>UDP · 보낸 데이터그램이 돌아왔을까?</strong></summary>
 
 TUN은 데이터그램을 UDP 릴레이로 전달합니다. 상대가 답하면 릴레이를 거쳐 앱으로 돌아옵니다. **UDP → 데이터그램 히스토리**에는 두 방향이 각각 한 건씩 기록됩니다.
 
