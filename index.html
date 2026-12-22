@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Rust Suite — AI 에이전트와 개발자를 위한 데스크톱 프록시</title>
-  <meta name="description" content="AI 에이전트와 앱이 주고받은 요청과 응답을 확인하세요. Rust Suite는 HTTP, WebSocket, TCP, UDP 기록과 MCP 연동을 지원하는 오픈소스 데스크톱 프록시입니다.">
+  <meta name="description" content="AI 에이전트와 앱의 HTTP·WebSocket·TCP·UDP 통신을 확인하세요. Rust Suite 0.5.0은 Windows, macOS, Linux에서 Android 가상 기기 생성과 시스템 이미지 다운로드를 지원합니다.">
   <meta name="theme-color" content="#090a0c">
   <meta property="og:title" content="Rust Suite — AI 에이전트가 보낸 요청을 한눈에">
-  <meta property="og:description" content="앱별 프록시 설정 없이 네트워크 통신을 기록하고, MCP로 AI와 함께 확인하세요. Windows, macOS, Linux 지원.">
+  <meta property="og:description" content="Rust Suite 0.5.0에서 Android 가상 기기를 만들고 PC와 모바일 요청을 구분해 보세요. Windows, macOS, Linux 지원.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://bobongku.github.io/rust-suite/">
   <meta property="og:image" content="https://bobongku.github.io/rust-suite/assets/readme-http-ko.png">
@@ -15,9 +15,9 @@
   <link rel="icon" type="image/png" href="assets/rust-suite.png">
   <link rel="preload" href="assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/pretendard.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=050">
   <script type="module" src="assets/emblem.js"></script>
-  <script src="site.js?v=5" defer></script>
+  <script src="site.js?v=050" defer></script>
 </head>
 <body id="top">
   <a class="skip" href="#main" data-en="Skip to content">본문으로 이동</a>
@@ -28,6 +28,7 @@
         <a href="#workspace-preview" data-en="Workspace">워크스페이스</a>
         <a href="#architecture" data-en="Architecture">아키텍처</a>
         <a href="#mcp" data-en="MCP integration">MCP 연동</a>
+        <a href="#android">Android</a>
         <a href="https://github.com/BobongKu/rust-suite/blob/main/README.ko.md" data-guide="" data-en="Docs">사용 가이드</a>
       </nav>
       <div class="nav-actions">
@@ -65,7 +66,7 @@
           <a class="plain" href="#download"><span data-en="Download free">무료 다운로드</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#download"></use></svg></a>
         </div>
         <div class="hero-base">
-          <a class="release" href="https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0"><i></i>v0.4.0 <span data-en="Release notes">릴리스 노트</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#arrow-up-right"></use></svg></a>
+          <a class="release" href="https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0"><i></i>v0.5.0 <span data-en="Release notes">릴리스 노트</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#arrow-up-right"></use></svg></a>
           <a class="scroll-to" href="#workspace-preview" aria-label="워크스페이스로 이동" data-label="Scroll to workspace"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#arrow-down"></use></svg></a>
           <ul class="platforms" aria-label="지원 운영체제" data-label="Supported platforms">
             <li><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#windows"></use></svg>Windows</li><li><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#apple"></use></svg>macOS</li><li><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#linux"></use></svg>Linux</li>
@@ -80,6 +81,7 @@
               <button data-tool="proxy" aria-pressed="true">HTTP<span> · WS</span></button>
               <button data-tool="tcp" aria-pressed="false">TCP</button>
               <button data-tool="udp" aria-pressed="false">UDP</button>
+              <button data-tool="mobile" aria-pressed="false" data-en="Mobile">모바일</button>
               <button data-tool="logger" aria-pressed="false" data-en="Logger">로거</button>
               <button data-tool="mcp" aria-pressed="false"><span>AI · </span>MCP</button>
             </div>
@@ -120,8 +122,8 @@
       <div class="wrap dual">
         <div class="copy">
           <h2 id="arch-title" data-en="See traffic between apps and servers">앱과 서버 사이에서 <br>통신을 기록합니다</h2>
-          <p data-en="Rust Suite’s virtual network interface (TUN) picks up IPv4 traffic from CLI tools, browsers and desktop apps. A local proxy handles HTTP, WebSocket and other TCP connections. A separate relay handles UDP.">가상 네트워크 인터페이스(TUN)가 CLI, 브라우저, 데스크톱 앱의 IPv4 통신을 받아옵니다. HTTP·WebSocket과 그 밖의 TCP 연결은 로컬 프록시로, UDP는 별도 릴레이로 전달합니다.</p>
-          <p data-en="Save HTTP and WebSocket history, notes and comparisons together in a local .rsuite project.">HTTP·WebSocket 기록과 메모, 비교 결과는 내 컴퓨터의 .rsuite 프로젝트에 함께 저장할 수 있습니다.</p>
+          <p data-en="Rust Suite’s virtual network interface (TUN) picks up IPv4 traffic from CLI tools, browsers and desktop apps. In the top bar, choose All, PC or Mobile to set the capture target.">가상 네트워크 인터페이스(TUN)가 CLI, 브라우저, 데스크톱 앱의 IPv4 통신을 받아옵니다. 상단 TUN 메뉴에서 전체, PC, 모바일 중 기록할 대상을 고르세요.</p>
+          <p data-en="The local proxy handles HTTP, WebSocket and other TCP traffic. UDP uses a separate relay.">HTTP·WebSocket과 그 밖의 TCP 연결은 로컬 프록시로, UDP는 별도 릴레이로 전달합니다.</p>
           <a class="text-link" href="https://github.com/BobongKu/rust-suite/blob/main/README.ko.md#아키텍처" data-guide="아키텍처|architecture"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#file-text"></use></svg><span data-en="Explore the capture guide">프로토콜별 가이드</span></a>
         </div>
         <button class="diagram image-open" aria-label="아키텍처 원본 확대" data-label="Enlarge architecture diagram" aria-haspopup="dialog" data-source="assets/rust-suite-architecture.jpg">
@@ -141,7 +143,7 @@
       <div class="wrap dual">
         <div class="copy">
           <h2 id="mcp-title" data-en="Trace an AI answer to the request">AI가 근거로 삼은 <br>요청을 확인하세요</h2>
-          <p data-en="With a read-only MCP connection, your assistant can answer questions about the open project. Check its tool calls and the records behind its answers in AI › Activity.">읽기 전용 MCP로 연결하면 AI가 현재 프로젝트의 기록에서 답을 찾습니다. AI의 활동 탭에서 어떤 도구로 어느 기록을 조회했는지 확인할 수 있습니다.</p>
+          <p data-en="With a read-only MCP connection, your assistant can answer questions about the open project. Choose from seven tool profiles, including Mobile for Android devices. Review each lookup in AI → Activity.">읽기 전용 MCP로 연결하면 AI가 현재 프로젝트의 기록에서 답을 찾습니다. Android 기기 조회용 모바일을 포함해 도구 프로필 7종을 지원합니다. 어떤 기록을 조회했는지는 AI → 활동에서 확인하세요.</p>
           <details class="clients">
             <summary><span data-en="All 8 supported clients">지원 클라이언트 8종</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#chevron-down"></use></svg></summary>
             <ul>
@@ -157,7 +159,7 @@
           </details>
           <a class="text-link" href="https://github.com/BobongKu/rust-suite/blob/main/README.ko.md#ai--mcp-연동" data-guide="ai--mcp-연동|ai--mcp-integration"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#file-text"></use></svg><span data-en="MCP setup guide">MCP 연결 가이드</span></a>
         </div>
-        <a class="example" href="#workspace-preview">
+        <a class="example" data-preview="mcp" href="#workspace-preview">
           <span class="panel-title"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#braces"></use></svg><span data-en="MCP activity">MCP 활동</span><span class="panel-link"><span data-en="Open demo">데모 열기</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#arrow-up-right"></use></svg></span></span>
           <span class="calls"><span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#check"></use></svg>list_proxy_history</span><span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#check"></use></svg>get_http_message</span></span>
           <span class="endpoint"><span>#324</span> <b>GET</b> /v1/metrics?range=1h</span>
@@ -168,20 +170,36 @@
         </a>
       </div>
     </section>
+    <section class="block android" id="android" aria-labelledby="android-title">
+      <div class="wrap dual">
+        <div class="copy">
+          <h2 id="android-title" data-en="Create an Android virtual device">Android 가상 기기 만들기</h2>
+          <p data-en="Open Mobile → Add Device on Windows, macOS or Linux. Connect a phone over USB or choose a device model and Android API level.">Windows, macOS, Linux에서 모바일 → 기기 추가를 여세요. USB로 휴대폰을 연결하거나 기기 모델과 Android API 버전을 골라 가상 기기를 만들 수 있습니다.</p>
+          <p data-en="Need a system image? Download one in Rust Suite with Android SDK Command-line Tools and Java. The web demo uses sample images and leaves your computer unchanged.">시스템 이미지가 없다면 Android SDK 명령줄 도구와 Java로 앱 안에서 내려받을 수 있습니다. 웹 체험판은 샘플 이미지만 사용하며 PC에 파일을 설치하지 않습니다.</p>
+          <div class="android-links">
+            <a class="text-link" href="?view=avd#workspace-preview" data-preview="avd"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#circle-play"></use></svg><span data-en="Try creating an AVD">가상 기기 만들기 체험</span></a>
+            <a class="text-link" href="https://github.com/BobongKu/rust-suite/blob/main/README.ko.md#android" data-guide="android|android"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#file-text"></use></svg><span data-en="Android setup guide">Android 설정 가이드</span></a>
+          </div>
+        </div>
+        <a class="avd-preview" href="?view=avd#workspace-preview" data-preview="avd" aria-label="체험판에서 가상 기기 생성 창 열기" data-label="Open Create Virtual Device in the demo">
+          <img width="960" height="806" src="assets/readme-mobile-ko.png" alt="가상 기기 생성 화면에서 선택한 Pixel 8과 API 36 시스템 이미지" data-alt="Pixel 8 and the API 36 system image selected in Create Virtual Device" loading="lazy">
+        </a>
+      </div>
+    </section>
     <details class="gallery" id="features">
-      <summary><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#gallery-horizontal-end"></use></svg><span data-en="Desktop screenshots">데스크톱 앱 스크린샷</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#chevron-down"></use></svg></summary>
+      <summary><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#gallery-horizontal-end"></use></svg><span data-en="Sample workspace screenshots">샘플 워크스페이스 화면</span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#chevron-down"></use></svg></summary>
     <section class="tour block" aria-labelledby="tour-title">
       <div class="wrap">
-        <h2 id="tour-title" data-en="Rust Suite 0.4.0">Rust Suite 0.4.0</h2>
-        <div class="screen-tabs" role="tablist" aria-label="기능별 실제 화면" data-label="Product views">
+        <h2 id="tour-title" data-en="Rust Suite 0.5.0">Rust Suite 0.5.0</h2>
+        <div class="screen-tabs" role="tablist" aria-label="기능별 예시 화면" data-label="Product views">
           <button id="tab-http" role="tab" aria-selected="true" aria-controls="screen" data-view="http"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#network"></use></svg><span data-en="HTTP history">HTTP 히스토리</span></button>
           <button id="tab-udp" role="tab" aria-selected="false" tabindex="-1" aria-controls="screen" data-view="udp"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#activity"></use></svg><span data-en="UDP datagrams">UDP 데이터그램</span></button>
           <button id="tab-mcp" role="tab" aria-selected="false" tabindex="-1" aria-controls="screen" data-view="mcp"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#bot"></use></svg><span data-en="MCP activity">MCP 활동</span></button>
         </div>
         <div id="screen" role="tabpanel" aria-labelledby="tab-http">
           <p id="view-caption" class="caption" aria-live="polite">히스토리에서 요청을 고르면 서버 응답과 주요 필드를 나란히 확인할 수 있습니다.</p>
-          <button class="product image-open" aria-label="실제 앱 화면 확대" data-label="Enlarge app screenshot" aria-haspopup="dialog">
-            <img id="view-img" src="assets/readme-http-ko.png" alt="영수증 요청과 409 응답이 나란히 보이는 HTTP 히스토리" width="1240" height="680" loading="lazy">
+          <button class="product image-open" aria-label="앱 화면 확대" data-label="Enlarge app screenshot" aria-haspopup="dialog">
+            <img id="view-img" src="assets/readme-http-ko.png" alt="영수증 요청과 409 응답이 나란히 보이는 HTTP 히스토리" width="1344" height="768" loading="lazy">
             <span class="expand"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#expand"></use></svg></span>
           </button>
           <a class="button primary launch" id="try-view" href="demo/"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#circle-play"></use></svg><span>HTTP 직접 체험하기</span></a>
@@ -192,21 +210,22 @@
     <section class="block download" id="download" aria-labelledby="download-title">
       <div class="wrap">
         <h2 id="download-title" data-en="Download Rust Suite">Rust Suite 다운로드</h2>
-        <p data-en="Choose the v0.4.0 installer for your system.">운영체제에 맞는 v0.4.0 설치 파일을 선택하세요.</p>
+        <p data-en="Choose the v0.5.0 installer for your system.">운영체제에 맞는 v0.5.0 설치 파일을 선택하세요.</p>
         <div class="downloads">
-          <a href="https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_x64_en-US.msi">
-            <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#windows"></use></svg><span><strong>Windows</strong><small>x64 · MSI · 12.95 MiB</small></span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#download"></use></svg>
+          <a href="https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_x64_en-US.msi">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#windows"></use></svg><span><strong>Windows</strong><small>x64 · MSI · 13.74 MiB</small></span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#download"></use></svg>
           </a>
-          <a href="https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_aarch64.dmg">
-            <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#apple"></use></svg><span><strong>macOS</strong><small>Apple Silicon · DMG · 13.58 MiB</small></span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#download"></use></svg>
+          <a href="https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_aarch64.dmg">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#apple"></use></svg><span><strong>macOS</strong><small>Apple Silicon · DMG · 14.33 MiB</small></span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#download"></use></svg>
           </a>
-          <a href="https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_amd64.deb">
-            <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#linux"></use></svg><span><strong>Linux</strong><small>x64 · DEB · 14.43 MiB</small></span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#download"></use></svg>
+          <a href="https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_amd64.deb">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#linux"></use></svg><span><strong>Linux</strong><small>x64 · DEB · 15.24 MiB</small></span><svg class="icon" aria-hidden="true"><use href="assets/icons.svg?v=5#download"></use></svg>
           </a>
         </div>
         <div class="related">
-          <a href="https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0" data-en="Release notes">릴리스 노트</a>
-          <a href="https://github.com/BobongKu/rust-suite/blob/main/README.ko.md#다운로드" data-guide="다운로드|download" data-en="Checksums &amp; VirusTotal reports">체크섬과 VirusTotal 결과</a>
+          <a href="https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0" data-en="Release notes">릴리스 노트</a>
+          <a href="https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_aarch64.app.tar.gz" data-en="macOS app bundle (.tar.gz)">macOS 앱 번들 (.tar.gz)</a>
+          <a href="https://github.com/BobongKu/rust-suite/blob/main/README.ko.md#다운로드" data-guide="다운로드|download" data-en="SHA-256 checksums">SHA-256 체크섬</a>
         </div>
       </div>
     </section>

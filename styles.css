@@ -245,7 +245,7 @@ h1 { line-height: 1.14; font-size: clamp(1.85rem,3.47vw,4.9rem); }
 .tools button[aria-pressed="true"] { background: #372820; color: #ffab73; box-shadow: inset 0 0 0 1px #ed8c4438; }
 .controls { gap: clamp(16px,1.8vw,36px); }
 .controls button { min-width: 90px; justify-content: end; }
-#fit, #pan[hidden] { display: none; }
+#fit, #fit:disabled, #pan[hidden] { display: none; }
 #pan {
   margin: 0 12px;
   padding: 0;
@@ -374,6 +374,14 @@ h2 { font-size: clamp(2.2rem,3.4vw,3.12rem); letter-spacing: -.055em; line-heigh
 .mcp { padding-top: 0; }
 .mcp .dual { grid-template-columns: 52% 40%; }
 .mcp .copy { grid-column: 2; }
+.android { padding-top: 0; }
+.android .dual { grid-template-columns: 45% 48%; }
+.android-links { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 25px; }
+.android-links .text-link { margin-top: 0; }
+.android-links .text-link + .text-link { color: var(--text); }
+.avd-preview { display: block; width: 100%; max-width: 490px; justify-self: center; border-radius: 16px; }
+.avd-preview img { width: 100%; border-radius: inherit; box-shadow: 0 20px 58px #0006; }
+.avd-preview:hover img { outline: 1px solid var(--rust); }
 .diagram, .example {
   --inset: clamp(21px,2.35vw,38px);
   display: flex;
@@ -528,7 +536,7 @@ img[src*="cursor.png"], img[src*="opencode.png"], img[src*="windsurf.png"] { fil
   .wrap:not(.nav) { width: 90%; }
   .brands { display: grid; grid-template-columns: repeat(3,1fr); gap: 25px 15px; }
   .brands li { justify-content: center; }
-  .dual, .mcp .dual { grid-template-columns: 1fr; gap: 35px; max-width: 750px; }
+  .dual, .mcp .dual, .android .dual { grid-template-columns: 1fr; gap: 35px; max-width: 750px; }
   .mcp .copy,.example { grid-area: auto; }
   .downloads { grid-template-columns: 1fr; max-width: 480px; gap: 10px; }
   .downloads a { padding: 18px 22px; }
@@ -657,6 +665,7 @@ img[src*="cursor.png"], img[src*="opencode.png"], img[src*="windsurf.png"] { fil
   .app-host::-webkit-scrollbar { display: none; }
   .expanded .toolbar { flex-wrap: nowrap; padding: 4px 8px; }
   .expanded .tools { width: auto; margin-left: 0; order: 0; }
+  .expanded .tools button { padding-inline: clamp(4px, 1.5vw, 10px); }
   .expanded .return,.expanded .controls span,.expanded #fit span { display: none; }
   .expanded .controls { gap: 12px; }
 }
@@ -666,7 +675,7 @@ img[src*="cursor.png"], img[src*="opencode.png"], img[src*="windsurf.png"] { fil
   .nav-actions { gap: 7px; }
   .toolbar .controls span { display: none; }
   .toolbar .controls { gap: 11px; }
-  .expanded .tools button { padding-inline: 5px; }
+  .expanded .tools button { padding-inline: 4px; }
   .expanded .toolbar .controls { gap: 6px; }
   .brands { column-gap: 14px; }
   .brands li { font-size: .91rem; }
@@ -675,6 +684,11 @@ img[src*="cursor.png"], img[src*="opencode.png"], img[src*="windsurf.png"] { fil
   .plain { font-size: .82rem; padding-inline: 2px; }
   .plain .icon { display: none; }
   .tools button { padding-inline: 7px; }
+}
+@media (max-width: 360px) {
+  .tools button { padding-inline: 5px; }
+  .expanded .tools button { padding-inline: 3px; }
+  .expanded .toolbar { column-gap: 4px; }
 }
 @media (max-height: 650px) and (min-width: 701px) {
   .hero { min-height: 440px; }

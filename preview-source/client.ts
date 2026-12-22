@@ -6,6 +6,7 @@ import { createProjectApi } from "./projectApi";
 import { createPreviewProjects } from "./previewProjects";
 import { http, frames, streams, packets, logs, notes, pages, workspace } from "./fixtures";
 import { defaults } from "./defaults";
+import { mobile } from "./mobile";
 export { isTauri } from "./runtime";
 
 export async function listenEvent<T>(_name: string, _handler: (value: T) => void) {
@@ -24,7 +25,7 @@ const data = projects.data;
 let udp: UdpEvent[] = packets.slice();
 let tcp: TcpPacketDto[] = streams.slice();
 let mcpLogs = logs.slice();
-const tun = {...defaults.tunStatus, supported: false, platform: "web", udpLatest: packets.length, historyEpoch: 0};
+const tun = {...defaults.tunStatus, captureScope: "all" as const, supported: false, platform: "web", udpLatest: packets.length, historyEpoch: 0};
 const mcp: McpStatusDto = {
   ...defaults.mcpStatus, captureMode: "off", totalCalls: logs.length,
   config: {...defaults.mcpStatus.config, readOnly: true, defaultProfile: "core"},
@@ -38,6 +39,7 @@ const unavailable = () => document.documentElement.lang === "ko"
 const empty = async () => [];
 const sample: Partial<typeof desktop> = {
   ...api,
+  ...mobile,
   async projectStartTemporary(pause: boolean) {
     const project = await api.projectStartTemporary(pause);
     data.wsFrames = frames.slice();

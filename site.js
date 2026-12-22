@@ -8,7 +8,8 @@ language.value = lang;
 if (english) {
   document.title = "Rust Suite — Desktop proxy for developers and AI agents";
   document.querySelector('meta[name="description"]').content =
-    "Capture HTTP, WebSocket, TCP and UDP traffic with Rust Suite. Review requests with your AI assistant over MCP on Windows, macOS and Linux.";
+    "Inspect HTTP, WebSocket, TCP and UDP traffic, connect AI clients over MCP and create Android virtual devices in Rust Suite 0.5.0 for Windows, macOS and Linux.";
+  document.querySelector(".avd-preview img").src = "assets/readme-mobile-en.png";
   document.querySelectorAll("[data-en]").forEach(element => {
     element.textContent = element.dataset.en;
   });
@@ -63,16 +64,20 @@ const phone = matchMedia("(max-width: 700px)");
 const tools = [...document.querySelectorAll("[data-tool]")];
 const reduce = matchMedia("(prefers-reduced-motion: reduce)");
 const demoPage = new URL("demo/", location.href);
+demoPage.searchParams.set("v", "0.5.0");
+const initialTool = new URLSearchParams(location.search).get("view");
+if (tools.some(tool => tool.dataset.tool === initialTool)) demoPage.searchParams.set("view", initialTool);
 if (english) demoPage.searchParams.set("lang", "en");
 document.querySelector(".standalone").href = demoPage;
 let ready = false;
-let pending = null;
+let pending = initialTool === "avd" ? "avd" : null;
+let deviceDialog = false;
 
 function selectTool(tool) {
   for (const item of tools) item.setAttribute("aria-pressed", String(item.dataset.tool === tool));
 }
 function requestTool(tool) {
-  selectTool(tool);
+  selectTool(tool === "avd" ? "mobile" : tool);
   if (ready) {
     frame.contentWindow.postMessage({type: "rs-select", tool}, location.origin);
   } else {
@@ -112,7 +117,7 @@ document.addEventListener("fullscreenchange", () => setExpanded(document.fullscr
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") closeExpanded();
 });
-let fitted = false;
+let fitted = initialTool === "mobile" || initialTool === "avd";
 fit.addEventListener("click", () => {
   fitted = !fitted;
   host.scrollLeft = 0;
@@ -121,7 +126,8 @@ fit.addEventListener("click", () => {
 function resizeFrame() {
   const width = host.clientWidth, height = host.clientHeight;
   if (!width || !height) return;
-  const minScale = phone.matches && !fitted ? .78 : 0;
+  const minScale = phone.matches && deviceDialog ? Math.min(1, width / 500) :
+    phone.matches && !fitted ? .78 : 0;
   const scale = Math.min(1, Math.max(minScale, width / 1090), height / 630);
   const frameWidth = Math.max(1090,Math.floor(width / scale));
   canvasArea.style.width = Math.floor(frameWidth * scale) + "px";
@@ -137,6 +143,7 @@ function resizeFrame() {
   pan.max = overflow;
   pan.style.setProperty("--thumb-width", (width / (width + overflow) * 100) + "%");
   pan.value = host.scrollLeft;
+  if (phone.matches && deviceDialog) host.scrollLeft = overflow / 2;
   fit.querySelector("use").setAttribute("href", "assets/icons.svg?v=5#" + (fitted ? "zoom-in" : "zoom-out"));
 }
 host.addEventListener("scroll", () => { pan.value = host.scrollLeft; }, {passive:true});
@@ -152,6 +159,12 @@ window.addEventListener("message", event => {
     workspace.classList.add("ready");
   }
   if (event.data?.type === "rs-view" && !pending) selectTool(event.data.tool);
+  if (event.data?.type === "rs-device-dialog") {
+    deviceDialog = event.data.open;
+    fit.disabled = deviceDialog;
+    if (!deviceDialog) host.scrollLeft = 0;
+    resizeFrame();
+  }
   if (event.data?.type === "rs-escape") closeExpanded();
 });
 function mountWorkspace() {
@@ -192,9 +205,18 @@ window.addEventListener("scroll", onScroll, {passive:true});
 window.addEventListener("resize", onScroll);
 reduce.addEventListener("change", onScroll);
 compose();
-document.querySelector(".example").addEventListener("click", () => {
-  host.scrollLeft = 0;
-  requestTool("mcp");
+document.querySelectorAll("[data-preview]").forEach(link => {
+  const url = new URL(location.href);
+  url.searchParams.set("view", link.dataset.preview);
+  url.hash = "workspace-preview";
+  link.href = url.href;
+  link.addEventListener("click", event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    host.scrollLeft = 0;
+    requestTool(link.dataset.preview);
+    section.scrollIntoView({block:"start"});
+  });
 });
 const gallery = document.querySelector(".gallery");
 if (location.hash === "#features") gallery.open = true;
@@ -225,7 +247,7 @@ const views = {
       "AI가 조회한 도구와 결과를 한곳에서 살펴보고, 답변에 사용한 HTTP 기록을 바로 열어 보세요.",
       "Review the calls your assistant made and open the HTTP exchange it used to answer your question."
     ),
-    alt: translate("AI가 HTTP 기록을 조회한 두 건의 MCP 호출", "Two read-only MCP lookups in the activity log")
+    alt: translate("영수증 요청 #323을 조회한 MCP 활동 기록", "MCP activity showing the lookup for receipt request #323")
   }
 };
 const tabs = [...document.querySelectorAll(".screen-tabs button")];
@@ -243,7 +265,7 @@ function selectView(tab) {
   const protocol = view.toUpperCase();
   tryView.querySelector("span").textContent = translate(protocol + " 화면 직접 열기", "Open " + protocol + " in the web demo");
   screen.setAttribute("aria-labelledby", tab.id);
-  viewImage.src = "assets/readme-" + view + "-" + lang + ".png";
+  viewImage.src = "assets/readme-" + view + "-" + lang + ".png?v=050";
   viewImage.alt = views[view].alt;
   document.querySelector("#view-caption").textContent = views[view].caption;
 }

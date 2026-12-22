@@ -50,7 +50,7 @@ const names = ["localProxyOptions","localNetworkOptions","localLoggerConfig","pr
 const values = names.map(name => "const " + vars.get(name).getText() + ";");
 const uiDefaults = ["proxyStatus","mcpStatus","tunStatus"].map(key => key + ": " + vars.get(key).getText());
 const original = vars.get("backend").initializer.properties;
-const local = ["proxyEntryDetail","proxySearchEntryIds","listSystemFonts","comparerDiff",
+const local = ["proxyEntryDetail","proxySearchEntryIds","listSystemFonts","comparerDiff","mobileListHardwareProfiles",
   "listOrganizerCollections","addOrganizer","updateOrganizer","deleteOrganizer",
   "createOrganizerCollection","deleteOrganizerCollection","setOrganizerItemCollection"];
 const methods = local.map(key => {
@@ -61,7 +61,7 @@ const methods = local.map(key => {
   return code.replace(guard.getText(), "").replaceAll("DEMO_ENTRIES", "previewData.entries");
 });
 write("src/bridge/defaults.ts", [
-  'import type { ProxyOptionsDto, NetworkOptionsDto, LoggerConfigDto, AiClientDto, HttpEntryDetailDto, SystemFontsDto, DiffBlockDto, OrganizerItemDto } from "./types";',
+  'import type { ProxyOptionsDto, NetworkOptionsDto, LoggerConfigDto, AiClientDto, HttpEntryDetailDto, SystemFontsDto, DiffBlockDto, OrganizerItemDto, MobileHardwareProfileDto } from "./types";',
   'import type { PreviewProjects } from "./previewProjects";',
   ...values,
   'let localOrganizerCollections: string[] = ["Inbox", "Example"];',
@@ -70,7 +70,7 @@ write("src/bridge/defaults.ts", [
   methods.join(",\n"), '}; }};'
 ].join("\n"));
 write("src/bridge/desktopContract.ts", bridge.text);
-for (const name of ["client.ts", "fixtures.ts"]) cpSync(join(src, name), join(stage, "src/bridge", name));
+for (const name of ["client.ts", "fixtures.ts", "mobile.ts"]) cpSync(join(src, name), join(stage, "src/bridge", name));
 write("src/bridge/runtime.ts", [
   "export function isTauri() { return false; }",
   'export async function tauriInvoke<T>(..._args: unknown[]): Promise<T> { throw new Error("Desktop only"); }',
@@ -84,14 +84,36 @@ patch("src/App.tsx", "  const persistence = useProjectPersistence({", [
   "  const persistence = useProjectPersistence({"
 ].join("\n"));
 patch("src/tools/McpView.tsx", 'useState<McpSubTab>("plugins")', 'useState<McpSubTab>("activity")');
+// Only an explicit link to the AVD example opens this dialog. Ordinary Mobile
+// navigation keeps the desktop's device list, including any new sample devices.
+patch("src/App.tsx", "<MobileView\n", "<MobileView previewAvd={previewAvd} setPreviewAvd={setPreviewAvd}\n");
+patch("src/tools/MobileView.tsx", "interface MobileViewProps {", [
+  "interface MobileViewProps {",
+  "  previewAvd: boolean;",
+  "  setPreviewAvd: (open: boolean) => void;",
+].join("\n"));
+patch("src/tools/MobileView.tsx", "function MobileView({", "function MobileView({ previewAvd, setPreviewAvd,");
+patch("src/tools/MobileView.tsx", /const \[addDialogMode, setAddDialogMode\].+;/, line => [
+  line,
+  "  React.useEffect(() => {",
+  "    if (previewAvd && status) { setAddDialogMode('avd'); setPreviewAvd(false); }",
+  "  }, [previewAvd, setPreviewAvd, status]);",
+  "  React.useEffect(() => {",
+  "    if (parent === window || !addDialogMode) return;",
+  "    parent.postMessage({type:'rs-device-dialog', open:true}, location.origin);",
+  "    return () => parent.postMessage({type:'rs-device-dialog', open:false}, location.origin);",
+  "  }, [addDialogMode]);",
+].join("\n"));
 // The embedded workbench shares its active view with the landing page toolbar.
 patch("src/App.tsx", "  const persistence = useProjectPersistence({", [
+  '  const [previewAvd, setPreviewAvd] = React.useState(false);',
   '  React.useEffect(() => {',
   '    if (parent === window || !sessionReady) return;',
   '    const select = (event: MessageEvent) => {',
   '      if (event.source !== parent || event.origin !== location.origin || event.data?.type !== "rs-select") return;',
   '      const tool = event.data.tool;',
-  '      if (["proxy","tcp","udp","logger","mcp"].includes(tool)) setActiveTool(tool);',
+  '      if (tool === "avd") { setActiveTool("mobile"); setPreviewAvd(true); return; }',
+  '      if (["proxy","tcp","udp","logger","mobile","mcp"].includes(tool)) setActiveTool(tool);',
   '    };',
   '    const close = (event: KeyboardEvent) => {',
   '      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector(`[role="dialog"],[role="menu"],[role="listbox"]`))',
@@ -125,6 +147,12 @@ patch("src/components/workbench/WorkbenchShell.tsx", "              {onSaveProje
 ].join("\n"));
 for (const [lang, label] of [["ko","샘플 데이터"],["en","Sample data"]]) {
   patch("src/lib/i18n/"+lang+".ts", /"project\.modeTemporary": "[^"]+"/, '"project.modeTemporary": "' + label + '"');
+  const note = lang === "ko" ? "체험판에서는 샘플 이미지만 사용합니다. 실제 파일을 내려받거나 기기를 연결하지 않습니다." :
+    "This demo uses sample images. It does not download files or connect to a device.";
+  patch("src/lib/i18n/"+lang+".ts", /"mobile\.imageDownloadNote": "[^"]+"/,
+    '"mobile.imageDownloadNote": "' + note + '"');
+  patch("src/lib/i18n/"+lang+".ts", /"mobile\.installImage": "[^"]+"/,
+    '"mobile.installImage": "' + (lang === "ko" ? "샘플 이미지 사용" : "Use sample image") + '"');
 }
 patch("src/bridge/previewProjects.ts", /openbank-api-audit|staging-auth-review/g,
   name => name === "openbank-api-audit" ? "Example" : "Workspace");
