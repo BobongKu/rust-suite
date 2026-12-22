@@ -3,7 +3,7 @@
   <img src="docs/assets/agent-traffic.svg" width="100%" alt="Rust Suite · 샘플 Python 프로세스 24503이 검색 서버에 2건, 카탈로그에 1건, 대시보드에 2건을 보낸 경로">
 </p>
 
-<h1 align="center">펜테스트 에이전트는 누가 감시하나요?</h1>
+<h1 align="center">AI 펜테스트 에이전트, 누&#8288;가 감시하나요?</h1>
 
 <p align="center">
   <strong>CLI부터 WSL 2, Docker, Android AVD까지. AI가 어디에 어떤 요청을 보냈는지 실시간으로 확인하세요.</strong><br>
@@ -28,10 +28,10 @@
 
 | 확인할 것 | 어디서 보나요? |
 | --- | --- |
-| <a name="빠른-시작"></a><a name="아키텍처"></a>**PC 프로세스** | [TUN → PC](docs/guide.ko.md#빠른-시작)를 켜고 **모든 PC 앱**에서 PID를 고르세요. **하위 PID 포함**으로 에이전트가 실행한 도구까지 따라갑니다. |
+| <a name="빠른-시작"></a><a name="아키텍처"></a>**프로세스** | [TUN → PC](docs/guide.ko.md#빠른-시작)를 켜고 **모든 PC 앱**에서 PID를 고르세요. **하위 PID 포함**으로 에이전트가 실행한 도구까지 따라갑니다. |
 | **WSL 2 · Docker** | [호스트 TUN을 지나는 IPv4 통신](docs/guide.ko.md#어디까지-볼-수-있나요)을 기록합니다. 내부 PID가 보이지 않으면 목적지와 시각을 실행 로그에 대조하세요. |
 | <a name="android"></a>**Android AVD** | [시스템 이미지부터 AVD 생성까지](docs/guide.ko.md#android) 앱 안에서 진행하세요. 캡처를 시작하면 PC와 모바일 기록을 구분해 볼 수 있습니다. [기기 만들기 체험](https://bobongku.github.io/rust-suite/?lang=ko&view=avd#workspace-preview) |
-| <a name="ai--mcp-연동"></a>**AI의 판단 근거** | [MCP를 연결하면](docs/guide.ko.md#ai--mcp-연동) **AI → 활동**에 도구 호출과 결과가 남습니다. AI가 읽은 요청 ID를 원본과 대조하세요. [활동 기록 체험](https://bobongku.github.io/rust-suite/?lang=ko&view=mcp#workspace-preview) |
+| <a name="ai--mcp-연동"></a>**MCP 기록** | [MCP를 연결하면](docs/guide.ko.md#ai--mcp-연동) **AI → 활동**에 도구 호출과 결과가 남습니다. AI가 읽은 요청 ID를 원본과 대조하세요. [활동 기록 체험](https://bobongku.github.io/rust-suite/?lang=ko&view=mcp#workspace-preview) |
 
 ARTEX나 Xint로 점검할 때도 **요청이 어디서 출발하는지** 확인하세요. 원격 서버가 대상과 직접 주고받은 통신은 로컬에 잡히지 않습니다. HTTPS 본문을 프록시로 읽으려면 클라이언트의 CA 신뢰 설정이 필요합니다. [통신 경로 보기](docs/guide.ko.md#아키텍처)
 
