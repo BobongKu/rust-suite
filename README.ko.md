@@ -3,7 +3,7 @@
 <p align="center">
   <a name="rust-suite"></a>
   <strong>Rust Suite로 AI가 보낸 요청을 추적하세요.</strong><br>
-  PC TUN을 켜면 도구별 프록시 설정은 필요 없습니다.
+  TUN을 켜고 도구별 프록시 설정은 건너뛰세요.
 </p>
 
 <p align="center">
