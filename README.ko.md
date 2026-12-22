@@ -157,41 +157,41 @@ UDP 데이터그램은 데스크톱 앱의 **UDP → 데이터그램 히스토�
 
 ## 다운로드
 
-[v0.4.0 릴리스](https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0)에서 운영체제에 맞는 파일을 내려받으세요. Windows MSI에는 [`90917ea`](https://github.com/BobongKu/rust-suite/commit/90917eac8514fb8d7f63321849f88fe499a309a0)의 TUN 연결 수정이 포함되어 있습니다.
+[v0.5.0 릴리스](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0)에서 운영체제에 맞는 파일을 내려받으세요.
 
-| 플랫폼 | 다운로드 | 크기 | VirusTotal 탐지 (2026-12-19 UTC) |
-|---|---|---:|---|
-| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_aarch64.dmg) | 13.58 MiB | 공개 보고서 없음 |
-| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_x64_en-US.msi) | 12.95 MiB | [62개 엔진 중 0개](https://www.virustotal.com/gui/file/0c9b7de26f3030b3e1dd6473ba3b491b81123aff6b5d057d7f060fe19736408c/detection) |
-| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_amd64.deb) | 14.43 MiB | [61개 엔진 중 0개](https://www.virustotal.com/gui/file/1715e5e04a2155f02129d428bc561a35d2dfe30196df1a53739ab8e270f9ad37/detection) |
-| macOS (Apple Silicon) | [앱 번들 (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_aarch64.app.tar.gz) | 13.11 MiB | 공개 보고서 없음 |
+| 플랫폼 | 다운로드 | 크기 |
+|---|---|---:|
+| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_aarch64.dmg) | 14.33 MiB |
+| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_x64_en-US.msi) | 13.74 MiB |
+| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_amd64.deb) | 15.24 MiB |
+| macOS (Apple Silicon) | [앱 번들 (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_aarch64.app.tar.gz) | 13.87 MiB |
 
 <details>
-<summary>v0.4.0 파일별 SHA-256 체크섬 확인</summary>
+<summary>v0.5.0 파일별 SHA-256 체크섬 확인</summary>
 
 | 파일명 | SHA-256 |
 |---|---|
-| `Rust.Suite_0.4.0_aarch64.dmg` | `1d4c231c7af66d5e06273ebbc191211cfa697d1c62a87815b0ce729621c9eedb` |
-| `Rust.Suite_0.4.0_x64_en-US.msi` | `0c9b7de26f3030b3e1dd6473ba3b491b81123aff6b5d057d7f060fe19736408c` |
-| `Rust.Suite_0.4.0_amd64.deb` | `1715e5e04a2155f02129d428bc561a35d2dfe30196df1a53739ab8e270f9ad37` |
-| `Rust.Suite_aarch64.app.tar.gz` | `f2b0f10dfb110fe78bdca228aeeaf9343d072e88910914134f0a637d2f49d1e7` |
+| `Rust.Suite_0.5.0_aarch64.dmg` | `43e447895eb1ae4b654b0e0387be9383421cbf4044ccceab0530aed373f7c564` |
+| `Rust.Suite_0.5.0_x64_en-US.msi` | `95e6524188c9450df01d8a773e1e51065682c337aef851a00454715a3720d6eb` |
+| `Rust.Suite_0.5.0_amd64.deb` | `f5ccaddaa8dd6f0e7fc436fcc451b6b28cb47884054c4b12fe5ca6b4baf9852b` |
+| `Rust.Suite_aarch64.app.tar.gz` | `39adc04a8c16fe3186a15024babf60975f8e728c223676c600f72878e378068c` |
 
 ```sh
 # macOS
-shasum -a 256 Rust.Suite_0.4.0_aarch64.dmg
+shasum -a 256 Rust.Suite_0.5.0_aarch64.dmg
 
 # Linux
-sha256sum Rust.Suite_0.4.0_amd64.deb
+sha256sum Rust.Suite_0.5.0_amd64.deb
 ```
 
 ```powershell
 # Windows
-Get-FileHash Rust.Suite_0.4.0_x64_en-US.msi -Algorithm SHA256
+Get-FileHash Rust.Suite_0.5.0_x64_en-US.msi -Algorithm SHA256
 ```
 
 </details>
 
-macOS 앱은 임시 서명(ad-hoc) 방식으로 배포되며 Windows에서는 게시자 경고가 표시될 수 있습니다. 운영체제별 설치 안내는 [v0.4.0 릴리스 노트](https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0#installation-notes)에서 확인하세요.
+macOS 앱은 임시 서명(ad-hoc) 방식으로 배포되며 Windows에서는 게시자 경고가 표시될 수 있습니다. 운영체제별 설치 안내는 [v0.5.0 릴리스 노트](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0#installation-notes)에서 확인하세요.
 
 ## 주요 기능
 

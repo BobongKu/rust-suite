@@ -157,41 +157,41 @@ The sidebar follows the order below. For a first session, **Proxy**, **TCP**, an
 
 ## Download
 
-Choose a package from the [v0.4.0 release](https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0). The Windows MSI includes the TUN connection fix from [`90917ea`](https://github.com/BobongKu/rust-suite/commit/90917eac8514fb8d7f63321849f88fe499a309a0).
+Choose a package from the [v0.5.0 release](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0).
 
-| Platform | Download | Size | VirusTotal detections (2026-12-19 UTC) |
-|---|---|---:|---|
-| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_aarch64.dmg) | 13.58 MiB | No public report |
-| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_x64_en-US.msi) | 12.95 MiB | [0 of 62 vendors](https://www.virustotal.com/gui/file/0c9b7de26f3030b3e1dd6473ba3b491b81123aff6b5d057d7f060fe19736408c/detection) |
-| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_0.4.0_amd64.deb) | 14.43 MiB | [0 of 61 vendors](https://www.virustotal.com/gui/file/1715e5e04a2155f02129d428bc561a35d2dfe30196df1a53739ab8e270f9ad37/detection) |
-| macOS (Apple Silicon) | [App bundle (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.4.0/Rust.Suite_aarch64.app.tar.gz) | 13.11 MiB | No public report |
+| Platform | Download | Size |
+|---|---|---:|
+| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_aarch64.dmg) | 14.33 MiB |
+| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_x64_en-US.msi) | 13.74 MiB |
+| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_amd64.deb) | 15.24 MiB |
+| macOS (Apple Silicon) | [App bundle (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_aarch64.app.tar.gz) | 13.87 MiB |
 
 <details>
-<summary>Verify the SHA-256 checksums for v0.4.0</summary>
+<summary>Verify the SHA-256 checksums for v0.5.0</summary>
 
 | File | SHA-256 |
 |---|---|
-| `Rust.Suite_0.4.0_aarch64.dmg` | `1d4c231c7af66d5e06273ebbc191211cfa697d1c62a87815b0ce729621c9eedb` |
-| `Rust.Suite_0.4.0_x64_en-US.msi` | `0c9b7de26f3030b3e1dd6473ba3b491b81123aff6b5d057d7f060fe19736408c` |
-| `Rust.Suite_0.4.0_amd64.deb` | `1715e5e04a2155f02129d428bc561a35d2dfe30196df1a53739ab8e270f9ad37` |
-| `Rust.Suite_aarch64.app.tar.gz` | `f2b0f10dfb110fe78bdca228aeeaf9343d072e88910914134f0a637d2f49d1e7` |
+| `Rust.Suite_0.5.0_aarch64.dmg` | `43e447895eb1ae4b654b0e0387be9383421cbf4044ccceab0530aed373f7c564` |
+| `Rust.Suite_0.5.0_x64_en-US.msi` | `95e6524188c9450df01d8a773e1e51065682c337aef851a00454715a3720d6eb` |
+| `Rust.Suite_0.5.0_amd64.deb` | `f5ccaddaa8dd6f0e7fc436fcc451b6b28cb47884054c4b12fe5ca6b4baf9852b` |
+| `Rust.Suite_aarch64.app.tar.gz` | `39adc04a8c16fe3186a15024babf60975f8e728c223676c600f72878e378068c` |
 
 ```sh
 # macOS
-shasum -a 256 Rust.Suite_0.4.0_aarch64.dmg
+shasum -a 256 Rust.Suite_0.5.0_aarch64.dmg
 
 # Linux
-sha256sum Rust.Suite_0.4.0_amd64.deb
+sha256sum Rust.Suite_0.5.0_amd64.deb
 ```
 
 ```powershell
 # Windows
-Get-FileHash Rust.Suite_0.4.0_x64_en-US.msi -Algorithm SHA256
+Get-FileHash Rust.Suite_0.5.0_x64_en-US.msi -Algorithm SHA256
 ```
 
 </details>
 
-The macOS app is ad-hoc signed and the Windows installer may show a publisher warning. Platform-specific installation notes are on the [v0.4.0 release page](https://github.com/BobongKu/rust-suite/releases/tag/v0.4.0#installation-notes).
+The macOS app is ad-hoc signed and the Windows installer may show a publisher warning. Platform-specific installation notes are on the [v0.5.0 release page](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0#installation-notes).
 
 ## Capabilities
 
