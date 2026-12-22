@@ -8,11 +8,13 @@
 
 Rust Suite brings a familiar Burp Suite workflow to agent-driven development. Select a request and read the server’s reply beside it. A virtual network interface (TUN) brings in IPv4 traffic from CLI tools and desktop apps, even those with no proxy setting. Open source for Windows, macOS, and Linux.
 
-[First capture](#quick-start) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Menu guide](#workbench-menu-guide) · [Installers](#download)
+**[Download v0.5.0](#download)** · [First capture](#quick-start) · [Android](#android) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Menu guide](#workbench-menu-guide)
+
+**New in [v0.5.0](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0)** — Connect an Android phone or create a virtual device on Windows, macOS or Linux. Download system images inside Rust Suite and use the TUN controls to switch between **All**, **PC** and **Mobile**.
 
 [![Rust Suite in its light theme, with the receipt request selected in HTTP history and its JSON response visible alongside.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
 
-**The order went through. The receipt wasn’t ready.** In this local API capture, checkout returned `201 Created`. The selected receipt request returned `409 Conflict`, and the body tells the client to retry in five seconds.
+**The order went through. The receipt wasn’t ready.** In the [sample workspace](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview), checkout **#322** returned `201 Created`. Select **#323** to see why the receipt request returned `409 Conflict`. The response asks the client to retry in five seconds.
 
 <a name="architecture"></a>
 
@@ -25,7 +27,7 @@ When an agent hands work to a CLI tool or browser, you can still open that tool�
 <details>
 <summary><strong>HTTP · Read the two calls behind one checkout</strong></summary>
 
-| Request in the local demo | What the server returned |
+| Request in the sample workspace | What the server returned |
 | --- | --- |
 | `POST /api/checkout` | `201 Created` — the order exists. |
 | `GET /api/orders/42/receipt` | `409 Conflict` — the body contains `receipt_pending` and `retryAfterSeconds: 5`. |
@@ -52,11 +54,39 @@ IPv6 follows the operating system’s existing routes. Connections matched by **
 
 ## Quick Start
 
-1. **Start a temporary project** and turn on TUN.
+1. **Start a temporary project**. In the top bar, open **TUN** and select **PC** for a local CLI or browser.
 2. Have your agent call a known HTTP endpoint on your test server once.
 3. Open **Proxy → HTTP history** and select that host and path. Read the status and body alongside the request, then compare them with the agent’s report.
 
 **Try it with no test server.** Open **UDP → Datagram history → Send 1 test packet**. Two local sockets exchange `Rust Suite UDP demo`. You’ll see 19 bytes sent and 19 bytes received. This demo works with TUN off.
+
+## Android
+
+[Try creating an AVD](https://bobongku.github.io/rust-suite/?lang=en&view=avd#workspace-preview) with a sample Pixel 8. The web demo uses sample images. It never contacts your phone or installs an SDK. Use the desktop app for the steps below.
+
+### Create a virtual device
+
+1. Install Android Emulator. Open **Mobile → Add Device → Create Virtual Device (AVD)** and choose a device model.
+2. Select an installed image, or open **Download system images**. Choose an API level and image, check the destination and select **Download and install**. Review any license prompt. You can cancel while the download runs.
+3. The new image is selected automatically. Check the device name, choose **Launch after creating** if you want to start it now, then click **Create AVD**. **Devices** shows the Android API, CPU architecture and current state.
+
+<img src="docs/assets/readme-mobile-en.png" width="480" alt="Create Virtual Device with Pixel 8, API 36 and the Download system images button">
+
+Image downloads require Java and [sdkmanager](https://developer.android.com/tools/sdkmanager) from Android SDK Command-line Tools. Creating an AVD from an installed image also works offline without Java.
+
+### Connect a phone over USB
+
+Install Android SDK Platform-Tools, enable USB debugging on your test device and connect it to the computer. Open **Mobile → Add Device → Connect Android Device**. Review the prompt on the phone and refresh **Devices**. Select the device to see its apps and logs.
+
+<details>
+<summary>SDK paths, USB permissions and Linux without KVM</summary>
+
+- Rust Suite looks in <code>%LOCALAPPDATA%\Android\Sdk</code> on Windows, <code>~/Library/Android/sdk</code> on macOS, and <code>~/Android/Sdk</code>, <code>/opt/android-sdk</code> and <code>/usr/lib/android-sdk</code> on Linux. For custom locations, set <code>ANDROID_HOME</code> and reopen Rust Suite.
+- If no SDK directory is writable, images go to <code>~/.rustsuite/mobile/android-sdk</code>. Launching a virtual device requires a system image compatible with your CPU.
+- If ADB reports access denied on Linux, check the Android udev rules and your group permissions.
+- On x86_64 Linux without <code>/dev/kvm</code>, select a stopped x86 or x86_64 AVD in **Devices**, check **Use software CPU emulation**, then click **Launch**. This mode uses more CPU and can take several minutes to boot.
+
+</details>
 
 ## In Action
 
@@ -77,9 +107,9 @@ TUN captures traffic from an app. MCP (Model Context Protocol) lets an assistant
 4. Open **AI → Activity** and select the message lookup. The row shows the tool, outcome, and duration. The detail pane shows the arguments and returned data. Choose **Open in Proxy** to read the same exchange yourself.
 
 <details>
-<summary>See the two read-only calls in the desktop app</summary>
+<summary>See the read-only lookups in the sample workspace</summary>
 
-![Rust Suite Light activity history shows the history lookup and the selected HTTP message lookup for the local receipt example.](docs/assets/readme-mcp-en.png)
+![AI activity shows the selected get_http_message call for receipt request #323.](docs/assets/readme-mcp-en.png)
 
 </details>
 
@@ -95,6 +125,7 @@ A profile controls the tool list advertised to the client. The read-only setting
 | `web` | Read HTTP exchanges and WebSocket messages | `list_ws_history` |
 | `tcp` | Inspect a recorded TCP conversation | `list_tcp_history`, `get_tcp_packet` |
 | `browser` | See which tabs are open in the browser connected to Rust Suite | `browser_list_tabs` |
+| `mobile` | List Android devices and virtual devices available to Rust Suite | `mobile_list_devices` |
 | `full` | See the full catalog available under the current permissions | `list_organizer_items` |
 
 For UDP datagrams, open **UDP → Datagram history** in the desktop app. In clients that expose MCP **resources**, `rustsuite://proxy/history/recent` returns up to 25 recent HTTP history entries. **Tools** take arguments, such as a history entry ID. **Prompts** are reusable templates the client can list separately.
@@ -124,7 +155,7 @@ The sidebar follows the order below. For a first session, **Proxy**, **TCP**, an
 | **Proxy** | Use **HTTP history** for request/response pairs and **WebSockets history** for individual messages. Select a row to read its contents in the lower pane. |
 | **TCP** | **Stream history** shows both directions on a connection. Select an entry to inspect its bytes. **TCP Repeater** holds a message to send manually, and **Listeners** shows the configured listeners. |
 | **UDP** | **Datagram history** shows one row per datagram with direction, peer, outcome, and size. **UDP Repeater** works with individual datagrams. **Listeners** lists local forwarding rules. |
-| **Mobile** | Choose **Add Device** to find an Android device connected over USB or create a virtual device (AVD) from an installed system image. Check the Android API and CPU architecture in **Devices** before launching. |
+| **Mobile** | [Connect a phone or create an AVD](#android). **Devices** shows running and stopped devices. **Logs** shows messages from the selected device. |
 | **Repeater** | Send a captured HTTP request to a tab. For example, resend the receipt lookup to your test API after the retry interval and compare the new response with the previous one. |
 
 </details>
@@ -141,17 +172,6 @@ The sidebar follows the order below. For a first session, **Proxy**, **TCP**, an
 | **Logger** | Trace HTTP activity across tools by time, tool, host, path, and status. Select a row to read the underlying exchange. |
 | **Organizer** | Bookmark an exchange, add a note, and group related items into a collection so you can return to them later. |
 | **AI** | **MCP & Skills** manages client connections. **Activity** shows tool calls. **Advanced** manages the server, profiles, and permissions. |
-
-</details>
-
-<details>
-<summary>Troubleshoot Android devices on Windows and Linux</summary>
-
-- Open **Mobile → Add Device → Create Virtual Device (AVD) → Download system images**. Choose an API version and image, check the installation folder and click **Download and install**. Review any license prompt before continuing. Once installed, the image is selected in the creation form.
-- Downloads use [sdkmanager](https://developer.android.com/tools/sdkmanager) from Android SDK Command-line Tools and require Java. If no SDK directory is writable, Rust Suite installs into <code>.rustsuite/mobile/android-sdk</code> in your home directory. You can still create an AVD from installed images without Java.
-- For a physical device, install Android SDK Platform-Tools, review the USB debugging prompt on the device, then refresh **Mobile → Devices**. On Linux, check Android udev rules and user group permissions if ADB reports access denied.
-- To launch an AVD, install Android Emulator and a system image that matches your CPU. Rust Suite checks <code>%LOCALAPPDATA%\Android\Sdk</code> on Windows and <code>~/Android/Sdk</code>, <code>/opt/android-sdk</code> and <code>/usr/lib/android-sdk</code> on Linux. For a custom installation, set <code>ANDROID_HOME</code> to the SDK directory and reopen the app.
-- On x86_64 Linux without <code>/dev/kvm</code>, select a stopped x86 or x86_64 AVD in **Devices**, check **Use software CPU emulation**, then click **Launch**. This mode uses more CPU and can take several minutes to boot.
 
 </details>
 

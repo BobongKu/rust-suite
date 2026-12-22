@@ -8,11 +8,13 @@
 
 Burp Suite에서 브라우저 요청을 골라 서버 응답을 읽던 방식으로, 에이전트가 실행한 CLI의 통신도 따라가 보세요. Rust Suite는 가상 네트워크 인터페이스(TUN)로 앱별 프록시 설정 없이 IPv4 트래픽을 기록하는 Windows·macOS·Linux용 오픈소스 데스크톱 프록시입니다.
 
-[첫 요청 확인하기](#빠른-시작) · [TUN 동작 원리](#아키텍처) · [AI · MCP 연동](#ai--mcp-연동) · [메뉴 가이드](#메뉴-사용-가이드) · [설치 파일](#다운로드)
+**[v0.5.0 다운로드](#다운로드)** · [첫 요청 확인하기](#빠른-시작) · [Android](#android) · [TUN 동작 원리](#아키텍처) · [AI · MCP 연동](#ai--mcp-연동) · [메뉴 가이드](#메뉴-사용-가이드)
+
+**[v0.5.0](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0)에서 달라진 점** — Windows·macOS·Linux에서 Android 휴대폰을 연결하거나 가상 기기를 만들 수 있습니다. 앱에서 시스템 이미지를 내려받고 상단 TUN 메뉴에서 **전체**, **PC**, **모바일** 중 기록할 대상을 고르세요.
 
 [![Rust Suite 라이트 테마의 HTTP 히스토리. 영수증 요청을 선택하면 요청과 서버의 JSON 응답이 나란히 보입니다.](docs/assets/readme-http-ko.png)](docs/assets/readme-http-ko.png)
 
-**주문은 접수됐고, 영수증은 아직 준비 중입니다.** 로컬 API를 기록한 화면에서 주문 생성은 `201 Created`, 선택한 영수증 조회는 `409 Conflict`입니다. 응답 본문에는 5초 뒤에 다시 요청하라고 적혀 있습니다.
+**주문은 접수됐고, 영수증은 아직 준비 중입니다.** [샘플 워크스페이스](https://bobongku.github.io/rust-suite/#workspace-preview)에서 주문 생성 요청 **#322**는 `201 Created`로 성공했습니다. 바로 위의 영수증 조회 요청 **#323**을 선택하면 `409 Conflict` 응답과 함께 5초 뒤에 다시 요청하라는 안내가 보입니다.
 
 <a name="아키텍처"></a>
 
@@ -25,7 +27,7 @@ Burp Suite에서 브라우저 요청을 골라 서버 응답을 읽던 방식으
 <details>
 <summary><strong>HTTP · 주문 한 건에서 발생한 두 요청 비교하기</strong></summary>
 
-| 로컬 데모에서 보낸 요청 | 서버가 돌려준 응답 |
+| 샘플 워크스페이스의 요청 | 서버가 돌려준 응답 |
 | --- | --- |
 | `POST /api/checkout` | `201 Created` — 주문이 생성됐습니다. |
 | `GET /api/orders/42/receipt` | `409 Conflict` — 본문에 `receipt_pending`과 `retryAfterSeconds: 5`가 들어 있습니다. |
@@ -52,11 +54,39 @@ IPv6는 운영체제의 기존 경로를 따릅니다. **LLM · IDE API 제외**
 
 ## 빠른 시작
 
-1. **임시 프로젝트 시작**을 선택하고 TUN을 켭니다.
+1. **임시 프로젝트 시작**을 선택하세요. 내 컴퓨터에서 실행한 CLI나 브라우저의 통신을 보려면 상단 **TUN** 메뉴에서 **PC**를 선택합니다.
 2. 에이전트에게 내 테스트 서버의 HTTP API 하나를 호출하게 합니다.
 3. **프록시 → HTTP 히스토리**에서 해당 호스트와 경로를 선택합니다. 요청 옆에 뜬 상태 코드와 응답 본문을 에이전트의 작업 보고와 대조해 보세요.
 
 **테스트 서버 없이도 써볼 수 있습니다.** **UDP → 데이터그램 히스토리 → 테스트 패킷 1건 보내기**를 눌러 보세요. 로컬 소켓 두 개가 `Rust Suite UDP demo`를 주고받으면 19바이트 송신과 19바이트 수신이 각각 한 줄씩 나타납니다. 이 데모는 TUN을 꺼도 동작합니다.
+
+## Android
+
+[가상 기기 만들기 체험](https://bobongku.github.io/rust-suite/?lang=ko&view=avd#workspace-preview)에서 샘플 Pixel 8을 만들어 보세요. 웹 체험판은 샘플 이미지만 사용하며 실제 기기에 연결하거나 SDK를 설치하지 않습니다. 아래 절차는 데스크톱 앱에서 진행하세요.
+
+### 가상 기기 만들기
+
+1. Android Emulator를 설치하세요. **모바일 → 기기 추가 → 가상 기기 생성 (AVD)**에서 기기 모델을 고릅니다.
+2. 설치된 이미지를 선택하거나 **시스템 이미지 다운로드**를 여세요. API 버전과 이미지, 설치 위치를 확인하고 **다운로드 및 설치**를 누릅니다. 약관이 표시되면 내용을 확인하세요. 다운로드 도중 취소할 수 있습니다.
+3. 설치가 끝나면 새 이미지가 자동으로 선택됩니다. 이름을 확인하고 바로 시작하려면 **생성 후 실행**을 체크한 뒤 **AVD 생성**을 누르세요. **기기** 목록에서 API 버전과 CPU 종류, 실행 상태를 확인할 수 있습니다.
+
+<img src="docs/assets/readme-mobile-ko.png" width="480" alt="가상 기기 생성 화면에서 선택한 Pixel 8, API 36과 시스템 이미지 다운로드 버튼">
+
+이미지를 내려받으려면 Android SDK Command-line Tools의 [sdkmanager](https://developer.android.com/tools/sdkmanager)와 Java가 필요합니다. 이미 설치된 이미지로 가상 기기를 만들 때는 인터넷이나 Java 없이도 작업할 수 있습니다.
+
+### USB로 휴대폰 연결하기
+
+Android SDK Platform-Tools를 설치하고 테스트 기기에서 USB 디버깅을 켠 뒤 케이블을 연결하세요. **모바일 → 기기 추가 → Android 기기 연결**을 열고 휴대폰의 승인 요청을 확인합니다. **기기** 목록을 새로 고친 뒤 기기를 선택하면 앱 목록과 로그를 볼 수 있습니다.
+
+<details>
+<summary>SDK 경로, USB 접근 권한, Linux에서 KVM 없이 실행하는 방법</summary>
+
+- Rust Suite는 Windows의 <code>%LOCALAPPDATA%\Android\Sdk</code>, macOS의 <code>~/Library/Android/sdk</code>, Linux의 <code>~/Android/Sdk</code>, <code>/opt/android-sdk</code>, <code>/usr/lib/android-sdk</code> 등을 찾습니다. 다른 경로에 설치했다면 <code>ANDROID_HOME</code>을 SDK 폴더로 설정하고 앱을 다시 여세요.
+- 쓸 수 있는 SDK 폴더가 없으면 <code>~/.rustsuite/mobile/android-sdk</code>에 이미지를 설치합니다. 가상 기기를 실행하려면 컴퓨터의 CPU와 호환되는 이미지가 필요합니다.
+- Linux에서 ADB 접근 권한 오류가 보이면 Android용 udev 규칙과 사용자 그룹 권한을 확인하세요.
+- x86_64 Linux에 <code>/dev/kvm</code>이 없으면 **기기**에서 정지된 x86 또는 x86_64 AVD를 선택하고 **소프트웨어 CPU 에뮬레이션**을 체크한 뒤 **실행**을 누르세요. 이 모드는 CPU 사용량이 높고 부팅에 몇 분이 걸릴 수 있습니다.
+
+</details>
 
 ## 사용 예시
 
@@ -77,14 +107,14 @@ TUN이 앱의 통신을 기록하면, MCP(Model Context Protocol)를 통해 AI �
 4. **AI → 활동**에서 **HTTP 메시지 상세 열람** 행을 선택합니다. 목록에는 도구 이름·결과·소요 시간이, 상세 창에는 전달한 인자와 반환값이 표시됩니다. **프록시 열기**를 누르면 도우미가 읽은 요청과 응답을 직접 확인할 수 있습니다.
 
 <details>
-<summary>실제 앱에서 두 번의 읽기 전용 조회 보기</summary>
+<summary>샘플 워크스페이스에서 읽기 전용 조회 기록 보기</summary>
 
-![Rust Suite 기본 라이트 테마의 활동 기록. 프록시 히스토리 조회와 영수증 HTTP 메시지 상세 열람이 보입니다.](docs/assets/readme-mcp-ko.png)
+![AI 활동 탭에서 영수증 요청 #323을 읽은 get_http_message 호출을 선택한 화면](docs/assets/readme-mcp-ko.png)
 
 </details>
 
 <details>
-<summary>MCP 프로필 6종과 프로필별 조회 도구</summary>
+<summary>MCP 프로필 7종과 프로필별 조회 도구</summary>
 
 프로필은 클라이언트에 표시할 도구 목록을 정합니다. 여기에 읽기 전용 설정과 개별 도구 권한도 적용됩니다. 처음 설치했을 때의 기본값은 `full`이며, 첫 조회에는 도구 목록이 짧은 `core`로 충분합니다.
 
@@ -95,6 +125,7 @@ TUN이 앱의 통신을 기록하면, MCP(Model Context Protocol)를 통해 AI �
 | `web` | HTTP 요청·응답과 WebSocket 메시지 읽기 | `list_ws_history` |
 | `tcp` | 기록된 TCP 연결과 개별 메시지 확인 | `list_tcp_history`, `get_tcp_packet` |
 | `browser` | Rust Suite에 연결된 브라우저의 열린 탭 확인 | `browser_list_tabs` |
+| `mobile` | 연결된 Android 기기와 가상 기기 목록 확인 | `mobile_list_devices` |
 | `full` | 현재 권한에서 허용된 도구 전체 보기 | `list_organizer_items` |
 
 UDP 데이터그램은 데스크톱 앱의 **UDP → 데이터그램 히스토리**에서 확인합니다. 클라이언트에서 MCP **리소스**를 지원한다면 `rustsuite://proxy/history/recent`로 최근 HTTP 기록을 최대 25건까지 읽을 수 있습니다. **도구**는 기록 ID 같은 인자를 받아 조회하고, **프롬프트**는 클라이언트에서 별도로 불러 쓸 수 있는 질문 템플릿입니다.
@@ -124,7 +155,7 @@ UDP 데이터그램은 데스크톱 앱의 **UDP → 데이터그램 히스토�
 | **프록시** | 요청과 응답 한 쌍은 **HTTP 히스토리**, 실시간으로 오간 개별 메시지는 **WebSocket 히스토리**에서 봅니다. 행을 선택하면 아래 창에 내용이 열립니다. |
 | **TCP** | **스트림 히스토리**에서 같은 연결의 양방향 메시지와 바이트를 읽습니다. **TCP 리피터**에는 수동으로 보낼 메시지를 준비하고, **리스너**에서는 설정된 리스너를 확인합니다. |
 | **UDP** | **데이터그램 히스토리**에서 데이터그램마다 방향·상대 주소·결과·크기를 봅니다. **UDP 리피터**는 개별 데이터그램을 다루고, **리스너**에서는 로컬 전달 규칙을 확인합니다. |
-| **모바일** | **기기 추가**에서 USB로 연결한 Android 기기를 찾거나, 설치된 시스템 이미지로 가상 기기(AVD)를 만듭니다. **기기**에서 Android API와 CPU 종류를 확인하고 실행합니다. |
+| **모바일** | [휴대폰을 연결하거나 가상 기기를 만듭니다](#android). **기기**에서 실행 상태를 확인하고 **로그**에서 선택한 기기의 메시지를 읽을 수 있습니다. |
 | **리피터** | 기록된 HTTP 요청을 탭으로 보냅니다. 예를 들어 대기 시간이 지난 후 내 테스트 API에 영수증 조회를 다시 보내고 직전 응답과 비교할 수 있습니다. |
 
 </details>
@@ -141,17 +172,6 @@ UDP 데이터그램은 데스크톱 앱의 **UDP → 데이터그램 히스토�
 | **로거** | 여러 도구의 HTTP 기록을 시각·도구·호스트·경로·상태 코드로 따라갑니다. 행을 선택하면 해당 요청과 응답이 열립니다. |
 | **오거나이저** | 다시 볼 요청에 메모를 남기고 관련 항목을 컬렉션에 모아 둡니다. |
 | **AI** | **MCP · 스킬**에서 클라이언트를 연결하고, **활동**에서 도구 호출을 살펴봅니다. 서버·프로필·권한은 **고급 설정**에서 관리합니다. |
-
-</details>
-
-<details>
-<summary>Windows와 Linux에서 Android 기기가 보이지 않을 때</summary>
-
-- **모바일 → 기기 추가 → 가상 기기 생성 (AVD) → 시스템 이미지 다운로드**에서 API 버전과 이미지를 선택합니다. 설치 위치를 확인하고 **다운로드 및 설치**를 누르세요. 새 약관이 있으면 내용을 확인하고 동의해야 설치가 진행됩니다. 설치가 끝나면 생성 화면에 해당 이미지가 선택됩니다.
-- 이미지 다운로드에는 Android SDK Command-line Tools의 [sdkmanager](https://developer.android.com/tools/sdkmanager)와 Java가 필요합니다. 시스템 SDK에 쓸 수 없으면 Rust Suite가 사용자 홈의 <code>.rustsuite/mobile/android-sdk</code>를 사용합니다. 이미 설치된 이미지로 AVD를 만드는 데는 Java가 필요 없습니다.
-- 실제 기기를 연결하려면 Android SDK Platform-Tools가 필요합니다. USB 디버깅 요청을 기기에서 확인하고 **모바일 → 기기** 목록을 새로 고치세요. Linux에서 접근 권한 오류가 보이면 Android용 udev 규칙과 사용자 그룹 권한을 확인하세요.
-- 가상 기기를 실행하려면 Android Emulator와 호스트 CPU에 맞는 시스템 이미지가 필요합니다. Rust Suite는 Windows의 <code>%LOCALAPPDATA%\Android\Sdk</code>와 Linux의 <code>~/Android/Sdk</code>, <code>/opt/android-sdk</code>, <code>/usr/lib/android-sdk</code> 등을 찾습니다. 다른 경로에 설치했다면 <code>ANDROID_HOME</code>을 SDK 폴더로 설정하고 앱을 다시 여세요.
-- x86_64 Linux에 <code>/dev/kvm</code>이 없으면 **기기**에서 정지된 x86 또는 x86_64 AVD를 선택하고 **소프트웨어 CPU 에뮬레이션**을 체크한 뒤 **실행**을 누르세요. 이 모드는 CPU 사용량이 높고 부팅에 몇 분이 걸릴 수 있습니다.
 
 </details>
 
