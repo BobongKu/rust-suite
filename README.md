@@ -1,30 +1,18 @@
-<h1 align="center">Who’s watching your pentest agent?</h1>
+# Rust Suite
 
-<p align="center">
-  <a name="rust-suite"></a>
-  <strong>See where your AI agent sends requests in real time with Rust Suite.</strong><br>
-  Turn on PC TUN capture once. Skip per-tool proxy setup.
-</p>
+[Download](#download) · [Demo](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview) · [Guide](docs/guide.md) · [Website](https://bobongku.github.io/rust-suite/?lang=en) · [한국어](README.ko.md)
 
-<p align="center">
-  <a href="docs/guide.md#what-can-you-see"><img src="docs/assets/capture-paths-en.svg" width="100%" alt="Rust Suite combines IPv4 traffic crossing the PC TUN from agent tools, WSL 2 and Docker with separate Android AVD captures. The example HTTP history shows PC and mobile requests together."></a>
-</p>
+Rust Suite is a desktop proxy for tracing requests from AI pentest agents. TUN capture works without per-tool proxy settings.
 
-<p align="center">
-  <a href="https://bobongku.github.io/rust-suite/?lang=en#workspace-preview"><strong>Try in browser</strong></a> ·
-  <a href="#download"><strong>Download v0.5.0</strong></a> ·
-  <a href="docs/guide.md">User guide</a> ·
-  <a href="https://bobongku.github.io/rust-suite/?lang=en">Website</a> ·
-  <a href="README.ko.md">한국어</a>
-</p>
+<a href="docs/guide.md#what-can-you-see"><img src="docs/assets/capture-paths-en.svg" width="100%" alt="Rust Suite combines traffic crossing the PC TUN from agent tools, WSL 2 and Docker with separate Android AVD captures in one history."></a>
 
-## One host in scope. Three hosts contacted.
+## Trace requests by PID
 
-Search HTTP history for PID `24503` in the [demo](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview). The same Python process that contacted the search server also reached the catalog and dashboard. Open `#311` to read the dashboard’s `503` response.
+Search HTTP history for `24503` in the [demo](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview). One Python process sent five requests to three hosts. If only the search server was in scope, the requests to the catalog and dashboard fell outside it.
 
 [![HTTP history filtered to five requests from PID 24503, with a 503 from the dashboard selected. Click to open the sample workspace.](docs/assets/agent-pid-en.png)](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview)
 
-## Follow a run
+## Capture coverage
 
 | Track | Where to look |
 | --- | --- |
@@ -43,7 +31,7 @@ Rust Suite is an open-source desktop proxy built with Rust and Tauri. Save a run
 |:---:|:---:|:---:|
 | MSI · 13.74 MiB | DMG · 14.33 MiB | DEB · 15.24 MiB |
 
-[Installation and SHA-256 checksums](docs/guide.md#download) · [macOS app bundle](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_aarch64.app.tar.gz) · [Release notes](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0) · [Build from source](docs/guide.md#build-from-source)
+[Installation and SHA-256 checksums](docs/guide.md#download) · [macOS app bundle](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_aarch64.app.tar.gz) · [v0.5.0 release notes](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0) · [Build from source](docs/guide.md#build-from-source)
 
 ---
 
