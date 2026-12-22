@@ -4,6 +4,7 @@ export type ToolId =
   | "proxy"
   | "tcp"
   | "udp"
+  | "mobile"
   | "repeater"
   | "collaborator"
   | "sequencer"
@@ -711,7 +712,7 @@ export interface ProjectOpenResultDto {
 }
 
 export type McpRiskLevel = "read" | "write" | "active";
-export type McpProfileId = "core" | "surface" | "web" | "tcp" | "browser" | "full";
+export type McpProfileId = "core" | "surface" | "web" | "tcp" | "browser" | "mobile" | "full";
 export type CaptureMode = "off" | "cli" | "system";
 
 export interface AiClientDto {
@@ -852,6 +853,19 @@ export interface McpSendToIntruderEvent {
   attackType: string;
   markedRequest: string;
   payloads: string[];
+}
+
+export interface BrowserTlsRejectionEvent {
+  host: string;
+  targetPort: number;
+  sni: string | null;
+  clientPid: number | null;
+  clientProcess: string | null;
+  alert: string | null;
+  detail: string;
+  leafSha256: string | null;
+  caTrustedInOs: boolean;
+  timestampMs: number;
 }
 
 export interface MqttTopicFilterDto {
@@ -1446,6 +1460,8 @@ export interface UdpListenerDto {
   lastError?: string | null;
 }
 
+export type TunCaptureScope = "all" | "host" | "mobile";
+
 export interface TunStatusDto {
   revision?: number;
   historyEpoch?: number;
@@ -1456,6 +1472,7 @@ export interface TunStatusDto {
   installSummary: string;
   installed: boolean;
   running: boolean;
+  captureScope?: TunCaptureScope;
   interfaceName?: string | null;
   outboundInterface?: string | null;
   activeFlows: number;
@@ -1464,4 +1481,350 @@ export interface TunStatusDto {
   dnsCachedHosts: number;
   bypassedLlmFlows: number;
   lastError?: string | null;
+}
+
+export type MobilePlatform = "android";
+
+export type ProbeBackendKind =
+  | "auto"
+  | "ebpf_uprobe"
+  | "jdwp_art"
+  | "lldb_native"
+  | "android_trace";
+
+export type ProbeType =
+  | "tls_plaintext"
+  | "native_uprobe"
+  | "art_method_trace"
+  | "art_class_load"
+  | "native_breakpoint"
+  | "system_trace";
+
+export type ProbeStatusState = "running" | "stopped" | "error";
+
+export interface AndroidSdkStatusDto {
+  adbPath: string | null;
+  emulatorPath: string | null;
+  avdmanagerPath: string | null;
+  sdkmanagerPath?: string | null;
+  sdkRoot: string | null;
+  sdkRoots?: string[];
+  avdHome?: string;
+  lldbPath: string | null;
+  ebpfAgentDir: string;
+  availableEbpfAgents: string[];
+  javaAvailable?: boolean;
+  canCreateAvd?: boolean;
+  canDownloadImages?: boolean;
+  installedImagesCount?: number;
+  ready: boolean;
+  warnings: string[];
+}
+
+export interface MobileDeviceCapabilitiesDto {
+  apiLevel: number | null;
+  abi: string | null;
+  kernelVersion: string | null;
+  btfAvailable: boolean;
+  rootCapable: boolean;
+  debuggableBuild: boolean;
+  globalJdwpEnabled?: boolean;
+  atraceAvailable: boolean;
+  supportedBackends: ProbeBackendKind[];
+}
+
+export interface MobileDeviceDto {
+  id: string;
+  platform: MobilePlatform;
+  name: string;
+  serial: string | null;
+  avdName: string | null;
+  state: string;
+  isEmulator: boolean;
+  bootCompleted?: boolean;
+  deviceKind?: "avd" | "physical" | string;
+  lastError?: string | null;
+  proxyWired: boolean;
+  caInstalled: boolean;
+  captureActive?: boolean;
+  capabilities: MobileDeviceCapabilitiesDto;
+}
+
+export interface MobileFirewallStateDto {
+  quicFallback: "enabled" | "disabled" | "unsupported" | "unknown" | "error" | string;
+  ipv6TcpBlock: "enabled" | "disabled" | "unsupported" | "unknown" | "error" | string;
+  chainInstalled: boolean;
+  verified: boolean;
+  error?: string | null;
+}
+
+export interface MobileCaTrustReportDto {
+  systemInstalled: boolean;
+  apexInstalled: boolean;
+  userInstalled: boolean;
+  zygoteVerified: boolean;
+  status: "verified" | "partial" | "unsupported" | "failed" | string;
+  notes: string[];
+}
+
+export interface MobileCaptureSessionDto {
+  sessionId: string;
+  deviceId: string;
+  revision: number;
+  state: "idle" | "starting" | "running" | "degraded" | "stopping" | "failed" | string;
+  tunScope?: string | null;
+  caStatus: string;
+  ebpfStatus: string;
+  pidTrackingStatus: string;
+  quicFallback: boolean;
+  ipv6TcpBlock: boolean;
+  ownedProbeIds: string[];
+  warnings: string[];
+  lastError?: string | null;
+}
+
+export interface MobileSnapshotDto {
+  status: MobileStatusDto;
+  devices: MobileDeviceDto[];
+  probes: ActiveProbeDto[];
+  captureSession?: MobileCaptureSessionDto | null;
+  firewall?: MobileFirewallStateDto | null;
+}
+
+export interface MobileSystemImageDto {
+  id: string;
+  apiLevel: number;
+  tag: string;
+  tagDisplay: string;
+  abi: string;
+  revision?: string | null;
+  sdkRoot: string;
+  relPath: string;
+  hostCompatible: boolean;
+  recommendedForCapture: boolean;
+}
+
+export interface MobileHardwareProfileDto {
+  id: string;
+  name: string;
+  manufacturer: string;
+  width: number;
+  height: number;
+  density: number;
+  ramMb: number;
+  dataPartitionGb: number;
+}
+
+export interface MobileCreateAvdRequest {
+  name: string;
+  imageId: string;
+  profileId: string;
+  ramMb?: number | null;
+  dataPartitionGb?: number | null;
+  cpuCores?: number | null;
+  launchAfterCreate: boolean;
+}
+
+export interface MobileCreateAvdResultDto {
+  avdName: string;
+  deviceId: string;
+  avdDir: string;
+  sdkRoot: string;
+  imageRelPath: string;
+  launched: boolean;
+}
+
+export interface MobileStatusDto {
+  sdk: AndroidSdkStatusDto;
+  devicesCount: number;
+  runningEmulators: number;
+  activeProbes: number;
+  bufferedEvents: number;
+  droppedEvents: number;
+  proxyPort: number | null;
+  caPemPath: string;
+  caSubjectHashOld: string | null;
+}
+
+export interface DeclarativeProbeSpec {
+  deviceId: string;
+  appId?: string | null;
+  pid?: number | null;
+  backend: ProbeBackendKind;
+  probeType: ProbeType;
+  classFilter?: string | null;
+  moduleFilter?: string | null;
+  captureMode?: "auto" | "hook" | "pcapng" | null;
+  symbols: string[];
+  categories: string[];
+  returnOverride?: string | null;
+  maxBytesPerEvent: number;
+  rateLimitPerSec: number;
+  captureBacktrace: boolean;
+  correlateWithProxy: boolean;
+}
+
+export interface ActiveProbeDto {
+  id: string;
+  deviceId: string;
+  appId: string | null;
+  pid: number | null;
+  backend: ProbeBackendKind;
+  probeType: ProbeType;
+  state: ProbeStatusState;
+  startedAt: string;
+  eventCount: number;
+  droppedCount: number;
+  lastError: string | null;
+  summary: string;
+}
+
+export interface RuntimeProbeEventDto {
+  id: number;
+  timestampMs: number;
+  time: string;
+  deviceId: string;
+  probeId: string;
+  backend: ProbeBackendKind;
+  probeType: ProbeType;
+  appId: string | null;
+  pid: number | null;
+  tid: number | null;
+  symbol: string;
+  direction: string | null;
+  summary: string;
+  argsJson: Record<string, unknown> | null;
+  payloadUtf8: string | null;
+  payloadHex: string | null;
+  payloadBytes: number;
+  backtrace: string[];
+  correlatedHttpIds: number[];
+  correlatedTcpIds: number[];
+}
+
+export interface MobileNetworkConfigReportDto {
+  deviceId: string;
+  serial: string;
+  proxyPort: number | null;
+  adbReverseOk: boolean;
+  globalProxySet: boolean;
+  caPushedPath: string | null;
+  caSubjectHashOld: string | null;
+  systemCaInstalled: boolean;
+  caReport?: MobileCaTrustReportDto | null;
+  notes: string[];
+}
+
+export interface MobileLaunchRequest {
+  avdName: string;
+  proxyPort?: number | null;
+  headless?: boolean;
+  writableSystem?: boolean;
+  waitBoot?: boolean;
+}
+
+export interface MobileLaunchResultDto {
+  deviceId: string;
+  avdName: string;
+  pid: number | null;
+  serial: string | null;
+  state: string;
+  proxyPort: number | null;
+  notes: string[];
+}
+
+export interface MobileAppControlRequest {
+  deviceId: string;
+  action: "list_packages" | "list_user_apps" | "list_processes" | "install" | "launch" | "stop" | "restart" | "enable_global_jdwp";
+  appId?: string | null;
+  apkPath?: string | null;
+  filter?: string | null;
+}
+
+export interface MobileAppControlResultDto {
+  deviceId: string;
+  action: string;
+  ok: boolean;
+  message: string;
+  items: string[];
+}
+
+export interface MobileScreenshotResultDto {
+  deviceId: string;
+  mimeType: string;
+  base64Data: string;
+  byteLen: number;
+  width: number | null;
+  height: number | null;
+}
+
+export interface MobileLogEntryDto {
+  raw: string;
+  time: string;
+  pid: number | null;
+  tid: number | null;
+  level: string;
+  tag: string;
+  message: string;
+}
+
+export interface MobileUiInteractRequest {
+  deviceId: string;
+  action: "tap" | "swipe" | "text" | "keyevent" | "ui_dump";
+  x?: number | null;
+  y?: number | null;
+  x2?: number | null;
+  y2?: number | null;
+  durationMs?: number | null;
+  text?: string | null;
+  keyevent?: string | null;
+}
+
+export interface MobileUiInteractResultDto {
+  deviceId: string;
+  action: string;
+  ok: boolean;
+  output: string;
+}
+
+export interface MobileSymbolItemDto {
+  kind: string;
+  owner: string;
+  name: string;
+  signature: string;
+}
+
+export interface MobileSymbolsResultDto {
+  deviceId: string;
+  source: string;
+  pid: number | null;
+  items: MobileSymbolItemDto[];
+  total: number;
+  truncated: boolean;
+}
+
+export interface MobileEventQuery {
+  deviceId?: string | null;
+  probeId?: string | null;
+  appId?: string | null;
+  backend?: string | null;
+  symbol?: string | null;
+  correlatedHttpId?: number | null;
+  limit?: number | null;
+}
+
+export interface RunningProcessDto {
+  pid: number;
+  ppid: number | null;
+  name: string;
+  childCount: number;
+}
+
+export interface ProcessTreeSnapshotDto {
+  rootPid: number;
+  rootName: string | null;
+  alive: boolean;
+  includeChildren: boolean;
+  pids: number[];
+  childCount: number;
 }

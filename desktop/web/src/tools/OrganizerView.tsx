@@ -1,3 +1,4 @@
+import { methodPillClass, renderStatusPill } from "@/components/workbench/HttpIndicators";
 import * as React from "react";
 import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
 import {
@@ -84,35 +85,6 @@ const SUB_TRIGGER_CLASS =
   "relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-xs outline-none focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent data-[state=open]:text-accent-foreground [&_svg]:size-3.5";
 const SUB_CONTENT_CLASS =
   "z-50 min-w-[11rem] overflow-hidden rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
-
-function methodPillClass(method: string): string {
-  switch (method.toUpperCase()) {
-    case "GET":
-      return "rs-method-pill rs-method-get";
-    case "POST":
-      return "rs-method-pill rs-method-post";
-    case "PUT":
-      return "rs-method-pill rs-method-put";
-    case "PATCH":
-      return "rs-method-pill rs-method-patch";
-    case "DELETE":
-      return "rs-method-pill rs-method-delete";
-    default:
-      return "rs-method-pill rs-method-other";
-  }
-}
-
-function renderStatusPill(statusCode: number) {
-  if (!statusCode) {
-    return <span className="text-muted-foreground">-</span>;
-  }
-  let tone = "bg-muted text-muted-foreground border-border";
-  if (statusCode >= 500) tone = "rs-status-5xx";
-  else if (statusCode >= 400) tone = "rs-status-4xx";
-  else if (statusCode >= 300) tone = "rs-status-3xx";
-  else if (statusCode >= 200) tone = "rs-status-2xx";
-  return <span className={cn("rs-status-pill", tone)}>{statusCode}</span>;
-}
 
 /** Organizer workspace: Collapsible Left Collections sidebar + Right Contents table with status/highlight filters. */
 export function OrganizerView({
@@ -383,7 +355,7 @@ export function OrganizerView({
 
   const collectionsSidebarBody = (
     <div className="flex h-full flex-col bg-[var(--chrome)]/45">
-      <div className="flex h-9 shrink-0 items-center justify-between gap-1 border-b border-border bg-[var(--chrome)] px-3">
+      <div className="rs-pane-header">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="truncate text-xs font-semibold text-foreground">
             {t("organizer.collections")}
@@ -555,7 +527,7 @@ export function OrganizerView({
 
   const rightContentsPanel = (
     <div className="flex h-full flex-col overflow-hidden bg-background">
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
+      <div className="rs-toolbar justify-between">
         <div className="flex items-center gap-2 text-xs font-semibold text-foreground min-w-0">
           {activeCollection.toLowerCase() === "inbox" ? (
             <Inbox className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
@@ -669,8 +641,8 @@ export function OrganizerView({
       )}
 
       {colItems.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+        <div className="rs-empty">
+          <div className="rs-empty-icon">
             <Inbox className="h-5 w-5" />
           </div>
           <h3 className="text-sm font-semibold text-foreground">
@@ -681,7 +653,7 @@ export function OrganizerView({
           </p>
         </div>
       ) : filteredItems.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
+        <div className="rs-empty">
           <h3 className="text-sm font-semibold text-foreground">{t("common.noItems")}</h3>
           <p className="text-xs text-muted-foreground">
             {t("common.itemsCount", { count: colItems.length })}

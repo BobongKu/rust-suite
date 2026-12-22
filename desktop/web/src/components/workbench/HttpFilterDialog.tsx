@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Filter } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useI18n, type TranslationKey } from "@/lib/i18n";
+import { useI18n, type TranslateFn, type TranslationKey } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -17,7 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { HighlightColor, HttpEntry, LoggerConfigDto } from "@/bridge/types";
+import type { HttpEntry, LoggerConfigDto } from "@/bridge/types";
 
 export type HttpFilterVariant =
   | "proxy"
@@ -41,21 +41,6 @@ export const ALL_LOGGER_TOOLS = [
   "Sequencer",
   "Collaborator",
 ] as const;
-
-export const HIGHLIGHT_OPTIONS: readonly {
-  color: HighlightColor;
-  label: string;
-}[] = [
-  { color: "red", label: "Red" },
-  { color: "orange", label: "Orange" },
-  { color: "yellow", label: "Yellow" },
-  { color: "green", label: "Green" },
-  { color: "cyan", label: "Cyan" },
-  { color: "blue", label: "Blue" },
-  { color: "pink", label: "Pink" },
-  { color: "magenta", label: "Magenta" },
-  { color: "gray", label: "Gray" },
-];
 
 export interface HttpFilterState {
   // Filter by request type
@@ -579,99 +564,57 @@ export function applyHttpFilter(
 
 export function summarizeHttpFilter(
   filter: HttpFilterState,
-  variant?: HttpFilterVariant,
+  variant: HttpFilterVariant,
+  t: TranslateFn,
 ): string {
-  if (variant === "logger-capture") {
-    return summarizeCaptureFilter(filter);
-  }
-
+  const capture = variant === "logger-capture";
   const parts: string[] = [];
-
-  if (filter.inScopeOnly) parts.push("In-scope items only");
-  if (filter.hideNoResponse) parts.push("Hiding items without responses");
-  if (filter.parameterizedOnly) parts.push("Parameterized requests only");
-
-  const hiddenMimes = MIME_ITEMS.filter((m) => !filter[m.key]).map(
-    (m) => m.label,
-  );
-  if (hiddenMimes.length === MIME_ITEMS.length) {
-    parts.push("Hiding all MIME types");
-  } else if (
-    hiddenMimes.length === 2 &&
-    !filter.mimeCss &&
-    !filter.mimeImages
-  ) {
-    parts.push("Hiding CSS and image content");
-  } else if (hiddenMimes.length > 0) {
-    parts.push(`Hiding ${hiddenMimes.join(", ")}`);
+  if (capture) {
+    const limit = (value: string) => value === "Unlimited" ? t("filter.unlimited") : value;
+    parts.push(t("filter.captureSummary", {
+      mb: filter.captureLimitMb || 100,
+      request: limit(filter.captureRequestMax),
+      response: limit(filter.captureResponseMax),
+    }));
+    if (filter.ignoreSessionHandling) parts.push(t("filter.ignoreSession"));
   }
+  if (filter.inScopeOnly) parts.push(t("filter.inScopeOnly"));
+  if (filter.hideNoResponse) parts.push(t(capture ? "filter.discardNoResponse" : "filter.hideNoResponse"));
+  if (filter.parameterizedOnly) parts.push(t("filter.parameterizedOnly"));
 
-  const hiddenStatuses: string[] = [];
-  if (!filter.status2xx) hiddenStatuses.push("2xx");
-  if (!filter.status3xx) hiddenStatuses.push("3xx");
-  if (!filter.status4xx) hiddenStatuses.push("4xx");
-  if (!filter.status5xx) hiddenStatuses.push("5xx");
-  if (hiddenStatuses.length === 4) {
-    parts.push("Hiding all status codes");
-  } else if (hiddenStatuses.length > 0) {
-    parts.push(`Hiding ${hiddenStatuses.join(", ")} responses`);
+  const hidden = MIME_ITEMS.filter(({ key }) => !filter[key]).map(({ labelKey }) => t(labelKey));
+  if (hidden.length) {
+    parts.push(hidden.length === MIME_ITEMS.length
+      ? t("filter.mimeAllHidden")
+      : t("filter.hideList", { items: hidden.join(", ") }));
   }
-
+  const statuses = [filter.status2xx, filter.status3xx, filter.status4xx, filter.status5xx]
+    .flatMap((enabled, i) => enabled ? [] : [`${i + 2}xx`]);
+  if (statuses.length) {
+    parts.push(statuses.length === 4
+      ? t("filter.statusAllHidden")
+      : t("filter.hideList", { items: statuses.join(", ") }));
+  }
   if (filter.searchTerm.trim()) {
-    const verb = filter.searchNegative ? "Excluding" : "Searching";
-    parts.push(
-      `${verb} "${filter.searchTerm.trim()}"${filter.searchRegex ? " (regex)" : ""}`,
-    );
+    const verb = t(filter.searchNegative ? "filter.exclude" : "common.search");
+    parts.push(`${verb} “${filter.searchTerm.trim()}”${filter.searchRegex ? ` (${t("filter.regex")})` : ""}`);
   }
-
-  if (filter.showOnlyExtensions && filter.showOnlyExtensionsList.trim()) {
-    parts.push(`Showing only .${filter.showOnlyExtensionsList.trim()}`);
-  }
-  if (filter.hideExtensions && filter.hideExtensionsList.trim()) {
-    parts.push(`Hiding extensions (${filter.hideExtensionsList.trim()})`);
-  }
-
-  if (filter.notesOnly) parts.push("With notes only");
-  if (filter.highlightedOnly) parts.push("Highlighted only");
-  if (filter.listenerPort.trim()) {
-    parts.push(`Port ${filter.listenerPort.trim()}`);
-  }
-
-  if (filter.applyToolFilter || variant === "logger-view") {
-    if (filter.tools.length === 0) {
-      parts.push("No tools selected");
-    } else if (filter.tools.length < ALL_LOGGER_TOOLS.length) {
-      parts.push(`Tools: ${filter.tools.join(", ")}`);
+  if (!capture) {
+    if (filter.showOnlyExtensions && filter.showOnlyExtensionsList.trim()) {
+      parts.push(t("filter.onlyExtensions", { items: filter.showOnlyExtensionsList.trim() }));
     }
+    if (filter.hideExtensions && filter.hideExtensionsList.trim()) {
+      parts.push(t("filter.hideList", { items: filter.hideExtensionsList.trim() }));
+    }
+    if (filter.notesOnly) parts.push(t("filter.withNotes"));
+    if (filter.highlightedOnly) parts.push(t("filter.highlightedOnly"));
+    if (filter.listenerPort.trim()) parts.push(`${t("filter.port")} ${filter.listenerPort.trim()}`);
   }
-
-  return parts.length > 0 ? parts.join("; ") : "Showing all items";
-}
-
-export function summarizeCaptureFilter(filter: HttpFilterState): string {
-  const base = `Logger memory limit set to ${filter.captureLimitMb || 100}MB | Capturing requests up to ${filter.captureRequestMax}; responses up to ${filter.captureResponseMax}`;
-  const extras: string[] = [];
-  if (filter.inScopeOnly) extras.push("In-scope only");
-  if (filter.hideNoResponse) extras.push("Discarding empty responses");
-  if (filter.parameterizedOnly) extras.push("Parameterized only");
-  if (filter.ignoreSessionHandling) extras.push("Ignoring session handling");
-  if (filter.tools.length === 0) {
-    extras.push("No tools");
-  } else if (filter.tools.length < ALL_LOGGER_TOOLS.length) {
-    extras.push(`Tools: ${filter.tools.join(", ")}`);
+  if (filter.applyToolFilter || variant !== "proxy") {
+    if (!filter.tools.length) parts.push(t("filter.noneSelected"));
+    else if (filter.tools.length < ALL_LOGGER_TOOLS.length) parts.push(filter.tools.join(", "));
   }
-  const hiddenMimes = MIME_ITEMS.filter((m) => !filter[m.key]).map(
-    (m) => m.label,
-  );
-  if (hiddenMimes.length > 0) {
-    extras.push(`Hiding ${hiddenMimes.join(", ")}`);
-  }
-  if (filter.searchTerm.trim()) {
-    extras.push(
-      `${filter.searchNegative ? "Excluding" : "Matching"} "${filter.searchTerm.trim()}"`,
-    );
-  }
-  return extras.length > 0 ? `${base} | ${extras.join("; ")}` : base;
+  return parts.join(" · ") || t("filter.showingAll");
 }
 
 interface HttpFilterDialogProps {
@@ -690,17 +633,6 @@ function getDialogTitleKey(variant: HttpFilterVariant): TranslationKey {
       return "filter.loggerViewTitle";
     case "logger-capture":
       return "filter.loggerCaptureTitle";
-  }
-}
-
-function getDialogDescription(variant: HttpFilterVariant): string {
-  switch (variant) {
-    case "proxy":
-      return "Configure which proxied HTTP items appear in the Proxy HTTP history table.";
-    case "logger-view":
-      return "Configure which captured entries are visible in the Logger table.";
-    case "logger-capture":
-      return "Configure memory limits, payload size thresholds, and capture rules for all Rust Suite tools.";
   }
 }
 
@@ -852,15 +784,15 @@ export function HttpFilterDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-4xl p-0 overflow-hidden">
-        <div className="flex max-h-[85vh] flex-col">
+        <div className="flex max-h-[min(90dvh,54rem)] flex-col">
           {/* Header */}
-          <div className="border-b border-border bg-[var(--chrome)] px-5 py-3 pr-10">
+          <div className="border-b border-pane-line bg-chrome px-5 py-3 pr-10">
             <div className="flex items-center gap-2">
               <Filter className="h-4 w-4 text-muted-foreground shrink-0" aria-hidden="true" />
               <DialogTitle>{t(getDialogTitleKey(variant))}</DialogTitle>
             </div>
-            <DialogDescription className="mt-1">
-              {getDialogDescription(variant)}
+            <DialogDescription className="sr-only">
+              {t(variant === "proxy" ? "filter.proxyHint" : variant === "logger-view" ? "filter.viewHint" : "filter.captureHint")}
             </DialogDescription>
           </div>
 
@@ -868,7 +800,7 @@ export function HttpFilterDialog({
           <div className="flex-1 overflow-y-auto overscroll-contain px-5 py-4 space-y-3">
             {/* Row 1: Request type | MIME type | Status code */}
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <fieldset className="rounded-md border border-border bg-background/40 p-3">
+              <fieldset className="min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3">
                 <legend className="px-1 text-xs font-semibold text-foreground">
                   {t("filter.requestType")}
                 </legend>
@@ -895,7 +827,7 @@ export function HttpFilterDialog({
                 </div>
               </fieldset>
 
-              <fieldset className="rounded-md border border-border bg-background/40 p-3">
+              <fieldset className="min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3">
                 <legend className="px-1 text-xs font-semibold text-foreground">
                   {t("filter.mimeType")}
                 </legend>
@@ -911,7 +843,7 @@ export function HttpFilterDialog({
                 </div>
               </fieldset>
 
-              <fieldset className="rounded-md border border-border bg-background/40 p-3">
+              <fieldset className="min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3">
                 <legend className="px-1 text-xs font-semibold text-foreground">
                   {t("filter.statusCode")}
                 </legend>
@@ -954,7 +886,7 @@ export function HttpFilterDialog({
               {/* Search term */}
               <fieldset
                 className={cn(
-                  "rounded-md border border-border bg-background/40 p-3",
+                  "min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3",
                   variant === "proxy" && "md:col-span-3",
                   variant === "logger-view" && "md:col-span-4",
                 )}
@@ -1005,7 +937,7 @@ export function HttpFilterDialog({
               {showExtensionsSection && (
                 <fieldset
                   className={cn(
-                    "rounded-md border border-border bg-background/40 p-3",
+                    "min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3",
                     variant === "proxy" && "md:col-span-4",
                     variant === "logger-view" && "md:col-span-4",
                   )}
@@ -1054,7 +986,7 @@ export function HttpFilterDialog({
               {showAnnotationSection && (
                 <fieldset
                   className={cn(
-                    "rounded-md border border-border bg-background/40 p-3",
+                    "min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3",
                     variant === "proxy" && "md:col-span-3",
                     variant === "logger-view" && "md:col-span-4",
                   )}
@@ -1079,7 +1011,7 @@ export function HttpFilterDialog({
 
               {/* Listener (proxy only) */}
               {showListenerSection && (
-                <fieldset className="rounded-md border border-border bg-background/40 p-3 md:col-span-2">
+                <fieldset className="min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3 md:col-span-2">
                   <legend className="px-1 text-xs font-semibold text-foreground">
                     {t("filter.listener")}
                   </legend>
@@ -1105,7 +1037,7 @@ export function HttpFilterDialog({
 
               {/* Capture / Filter by tool (logger-capture inline in row 2) */}
               {showToolsSection && variant === "logger-capture" && (
-                <fieldset className="rounded-md border border-border bg-background/40 p-3">
+                <fieldset className="min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3">
                   <legend className="px-1 text-xs font-semibold text-foreground">
                     {t("filter.byTool")}
                   </legend>
@@ -1124,7 +1056,7 @@ export function HttpFilterDialog({
 
               {/* Capture limits (logger-capture only) */}
               {showCaptureLimitsSection && (
-                <fieldset className="rounded-md border border-border bg-background/40 p-3">
+                <fieldset className="min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3">
                   <legend className="px-1 text-xs font-semibold text-foreground">
                     {t("filter.captureLimits")}
                   </legend>
@@ -1222,7 +1154,7 @@ export function HttpFilterDialog({
 
             {/* Row 3 for logger-view: Filter by tool */}
             {variant === "logger-view" && (
-              <fieldset className="rounded-md border border-border bg-background/40 p-3">
+              <fieldset className="min-w-0 rounded-md border border-pane-line bg-chrome/50 p-3">
                 <legend className="px-1 text-xs font-semibold text-foreground">
                   {t("filter.byTool")}
                 </legend>

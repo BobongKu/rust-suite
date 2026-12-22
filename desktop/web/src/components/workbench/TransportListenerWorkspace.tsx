@@ -24,22 +24,22 @@ export function TransportListenerWorkspace({
 }: Props) {
   const { t } = useI18n();
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto p-4">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-auto bg-chrome/50 p-3">
       <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-4">
         {error}
-        <section className="rounded-lg border border-border bg-card">
-          <div className={cn("flex flex-wrap items-center justify-between gap-2 px-4 py-2.5", open && "border-b border-border")}>
+        <section className="rounded-lg border border-pane-line bg-card shadow-panel">
+          <div className={cn("flex flex-wrap items-center justify-between gap-2 px-3 py-2", open && "border-b border-border")}>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-semibold text-foreground">{t("tcp.presets")}:</span>
               {presets.map(([id, label]) => (
-                <Button key={id} type="button" size="xs" variant="outline" onClick={() => onPreset(id)}>
+                <Button key={id} type="button" size="sm" variant="outline" onClick={() => onPreset(id)}>
                   {label}
                 </Button>
               ))}
             </div>
             <Button
               type="button"
-              size="xs"
+              size="sm"
               variant={open ? "ghost" : "default"}
               aria-expanded={open}
               onClick={() => onOpenChange(!open)}
@@ -65,13 +65,13 @@ export function TransportListenerWorkspace({
             </form>
           )}
         </section>
-        <section className="overflow-hidden rounded-lg border border-border bg-card">
+        <section className="overflow-hidden rounded-lg border border-pane-line bg-card shadow-panel">
           {children ? (
             <div className="overflow-x-auto">
               <table className="rs-grid w-full text-left text-xs">{children}</table>
             </div>
           ) : (
-            <div className="px-4 py-8 text-center text-xs text-muted-foreground">{emptyMessage}</div>
+            <div className="rs-empty">{emptyMessage}</div>
           )}
         </section>
       </div>

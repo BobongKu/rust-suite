@@ -188,7 +188,7 @@ pub struct TcpProxyManager {
     next_listener_id: AtomicU64,
     next_conn_id: AtomicU64,
     next_packet_id: AtomicU64,
-    history: Mutex<Vec<TcpPacketDto>>,
+    pub(crate) history: Mutex<Vec<TcpPacketDto>>,
     history_revision: AtomicU64,
     default_codec: RwLock<TcpCodecConfigDto>,
     profiles: Mutex<Vec<TcpCodecProfileDto>>,
@@ -3927,6 +3927,7 @@ mod tcp_proxy_tests {
             tcp: Arc::new(TcpProxyManager::new()),
             attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
             tun: Arc::new(crate::tun_capture::TunManager::new(false)),
+            mobile: Arc::new(crate::mobile::MobileManager::new()),
         });
         crate::bind_unified_non_http_handler(&state);
         state

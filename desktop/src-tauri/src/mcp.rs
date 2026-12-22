@@ -50,7 +50,7 @@ pub struct McpConfigDto {
     pub tcp_capture_enabled: bool,
 }
 
-const DEFAULT_DISABLED_MCP_TOOLS: &[&str] = &["browser_eval_js"];
+const DEFAULT_DISABLED_MCP_TOOLS: &[&str] = &["browser_eval_js", "mobile_debug_eval"];
 
 impl Default for McpConfigDto {
     fn default() -> Self {
@@ -268,15 +268,15 @@ fn clock_now() -> String {
     Local::now().format("%H:%M:%S").to_string()
 }
 
-struct ToolSpec {
-    name: &'static str,
-    risk: &'static str,
-    description: &'static str,
-    input_schema: serde_json::Value,
+pub(crate) struct ToolSpec {
+    pub(crate) name: &'static str,
+    pub(crate) risk: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) input_schema: serde_json::Value,
 }
 
 fn tool_catalog() -> Vec<ToolSpec> {
-    vec![
+    let mut tools = vec![
         ToolSpec {
             name: "get_proxy_status",
             risk: "read",
@@ -992,16 +992,18 @@ fn tool_catalog() -> Vec<ToolSpec> {
         ToolSpec {
             name: "discover_tools",
             risk: "read",
-            description: "Search all Rust Suite MCP tools by keyword or profile (core, surface, web, tcp, browser, full) without loading full schemas into context.",
+            description: "Search all Rust Suite MCP tools by keyword or profile (core, surface, web, tcp, browser, mobile, full) without loading full schemas into context.",
             input_schema: serde_json::json!({
                 "type": "object",
                 "properties": {
-                    "query": { "type": "string", "description": "Optional keyword matching tool name or description (e.g. 'protobuf', 'decrypt', 'browser', 'repeater')." },
-                    "profile": { "type": "string", "description": "Optional profile filter: core | surface | web | tcp | browser | full." }
+                    "query": { "type": "string", "description": "Optional keyword matching tool name or description (e.g. 'protobuf', 'decrypt', 'browser', 'mobile', 'repeater')." },
+                    "profile": { "type": "string", "description": "Optional profile filter: core | surface | web | tcp | browser | mobile | full." }
                 }
             }),
         },
-    ]
+    ];
+    tools.extend(crate::mcp_mobile::mobile_tool_catalog());
+    tools
 }
 
 pub(crate) fn normalize_profile(raw: &str) -> &'static str {
@@ -1011,6 +1013,7 @@ pub(crate) fn normalize_profile(raw: &str) -> &'static str {
         "web" => "web",
         "tcp" => "tcp",
         "browser" => "browser",
+        "mobile" => "mobile",
         _ => "full",
     }
 }
@@ -1099,12 +1102,38 @@ fn tool_in_profile(tool_name: &str, profile: &str) -> bool {
                 | "browser_eval_js"
                 | "discover_tools"
         ),
+        "mobile" => matches!(
+            tool_name,
+            "get_proxy_status"
+                | "list_proxy_history"
+                | "get_http_message"
+                | "list_tcp_history"
+                | "mobile_status"
+                | "mobile_list_devices"
+                | "mobile_launch_emulator"
+                | "mobile_stop_emulator"
+                | "mobile_configure_network"
+                | "mobile_app_control"
+                | "mobile_screenshot"
+                | "mobile_read_logs"
+                | "mobile_ui_interact"
+                | "mobile_list_symbols"
+                | "mobile_list_probes"
+                | "mobile_manage_probe"
+                | "mobile_query_events"
+                | "mobile_debug_eval"
+                | "mobile_list_system_images"
+                | "mobile_create_avd"
+                | "mobile_delete_avd"
+                | "mobile_manage_capture"
+                | "discover_tools"
+        ),
         _ => true,
     }
 }
 
 fn tool_profiles(tool_name: &str) -> Vec<&'static str> {
-    ["core", "surface", "web", "tcp", "browser", "full"]
+    ["core", "surface", "web", "tcp", "browser", "mobile", "full"]
         .into_iter()
         .filter(|p| tool_in_profile(tool_name, p))
         .collect()
@@ -1135,7 +1164,7 @@ fn tool_annotations(risk: &str) -> serde_json::Value {
 
 /// Removes invisible Unicode Tag characters (U+E0000..U+E007F) and Bidi control overrides
 /// commonly used in Indirect Prompt Injection (IPI) payloads embedded in untrusted target responses.
-fn sanitize_untrusted_text(input: &str) -> String {
+pub(crate) fn sanitize_untrusted_text(input: &str) -> String {
     input
         .chars()
         .filter(|&c| {
@@ -1147,7 +1176,7 @@ fn sanitize_untrusted_text(input: &str) -> String {
         .collect()
 }
 
-fn sanitize_json_strings(val: serde_json::Value) -> serde_json::Value {
+pub(crate) fn sanitize_json_strings(val: serde_json::Value) -> serde_json::Value {
     match val {
         serde_json::Value::String(s) => serde_json::Value::String(sanitize_untrusted_text(&s)),
         serde_json::Value::Array(arr) => {
@@ -5445,7 +5474,7 @@ pub(crate) fn execute_tool(
             Ok((
                 serde_json::json!({
                     "count": n,
-                    "availableProfiles": ["core", "surface", "web", "tcp", "browser", "full"],
+                    "availableProfiles": ["core", "surface", "web", "tcp", "browser", "mobile", "full"],
                     "hint": "Connect with ?profile=<name> (or Mcp-Profile header) to scope tools/list. Any enabled tool can still be invoked directly via tools/call.",
                     "tools": items
                 }),
@@ -5453,7 +5482,13 @@ pub(crate) fn execute_tool(
             ))
         }
 
-        _ => Err((format!("Unhandled MCP tool '{}'", tool_name), false)),
+        other => {
+            if let Some(res) = crate::mcp_mobile::execute_mobile_tool(state, &cfg, other, args, max_body) {
+                res
+            } else {
+                Err((format!("Unhandled MCP tool '{}'", other), false))
+            }
+        }
     }
 }
 
@@ -5519,6 +5554,18 @@ fn mcp_resource_catalog() -> &'static [McpResourceSpec] {
             name: "Attack Surface Data Flows",
             description: "Producer -> Consumer token, cookie, CSRF, and entity-ID data lineage edges.",
             backing_tool: "get_data_flows",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://mobile/devices",
+            name: "Mobile Emulators & Devices",
+            description: "Connected Android devices/emulators and configured AVDs with Non-Frida backend capabilities.",
+            backing_tool: "mobile_list_devices",
+        },
+        McpResourceSpec {
+            uri: "rustsuite://mobile/events/recent",
+            name: "Recent Mobile Probe Events",
+            description: "Latest 25 captured Non-Frida mobile runtime probe events and proxy correlations.",
+            backing_tool: "mobile_query_events",
         },
     ]
 }
@@ -5593,6 +5640,18 @@ fn read_mcp_resource(state: &Arc<AppState>, uri: &str) -> Result<serde_json::Val
         }
         "rustsuite://surface/flows" => {
             let (val, _) = execute_tool(state, "get_data_flows", &serde_json::json!({ "limit": 200 }))?;
+            Ok(val)
+        }
+        "rustsuite://mobile/devices" => {
+            let (val, _) = execute_tool(state, "mobile_list_devices", &serde_json::json!({}))?;
+            Ok(val)
+        }
+        "rustsuite://mobile/events/recent" => {
+            let (val, _) = execute_tool(
+                state,
+                "mobile_query_events",
+                &serde_json::json!({ "limit": 25 }),
+            )?;
             Ok(val)
         }
         _ => Err((format!("Unknown resource URI: {}", uri), false)),
@@ -6582,9 +6641,14 @@ pub fn stop_server(state: &Arc<AppState>) -> McpStatusDto {
 // ---- Tauri Commands ----
 
 #[tauri::command]
-pub fn mcp_status(state: State<'_, Arc<AppState>>) -> McpStatusDto {
-    let _ = refresh_os_ca_trust(&state);
-    current_status_dto(&state)
+pub async fn mcp_status(state: State<'_, Arc<AppState>>) -> Result<McpStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let _ = refresh_os_ca_trust(&st);
+        current_status_dto(&st)
+    })
+    .await
+    .map_err(|e| format!("MCP status task failed: {}", e))
 }
 
 #[tauri::command]
@@ -6666,6 +6730,22 @@ pub async fn mcp_set_os_ca_trust(
 }
 
 #[tauri::command]
+pub async fn mcp_reapply_os_ca_trust(
+    state: State<'_, Arc<AppState>>,
+    expected_ca_sha256: Option<String>,
+) -> Result<McpStatusDto, String> {
+    let st = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::platform_proxy::reapply_os_ca_trust(&st, expected_ca_sha256.as_deref())?;
+        let dto = current_status_dto(&st);
+        st.mcp.emit_event("mcp-status-changed", dto.clone());
+        Ok(dto)
+    })
+    .await
+    .map_err(|e| format!("OS CA trust re-apply task failed: {}", e))?
+}
+
+#[tauri::command]
 pub fn mcp_clear_auto_bypassed_hosts(state: State<'_, Arc<AppState>>) -> McpStatusDto {
     sync_effective_tls_passthrough(&state);
     let st = current_status_dto(&state);
@@ -6698,10 +6778,10 @@ pub fn mcp_logs_clear(state: State<'_, Arc<AppState>>) {
 }
 
 #[cfg(test)]
-mod mcp_tests {
+pub(crate) mod mcp_tests {
     use super::*;
 
-    fn make_mcp_test_state() -> Arc<AppState> {
+    pub(crate) fn make_mcp_test_state() -> Arc<AppState> {
         rustsuite_core::core::settings::Settings::enable_test_store();
         let ctx = SuiteContext::new_isolated();
         let tmp_ca = project::unique_test_temp_dir("rustsuite-mcp-ca");
@@ -6741,6 +6821,7 @@ mod mcp_tests {
             attack_surface: Arc::new(crate::attack_surface::AttackSurfaceManager::new()),
             browser_cdp: Arc::new(crate::browser_cdp::BrowserCdpState::default()),
             tun: Arc::new(crate::tun_capture::TunManager::new(false)),
+            mobile: Arc::new(crate::mobile::MobileManager::new()),
         })
     }
 
@@ -6806,7 +6887,7 @@ mod mcp_tests {
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(v["result"]["serverInfo"]["name"], MCP_SERVER_NAME);
 
-        // 2. tools/list (48 total tools including discover_tools & manage_tcp_listener, browser_eval_js disabled by default => 47 listed)
+        // 2. tools/list (66 total tools; browser_eval_js and mobile_debug_eval disabled by default => 64 listed)
         let (code, body) = http_post_json(
             &addr,
             "/mcp",
@@ -6816,7 +6897,7 @@ mod mcp_tests {
         assert_eq!(code, 200);
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         let listed_tools = v["result"]["tools"].as_array().unwrap();
-        assert_eq!(listed_tools.len(), 47);
+        assert_eq!(listed_tools.len(), 64);
         assert!(listed_tools.iter().any(|t| t["name"] == "discover_tools"));
         assert!(listed_tools.iter().any(|t| t["name"] == "manage_tcp_listener"));
 
@@ -8411,5 +8492,480 @@ mod mcp_tests {
         let ws_str = ws_out.to_string();
         assert!(!ws_str.contains('\u{E0049}'));
         assert!(!ws_str.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn mcp_mobile_profile_permissions_and_resources() {
+        let state = make_mcp_test_state();
+        // 1. mobile profile lists 22 enabled tools (23 total minus default-disabled mobile_debug_eval)
+        let resp = dispatch_jsonrpc_with_profile(
+            &state,
+            "local",
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
+            Some("mobile"),
+        )
+        .unwrap();
+        let tools = resp["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 22, "mobile profile should list 22 enabled tools");
+        assert!(tools.iter().any(|t| t["name"] == "mobile_status"));
+        assert!(tools.iter().any(|t| t["name"] == "mobile_manage_probe"));
+        assert!(tools.iter().any(|t| t["name"] == "mobile_query_events"));
+        assert!(tools.iter().any(|t| t["name"] == "mobile_list_system_images"));
+        assert!(tools.iter().any(|t| t["name"] == "mobile_create_avd"));
+        assert!(tools.iter().any(|t| t["name"] == "mobile_delete_avd"));
+        assert!(tools.iter().any(|t| t["name"] == "mobile_manage_capture"));
+        assert!(!tools.iter().any(|t| t["name"] == "mobile_debug_eval"));
+
+        // 2. mobile_debug_eval is blocked by default
+        let err = execute_tool(
+            &state,
+            "mobile_debug_eval",
+            &serde_json::json!({ "device_id": "adb:emulator-5554", "expression": "1+1" }),
+        );
+        assert!(err.is_err());
+        assert!(err.unwrap_err().1, "mobile_debug_eval must be blocked by policy");
+
+        // 3. Read-only mode allows read tools and blocks write/active mobile tools
+        state.mcp.config.write().unwrap().read_only = true;
+        assert!(execute_tool(&state, "mobile_status", &serde_json::json!({})).is_ok());
+        assert!(execute_tool(&state, "mobile_list_devices", &serde_json::json!({})).is_ok());
+        assert!(execute_tool(&state, "mobile_list_probes", &serde_json::json!({})).is_ok());
+        assert!(execute_tool(&state, "mobile_query_events", &serde_json::json!({})).is_ok());
+        for blocked in [
+            "mobile_launch_emulator",
+            "mobile_manage_probe",
+            "mobile_ui_interact",
+        ] {
+            let r = execute_tool(&state, blocked, &serde_json::json!({ "action": "tap", "device_id": "adb:emulator-5554" }));
+            assert!(r.is_err(), "{blocked} must be blocked in read-only mode");
+            assert!(r.unwrap_err().1);
+        }
+
+        // 4. Push an event with IPI characters and verify sanitization + redaction in query_events & resource
+        state.mcp.config.write().unwrap().read_only = false;
+        state.mobile.push_event(crate::mobile::types::RuntimeProbeEventDto {
+            id: 0,
+            timestamp_ms: 1000,
+            time: "10:00:00.000".to_string(),
+            device_id: "adb:emulator-5554".to_string(),
+            probe_id: "probe-1".to_string(),
+            backend: crate::mobile::types::ProbeBackendKind::EbpfUprobe,
+            probe_type: crate::mobile::types::ProbeType::TlsPlaintext,
+            app_id: Some("com.example.app".to_string()),
+            pid: Some(100),
+            tid: Some(101),
+            symbol: "SSL_write".to_string(),
+            direction: Some("write".to_string()),
+            summary: "POST /login Bearer secret-sum\u{E0049}".to_string(),
+            args_json: Some(serde_json::json!({ "token": "secret-arg" })),
+            payload_utf8: Some("GET /me?access_token=secret-qp HTTP/1.1\nAuthorization: Bearer secret-tok\n\u{202E}evil".to_string()),
+            payload_hex: Some("42 65 61 72 65 72 20 73 65 63 72 65 74".to_string()),
+            payload_bytes: 50,
+            backtrace: Vec::new(),
+            correlated_http_ids: vec![42],
+            correlated_tcp_ids: Vec::new(),
+        });
+        let (ev_out, _) = execute_tool(
+            &state,
+            "mobile_query_events",
+            &serde_json::json!({ "correlated_http_id": 42 }),
+        )
+        .unwrap();
+        let ev_str = ev_out.to_string();
+        assert!(ev_str.contains("SSL_write"));
+        assert!(ev_str.contains("[REDACTED]"));
+        assert!(ev_str.contains("[REDACTED_HEX]"));
+        assert!(!ev_str.contains("secret-tok"));
+        assert!(!ev_str.contains("secret-sum"));
+        assert!(!ev_str.contains("secret-arg"));
+        assert!(!ev_str.contains("secret-qp"));
+        assert!(!ev_str.contains("42 65 61 72"));
+        assert!(!ev_str.contains('\u{E0049}'));
+        assert!(!ev_str.contains('\u{202E}'));
+
+        // Invalid / zero / overflow PID rejected cleanly
+        assert!(execute_tool(&state, "mobile_read_logs", &serde_json::json!({ "device_id": "adb:emu", "pid": 0 })).is_err());
+        assert!(execute_tool(&state, "mobile_read_logs", &serde_json::json!({ "device_id": "adb:emu", "pid": 99999999999u64 })).is_err());
+
+        // 5. Resources respect disabled-tool gating
+        let res_ok = read_mcp_resource(&state, "rustsuite://mobile/events/recent");
+        assert!(res_ok.is_ok());
+        state.mcp.config.write().unwrap().disabled_tools.push("mobile_list_devices".to_string());
+        let res_list = dispatch_jsonrpc_with_profile(
+            &state,
+            "local",
+            &serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "resources/list", "params": {} }),
+            None,
+        )
+        .unwrap();
+        let uris: Vec<&str> = res_list["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["uri"].as_str())
+            .collect();
+        assert!(!uris.contains(&"rustsuite://mobile/devices"));
+        assert!(read_mcp_resource(&state, "rustsuite://mobile/devices").is_err());
+    }
+
+    #[test]
+    fn mobile_live_dynamic_e2e_over_real_mcp_http_and_proxy() {
+        let state = make_mcp_test_state();
+        let token = state.mcp.config.read().unwrap().auth_token.clone();
+        let status = start_server(&state).expect("start real MCP HTTP server");
+        let addr = status.bound_address.clone();
+
+        // a) initialize
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"dynamic-test","version":"1.0"},"capabilities":{}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let init_v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(init_v["result"]["serverInfo"]["name"], MCP_SERVER_NAME);
+
+        // b) tools/list?profile=mobile -> 22 enabled tools (23 total minus mobile_debug_eval)
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp?profile=mobile",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let list_v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let mobile_tools = list_v["result"]["tools"].as_array().unwrap();
+        assert_eq!(mobile_tools.len(), 22, "profile=mobile must list 22 enabled tools");
+        assert!(!mobile_tools.iter().any(|t| t["name"] == "mobile_debug_eval"));
+
+        // c) Live mobile_status over HTTP discovers real host Android SDK & CA hash
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mobile_status","arguments":{}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let st_v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(st_v["result"]["isError"], false);
+        let st_payload: serde_json::Value =
+            serde_json::from_str(st_v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let ca_hash = st_payload["caSubjectHashOld"].as_str().unwrap_or("");
+        assert_eq!(ca_hash.len(), 8, "live CA subject_hash_old must be 8 hex chars");
+        eprintln!(
+            "[DYNAMIC] mobile_status adb={:?} emulator={:?} lldb={:?} caHash={} proxyPort={:?}",
+            st_payload["sdk"]["adbPath"],
+            st_payload["sdk"]["emulatorPath"],
+            st_payload["sdk"]["lldbPath"],
+            ca_hash,
+            st_payload["proxyPort"]
+        );
+
+        // d) Live mobile_list_devices executes real adb devices -l & emulator -list-avds
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mobile_list_devices","arguments":{}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let dev_v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(dev_v["result"]["isError"], false);
+        let dev_payload: serde_json::Value =
+            serde_json::from_str(dev_v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        eprintln!("[DYNAMIC] mobile_list_devices count={}", dev_payload["count"]);
+
+        // e) Live loopback JDWP responder streaming CLASS_PREPARE + burst METHOD_ENTRY exceeding rate_limit_per_sec=2
+        let jdwp_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let jdwp_port = jdwp_listener.local_addr().unwrap().port();
+        let jdwp_server = thread::spawn(move || {
+            let (mut sock, _) = jdwp_listener.accept().unwrap();
+            let mut hs = [0u8; 14];
+            sock.read_exact(&mut hs).unwrap();
+            sock.write_all(b"JDWP-Handshake").unwrap();
+
+            let read_pkt = |s: &mut TcpStream| -> (u32, u8, u8) {
+                let mut hdr = [0u8; 11];
+                if s.read_exact(&mut hdr).is_err() {
+                    return (0, 0, 0);
+                }
+                let len = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
+                if len > 11 {
+                    let mut body = vec![0u8; len - 11];
+                    let _ = s.read_exact(&mut body);
+                }
+                (u32::from_be_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]), hdr[9], hdr[10])
+            };
+            let reply = |s: &mut TcpStream, id: u32, payload: &[u8]| {
+                let len = (11 + payload.len()) as u32;
+                let mut buf = Vec::with_capacity(len as usize);
+                buf.extend_from_slice(&len.to_be_bytes());
+                buf.extend_from_slice(&id.to_be_bytes());
+                buf.push(0x80);
+                buf.extend_from_slice(&0u16.to_be_bytes());
+                buf.extend_from_slice(payload);
+                let _ = s.write_all(&buf);
+            };
+            let write_str = |out: &mut Vec<u8>, text: &str| {
+                out.extend_from_slice(&(text.len() as u32).to_be_bytes());
+                out.extend_from_slice(text.as_bytes());
+            };
+            let send_cmd = |s: &mut TcpStream, id: u32, cs: u8, cmd: u8, payload: &[u8]| {
+                let len = (11 + payload.len()) as u32;
+                let mut buf = Vec::with_capacity(len as usize);
+                buf.extend_from_slice(&len.to_be_bytes());
+                buf.extend_from_slice(&id.to_be_bytes());
+                buf.push(0);
+                buf.push(cs);
+                buf.push(cmd);
+                buf.extend_from_slice(payload);
+                let _ = s.write_all(&buf);
+            };
+
+            // IDSizes
+            let (id, _, _) = read_pkt(&mut sock);
+            let mut sizes = Vec::new();
+            for _ in 0..5 {
+                sizes.extend_from_slice(&8i32.to_be_bytes());
+            }
+            reply(&mut sock, id, &sizes);
+
+            // AllClasses
+            let (id, _, _) = read_pkt(&mut sock);
+            let mut cls = Vec::new();
+            cls.extend_from_slice(&1u32.to_be_bytes());
+            cls.push(1);
+            cls.extend_from_slice(&0x1001u64.to_be_bytes());
+            write_str(&mut cls, "Lcom/live/Signer;");
+            cls.extend_from_slice(&7i32.to_be_bytes());
+            reply(&mut sock, id, &cls);
+
+            // Methods
+            let (id, _, _) = read_pkt(&mut sock);
+            let mut ms = Vec::new();
+            ms.extend_from_slice(&1u32.to_be_bytes());
+            ms.extend_from_slice(&0x2002u64.to_be_bytes());
+            write_str(&mut ms, "computeHmac");
+            write_str(&mut ms, "(Ljava/lang/String;)Ljava/lang/String;");
+            ms.extend_from_slice(&1i32.to_be_bytes());
+            reply(&mut sock, id, &ms);
+
+            // EventRequest.Set
+            let (id, _, _) = read_pkt(&mut sock);
+            reply(&mut sock, id, &7i32.to_be_bytes());
+
+            // Stream 1 CLASS_PREPARE + 5 METHOD_ENTRY events (rate limit = 2/sec -> drops expected!)
+            let mut cp = Vec::new();
+            cp.push(0); // SUSPEND_NONE
+            cp.extend_from_slice(&1u32.to_be_bytes());
+            cp.push(8); // CLASS_PREPARE
+            cp.extend_from_slice(&7i32.to_be_bytes());
+            cp.extend_from_slice(&100u64.to_be_bytes());
+            cp.push(1);
+            cp.extend_from_slice(&0x1001u64.to_be_bytes());
+            write_str(&mut cp, "Lcom/live/Signer;");
+            cp.extend_from_slice(&7i32.to_be_bytes());
+            send_cmd(&mut sock, 500, 64, 100, &cp);
+
+            for i in 0..5u32 {
+                let mut me = Vec::new();
+                me.push(0);
+                me.extend_from_slice(&1u32.to_be_bytes());
+                me.push(40); // METHOD_ENTRY
+                me.extend_from_slice(&7i32.to_be_bytes());
+                me.extend_from_slice(&(101 + i as u64).to_be_bytes());
+                me.push(1);
+                me.extend_from_slice(&0x1001u64.to_be_bytes());
+                me.extend_from_slice(&0x2002u64.to_be_bytes());
+                me.extend_from_slice(&(i as u64).to_be_bytes());
+                send_cmd(&mut sock, 501 + i, 64, 100, &me);
+            }
+
+            // Wait for Clear on detach
+            let _ = read_pkt(&mut sock);
+        });
+
+        let spec = crate::mobile::types::DeclarativeProbeSpec {
+            device_id: "adb:emulator-5554".to_string(),
+            app_id: Some("com.live.demo".to_string()),
+            pid: Some(4321),
+            backend: crate::mobile::types::ProbeBackendKind::JdwpArt,
+            probe_type: crate::mobile::types::ProbeType::ArtMethodTrace,
+            class_filter: Some("com.live.*".to_string()),
+            module_filter: None,
+            capture_mode: None,
+            symbols: Vec::new(),
+            categories: Vec::new(),
+            return_override: None,
+            max_bytes_per_event: 4096,
+            rate_limit_per_sec: 2,
+            capture_backtrace: false,
+            correlate_with_proxy: true,
+        };
+        let state_emit = Arc::clone(&state);
+        let handle = crate::mobile::probe::jdwp::attach_jdwp_to_loopback_port(
+            "probe-live-1".to_string(),
+            jdwp_port,
+            None,
+            &spec,
+            Arc::new(move |mut ev| {
+                crate::mobile::correlator::correlate_event_with_state(&state_emit, &mut ev);
+                state_emit.mobile.push_event(ev);
+            }),
+        )
+        .expect("attach live JDWP probe");
+        state
+            .mobile
+            .register_probe_handle_for_test("probe-live-1".to_string(), handle);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while state
+            .mobile
+            .list_probes()
+            .first()
+            .map(|p| p.dropped_count)
+            .unwrap_or(0)
+            == 0
+            && std::time::Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(25));
+        }
+
+        // f) mobile_list_probes, mobile_query_events (list + detail), and resources/read over real HTTP
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mobile_list_probes","arguments":{}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let pr_v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let pr_payload: serde_json::Value =
+            serde_json::from_str(pr_v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let ev_cnt = pr_payload["probes"][0]["eventCount"].as_u64().unwrap();
+        let drop_cnt = pr_payload["probes"][0]["droppedCount"].as_u64().unwrap();
+        assert_eq!(ev_cnt, 2, "rate_limit_per_sec=2 must allow 2 events");
+        assert!(drop_cnt >= 4, "burst of 6 events must drop >=4, got {drop_cnt}");
+        eprintln!("[DYNAMIC] JDWP live stream eventCount={ev_cnt} droppedCount={drop_cnt}");
+
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"mobile_query_events","arguments":{"backend":"jdwp_art","limit":10}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let qv: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let q_payload: serde_json::Value =
+            serde_json::from_str(qv["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let first_id = q_payload["events"][0]["id"].as_u64().unwrap();
+
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"mobile_query_events","arguments":{{"event_id":{first_id}}}}}}}"#
+            ),
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        assert!(body.contains("com.live.Signer"));
+
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"rustsuite://mobile/events/recent"}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        assert!(body.contains("rustsuite://mobile/events/recent"));
+
+        // g) Live eBPF TLS plaintext parsing + real HTTP Proxy correlation + redaction/IPI strip
+        let svc = HttpService::new("api.live-mobile.test".to_string(), 443, true);
+        let req = HttpMessage::new(
+            b"POST /v2/orders HTTP/1.1\r\nHost: api.live-mobile.test\r\n\r\n{\"qty\":1}".to_vec(),
+        );
+        let res = HttpMessage::new(b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\n{}".to_vec());
+        let entry = LogEntry::new("Proxy".to_string(), svc, Some(req));
+        entry.set_response(Some(res));
+        state.entry_index.lock().unwrap().push((901, entry));
+
+        let raw_payload = "POST /v2/orders HTTP/1.1\nHost: api.live-mobile.test\nAuthorization: Bearer topsecret99\n\u{202E}bidi";
+        let payload_b64 = base64::engine::general_purpose::STANDARD.encode(raw_payload.as_bytes());
+        let ndjson = format!(
+            r#"{{"pid":4321,"tid":900,"symbol":"SSL_write","direction":"write","remote":"203.0.113.10:443","payload_b64":"{payload_b64}"}}"#
+        );
+        let parsed = crate::mobile::probe::ebpf::parse_ebpf_event_line(&ndjson, 4096)
+            .expect("parse live eBPF NDJSON");
+        let (ts_ms, time_s) = crate::mobile::probe::now_timestamp_pair();
+        let mut ebpf_ev = crate::mobile::types::RuntimeProbeEventDto {
+            id: 0,
+            timestamp_ms: ts_ms,
+            time: time_s,
+            device_id: "adb:emulator-5554".to_string(),
+            probe_id: "probe-ebpf-live".to_string(),
+            backend: crate::mobile::types::ProbeBackendKind::EbpfUprobe,
+            probe_type: crate::mobile::types::ProbeType::TlsPlaintext,
+            app_id: Some("com.live.demo".to_string()),
+            pid: parsed.pid,
+            tid: parsed.tid,
+            symbol: parsed.symbol,
+            direction: Some(parsed.direction),
+            summary: "SSL_write POST /v2/orders\u{E0049}".to_string(),
+            args_json: parsed.remote.map(|r| serde_json::json!({ "remote": r })),
+            payload_utf8: Some(String::from_utf8_lossy(&parsed.payload_bytes).to_string()),
+            payload_hex: Some(crate::mobile::probe::format_hex_preview(&parsed.payload_bytes, 64)),
+            payload_bytes: parsed.payload_bytes.len(),
+            backtrace: Vec::new(),
+            correlated_http_ids: Vec::new(),
+            correlated_tcp_ids: Vec::new(),
+        };
+        crate::mobile::correlator::correlate_event_with_state(&state, &mut ebpf_ev);
+        assert_eq!(ebpf_ev.correlated_http_ids, vec![901]);
+        state.mobile.push_event(ebpf_ev);
+
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"mobile_query_events","arguments":{"correlated_http_id":901}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        assert!(body.contains("SSL_write"));
+        assert!(body.contains("[REDACTED]"));
+        assert!(!body.contains("topsecret99"));
+        assert!(!body.contains('\u{E0049}'));
+        assert!(!body.contains('\u{202E}'));
+        eprintln!("[DYNAMIC] eBPF<->Proxy HTTP #901 correlation + redaction + IPI strip PASSED");
+
+        // h) mobile_debug_eval blocked by default over HTTP
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"mobile_debug_eval","arguments":{"device_id":"adb:emulator-5554","expression":"1+1"}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let eval_v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(eval_v["result"]["isError"], true);
+        assert!(eval_v["result"]["content"][0]["text"].as_str().unwrap().contains("disabled"));
+
+        // i) Detach live JDWP probe via HTTP mobile_manage_probe
+        let (code, body) = http_post_json(
+            &addr,
+            "/mcp",
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"mobile_manage_probe","arguments":{"action":"detach","probe_id":"probe-live-1"}}}"#,
+            Some(&token),
+        );
+        assert_eq!(code, 200);
+        let det_v: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(det_v["result"]["isError"], false);
+        assert!(body.contains("stopped"));
+        let _ = jdwp_server.join();
+        eprintln!("[DYNAMIC] JDWP live probe detached cleanly over MCP HTTP");
+
+        // j) Stop server cleanly
+        stop_server(&state);
     }
 }

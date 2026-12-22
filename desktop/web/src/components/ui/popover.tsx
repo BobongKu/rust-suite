@@ -16,7 +16,7 @@ const PopoverContent = React.forwardRef<
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        "z-50 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-popover text-popover-foreground shadow-md outline-none",
+        "z-50 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto overscroll-contain rounded-lg border border-frame-line bg-popover text-popover-foreground shadow-floating outline-none",
         className,
       )}
       {...props}

@@ -2593,7 +2593,7 @@ function DecoderEditorPane({
   return (
     <div className="flex h-full min-h-0 flex-col bg-card">
       {!hideTitleHeader && (
-        <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
+        <div className="rs-pane-header">
           <div className="flex min-w-0 items-center gap-2">
             <span className="text-xs font-semibold tracking-tight text-foreground">{label}</span>
             {headerLeftExtra}
@@ -2642,7 +2642,7 @@ function DecoderEditorPane({
       <span className="sr-only" role="status" aria-live="polite">
         {copied ? t("common.copied") : ""}
       </span>
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-2.5">
+      <div className="rs-pane-header">
         <div
           className="inline-flex items-center rounded-md border border-border/70 bg-secondary/80 p-0.5"
           role="tablist"
@@ -4937,7 +4937,7 @@ export function DecoderView({
                     aria-label={t("decoder.operationsPalette")}
                     className="flex h-full min-h-0 flex-col bg-card"
                   >
-                    <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-[var(--chrome)] px-2.5">
+                    <div className="rs-pane-header">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <span className="truncate text-xs font-semibold text-foreground">
                           {t("decoder.operationsPalette")}
@@ -5081,7 +5081,7 @@ export function DecoderView({
                       })}
 
                       {filteredPalette.length === 0 && (
-                        <div className="rounded-md border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
+                        <div className="rounded-md border border-border px-3 py-6 text-center text-xs text-muted-foreground">
                           {isKo
                             ? `"${paletteQuery}"와 일치하는 연산이 없습니다.`
                             : `No operations match "${paletteQuery}".`}
@@ -5107,7 +5107,7 @@ export function DecoderView({
                 className="flex h-full min-h-0 flex-col bg-card"
               >
                 {/* Recipe Header */}
-                <div className="flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-border bg-[var(--chrome)] px-2.5">
+                <div className="rs-pane-header">
                   <div className="flex min-w-0 items-center gap-1.5">
                     {!paletteOpen && (
                       <Button
@@ -5366,7 +5366,7 @@ export function DecoderView({
                   )}
 
                   {active.steps.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border bg-background/40 px-3 py-6 text-center flex flex-col gap-1.5">
+                    <div className="rounded-md border border-border bg-background/40 px-3 py-6 text-center flex flex-col gap-1.5">
                       <p className="text-xs font-medium text-foreground">
                         {t("decoder.emptyRecipe")}
                       </p>
@@ -5698,7 +5698,7 @@ export function DecoderView({
 
                   {/* Recipe list */}
                   {combinedLibrary.length === 0 ? (
-                    <div className="rounded-md border border-dashed border-border bg-background/40 px-3 py-6 text-center text-xs text-muted-foreground">
+                    <div className="rounded-md border border-border bg-background/40 px-3 py-6 text-center text-xs text-muted-foreground">
                       {libraryFilter === "saved" && savedRecipes.length === 0
                         ? L(
                             "저장된 레시피가 없습니다. 레시피 상단 저장 버튼으로 저장하세요.",

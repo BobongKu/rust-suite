@@ -58,7 +58,8 @@ export function SettingsDialog({
     } else if (initialPage === "ui.charset") {
       const timer = window.setTimeout(() => {
         const el = document.getElementById("settings-character-sets");
-        el?.scrollIntoView({ behavior: "smooth", block: "start" });
+        const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        el?.scrollIntoView({ behavior: reduceMotion ? "instant" : "smooth", block: "start" });
       }, 60);
       return () => window.clearTimeout(timer);
     }

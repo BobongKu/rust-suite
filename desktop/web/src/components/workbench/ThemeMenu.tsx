@@ -29,7 +29,7 @@ export function ThemeMenu({ modal = true }: { modal?: boolean }) {
           <Palette className="h-4 w-4" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56 max-w-[calc(100vw-1rem)]">
+      <DropdownMenuContent align="end" className="w-60 max-w-[calc(100vw-1rem)]">
         {(["light", "dark"] as const).map((mode) => {
           const Icon = mode === "light" ? Sun : Moon;
           const label = t(mode === "light" ? "shell.lightThemes" : "shell.darkThemes");
@@ -52,7 +52,7 @@ export function ThemeMenu({ modal = true }: { modal?: boolean }) {
                   >
                     <span
                       aria-hidden="true"
-                      className="flex h-3.5 w-7 shrink-0 overflow-hidden rounded-sm border"
+                      className="flex h-4 w-9 shrink-0 overflow-hidden rounded border shadow-2xs"
                       style={{ borderColor: border }}
                     >
                       <span className="flex-1" style={{ background: sidebar }} />
@@ -60,7 +60,7 @@ export function ThemeMenu({ modal = true }: { modal?: boolean }) {
                       <span className="flex-1" style={{ background: accent }} />
                     </span>
                     <span className="truncate">{locale === "ko" ? preset.koName : preset.name}</span>
-                    {selected && <Check aria-hidden="true" className="ms-auto shrink-0" />}
+                    {selected && <Check aria-hidden="true" className="ms-auto shrink-0 text-primary" />}
                   </DropdownMenuItem>
                 );
               })}

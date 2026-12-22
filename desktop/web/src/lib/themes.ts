@@ -3,6 +3,9 @@ export type ThemePresetId =
   | "github-light"
   | "solarized-light"
   | "rust-dark"
+  | "github-dark"
+  | "solarized-dark"
+  | "monokai"
   | "vscode-dark-plus"
   | "catppuccin-mocha"
   | "tokyo-night"
@@ -46,10 +49,10 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     preview: {
       canvas: "#ffffff",
       chrome: "#f9fafb",
-      sidebar: "#f3f4f6",
-      border: "#e4e6eb",
+      sidebar: "#edeff3",
+      border: "#dfe2e8",
       accent: "#18181b",
-      selection: "#eef0f4",
+      selection: "#e4ebf6",
       text: "#111318",
       syntaxA: "#3b4a62",
       syntaxB: "#2b634b",
@@ -104,12 +107,69 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
       canvas: "#101217",
       chrome: "#14171e",
       sidebar: "#090a0d",
-      border: "#222733",
+      border: "#292f3c",
       accent: "#eceef2",
-      selection: "#1c202a",
+      selection: "#222d40",
       text: "#eceef2",
       syntaxA: "#9aa7bd",
       syntaxB: "#8ab89f",
+    },
+  },
+  {
+    id: "github-dark",
+    name: "GitHub Dark",
+    koName: "GitHub 다크",
+    mode: "dark",
+    description: "Cool graphite with blue syntax",
+    koDescription: "흑연색 바탕과 파란 구문 강조",
+    preview: {
+      canvas: "#0d1117",
+      chrome: "#161b22",
+      sidebar: "#010409",
+      border: "#303941",
+      accent: "#91caff",
+      selection: "#17304e",
+      text: "#e6edf3",
+      syntaxA: "#91caff",
+      syntaxB: "#ff9398",
+    },
+  },
+  {
+    id: "solarized-dark",
+    name: "Solarized Dark",
+    koName: "Solarized 다크",
+    mode: "dark",
+    description: "Deep cyan with warm highlights",
+    koDescription: "짙은 청록색과 따뜻한 강조색",
+    preview: {
+      canvas: "#002b36",
+      chrome: "#073642",
+      sidebar: "#00212b",
+      border: "#28505a",
+      accent: "#87d6c7",
+      selection: "#134852",
+      text: "#f0eddd",
+      syntaxA: "#87d6c7",
+      syntaxB: "#ff9991",
+    },
+  },
+  {
+    id: "monokai",
+    name: "Monokai",
+    koName: "Monokai",
+    mode: "dark",
+    description: "Charcoal with lime and rose syntax",
+    koDescription: "차콜 바탕과 라임·장밋빛 구문 강조",
+    preview: {
+      canvas: "#272822",
+      chrome: "#2d2e27",
+      sidebar: "#191a16",
+      border: "#484b40",
+      accent: "#c5e883",
+      selection: "#434635",
+      text: "#f8f8f2",
+      syntaxA: "#c5e883",
+      syntaxB: "#ff91ae",
     },
   },
   {

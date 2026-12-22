@@ -60,12 +60,12 @@ export function RightRailDock({
         <aside
           aria-label={activeTab.label}
           className={cn(
-            "flex h-full flex-col border-l border-border bg-card min-w-0",
+            "flex h-full flex-col border-l border-frame-line bg-card min-w-0",
             widthClass,
           )}
         >
           {/* Dock panel header: 36px height aligned pixel-for-pixel with MessageViewer */}
-          <div className="flex h-9 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3">
+          <div className="rs-pane-header">
             <span className="truncate text-xs font-semibold text-foreground">{activeTab.label}</span>
             <div className="flex shrink-0 items-center gap-0.5">
               {onExpandAll && (
@@ -107,7 +107,7 @@ export function RightRailDock({
       )}
 
       {/* Far-right vertical rotated rail */}
-      <div className="flex w-8 shrink-0 flex-col items-center justify-between border-l border-border bg-[var(--chrome)] py-1.5">
+      <div className="rs-scrollbar-slim flex w-9 shrink-0 flex-col items-center justify-between overflow-y-auto border-l border-pane-line bg-chrome py-1.5">
         <div className="flex w-full flex-col items-center gap-1 px-0.5">
           {tabs.map((tab) => {
             const active = tab.id === activeId;
@@ -120,7 +120,7 @@ export function RightRailDock({
                 className={cn(
                   "flex w-full flex-col items-center gap-1.5 rounded-md py-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   active
-                    ? "bg-background text-foreground font-semibold shadow-2xs ring-1 ring-border/80"
+                    ? "bg-raised text-foreground font-semibold shadow-control ring-1 ring-pane-line"
                     : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >

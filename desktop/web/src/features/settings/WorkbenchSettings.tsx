@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type TranslationKey } from "@/lib/i18n";
 import { backend } from "@/bridge/client";
 import type {
   BrowserEngineInfoDto,
@@ -190,133 +190,133 @@ const OAST_PRESETS = [
 
 const RESPONSE_MOD_RULES: {
   key: keyof ProxyOptionsDto;
-  label: string;
-  description: string;
+  label: TranslationKey;
+  description: TranslationKey;
 }[] = [
   {
     key: "unhideHiddenFields",
-    label: "Unhide hidden form fields",
-    description: "Rewrites input type=\"hidden\" attributes to visible text fields.",
+    label: "settings.proxyFlags.unhideHiddenFields",
+    description: "settings.proxyFlags.unhideHiddenFieldsHint",
   },
   {
     key: "highlightUnhidden",
-    label: "Prominently highlight unhidden fields",
-    description: "Marks unhidden form inputs with a visible border and label.",
+    label: "settings.proxyFlags.highlightUnhidden",
+    description: "settings.proxyFlags.highlightUnhiddenHint",
   },
   {
     key: "enableDisabledFields",
-    label: "Enable disabled form fields",
-    description: "Removes disabled attributes from HTML inputs, selects, and buttons.",
+    label: "settings.proxyFlags.enableDisabledFields",
+    description: "settings.proxyFlags.enableDisabledFieldsHint",
   },
   {
     key: "removeLengthLimits",
-    label: "Remove input field length limits",
-    description: "Strips maxlength restrictions from form input elements.",
+    label: "settings.proxyFlags.removeLengthLimits",
+    description: "settings.proxyFlags.removeLengthLimitsHint",
   },
   {
     key: "removeJsValidation",
-    label: "Remove JavaScript form validation",
-    description: "Strips inline onsubmit and client-side form validation handlers.",
+    label: "settings.proxyFlags.removeJsValidation",
+    description: "settings.proxyFlags.removeJsValidationHint",
   },
   {
     key: "removeAllJavaScript",
-    label: "Remove all JavaScript",
-    description: "Removes script tags and inline event attributes from HTML responses.",
+    label: "settings.proxyFlags.removeAllJavaScript",
+    description: "settings.proxyFlags.removeAllJavaScriptHint",
   },
   {
     key: "removeObjectTags",
-    label: "Remove <object> tags",
-    description: "Strips embedded HTML object elements from responses.",
+    label: "settings.proxyFlags.removeObjectTags",
+    description: "settings.proxyFlags.removeObjectTagsHint",
   },
   {
     key: "httpsLinksToHttp",
-    label: "Convert HTTPS links to HTTP",
-    description: "Downgrades https:// references inside HTML responses to http://.",
+    label: "settings.proxyFlags.httpsLinksToHttp",
+    description: "settings.proxyFlags.httpsLinksToHttpHint",
   },
   {
     key: "removeSecureFlag",
-    label: "Remove secure flag from cookies",
-    description: "Strips the Secure attribute from Set-Cookie response headers.",
+    label: "settings.proxyFlags.removeSecureFlag",
+    description: "settings.proxyFlags.removeSecureFlagHint",
   },
   {
     key: "stripSecurityHeaders",
-    label: "Strip security response headers (CSP, XFO, HSTS)",
-    description: "Removes Content-Security-Policy, X-Frame-Options, and HSTS headers.",
+    label: "settings.proxyFlags.stripSecurityHeaders",
+    description: "settings.proxyFlags.stripSecurityHeadersHint",
   },
 ];
 
 const MISC_PROXY_FLAGS: {
   key: keyof ProxyOptionsDto;
-  label: string;
-  description: string;
+  label: TranslationKey;
+  description: TranslationKey;
   invert?: boolean;
 }[] = [
   {
     key: "unpackGzip",
-    label: "Unpack compressed responses (gzip, deflate, brotli)",
-    description: "Decompresses encoded response bodies for inspection and modification.",
+    label: "settings.proxyFlags.unpackGzip",
+    description: "settings.proxyFlags.unpackGzipHint",
   },
   {
     key: "unpackRequests",
-    label: "Unpack gzip and deflate in requests",
-    description: "Decompresses encoded client request bodies before interception.",
+    label: "settings.proxyFlags.unpackRequests",
+    description: "settings.proxyFlags.unpackRequestsHint",
   },
   {
     key: "http10",
-    label: "Use HTTP/1.0 in requests to server",
-    description: "Downgrades outbound proxy request lines from HTTP/1.1 to HTTP/1.0.",
+    label: "settings.proxyFlags.http10",
+    description: "settings.proxyFlags.http10Hint",
   },
   {
     key: "http10Responses",
-    label: "Use HTTP/1.0 in responses to client",
-    description: "Rewrites response status lines returned to the client to HTTP/1.0.",
+    label: "settings.proxyFlags.http10Responses",
+    description: "settings.proxyFlags.http10ResponsesHint",
   },
   {
     key: "closeRequests",
-    label: "Set \"Connection: close\" on incoming requests",
-    description: "Disables persistent upstream connections when forwarding client requests.",
+    label: "settings.proxyFlags.closeRequests",
+    description: "settings.proxyFlags.closeRequestsHint",
   },
   {
     key: "closeResponses",
-    label: "Set response header \"Connection: close\"",
-    description: "Closes client-facing connections after each proxied HTTP response.",
+    label: "settings.proxyFlags.closeResponses",
+    description: "settings.proxyFlags.closeResponsesHint",
   },
   {
     key: "stripProxyHeaders",
-    label: "Strip Proxy-* headers in incoming requests",
-    description: "Removes Proxy-Connection and Proxy-Authorization headers before forwarding.",
+    label: "settings.proxyFlags.stripProxyHeaders",
+    description: "settings.proxyFlags.stripProxyHeadersHint",
   },
   {
     key: "removeUnsupportedEncodings",
-    label: "Remove unsupported encodings from Accept-Encoding",
-    description: "Filters out compression formats that cannot be transparently unpacked.",
+    label: "settings.proxyFlags.removeUnsupportedEncodings",
+    description: "settings.proxyFlags.removeUnsupportedEncodingsHint",
   },
   {
     key: "stripWsExtensions",
-    label: "Strip Sec-WebSocket-Extensions headers",
-    description: "Disables WebSocket permessage-deflate negotiation for clear frame inspection.",
+    label: "settings.proxyFlags.stripWsExtensions",
+    description: "settings.proxyFlags.stripWsExtensionsHint",
   },
   {
     key: "disableWebInterface",
-    label: "Enable proxy local CA web interface",
-    description: "Serves the built-in proxy CA download endpoint on the listener host.",
+    label: "settings.proxyFlags.disableWebInterface",
+    description: "settings.proxyFlags.disableWebInterfaceHint",
     invert: true,
   },
   {
     key: "suppressErrors",
-    label: "Suppress Rust Suite error messages in browser",
-    description: "Avoids rendering proxy diagnostic error pages when upstream calls fail.",
+    label: "settings.proxyFlags.suppressErrors",
+    description: "settings.proxyFlags.suppressErrorsHint",
   },
   {
     key: "dontLog",
-    label: "Record items in Proxy history and live tasks",
-    description: "Sends proxied traffic to Proxy history and live tasks while proxying is active.",
+    label: "settings.proxyFlags.dontLog",
+    description: "settings.proxyFlags.dontLogHint",
     invert: true,
   },
   {
     key: "logOutOfScope",
-    label: "Log out-of-scope requests in Proxy history",
-    description: "Records traffic outside Target scope rules in HTTP history.",
+    label: "settings.proxyFlags.logOutOfScope",
+    description: "settings.proxyFlags.logOutOfScopeHint",
   },
 ];
 
@@ -559,7 +559,7 @@ function ProxyListenerModal({
         <div
           role="tablist"
           aria-label="Proxy listener configuration tabs"
-          className="flex items-center gap-1 border-b border-border bg-background/60 px-3 pt-2"
+          className="rs-subtabs rs-scrollbar-slim flex items-center gap-1 overflow-x-auto border-b border-pane-line bg-chrome px-3 pt-1"
         >
           {tabs.map((tabItem, index) => {
             const active = tab === tabItem.id;
@@ -756,7 +756,7 @@ function ProxyListenerModal({
                   </div>
                 </div>
 
-                <div className="flex flex-col gap-3 rounded-md border border-border bg-background/50 p-3.5">
+                <div className="flex flex-col gap-3 rounded-md border border-pane-line bg-chrome/60 p-3.5">
                   <SwitchRow
                     label="Force use of TLS"
                     description="Always connect to the destination server over HTTPS even if the client sent plain HTTP."
@@ -887,7 +887,7 @@ function ProxyListenerModal({
                 <span className="text-xs text-muted-foreground">
                   Configure HTTP protocol negotiation for clients connecting to this listener.
                 </span>
-                <div className="rounded-md border border-border bg-background/50 p-4">
+                <div className="rounded-md border border-pane-line bg-chrome/60 p-4">
                   <SwitchRow
                     label="Support HTTP/2"
                     description="Advertises h2 over ALPN and preserves HTTP/2 framing where supported by the client and upstream server."
@@ -899,7 +899,7 @@ function ProxyListenerModal({
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-border bg-[var(--chrome)] px-5 py-3">
+          <div className="flex items-center justify-end gap-2 border-t border-pane-line bg-chrome px-5 py-3">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>
               {t("common.cancel")}
             </Button>
@@ -1017,7 +1017,7 @@ function CaCertificateDialog({
           </div>
         </div>
 
-        <div className="flex items-center justify-end border-t border-border bg-[var(--chrome)] px-5 py-3">
+        <div className="flex items-center justify-end border-t border-pane-line bg-chrome px-5 py-3">
           <Button type="button" variant="outline" size="sm" onClick={onClose}>
             Close
           </Button>
@@ -1918,15 +1918,15 @@ export function WorkbenchSettings({
               },
             ]}
           >
-            <table className="w-full text-left text-xs">
+            <table className="rs-grid w-full text-left text-xs">
               <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
                 <tr>
-                  <th className="px-2.5 py-1.5 font-medium">Running</th>
-                  <th className="px-2.5 py-1.5 font-medium">Interface</th>
-                  <th className="px-2.5 py-1.5 font-medium">Invisible</th>
-                  <th className="px-2.5 py-1.5 font-medium">Redirect</th>
-                  <th className="px-2.5 py-1.5 font-medium">Certificate</th>
-                  <th className="px-2.5 py-1.5 font-medium">TLS Protocols</th>
+                  <th className="px-2.5 py-1.5 font-medium">{t("settings.proxyTable.running")}</th>
+                  <th className="px-2.5 py-1.5 font-medium">{t("settings.proxyTable.interface")}</th>
+                  <th className="px-2.5 py-1.5 font-medium">{t("settings.proxyTable.invisible")}</th>
+                  <th className="px-2.5 py-1.5 font-medium">{t("settings.proxyTable.redirect")}</th>
+                  <th className="px-2.5 py-1.5 font-medium">{t("settings.proxyTable.certificate")}</th>
+                  <th className="px-2.5 py-1.5 font-medium">{t("settings.proxyTable.tlsProtocols")}</th>
                   <th className="px-2.5 py-1.5 font-medium">HTTP/2</th>
                 </tr>
               </thead>
@@ -1937,7 +1937,7 @@ export function WorkbenchSettings({
                       colSpan={7}
                       className="px-3 py-4 text-center text-xs text-muted-foreground"
                     >
-                      No proxy listeners configured. Click Add to create one.
+                      {t("settings.noListeners")}
                     </td>
                   </tr>
                 ) : (
@@ -1980,10 +1980,10 @@ export function WorkbenchSettings({
                         <td className="px-2.5 py-2 whitespace-nowrap">
                           {l.invisible ? (
                             <Badge variant="secondary" className="text-xs">
-                              Yes
+                              {t("mobile.yes")}
                             </Badge>
                           ) : (
-                            <span className="text-muted-foreground">No</span>
+                            <span className="text-muted-foreground">{t("mobile.no")}</span>
                           )}
                         </td>
                         <td className="px-2.5 py-2 font-mono text-xs text-muted-foreground whitespace-nowrap">
@@ -2013,7 +2013,7 @@ export function WorkbenchSettings({
                                 handleOpenEditListener(l);
                               }}
                               aria-label={`Edit listener ${l.interfaceLabel}`}
-                              title="Edit listener"
+                              title={t("settings.proxyTable.editListener")}
                             >
                               <Pencil className="h-3 w-3" />
                             </Button>
@@ -2028,17 +2028,17 @@ export function WorkbenchSettings({
           </RuleListSection>
 
           {/* CA Certificate Actions Bar & Card */}
-          <section className="flex flex-col gap-2.5 border-b border-border px-5 py-4">
+          <section className="flex flex-col gap-2.5 border-b border-pane-line px-5 py-4">
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <h2 className="text-xs font-semibold text-foreground">
+              <h2 className="text-[0.8125rem] font-semibold text-foreground">
                 {t("settings.caCertTitle")}
               </h2>
             </div>
             <p className="text-xs text-muted-foreground max-w-[78ch]">
               {t("settings.caCertDesc")}
             </p>
-            <div className="flex flex-col divide-y divide-border rounded-md border border-border bg-background/50">
+            <div className="flex flex-col divide-y divide-border rounded-md border border-pane-line bg-chrome/60">
               <div className="flex flex-col gap-1 px-3.5 py-3">
                 <span className="text-xs font-medium text-muted-foreground">
                   CA SPKI Fingerprint
@@ -2152,13 +2152,13 @@ export function WorkbenchSettings({
               },
             ]}
           >
-            <table className="w-full text-left text-xs">
+            <table className="rs-grid w-full text-left text-xs">
               <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
                 <tr>
-                  <th className="w-24 px-3 py-1.5 font-medium">Enabled</th>
-                  <th className="px-3 py-1.5 font-medium">Host / IP range</th>
-                  <th className="w-28 px-3 py-1.5 font-medium">Port</th>
-                  <th className="w-12 px-3 py-1.5 text-right font-medium">Actions</th>
+                  <th className="w-24 px-3 py-1.5 font-medium">{t("common.enabled")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.hostRange")}</th>
+                  <th className="w-28 px-3 py-1.5 font-medium">{t("target.port")}</th>
+                  <th className="w-12 px-3 py-1.5 text-right font-medium">{t("common.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2168,8 +2168,7 @@ export function WorkbenchSettings({
                       colSpan={4}
                       className="px-3 py-4 text-center text-xs text-muted-foreground"
                     >
-                      No TLS pass-through hosts configured. Click Add to bypass MITM
-                      for a host or IP range.
+                      {t("settings.noPassThrough")}
                     </td>
                   </tr>
                 ) : (
@@ -2225,7 +2224,7 @@ export function WorkbenchSettings({
                             disabled={tlsPtBusy}
                             onClick={() => void handleRemoveTlsPassthrough(rule.id)}
                             aria-label={`Remove TLS pass-through ${rule.host}`}
-                            title="Remove"
+                            title={t("common.remove")}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -2247,7 +2246,7 @@ export function WorkbenchSettings({
                     htmlFor="tls-pt-host"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Host / IP range
+                    {t("settings.proxyTable.hostRange")}
                   </label>
                   <Input
                     id="tls-pt-host"
@@ -2263,7 +2262,7 @@ export function WorkbenchSettings({
                     htmlFor="tls-pt-port"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Port
+                    {t("target.port")}
                   </label>
                   <Input
                     id="tls-pt-port"
@@ -2295,7 +2294,7 @@ export function WorkbenchSettings({
                     size="sm"
                     onClick={() => setAddingTlsPt(false)}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                   <Button
                     type="submit"
@@ -2312,26 +2311,25 @@ export function WorkbenchSettings({
 
           {/* Request interception rules */}
           <RuleListSection
-            title="Request interception rules"
-            description="Control which requests pause in the Intercept tab for manual editing before forwarding."
+            title={t("settings.proxyTable.requestTitle")}
             topControl={
-              <div className="flex w-full flex-col gap-4 rounded-md border border-border bg-background/50 p-3.5">
+              <div className="flex w-full flex-col gap-4 rounded-md border border-pane-line bg-chrome/60 p-3.5">
                 <SwitchRow
-                  label="Intercept requests based on rules"
+                  label={t("settings.proxyTable.requestToggle")}
                   checked={proxyOptions.interceptRequests}
                   onCheckedChange={(checked) =>
                     void updateProxyOption("interceptRequests", checked)
                   }
                 />
                 <SwitchRow
-                  label="Automatically update Content-Length on edited requests"
+                  label={t("settings.proxyTable.requestLength")}
                   checked={proxyOptions.updateContentLengthRequests}
                   onCheckedChange={(checked) =>
                     void updateProxyOption("updateContentLengthRequests", checked)
                   }
                 />
                 <SwitchRow
-                  label="Automatically fix missing or superfluous new lines at end of request"
+                  label={t("settings.proxyTable.requestLine")}
                   checked={proxyOptions.fixRequestNewlines}
                   onCheckedChange={(checked) =>
                     void updateProxyOption("fixRequestNewlines", checked)
@@ -2346,19 +2344,19 @@ export function WorkbenchSettings({
                 onClick: () => setAddingRule((v) => !v),
               },
               {
-                label: "Remove",
+                label: t("common.remove"),
                 variant: "outline",
                 disabled: selectedRuleIndex < 0,
                 onClick: () => void handleRemoveRule(),
               },
               {
-                label: "Up",
+                label: t("settings.proxyTable.moveUp"),
                 variant: "outline",
                 disabled: selectedRuleIndex <= 0,
                 onClick: () => void handleMoveRule(-1),
               },
               {
-                label: "Down",
+                label: t("settings.proxyTable.moveDown"),
                 variant: "outline",
                 disabled:
                   selectedRuleIndex < 0 || selectedRuleIndex >= proxyRules.length - 1,
@@ -2366,14 +2364,14 @@ export function WorkbenchSettings({
               },
             ]}
           >
-            <table className="w-full text-left text-xs">
+            <table className="rs-grid w-full text-left text-xs">
               <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
                 <tr>
-                  <th className="px-3 py-1.5 font-medium">Enabled</th>
-                  <th className="px-3 py-1.5 font-medium">Operator</th>
-                  <th className="px-3 py-1.5 font-medium">Match item</th>
-                  <th className="px-3 py-1.5 font-medium">Relationship</th>
-                  <th className="px-3 py-1.5 font-medium">Condition</th>
+                  <th className="px-3 py-1.5 font-medium">{t("common.enabled")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.operator")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.matchItem")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.relationship")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.condition")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2383,8 +2381,7 @@ export function WorkbenchSettings({
                       colSpan={5}
                       className="px-3 py-4 text-center text-xs text-muted-foreground"
                     >
-                      No request interception rules configured. Click Add to create a
-                      rule.
+                      {t("filter.noRules")}
                     </td>
                   </tr>
                 ) : (
@@ -2445,7 +2442,7 @@ export function WorkbenchSettings({
                     htmlFor="rule-op"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Operator
+                    {t("settings.proxyTable.operator")}
                   </label>
                   <Select
                     value={ruleOp}
@@ -2466,7 +2463,7 @@ export function WorkbenchSettings({
                     htmlFor="rule-item"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Match item
+                    {t("settings.proxyTable.matchItem")}
                   </label>
                   <Select value={ruleItem} onValueChange={setRuleItem}>
                     <SelectTrigger id="rule-item">
@@ -2487,7 +2484,7 @@ export function WorkbenchSettings({
                     htmlFor="rule-rel"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Relationship
+                    {t("settings.proxyTable.relationship")}
                   </label>
                   <Select value={ruleRel} onValueChange={setRuleRel}>
                     <SelectTrigger id="rule-rel">
@@ -2508,7 +2505,7 @@ export function WorkbenchSettings({
                     htmlFor="rule-cond"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Condition
+                    {t("settings.proxyTable.condition")}
                   </label>
                   <Input
                     id="rule-cond"
@@ -2529,7 +2526,7 @@ export function WorkbenchSettings({
                     size="sm"
                     onClick={() => setAddingRule(false)}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                   <Button type="submit" variant="default" size="sm">
                     <Plus className="h-3.5 w-3.5" /> Add rule
@@ -2541,19 +2538,18 @@ export function WorkbenchSettings({
 
           {/* Response interception rules */}
           <RuleListSection
-            title="Response interception rules"
-            description="Control which HTTP responses pause in the Intercept tab before being delivered to the browser."
+            title={t("settings.proxyTable.responseTitle")}
             topControl={
-              <div className="flex w-full flex-col gap-4 rounded-md border border-border bg-background/50 p-3.5">
+              <div className="flex w-full flex-col gap-4 rounded-md border border-pane-line bg-chrome/60 p-3.5">
                 <SwitchRow
-                  label="Intercept responses based on rules"
+                  label={t("settings.proxyTable.responseToggle")}
                   checked={proxyOptions.interceptResponses}
                   onCheckedChange={(checked) =>
                     void updateProxyOption("interceptResponses", checked)
                   }
                 />
                 <SwitchRow
-                  label="Automatically update Content-Length when response is edited"
+                  label={t("settings.proxyTable.responseLength")}
                   checked={proxyOptions.updateContentLengthResponses}
                   onCheckedChange={(checked) =>
                     void updateProxyOption("updateContentLengthResponses", checked)
@@ -2568,19 +2564,19 @@ export function WorkbenchSettings({
                 onClick: () => setAddingRespRule((v) => !v),
               },
               {
-                label: "Remove",
+                label: t("common.remove"),
                 variant: "outline",
                 disabled: selectedRespRuleIndex < 0,
                 onClick: () => void handleRemoveRespRule(),
               },
               {
-                label: "Up",
+                label: t("settings.proxyTable.moveUp"),
                 variant: "outline",
                 disabled: selectedRespRuleIndex <= 0,
                 onClick: () => void handleMoveRespRule(-1),
               },
               {
-                label: "Down",
+                label: t("settings.proxyTable.moveDown"),
                 variant: "outline",
                 disabled:
                   selectedRespRuleIndex < 0 ||
@@ -2589,14 +2585,14 @@ export function WorkbenchSettings({
               },
             ]}
           >
-            <table className="w-full text-left text-xs">
+            <table className="rs-grid w-full text-left text-xs">
               <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
                 <tr>
-                  <th className="px-3 py-1.5 font-medium">Enabled</th>
-                  <th className="px-3 py-1.5 font-medium">Operator</th>
-                  <th className="px-3 py-1.5 font-medium">Match item</th>
-                  <th className="px-3 py-1.5 font-medium">Relationship</th>
-                  <th className="px-3 py-1.5 font-medium">Condition</th>
+                  <th className="px-3 py-1.5 font-medium">{t("common.enabled")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.operator")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.matchItem")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.relationship")}</th>
+                  <th className="px-3 py-1.5 font-medium">{t("settings.proxyTable.condition")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -2606,8 +2602,7 @@ export function WorkbenchSettings({
                       colSpan={5}
                       className="px-3 py-4 text-center text-xs text-muted-foreground"
                     >
-                      No response interception rules configured. Click Add to create a
-                      rule.
+                      {t("filter.noRules")}
                     </td>
                   </tr>
                 ) : (
@@ -2668,7 +2663,7 @@ export function WorkbenchSettings({
                     htmlFor="resp-rule-op"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Operator
+                    {t("settings.proxyTable.operator")}
                   </label>
                   <Select
                     value={respRuleOp}
@@ -2689,7 +2684,7 @@ export function WorkbenchSettings({
                     htmlFor="resp-rule-item"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Match item
+                    {t("settings.proxyTable.matchItem")}
                   </label>
                   <Select value={respRuleItem} onValueChange={setRespRuleItem}>
                     <SelectTrigger id="resp-rule-item">
@@ -2710,7 +2705,7 @@ export function WorkbenchSettings({
                     htmlFor="resp-rule-rel"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Relationship
+                    {t("settings.proxyTable.relationship")}
                   </label>
                   <Select value={respRuleRel} onValueChange={setRespRuleRel}>
                     <SelectTrigger id="resp-rule-rel">
@@ -2731,7 +2726,7 @@ export function WorkbenchSettings({
                     htmlFor="resp-rule-cond"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Condition
+                    {t("settings.proxyTable.condition")}
                   </label>
                   <Input
                     id="resp-rule-cond"
@@ -2754,7 +2749,7 @@ export function WorkbenchSettings({
                     size="sm"
                     onClick={() => setAddingRespRule(false)}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                   <Button type="submit" variant="default" size="sm">
                     <Plus className="h-3.5 w-3.5" /> Add rule
@@ -2765,22 +2760,18 @@ export function WorkbenchSettings({
           </RuleListSection>
 
           {/* Response modification rules */}
-          <section className="flex flex-col gap-3 border-b border-border px-5 py-4">
+          <section className="flex flex-col gap-3 border-b border-pane-line px-5 py-4">
             <div>
-              <h2 className="text-xs font-semibold text-foreground">
-                Response modification rules
+              <h2 className="text-[0.8125rem] font-semibold text-foreground">
+                {t("settings.modifyResponse")}
               </h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                Automatically rewrite proxied HTML responses, client-side controls, and
-                security headers to aid manual testing.
-              </p>
             </div>
-            <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
+            <div className="flex flex-col divide-y divide-border rounded-md border border-pane-line bg-chrome/60 px-4 [&>label]:py-2.5">
               {RESPONSE_MOD_RULES.map((item) => (
                 <SwitchRow
                   key={item.key}
-                  label={item.label}
-                  description={item.description}
+                  label={t(item.label)}
+                  description={t(item.description)}
                   checked={Boolean(proxyOptions[item.key])}
                   onCheckedChange={(checked) =>
                     void updateProxyOption(item.key, checked)
@@ -2793,21 +2784,17 @@ export function WorkbenchSettings({
           {/* Miscellaneous */}
           <section className="flex flex-col gap-3 px-5 py-4">
             <div>
-              <h2 className="text-xs font-semibold text-foreground">Miscellaneous</h2>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                Low-level protocol, compression, header stripping, and Proxy history
-                logging controls applied by the proxy server.
-              </p>
+              <h2 className="text-[0.8125rem] font-semibold text-foreground">{t("settings.proxyTable.otherOptions")}</h2>
             </div>
-            <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
+            <div className="flex flex-col divide-y divide-border rounded-md border border-pane-line bg-chrome/60 px-4 [&>label]:py-2.5">
               {MISC_PROXY_FLAGS.map((item) => {
                 const rawValue = Boolean(proxyOptions[item.key]);
                 const displayChecked = item.invert ? !rawValue : rawValue;
                 return (
                   <SwitchRow
                     key={item.key}
-                    label={item.label}
-                    description={item.description}
+                    label={t(item.label)}
+                    description={t(item.description)}
                     checked={displayChecked}
                     onCheckedChange={(checked) =>
                       void updateProxyOption(
@@ -2828,14 +2815,14 @@ export function WorkbenchSettings({
         <div className="flex flex-col gap-5 p-5">
           <div className="flex flex-col gap-3">
             <div>
-              <h2 className="text-xs font-semibold text-foreground">
+              <h2 className="text-[0.8125rem] font-semibold text-foreground">
                 {t("settings.browserTitle")}
               </h2>
               <p className="mt-1 text-xs text-muted-foreground">
                 {t("settings.browserDesc", { address: proxyStatus.address })}
               </p>
             </div>
-            <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
+            <div className="flex flex-col gap-4 rounded-md border border-pane-line bg-chrome/60 p-4">
               <SwitchRow
                 label={t("settings.browserStealthMode")}
                 description={t("settings.browserStealthModeDesc")}
@@ -2905,7 +2892,7 @@ export function WorkbenchSettings({
               <div className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <h2 className="text-xs font-semibold text-foreground">
+                  <h2 className="text-[0.8125rem] font-semibold text-foreground">
                     {t("settings.browserEngineTitle")}
                   </h2>
                   {browserEngineInfo && (
@@ -2946,7 +2933,7 @@ export function WorkbenchSettings({
               )}
             </div>
 
-            <div className="flex flex-col gap-3 rounded-md border border-border bg-background/50 p-4">
+            <div className="flex flex-col gap-3 rounded-md border border-pane-line bg-chrome/60 p-4">
               {browserEngineInfo && (
                 <div className="flex flex-col gap-1">
                   <span className="text-xs font-medium text-foreground">
@@ -3060,7 +3047,7 @@ export function WorkbenchSettings({
               <div className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <ShieldCheck className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                  <h2 className="text-xs font-semibold text-foreground">
+                  <h2 className="text-[0.8125rem] font-semibold text-foreground">
                     {t("settings.browserNoiseTitle")}
                   </h2>
                   <Badge variant="secondary" className="tabular-nums">
@@ -3256,7 +3243,7 @@ export function WorkbenchSettings({
       {selected === "project.collaborator" && (
         <div className="flex flex-col gap-4 p-5">
           <div>
-            <h2 className="text-xs font-semibold text-foreground">
+            <h2 className="text-[0.8125rem] font-semibold text-foreground">
               Collaborator OAST Server
             </h2>
             <p className="mt-1 text-xs text-muted-foreground">
@@ -3266,7 +3253,7 @@ export function WorkbenchSettings({
             </p>
           </div>
 
-          <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
+          <div className="flex flex-col gap-4 rounded-md border border-pane-line bg-chrome/60 p-4">
             <div className="flex flex-col gap-2">
               <span className="text-xs font-medium text-foreground">
                 Quick select server
@@ -3388,10 +3375,10 @@ export function WorkbenchSettings({
       {/* ==================== 4. NETWORK > CONNECTIONS ==================== */}
       {selected === "network.connections" && (
         <div className="flex flex-col">
-          <section className="flex flex-col gap-3 border-b border-border px-5 py-4">
+          <section className="flex flex-col gap-3 border-b border-pane-line px-5 py-4">
             <div className="flex items-center gap-1.5">
               <Network className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <h2 className="text-xs font-semibold text-foreground">
+              <h2 className="text-[0.8125rem] font-semibold text-foreground">
                 Timeouts and HTTP/1
               </h2>
             </div>
@@ -3422,7 +3409,7 @@ export function WorkbenchSettings({
 
             <form
               onSubmit={(e) => void handleSaveNetworkTimeouts(e)}
-              className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4"
+              className="flex flex-col gap-4 rounded-md border border-pane-line bg-chrome/60 p-4"
             >
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
@@ -3511,7 +3498,7 @@ export function WorkbenchSettings({
                 },
               },
               {
-                label: "Remove",
+                label: t("common.remove"),
                 variant: "outline",
                 disabled: networkBusy || selectedUpstreamIdx === null,
                 onClick: () => {
@@ -3521,7 +3508,7 @@ export function WorkbenchSettings({
                 },
               },
               {
-                label: "Up",
+                label: t("settings.proxyTable.moveUp"),
                 variant: "outline",
                 disabled:
                   networkBusy ||
@@ -3530,7 +3517,7 @@ export function WorkbenchSettings({
                 onClick: () => void handleMoveUpstreamProxy(-1),
               },
               {
-                label: "Down",
+                label: t("settings.proxyTable.moveDown"),
                 variant: "outline",
                 disabled:
                   networkBusy ||
@@ -3540,16 +3527,16 @@ export function WorkbenchSettings({
               },
             ]}
           >
-            <table className="w-full text-left text-xs">
+            <table className="rs-grid w-full text-left text-xs">
               <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
                 <tr>
-                  <th className="px-3 py-1.5 font-medium">Enabled</th>
+                  <th className="px-3 py-1.5 font-medium">{t("common.enabled")}</th>
                   <th className="px-3 py-1.5 font-medium">Type</th>
                   <th className="px-3 py-1.5 font-medium">Destination host</th>
                   <th className="px-3 py-1.5 font-medium">Proxy host</th>
-                  <th className="px-3 py-1.5 font-medium">Port</th>
+                  <th className="px-3 py-1.5 font-medium">{t("target.port")}</th>
                   <th className="px-3 py-1.5 font-medium">Username</th>
-                  <th className="px-3 py-1.5 text-right font-medium">Actions</th>
+                  <th className="px-3 py-1.5 text-right font-medium">{t("common.actions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -3714,7 +3701,7 @@ export function WorkbenchSettings({
                     htmlFor="up-proxy-port"
                     className="text-xs font-medium text-muted-foreground"
                   >
-                    Port
+                    {t("target.port")}
                   </label>
                   <Input
                     id="up-proxy-port"
@@ -3768,7 +3755,7 @@ export function WorkbenchSettings({
                     size="sm"
                     onClick={() => setAddingUpstream(false)}
                   >
-                    Cancel
+                    {t("common.cancel")}
                   </Button>
                   <Button
                     type="submit"

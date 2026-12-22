@@ -585,7 +585,7 @@ export function ComparerView({
         <div className="border-b border-border px-4 py-3">
           <DialogTitle>{t("comparer.newItemTitle")}</DialogTitle>
           <DialogDescription className="mt-1">
-            Type or paste an HTTP message, JSON payload, or arbitrary text to compare.
+            {t("comparer.addHint")}
           </DialogDescription>
         </div>
         <form onSubmit={submitNewItem} className="flex flex-col gap-3 p-4">
@@ -650,12 +650,12 @@ export function ComparerView({
               </Badge>
             }
           />
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-            <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+          <div className="rs-empty">
+            <div className="rs-empty-icon">
               <ArrowLeftRight className="h-5 w-5" />
             </div>
             <h2 className="text-sm font-semibold text-foreground">
-              {t("nav.comparer")} ({t("common.empty")})
+              {t("comparer.start")}
             </h2>
             <p className="max-w-md text-xs text-muted-foreground">
               {t("comparer.emptyDesc")}
@@ -906,7 +906,7 @@ export function ComparerView({
         )}
 
         {!hasCompared && !diffError && (
-          <div className="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 rounded-md border border-dashed border-border bg-card/60 p-6 text-center">
+          <div className="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 rounded-md border border-border bg-card/60 p-6 text-center">
             <p className="max-w-md text-xs text-muted-foreground">
               {t("comparer.comparePrompt")}
             </p>
@@ -930,7 +930,7 @@ export function ComparerView({
 
         {hasCompared && diffMode === "semantic" && leftItem && rightItem && (
           <div className="flex flex-1 flex-col min-h-0 rounded-md border border-border bg-card overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-xs">
+            <div className="rs-toolbar justify-between text-xs">
               <div className="flex items-center gap-3">
                 <span className="font-semibold text-foreground">
                   {t("nav.comparer")} ({t("comparer.semantic")})
@@ -1041,7 +1041,7 @@ export function ComparerView({
                                   </Badge>
                                 )}
                                 {row.kind === "equal" && (
-                                  <Badge variant="secondary">Same</Badge>
+                                  <Badge variant="secondary">{t("comparer.same")}</Badge>
                                 )}
                               </td>
                               <td className="px-3 py-1.5 font-mono font-medium text-foreground break-all">
@@ -1071,7 +1071,7 @@ export function ComparerView({
 
         {hasCompared && diffMode !== "semantic" && (blocks || comparing) && (
           <div className="flex flex-1 flex-col min-h-0 rounded-md border border-border bg-card overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/60 px-3 py-1.5 text-xs">
+            <div className="rs-toolbar justify-between text-xs">
               <div className="flex items-center gap-3">
                 <span className="font-semibold">
                   {t("nav.comparer")} ({diffMode === "words" ? t("comparer.words") : t("comparer.bytes")})
@@ -1132,7 +1132,7 @@ export function ComparerView({
                     return (
                       <mark
                         key={i}
-                        className="bg-[var(--hl-orange)] text-foreground border-b border-dashed border-[var(--diff-mod-border)] rounded-xs"
+                        className="bg-[var(--hl-orange)] text-foreground border-b border-[var(--diff-mod-border)] rounded-xs"
                       >
                         {b.left}
                       </mark>
@@ -1164,7 +1164,7 @@ export function ComparerView({
                     return (
                       <mark
                         key={i}
-                        className="bg-[var(--hl-orange)] text-foreground border-b border-dashed border-[var(--diff-mod-border)] rounded-xs"
+                        className="bg-[var(--hl-orange)] text-foreground border-b border-[var(--diff-mod-border)] rounded-xs"
                       >
                         {b.right}
                       </mark>

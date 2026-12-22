@@ -1,3 +1,4 @@
+import { renderStatusPill } from "@/components/workbench/HttpIndicators";
 import * as React from "react";
 import {
   Activity,
@@ -116,6 +117,20 @@ const TOOL_RISK_MAP: Record<string, McpRiskLevel> = {
   browser_navigate: "active",
   browser_interact: "active",
   browser_eval_js: "active",
+  mobile_status: "read",
+  mobile_list_devices: "read",
+  mobile_launch_emulator: "write",
+  mobile_stop_emulator: "write",
+  mobile_configure_network: "write",
+  mobile_app_control: "write",
+  mobile_screenshot: "read",
+  mobile_read_logs: "read",
+  mobile_ui_interact: "active",
+  mobile_list_symbols: "read",
+  mobile_list_probes: "read",
+  mobile_manage_probe: "write",
+  mobile_query_events: "read",
+  mobile_debug_eval: "active",
   get_attack_surface_overview: "read",
   query_attack_surface: "read",
   get_endpoint_dossier: "read",
@@ -167,6 +182,20 @@ const TOOL_ACTION_KEYS: Record<string, TranslationKey> = {
   browser_navigate: "mcp.action.browser_navigate",
   browser_interact: "mcp.action.browser_interact",
   browser_eval_js: "mcp.action.browser_eval_js",
+  mobile_status: "mcp.action.mobile_status",
+  mobile_list_devices: "mcp.action.mobile_list_devices",
+  mobile_launch_emulator: "mcp.action.mobile_launch_emulator",
+  mobile_stop_emulator: "mcp.action.mobile_stop_emulator",
+  mobile_configure_network: "mcp.action.mobile_configure_network",
+  mobile_app_control: "mcp.action.mobile_app_control",
+  mobile_screenshot: "mcp.action.mobile_screenshot",
+  mobile_read_logs: "mcp.action.mobile_read_logs",
+  mobile_ui_interact: "mcp.action.mobile_ui_interact",
+  mobile_list_symbols: "mcp.action.mobile_list_symbols",
+  mobile_list_probes: "mcp.action.mobile_list_probes",
+  mobile_manage_probe: "mcp.action.mobile_manage_probe",
+  mobile_query_events: "mcp.action.mobile_query_events",
+  mobile_debug_eval: "mcp.action.mobile_debug_eval",
   get_attack_surface_overview: "mcp.action.get_attack_surface_overview",
   query_attack_surface: "mcp.action.query_attack_surface",
   get_endpoint_dossier: "mcp.action.get_endpoint_dossier",
@@ -216,6 +245,20 @@ const TOOL_DEST_MAP: Record<string, { tool: ToolId; navKey: TranslationKey }> = 
   browser_navigate: { tool: "proxy", navKey: "nav.proxy" },
   browser_interact: { tool: "proxy", navKey: "nav.proxy" },
   browser_eval_js: { tool: "proxy", navKey: "nav.proxy" },
+  mobile_status: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_list_devices: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_launch_emulator: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_stop_emulator: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_configure_network: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_app_control: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_screenshot: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_read_logs: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_ui_interact: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_list_symbols: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_list_probes: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_manage_probe: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_query_events: { tool: "mobile", navKey: "nav.mobile" },
+  mobile_debug_eval: { tool: "mobile", navKey: "nav.mobile" },
   get_attack_surface_overview: { tool: "target", navKey: "nav.target" },
   query_attack_surface: { tool: "target", navKey: "nav.target" },
   get_endpoint_dossier: { tool: "target", navKey: "nav.target" },
@@ -368,7 +411,7 @@ function firstRequestLine(raw: string): string {
   return line.length > 64 ? `${line.slice(0, 61)}...` : line;
 }
 
-function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): string {
+function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>, priority: string): string {
   const tool = row.toolName;
   if (row.method === "resources/read") {
     return String(args.uri ?? "-");
@@ -440,7 +483,7 @@ function summarizeTarget(row: McpLogEntryDto, args: Record<string, unknown>): st
       const parts: string[] = [];
       if (args.endpoint_id) parts.push(String(args.endpoint_id));
       if (args.coverage_status) parts.push(`[${String(args.coverage_status)}]`);
-      if (args.human_priority === true) parts.push("★");
+      if (args.human_priority === true) parts.push(priority);
       if (args.human_priority === false) parts.push("☆");
       if (typeof args.notes === "string" && args.notes.trim()) {
         const n = args.notes.trim();
@@ -722,20 +765,6 @@ function OutcomeCell({ status, summary }: { status: McpLogEntryDto["status"]; su
       <span className="truncate">{summary}</span>
     </span>
   );
-}
-
-function renderHttpStatusDot(code: number) {
-  const tone =
-    code >= 500
-      ? "rs-status-5xx"
-      : code >= 400
-        ? "rs-status-4xx"
-        : code >= 300
-          ? "rs-status-3xx"
-          : code >= 200
-            ? "rs-status-2xx"
-            : "text-muted-foreground";
-  return <span className={cn("rs-status-pill", tone)}>{code}</span>;
 }
 
 export function McpView({
@@ -1033,10 +1062,10 @@ export function McpView({
       const category = getRowCategory(row);
       const isSystem = SYSTEM_METHODS.has(row.method) && !row.toolName;
       const actionTitle = resolveActionTitle(row);
-      const targetText = summarizeTarget(row, args);
+      const targetText = summarizeTarget(row, args, t("surface.priorityShort"));
       return { row, args, category, isSystem, actionTitle, targetText };
     });
-  }, [logs, resolveActionTitle]);
+  }, [logs, resolveActionTitle, t]);
 
   const actionCounts = React.useMemo(() => {
     let meaningful = 0;
@@ -1192,7 +1221,7 @@ export function McpView({
       {/* 1. ACTIVITY HISTORY (Primary Operational View) */}
       {subTab === "activity" && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-2">
+          <div className="rs-toolbar justify-between">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
               <div className="relative min-w-[240px] flex-1 max-w-sm">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -1453,7 +1482,7 @@ export function McpView({
                   {selectedItem ? (
                     <div className="flex h-full min-h-0 flex-col bg-background">
                       {/* Action Inspector Header */}
-                      <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3">
+                      <div className="rs-pane-header">
                         <div className="flex min-w-0 items-center gap-2">
                           <CategoryPill
                             category={selectedItem.category}
@@ -1574,7 +1603,7 @@ export function McpView({
                                       )}
                                       {rawReq && (
                                         <div className="overflow-hidden rounded-md border border-border">
-                                          <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
+                                          <div className="rs-pane-header">
                                             <span className="font-mono text-xs text-muted-foreground">
                                               {t("editor.request")}
                                             </span>
@@ -1771,7 +1800,7 @@ export function McpView({
 
                                       {selectedParsedResult.image && (
                                         <div className="overflow-hidden rounded-md border border-border bg-card">
-                                          <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
+                                          <div className="rs-pane-header">
                                             <span className="font-mono text-xs text-muted-foreground">
                                               {t("mcp.screenshotPreview")} ({selectedParsedResult.image.mimeType})
                                             </span>
@@ -1794,7 +1823,7 @@ export function McpView({
 
                                       {outputText !== null && (
                                         <div className="overflow-hidden rounded-md border border-border">
-                                          <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5">
+                                          <div className="rs-pane-header">
                                             <span className="font-mono text-xs text-muted-foreground">
                                               {t("decoder.output")}
                                             </span>
@@ -1859,7 +1888,7 @@ export function McpView({
                                                 <div className="flex shrink-0 items-center gap-2">
                                                   {typeof entry.statusCode === "number" &&
                                                     entry.statusCode > 0 &&
-                                                    renderHttpStatusDot(entry.statusCode)}
+                                                    renderStatusPill(entry.statusCode)}
                                                   {Array.isArray(entry.statuses) &&
                                                     entry.statuses.length > 0 && (
                                                       <span className="font-mono text-muted-foreground tabular-nums">
@@ -1925,7 +1954,7 @@ export function McpView({
                         <ResizablePanelGroup direction="horizontal" className="min-h-0 flex-1">
                           <ResizablePanel defaultSize={50} minSize={25}>
                             <div className="flex h-full flex-col bg-background">
-                              <div className="flex h-8 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3">
+                              <div className="rs-pane-header">
                                 <span className="text-xs font-semibold text-foreground">
                                   {t("mcp.logRequest")}
                                 </span>
@@ -1957,7 +1986,7 @@ export function McpView({
 
                           <ResizablePanel defaultSize={50} minSize={25}>
                             <div className="flex h-full flex-col bg-background">
-                              <div className="flex h-8 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3">
+                              <div className="rs-pane-header">
                                 <span className="text-xs font-semibold text-foreground">
                                   {t("mcp.logResponse")}
                                 </span>
@@ -2269,6 +2298,7 @@ export function McpView({
                             <SelectItem value="web">web (18)</SelectItem>
                             <SelectItem value="tcp">tcp (14)</SelectItem>
                             <SelectItem value="browser">browser (13)</SelectItem>
+                            <SelectItem value="mobile">mobile (19)</SelectItem>
                             <SelectItem value="full">full (all)</SelectItem>
                           </SelectContent>
                         </Select>
@@ -2483,6 +2513,7 @@ export function McpView({
                           <SelectItem value="web">{t("mcp.profileWeb")}</SelectItem>
                           <SelectItem value="tcp">{t("mcp.profileTcp")}</SelectItem>
                           <SelectItem value="browser">{t("mcp.profileBrowser")}</SelectItem>
+                          <SelectItem value="mobile">{t("mcp.profileMobile")}</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>

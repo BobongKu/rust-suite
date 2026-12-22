@@ -1,3 +1,4 @@
+import { methodPillClass } from "@/components/workbench/HttpIndicators";
 import * as React from "react";
 import {
   Activity,
@@ -284,7 +285,7 @@ export function EntropyReportCard({ analysis }: { analysis: SequencerAnalysisDto
   const monobitDelta = Math.abs(analysis.monobitOnesRatio - 0.5);
   return (
     <div className="rounded-md border border-border bg-card overflow-hidden flex flex-col">
-      <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border px-4 py-3">
+      <div className="rs-toolbar justify-between">
         <div>
           <h3 className="text-xs font-semibold text-foreground">
             Entropy and randomness report
@@ -671,7 +672,7 @@ export function SequencerView({
         <div className="flex-1 overflow-y-auto">
           <RuleListSection
             title={t("sequencer.liveCapture")}
-            description="Send requests here from Proxy, Target, or Repeater, then configure extraction and start live capture."
+            description={captureRequests.length ? undefined : t("sequencer.sendHint")}
             actions={[
               {
                 label: t("common.remove"),
@@ -752,7 +753,7 @@ export function SequencerView({
                           <td className="px-3 py-1.5 font-mono tabular-nums">
                             {scheme}://{req.host}:{req.port}
                           </td>
-                          <td className="px-3 py-1.5 font-mono font-semibold">{req.method}</td>
+                          <td className="px-3 py-1.5"><span className={methodPillClass(req.method)}>{req.method}</span></td>
                           <td className="px-3 py-1.5 font-mono truncate max-w-md">{req.url}</td>
                         </tr>
                       );
@@ -925,7 +926,7 @@ export function SequencerView({
                           }
                         }}
                       >
-                        <SelectTrigger aria-label="Select HTML form field">
+                        <SelectTrigger aria-label={t("sequencer.formField")}>
                           <SelectValue placeholder="Choose form field..." />
                         </SelectTrigger>
                         <SelectContent>
@@ -1310,11 +1311,11 @@ export function SequencerView({
               </div>
             </div>
 
-            {/* Live extraction preview */}
+            {/* {t("sequencer.preview")} */}
             <div className="border-t border-border pt-3 flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-foreground">
-                  Live extraction preview
+                  {t("sequencer.preview")}
                 </span>
                 <div className="flex items-center gap-2">
                   {draftPreview ? (
@@ -1338,7 +1339,7 @@ export function SequencerView({
                       ) : (
                         <RefreshCw className="h-3 w-3" />
                       )}
-                      Fetch response
+                      {t("sequencer.fetchResponse")}
                     </Button>
                   )}
                 </div>
@@ -1870,8 +1871,8 @@ export function CollaboratorView({ onOpenSettings }: CollaboratorViewProps) {
         </ResizablePanelGroup>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center p-8">
-          <div className="w-full max-w-md rounded-lg border border-border bg-card p-6 text-center flex flex-col items-center gap-4">
-            <div className="flex h-11 w-11 items-center justify-center rounded-lg border border-border bg-secondary text-foreground">
+          <div className="mx-auto w-full max-w-md rounded-lg border border-pane-line bg-card p-5 text-center shadow-panel flex flex-col items-center gap-4">
+            <div className="rs-empty-icon">
               <Radio className="h-5 w-5" />
             </div>
             <div>

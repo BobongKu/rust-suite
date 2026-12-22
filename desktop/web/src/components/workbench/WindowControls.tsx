@@ -145,7 +145,7 @@ export function WindowControls({ className, onRequestClose }: WindowControlsProp
         onClick={handleMinimize}
         aria-label={t("window.minimize")}
         title={t("window.minimize")}
-        className="inline-flex h-10 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground active:bg-sidebar-accent/80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="inline-flex h-10 w-9 xl:w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground active:bg-sidebar-accent/80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
           <line
@@ -164,7 +164,7 @@ export function WindowControls({ className, onRequestClose }: WindowControlsProp
         onClick={handleToggleMaximize}
         aria-label={maximizeLabel}
         title={maximizeLabel}
-        className="inline-flex h-10 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground active:bg-sidebar-accent/80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="inline-flex h-10 w-9 xl:w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground active:bg-sidebar-accent/80 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         {maximized ? (
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
@@ -203,7 +203,7 @@ export function WindowControls({ className, onRequestClose }: WindowControlsProp
         onClick={handleClose}
         aria-label={t("window.close")}
         title={t("window.close")}
-        className="inline-flex h-10 w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground active:bg-destructive/90 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="inline-flex h-10 w-9 xl:w-11 items-center justify-center text-muted-foreground transition-colors hover:bg-destructive hover:text-destructive-foreground active:bg-destructive/90 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
           <path

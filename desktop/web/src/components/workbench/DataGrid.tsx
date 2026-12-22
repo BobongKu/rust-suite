@@ -605,7 +605,7 @@ export function DataGridTable<K extends string>({
               left: `${grid.dragState.x + 12}px`,
               top: `${grid.dragState.y - 14}px`,
             }}
-            className="pointer-events-none fixed z-[100] rounded-sm border border-primary/50 bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-md"
+            className="pointer-events-none fixed z-[100] rounded-sm border border-primary/50 bg-popover px-2.5 py-1 text-xs font-medium text-popover-foreground shadow-floating"
           >
             {grid.dragState.label}
           </div>,
@@ -671,6 +671,7 @@ export function DataGridTh<K extends string>({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <th
+          scope="col"
           data-col-id={col.id}
           data-reorderable={reorderable ? "true" : undefined}
           data-dragging={isDragging ? "true" : undefined}
@@ -696,7 +697,7 @@ export function DataGridTh<K extends string>({
             }
           }}
           className={cn(
-            "px-2.5 py-1.5 whitespace-nowrap",
+            "px-2.5 py-1 whitespace-nowrap transition-colors",
             col.align === "right" && "text-right",
             col.align === "center" && "text-center",
             className,

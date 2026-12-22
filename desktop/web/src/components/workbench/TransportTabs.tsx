@@ -57,7 +57,7 @@ export function TransportTabs({
           {tunStatus && (tunStatus.supported || tunStatus.installed) && (
             <Button
               type="button"
-              size="xs"
+              size="sm"
               variant={tunStatus.running || active !== "history" || !count ? "outline" : "default"}
               disabled={tunBusy}
               onClick={onTunAction}
@@ -87,7 +87,7 @@ export function TransportTabs({
           {total > 0 && (
             <span
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-sm border border-border px-2 py-1 text-xs font-medium leading-none tabular-nums",
+                "inline-flex h-7 items-center gap-1.5 rounded-sm border border-pane-line px-2 text-xs font-medium leading-none tabular-nums",
                 running > 0 ? "bg-background text-foreground" : "bg-secondary text-muted-foreground",
               )}
             >
@@ -141,7 +141,7 @@ export function TransportWorkbench({
       <TransportTabs {...tabs} />
       {error && <TransportErrorNotice message={error} onDismissError={onDismissError} />}
       {/* Compact TUN activation notice when TUN is supported, off, no listeners are running, and viewing captured history */}
-      {tunStatus?.supported && !tunStatus.running && running === 0 && count > 0 && (
+      {tabs.active === "history" && tunStatus?.supported && !tunStatus.running && running === 0 && count > 0 && (
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-border)] bg-[var(--warn-bg)] px-3 py-1.5 text-xs text-[var(--warn-fg)]">
           <div className="flex min-w-0 items-center gap-2">
             <Network className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

@@ -156,7 +156,7 @@ export function ProjectStartupScreen({
   const cardBody = (
     <div
       className={cn(
-        "flex w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-border bg-background text-foreground shadow-sm",
+        "flex w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-frame-line bg-background text-foreground shadow-floating",
         isSwitcher ? "h-[min(85vh,38rem)]" : "h-[min(90vh,38rem)]",
       )}
       onKeyDown={(e) => {
@@ -180,7 +180,7 @@ export function ProjectStartupScreen({
       {/* Main 2-Column Launcher Body */}
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
         {/* Left Mode Selector Rail */}
-        <div className="flex w-full shrink-0 flex-col justify-between gap-4 border-b border-border bg-[var(--chrome)]/60 p-4 md:w-[min(18rem,40%)] md:overflow-y-auto md:border-b-0 md:border-r">
+        <div className="flex w-full shrink-0 flex-col justify-between gap-4 border-b border-pane-line bg-sidebar p-4 md:w-[min(18rem,40%)] md:overflow-y-auto md:border-b-0 md:border-r">
           <div
             className="flex flex-col gap-2"
             role="radiogroup"
@@ -223,9 +223,9 @@ export function ProjectStartupScreen({
                     setErrorMsg(null);
                   }}
                   className={cn(
-                    "flex w-full items-start gap-3 rounded-xl border p-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "flex w-full items-start gap-3 rounded-md border p-3 text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     selected
-                      ? "border-[var(--selection-border)] bg-background shadow-2xs"
+                      ? "border-control bg-raised shadow-control"
                       : "border-transparent bg-transparent hover:bg-background/60 hover:border-border/70",
                   )}
                 >
@@ -289,7 +289,7 @@ export function ProjectStartupScreen({
 
           {mode === "temporary" && (
             <div className="flex flex-1 flex-col gap-4">
-              <div className="rounded-xl border border-border bg-[var(--chrome)]/50 p-4">
+              <div className="rounded-lg border border-pane-line bg-chrome p-4">
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
                   <Zap className="h-4 w-4 text-foreground" aria-hidden="true" />
                   <span>{t("project.temporaryHintTitle")}</span>
@@ -317,7 +317,7 @@ export function ProjectStartupScreen({
                   </p>
                 )}
                 {recents.length === 0 ? (
-                  <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border px-4 py-8 text-center">
+                  <div className="rs-empty">
                     <HardDrive className="h-5 w-5 text-muted-foreground" />
                     <p className="mt-2 max-w-sm text-xs text-muted-foreground">
                       {t("project.recentEmpty")}
@@ -385,7 +385,7 @@ export function ProjectStartupScreen({
                 <ProjectFileFields prefix="rs-new-project" file={file} onError={setErrorMsg} />
               </div>
 
-              <div className="rounded-xl border border-border bg-[var(--chrome)]/50 p-4">
+              <div className="rounded-lg border border-pane-line bg-chrome p-4">
                 <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
                   <HardDrive className="h-4 w-4 text-foreground" />
                   <span>{t("project.diskIncludesTitle")}</span>

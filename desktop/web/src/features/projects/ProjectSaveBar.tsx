@@ -23,10 +23,10 @@ export function ProjectSaveBar({ session, saving, onSave }: ProjectSaveBarProps)
   const Icon = saving ? Loader2 : unsaved ? Circle : temporary || !session.lastSavedAt ? FileClock : Check;
 
   return (
-    <div data-tauri-drag-region className="flex min-w-0 items-center gap-3 text-xs">
+    <div data-tauri-drag-region className="rs-project-save ml-auto flex min-w-0 items-center gap-2 text-xs">
       <span
         role="status"
-        className="pointer-events-none flex min-w-0 items-center gap-1.5 text-muted-foreground tabular-nums"
+        className="pointer-events-none hidden min-w-0 items-center gap-1.5 text-muted-foreground tabular-nums xl:flex"
       >
         <Icon
           aria-hidden="true"
@@ -39,14 +39,15 @@ export function ProjectSaveBar({ session, saving, onSave }: ProjectSaveBarProps)
       <Button
         type="button"
         size="sm"
-        variant="outline"
+        variant={unsaved ? "default" : "outline"}
         disabled={saving}
         onClick={onSave}
         title={action + " (" + formatShortcut("Mod+S") + ")"}
-        className="shrink-0 gap-1.5 bg-background"
+        aria-label={action}
+        className="shrink-0 gap-1.5"
       >
         <Save aria-hidden="true" />
-        {action}
+        <span>{action}</span>
       </Button>
     </div>
   );

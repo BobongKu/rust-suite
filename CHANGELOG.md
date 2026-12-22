@@ -4,6 +4,27 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-22
+
+### Added
+- **Android Non-Frida Mobile Workbench**:
+  - Offline pure-Rust AVD creation and deletion (zero Java required) with multi-root SDK discovery, curated hardware profiles, and `Add Device` / USB-ADB connection modal.
+  - Zero-MITM eBPF TLS plaintext capture (`ecapture`) with automatic Proxy History correlation, plus LLDB and `android_trace` probes.
+  - Pure-Rust JDWP ART tracing and live method return-value override (`return_override`) via DEX return-site breakpoints and `StackFrame.SetValues`, working on non-debuggable apps without Frida.
+  - Compact Devices, Probes, Events, and Logs tabs with `Apps` launcher/APK installer, collapsible screen preview, symbol picker, removable app filter badge, and 22-tool `mobile` MCP profile.
+- **Dynamic Morphing Header Capture Island**:
+  - Unified header control switching seamlessly between Proxy mode (collapsed `0fr`) and TUN mode (`All` / `PC` / `Mobile`) with hover preview, protocol status indicators, and per-mode process/PID tree tracking.
+- **Whole-App UI/UX Overhaul**:
+  - Unified 3-tier tonal hierarchy, control geometry, HTTP indicators, shared history filter/menu components, 17 theme presets (including GitHub Dark, Solarized Dark, and Monokai), split locale chunks, and 1:1 KO/EN translation parity (1,699 keys).
+
+### Changed
+- Managed mobile capture session uses dedicated IPv4/IPv6 `RUSTSUITE_OUT` firewall chains with separate `QUIC → TCP` and `IPv6 TCP` block toggles and honest 3-store + zygote CA trust verification.
+- Removed the redundant local mobile-only toggle from Proxy History in favor of the unified header capture filter.
+
+### Fixed
+- Eliminated mobile state refresh loops, correlator false deduplication and cross-project leaks, stale entry detail cache on eBPF response updates, and blocking probe detach hangs.
+- Fixed macOS browser TLS trust reapply flow and `MobileView` height clipping inside the main workbench container.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

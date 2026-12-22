@@ -36,6 +36,7 @@ import { TransportListenerWorkspace } from "@/components/workbench/TransportList
 import { hexStringToBytes, RepeaterDestination, RepeaterModes, RepeaterProtobufEditor, RepeaterRawEditor, TransportRepeater } from "@/components/workbench/TransportRepeater";
 import { TransportWorkbench, type TransportTab } from "@/components/workbench/TransportTabs";
 import { bytesToBase64, formatPlainHex } from "@/lib/packetDisplay";
+import { isMobileTcpPacket } from "@/lib/mobileTraffic";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -71,6 +72,10 @@ interface TcpViewProps {
   tunStatus?: TunStatusDto;
   onTunStatusChange?: (next: TunStatusDto) => void;
   onNotifyError?: (message: string) => void;
+  trackedPids?: ReadonlySet<number> | null;
+  mobileOnly?: boolean;
+  hostOnly?: boolean;
+  jumpRequest?: { packetId?: number; nonce: number } | null;
 }
 
 type ProtocolFilter = string;
@@ -109,6 +114,10 @@ export function TcpView({
   tunStatus,
   onTunStatusChange,
   onNotifyError,
+  trackedPids,
+  mobileOnly = false,
+  hostOnly = false,
+  jumpRequest = null,
 }: TcpViewProps) {
   const { t } = useI18n();
   const [tunBusy, setTunBusy] = React.useState(false);
@@ -193,6 +202,13 @@ export function TcpView({
   const [protoFilter, setProtoFilter] = React.useState<ProtocolFilter>("all");
   const [dirFilter, setDirFilter] = React.useState<DirFilter>("all");
   const [selectedPacketId, setSelectedPacketId] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    if (!jumpRequest) return;
+    setSubTab("history");
+    if (jumpRequest.packetId != null) {
+      setSelectedPacketId(jumpRequest.packetId);
+    }
+  }, [jumpRequest?.nonce]);
   const [inspectorMode, setInspectorMode] = React.useState<InspectorMode>("parsed");
 
   // TCP Repeater state
@@ -301,6 +317,12 @@ export function TcpView({
   const filteredPackets = React.useMemo(() => {
     const q = search.trim().toLowerCase();
     return [...packets].reverse().filter((p) => {
+      if (mobileOnly && !isMobileTcpPacket(p)) return false;
+      if (trackedPids) {
+        if (p.clientPid == null || !trackedPids.has(p.clientPid)) return false;
+        if (hostOnly && isMobileTcpPacket(p)) return false;
+        if (mobileOnly && !isMobileTcpPacket(p)) return false;
+      }
       if (protoFilter !== "all" && p.protocol !== protoFilter) return false;
       if (dirFilter !== "all" && p.direction !== dirFilter) return false;
       if (!q) return true;
@@ -308,7 +330,7 @@ export function TcpView({
         .toLowerCase()
         .includes(q);
     });
-  }, [packets, search, protoFilter, dirFilter]);
+  }, [packets, search, protoFilter, dirFilter, trackedPids, mobileOnly, hostOnly]);
 
   const selectedPacket = React.useMemo(() => {
     if (selectedPacketId != null) {
@@ -1074,7 +1096,7 @@ export function TcpView({
               }>
                   {selectedPacket ? (
                     <div className="flex h-full min-h-0 flex-col bg-background">
-                      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3 py-1">
+                      <div className="rs-toolbar justify-between">
                         <div className="flex min-w-0 items-center gap-2">
                           <ProtocolBadge protocol={selectedPacket.protocol} />
                           <DirectionBadge direction={selectedPacket.direction} />
@@ -1288,7 +1310,7 @@ export function TcpView({
                           id="rep-mqtt-cid"
                           value={repMqttClientId}
                           onChange={(e) => setRepMqttClientId(e.target.value)}
-                          className="h-8 font-mono text-xs"
+                          className="h-7 font-mono text-xs"
                         />
                       </div>
                       <div className="space-y-1">
@@ -1299,7 +1321,7 @@ export function TcpView({
                           id="rep-mqtt-user"
                           value={repMqttUser}
                           onChange={(e) => setRepMqttUser(e.target.value)}
-                          className="h-8 font-mono text-xs"
+                          className="h-7 font-mono text-xs"
                         />
                       </div>
                       <div className="space-y-1">
@@ -1310,7 +1332,7 @@ export function TcpView({
                           id="rep-mqtt-pass"
                           value={repMqttPass}
                           onChange={(e) => setRepMqttPass(e.target.value)}
-                          className="h-8 font-mono text-xs"
+                          className="h-7 font-mono text-xs"
                         />
                       </div>
                     </div>
@@ -1330,7 +1352,7 @@ export function TcpView({
                             id="rep-mqtt-topic"
                             value={repMqttTopic}
                             onChange={(e) => setRepMqttTopic(e.target.value)}
-                            className="h-8 font-mono text-xs"
+                            className="h-7 font-mono text-xs"
                           />
                         </div>
                         <div className="col-span-3 space-y-1">
@@ -1338,7 +1360,7 @@ export function TcpView({
                             {t("tcp.mqttQos")}
                           </span>
                           <Select value={repMqttQos} onValueChange={setRepMqttQos}>
-                            <SelectTrigger aria-label={t("tcp.mqttQos")} className="h-8 text-xs">
+                            <SelectTrigger aria-label={t("tcp.mqttQos")} className="h-7 text-xs">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
@@ -1455,7 +1477,7 @@ export function TcpView({
                   id="tcp-l-name"
                   value={lName}
                   onChange={(e) => setLName(e.target.value)}
-                  className="h-8 text-xs"
+                  className="h-7 text-xs"
                 />
               </div>
               <div className="md:col-span-2 space-y-1">
@@ -1466,7 +1488,7 @@ export function TcpView({
                   value={lMode}
                   onValueChange={(v) => setLMode(v as "forward" | "socks5")}
                 >
-                  <SelectTrigger aria-label={t("tcp.listenerMode")} className="h-8 text-xs">
+                  <SelectTrigger aria-label={t("tcp.listenerMode")} className="h-7 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1483,7 +1505,7 @@ export function TcpView({
                   id="tcp-l-bind"
                   value={lBindHost}
                   onChange={(e) => setLBindHost(e.target.value)}
-                  className="h-8 font-mono text-xs"
+                  className="h-7 font-mono text-xs"
                 />
               </div>
               <div className="md:col-span-2 space-y-1">
@@ -1495,7 +1517,7 @@ export function TcpView({
                   type="number"
                   value={lListenPort}
                   onChange={(e) => setLListenPort(e.target.value)}
-                  className="h-8 font-mono text-xs tabular-nums"
+                  className="h-7 font-mono text-xs tabular-nums"
                 />
               </div>
               {lMode === "forward" && (
@@ -1508,7 +1530,7 @@ export function TcpView({
                       id="tcp-l-thost"
                       value={lTargetHost}
                       onChange={(e) => setLTargetHost(e.target.value)}
-                      className="h-8 font-mono text-xs"
+                      className="h-7 font-mono text-xs"
                     />
                   </div>
                   <div className="md:col-span-2 space-y-1">
@@ -1520,7 +1542,7 @@ export function TcpView({
                       type="number"
                       value={lTargetPort}
                       onChange={(e) => setLTargetPort(e.target.value)}
-                      className="h-8 font-mono text-xs tabular-nums"
+                      className="h-7 font-mono text-xs tabular-nums"
                     />
                   </div>
                 </>
@@ -1536,7 +1558,7 @@ export function TcpView({
                     setLProtocol(v as TcpListenerConfigDto["protocol"])
                   }
                 >
-                  <SelectTrigger aria-label={t("tcp.protocolHint")} className="h-8 text-xs">
+                  <SelectTrigger aria-label={t("tcp.protocolHint")} className="h-7 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1554,7 +1576,7 @@ export function TcpView({
                   value={lFraming}
                   onValueChange={(v) => setLFraming(v as TcpListenerConfigDto["framing"])}
                 >
-                  <SelectTrigger aria-label={t("tcp.framingMode")} className="h-8 text-xs">
+                  <SelectTrigger aria-label={t("tcp.framingMode")} className="h-7 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

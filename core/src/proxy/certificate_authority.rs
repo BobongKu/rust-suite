@@ -73,7 +73,7 @@ struct State {
     /// Leaf contexts by host, kept bounded.
     // Note: ConcurrentHashMap → HashMap; the lock-free get Java does before synchronizing is
     // done under the same mutex that guards the CA fields.
-    cache: HashMap<String, Arc<ServerConfig>>,
+    cache: HashMap<String, (Arc<ServerConfig>, Option<String>)>,
     /// Hosts in insertion order; guarded by the same mutex alongside minting.
     cache_order: VecDeque<String>,
 }
@@ -753,6 +753,46 @@ impl CertificateAuthority {
         self.context_for_with_alpn(host, cfg, &[])
     }
 
+    /// Mint a CA-signed leaf certificate DER for `host` (e.g., for OS `SecTrust` evaluation).
+    pub fn mint_leaf_der(&self, host: &str) -> io::Result<Vec<u8>> {
+        let state = self.state.lock().unwrap();
+        self.mint(host, &state)
+    }
+
+    /// SHA-256 hex digest of the cached leaf certificate for `(host, cfg, alpn)`, if present.
+    pub fn cached_leaf_sha256(
+        &self,
+        host: &str,
+        cfg: Option<&ProxyListener>,
+        alpn: &[&[u8]],
+    ) -> Option<String> {
+        let base_key = Self::cache_key(host, cfg);
+        let key = if alpn.is_empty() {
+            base_key
+        } else {
+            let joined: Vec<String> = alpn
+                .iter()
+                .map(|p| String::from_utf8_lossy(p).into_owned())
+                .collect();
+            format!("{}\u{0}alpn:{}", base_key, joined.join(","))
+        };
+        self.state
+            .lock()
+            .unwrap()
+            .cache
+            .get(&key)
+            .and_then(|(_, fp)| fp.clone())
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        let hash = Sha256::digest(bytes);
+        let mut out = String::with_capacity(64);
+        for b in hash {
+            out.push_str(&format!("{:02x}", b));
+        }
+        out
+    }
+
     /// A TLS context for this host with optional ALPN protocols (e.g., `&[b"h2"]` for gRPC
     /// clients that only offer `h2`, while browsers offering `http/1.1` keep default HTTP/1.1).
     pub fn context_for_with_alpn(
@@ -774,11 +814,11 @@ impl CertificateAuthority {
         let mut state = self.state.lock().unwrap();
         // Note: Java reads the ConcurrentHashMap unlocked and re-checks inside the monitor;
         // the mutex that guards the CA fields also guards the map, so one check covers both.
-        if let Some(found) = state.cache.get(&key) {
+        if let Some((found, _)) = state.cache.get(&key) {
             return Ok(found.clone());
         }
-        let f = self.build_with_alpn(host, cfg, &state, alpn)?;
-        state.cache.insert(key.clone(), f.clone());
+        let (f, leaf_sha256) = self.build_with_alpn(host, cfg, &state, alpn)?;
+        state.cache.insert(key.clone(), (f.clone(), leaf_sha256));
         // Bounded, oldest first: keep the cache from growing one context
         // per hostname ever visited.
         state.cache_order.push_back(key);
@@ -862,7 +902,7 @@ impl CertificateAuthority {
         cfg: Option<&ProxyListener>,
         state: &State,
         alpn: &[&[u8]],
-    ) -> io::Result<Arc<ServerConfig>> {
+    ) -> io::Result<(Arc<ServerConfig>, Option<String>)> {
         let mode = match cfg {
             Some(cfg) => cfg.cert,
             None => Cert::PerHost,
@@ -889,6 +929,7 @@ impl CertificateAuthority {
         } else {
             self.mint(&subject, state)?
         };
+        let leaf_fp = Some(Self::sha256_hex(&leaf));
         let mut ks = P12KeyStore::new();
         // Java: ks.load(null, PASSWORD); setKeyEntry("leaf", leafKeyPair.getPrivate(), PASSWORD, chain)
         // A self-signed leaf stands alone; a CA-signed one carries the CA so
@@ -910,7 +951,8 @@ impl CertificateAuthority {
                 chain,
             )),
         );
-        Self::context_of_with_alpn(&ks, PASSWORD, alpn, cfg)
+        let ctx = Self::context_of_with_alpn(&ks, PASSWORD, alpn, cfg)?;
+        Ok((ctx, leaf_fp))
     }
 
     /// A PKCS#12 the tester supplied, presented as it is.
@@ -918,7 +960,7 @@ impl CertificateAuthority {
         &self,
         cfg: &ProxyListener,
         alpn: &[&[u8]],
-    ) -> io::Result<Arc<ServerConfig>> {
+    ) -> io::Result<(Arc<ServerConfig>, Option<String>)> {
         if cfg.cert_file.trim().is_empty() {
             return Err(io::Error::other(
                 "No certificate file is set for this listener.",
@@ -930,7 +972,11 @@ impl CertificateAuthority {
         let data = fs::read(Path::new(&cfg.cert_file))?;
         let ks = P12KeyStore::from_pkcs12(&data, &password, Pkcs12ImportPolicy::Strict)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        Self::context_of_with_alpn(&ks, &password, alpn, Some(cfg))
+        let leaf_fp = ks
+            .private_key_chain()
+            .and_then(|(_, chain)| chain.certs().first().map(|c| Self::sha256_hex(c.as_der())));
+        let ctx = Self::context_of_with_alpn(&ks, &password, alpn, Some(cfg))?;
+        Ok((ctx, leaf_fp))
     }
 
     // Note: KeyManagerFactory.getInstance(getDefaultAlgorithm()).init(ks, password) is the

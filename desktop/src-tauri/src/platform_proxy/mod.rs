@@ -102,6 +102,7 @@ struct CaptureRuntimeState {
 
 pub struct CaptureBridgeManager {
     inner: Mutex<CaptureRuntimeState>,
+    ca_trust_lock: Mutex<()>,
     ca_trusted_in_os: AtomicBool,
     cleanup_done: AtomicBool,
 }
@@ -116,9 +117,14 @@ impl CaptureBridgeManager {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(CaptureRuntimeState::default()),
+            ca_trust_lock: Mutex::new(()),
             ca_trusted_in_os: AtomicBool::new(false),
             cleanup_done: AtomicBool::new(false),
         }
+    }
+
+    pub fn lock_ca_trust(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.ca_trust_lock.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn system_proxy_status(&self) -> (bool, Option<String>) {
@@ -321,12 +327,26 @@ pub fn compute_auto_bypassed_hosts(state: &AppState) -> Vec<String> {
             out.push(entry);
         }
     }
+    for (proc_name, host) in state.proxy.auto_tls_passthrough_entries() {
+        let label = format!("{} ({})", host, proc_name);
+        let lower = label.to_ascii_lowercase();
+        if seen.insert(lower) {
+            out.push(label);
+        }
+    }
     out
 }
 
+/// Strictly read-only OS CA trust check; never mutates Keychain state.
 pub fn refresh_os_ca_trust(state: &AppState) -> bool {
+    let _guard = state.mcp.capture.lock_ca_trust();
+    refresh_os_ca_trust_locked(state)
+}
+
+pub(crate) fn refresh_os_ca_trust_locked(state: &AppState) -> bool {
     if live_home_for_dotfiles(state).is_none() {
         state.mcp.capture.set_ca_trusted_cached(false);
+        state.proxy.set_os_ca_trusted(true);
         return false;
     }
     let ca_pem_path = state.proxy.ca().public_ca_pem_path();
@@ -351,10 +371,12 @@ pub fn refresh_os_ca_trust(state: &AppState) -> bool {
         }
     };
     state.mcp.capture.set_ca_trusted_cached(trusted);
+    state.proxy.set_os_ca_trusted(trusted);
     trusted
 }
 
 pub fn set_os_ca_trust(state: &AppState, trusted: bool) -> Result<(), String> {
+    let _guard = state.mcp.capture.lock_ca_trust();
     let ca_pem_path = state.proxy.ca().public_ca_pem_path();
     let ca_der = state.proxy.ca().ca_certificate();
     #[cfg(target_os = "macos")]
@@ -370,12 +392,68 @@ pub fn set_os_ca_trust(state: &AppState, trusted: bool) -> Result<(), String> {
         let _ = (&ca_pem_path, &ca_der, trusted);
         return Err("Automatic OS CA trust toggle is supported on macOS and Windows. On Linux, CLI & AI Agents mode uses ca-bundle.pem automatically, or install ca.pem with update-ca-certificates.".to_string());
     }
-    let _ = refresh_os_ca_trust(state);
+    let _ = refresh_os_ca_trust_locked(state);
     if trusted {
+        #[cfg(target_os = "macos")]
+        {
+            let leaf_der = state
+                .proxy
+                .ca()
+                .mint_leaf_der("example.com")
+                .map_err(|e| format!("Failed to mint verification leaf certificate: {e}"))?;
+            macos::verify_minted_leaf_trusted(&leaf_der, &ca_der, "example.com")?;
+        }
         // Clear any hosts that were auto-bypassed before CA trust was installed
         sync_effective_tls_passthrough(state);
     }
     Ok(())
+}
+
+/// Explicitly re-applies OS trust settings (firing `kSecTrustSettingsChangedEvent` on macOS)
+/// without racing against CA regeneration.
+pub fn reapply_os_ca_trust(
+    state: &AppState,
+    expected_ca_sha256: Option<&str>,
+) -> Result<String, String> {
+    let _guard = state.mcp.capture.lock_ca_trust();
+    let ca_pem_path = state.proxy.ca().public_ca_pem_path();
+    let ca_der = state.proxy.ca().ca_certificate();
+    if let Some(expected) = expected_ca_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+        use sha2::{Digest as _, Sha256};
+        let actual_hex = Sha256::digest(&ca_der)
+            .iter()
+            .map(|b| format!("{:02x}", b))
+            .collect::<String>();
+        if !actual_hex.eq_ignore_ascii_case(expected) {
+            return Err("Active CA changed while re-applying trust. Refresh and try again.".to_string());
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let msg = {
+        let m = macos::reapply_os_ca_trust(&user_home(), &ca_pem_path, &ca_der)?;
+        let _ = refresh_os_ca_trust_locked(state);
+        let leaf_der = state
+            .proxy
+            .ca()
+            .mint_leaf_der("example.com")
+            .map_err(|e| format!("Failed to mint verification leaf certificate: {e}"))?;
+        macos::verify_minted_leaf_trusted(&leaf_der, &ca_der, "example.com")?;
+        sync_effective_tls_passthrough(state);
+        m
+    };
+    #[cfg(target_os = "windows")]
+    let msg = {
+        windows::set_os_ca_trust(&ca_pem_path, &ca_der, true)?;
+        let _ = refresh_os_ca_trust_locked(state);
+        sync_effective_tls_passthrough(state);
+        "Re-applied Windows Root Store trust.".to_string()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let msg: String = {
+        let _ = (&ca_pem_path, &ca_der);
+        return Err("Automatic OS CA trust re-apply is supported on macOS and Windows.".to_string());
+    };
+    Ok(msg)
 }
 
 fn build_persisted_state_locked(
@@ -1119,6 +1197,21 @@ pub fn diagnose_capture(state: &AppState) -> CaptureDiagnoseDto {
         } else {
             "System capture is active, but Rust Suite CA is not yet trusted by the OS. Click Trust CA for browser/app HTTPS capture.".to_string()
         });
+    }
+    #[cfg(target_os = "macos")]
+    if ca_trusted {
+        let ca_der = state.proxy.ca().ca_certificate();
+        if ca_pem_exists && !macos::ca_pem_matches_der(&ca_pem_path, &ca_der) {
+            hints.push("Exported public ca.pem does not match the active in-memory Rust Suite CA. Restart Rust Suite or regenerate CA.".to_string());
+        }
+        match state.proxy.ca().mint_leaf_der("example.com") {
+            Ok(leaf_der) => {
+                if let Err(err) = macos::verify_minted_leaf_trusted(&leaf_der, &ca_der, "example.com") {
+                    hints.push(format!("macOS SecTrust leaf verification failed: {err}"));
+                }
+            }
+            Err(err) => hints.push(format!("Could not mint diagnostic leaf certificate: {err}")),
+        }
     }
     if mode == CaptureMode::Cli && curl_backend == CurlTlsBackend::WindowsSchannel && !ca_trusted {
         hints.push("Windows built-in curl.exe uses Schannel (Windows Root Store). Click Trust CA so curl.exe verifies HTTPS cleanly.".to_string());

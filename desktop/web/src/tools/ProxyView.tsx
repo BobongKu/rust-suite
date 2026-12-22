@@ -1,3 +1,6 @@
+import { methodPillClass, statusPillClass } from "@/components/workbench/HttpIndicators";
+import { HistoryMenuItems } from "@/components/workbench/HistoryMenuItems";
+import { HistoryFilter } from "@/components/workbench/HistoryFilter";
 import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
@@ -6,19 +9,15 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
-  ChevronRight,
   Copy,
   Download,
-  ExternalLink,
-  Filter,
   Globe,
   Link2,
   MoreVertical,
-  Palette,
   RotateCcw,
   Search,
-  Send,
   Shield,
+  Smartphone,
   StickyNote,
   Target,
   Terminal,
@@ -33,6 +32,7 @@ import {
   splitHttp,
   toCurlCommand,
 } from "@/lib/http";
+import { formatMobileProcessLabel, isMobileHttpEntry } from "@/lib/mobileTraffic";
 import { backend, isTauri } from "@/bridge/client";
 import {
   ensureEntryDetail,
@@ -96,7 +96,6 @@ import {
 import { RuleListSection } from "@/components/workbench/RuleListSection";
 import {
   DEFAULT_PROXY_FILTER,
-  HIGHLIGHT_OPTIONS,
   HttpFilterDialog,
   applyHttpFilter,
   summarizeHttpFilter,
@@ -111,10 +110,6 @@ import type {
   ProxyStatusDto,
   WsFrameItem,
 } from "@/bridge/types";
-
-type RowContextActions = MessageContextActions & {
-  onSendToSequencer?: () => void;
-};
 
 interface ProxyViewProps {
   entries: HttpEntry[];
@@ -140,6 +135,11 @@ interface ProxyViewProps {
   makeContextActions: (entry: HttpEntry) => MessageContextActions;
   onClearHistory?: () => void;
   onAlert?: (source: string, message: string) => void;
+  onJumpToMobile?: () => void;
+  jumpRequest?: { entryId?: number; nonce: number } | null;
+  trackedPids?: ReadonlySet<number> | null;
+  globalMobileOnly?: boolean;
+  globalHostOnly?: boolean;
 }
 
 type HistoryColumnKey =
@@ -266,12 +266,6 @@ const DEFAULT_PROXY_OPTIONS: ProxyOptionsDto = {
   wsMatchReplaceInScopeOnly: false,
 };
 
-const SUB_TRIGGER_CLASS =
-  "relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-xs outline-none focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-3.5";
-
-const SUB_CONTENT_CLASS =
-  "z-50 min-w-[11rem] overflow-hidden rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
-
 function buildFullUrl(entry: HttpEntry): string {
   if (/^https?:\/\//i.test(entry.url)) return entry.url;
   const base = entry.host.replace(/\/$/, "");
@@ -324,31 +318,6 @@ const HIGHLIGHT_VAR: Record<HighlightColor, string> = {
   magenta: "var(--hl-magenta)",
   gray: "var(--hl-gray)",
 };
-
-function methodPillClass(method: string): string {
-  switch (method.toUpperCase()) {
-    case "GET":
-      return "rs-method-pill rs-method-get";
-    case "POST":
-      return "rs-method-pill rs-method-post";
-    case "PUT":
-      return "rs-method-pill rs-method-put";
-    case "PATCH":
-      return "rs-method-pill rs-method-patch";
-    case "DELETE":
-      return "rs-method-pill rs-method-delete";
-    default:
-      return "rs-method-pill rs-method-other";
-  }
-}
-
-function statusPillClass(code: number): string {
-  if (code >= 500) return "rs-status-pill rs-status-5xx";
-  if (code >= 400) return "rs-status-pill rs-status-4xx";
-  if (code >= 300) return "rs-status-pill rs-status-3xx";
-  if (code >= 200) return "rs-status-pill rs-status-2xx";
-  return "rs-status-pill text-muted-foreground";
-}
 
 function handleTableRowKeyDown(
   e: React.KeyboardEvent<HTMLTableRowElement>,
@@ -408,6 +377,11 @@ export function ProxyView({
   makeContextActions,
   onClearHistory,
   onAlert,
+  onJumpToMobile,
+  jumpRequest,
+  trackedPids,
+  globalMobileOnly = false,
+  globalHostOnly = false,
 }: ProxyViewProps) {
   const { t } = useI18n();
   const [subTab, setSubTab] = React.useState<
@@ -748,7 +722,7 @@ export function ProxyView({
 
   const filterSummary = React.useMemo(() => {
     if (!filterOn) return t("filter.showingAll");
-    return summarizeHttpFilter(httpFilter, "proxy");
+    return summarizeHttpFilter(httpFilter, "proxy", t);
   }, [filterOn, httpFilter, t]);
 
   const entriesRevKey = `${entries.length}:${entries[0]?.id ?? 0}`;
@@ -765,10 +739,31 @@ export function ProxyView({
     entriesRevKey,
   );
 
+  React.useEffect(() => {
+    if (!jumpRequest) return;
+    setSubTab("history");
+    if (jumpRequest.entryId != null) {
+      setSelectedId(jumpRequest.entryId);
+      setQuickSearch("");
+      setFilterOn(false);
+    }
+  }, [jumpRequest?.nonce]);
+
   const filteredEntries = React.useMemo(() => {
-    const base = filterOn
+    const filteredByDialog = filterOn
       ? applyHttpFilter(entries, httpFilter, undefined, filterBodyMatchIds)
       : entries;
+    const filteredByPid = trackedPids
+      ? filteredByDialog.filter((e) => {
+          if (e.clientPid == null || !trackedPids.has(e.clientPid)) return false;
+          if (globalHostOnly && isMobileHttpEntry(e)) return false;
+          if (globalMobileOnly && !isMobileHttpEntry(e)) return false;
+          return true;
+        })
+      : filteredByDialog;
+    const base = globalMobileOnly
+      ? filteredByPid.filter(isMobileHttpEntry)
+      : filteredByPid;
     const q = quickSearch.trim().toLowerCase();
     const list = q
       ? base.filter(
@@ -792,6 +787,9 @@ export function ProxyView({
   }, [
     entries,
     filterOn,
+    trackedPids,
+    globalMobileOnly,
+    globalHostOnly,
     httpFilter,
     filterBodyMatchIds,
     quickSearch,
@@ -1019,7 +1017,7 @@ export function ProxyView({
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <div className="flex flex-1 flex-col min-w-0">
             {/* Intercept toolbar */}
-            <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
+            <div className="rs-toolbar justify-between">
               <div className="flex flex-wrap items-center gap-2">
                 <Button
                   type="button"
@@ -1079,7 +1077,7 @@ export function ProxyView({
                         variant="default"
                         size="icon"
                         disabled={interceptQueue.length === 0}
-                        aria-label="Forward options"
+                        aria-label={t("proxy.forwardOptions")}
                         className="rounded-l-none border-l border-primary-foreground/25 w-[24px]"
                       >
                         <ChevronDown className="h-3 w-3" aria-hidden="true" />
@@ -1115,7 +1113,7 @@ export function ProxyView({
                         variant="destructive"
                         size="icon"
                         disabled={interceptQueue.length === 0}
-                        aria-label="Drop options"
+                        aria-label={t("proxy.dropOptions")}
                         className="rounded-l-none border-l border-destructive-foreground/20 w-[24px]"
                       >
                         <ChevronDown className="h-3 w-3" aria-hidden="true" />
@@ -1141,9 +1139,9 @@ export function ProxyView({
                         `Intercept responses ${checked ? "enabled" : "disabled"}`,
                       )
                     }
-                    aria-label="Intercept responses"
+                    aria-label={t("proxy.interceptResponses")}
                   />
-                  <span>Intercept responses</span>
+                  <span>{t("proxy.interceptResponses")}</span>
                 </label>
               </div>
 
@@ -1167,7 +1165,7 @@ export function ProxyView({
                 className="flex-1 min-h-0"
               >
                 <ResizablePanel defaultSize={28} minSize={14}>
-                  <div className="h-full overflow-auto scroll-pt-8">
+                  <div className="rs-grid-scroll h-full overflow-auto overscroll-contain">
                     <DataGridTable grid={interceptGrid}>
                       <thead>
                         <tr>
@@ -1332,8 +1330,8 @@ export function ProxyView({
                 </ResizablePanel>
               </ResizablePanelGroup>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+              <div className="rs-empty">
+                <div className="rs-empty-icon">
                   <Globe className="h-5 w-5" />
                 </div>
                 <h2 className="text-sm font-semibold text-foreground">
@@ -1438,38 +1436,16 @@ export function ProxyView({
       {subTab === "history" && (
         <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
           {/* Filter bar row */}
-          <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-[var(--chrome)]/50 px-3">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setFilterDialogOpen(true)}
-              title={`${t("proxy.filterSettings")}: ${filterSummary}`}
-              className="flex-1 min-w-0 justify-start gap-2 font-normal text-foreground"
-            >
-              <Filter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate">
-                {t("proxy.filterSettings")}: {filterSummary}
-              </span>
-              <Badge
-                variant="secondary"
-                className="ml-auto shrink-0 tabular-nums"
-              >
-                {filteredEntries.length} / {entries.length}
-              </Badge>
-            </Button>
-
-            <div className="relative w-56 shrink-0">
-              <Input
-                type="search"
-                value={quickSearch}
-                onChange={(e) => setQuickSearch(e.target.value)}
-                placeholder={t("common.search")}
-                aria-label={t("common.search")}
-                className="pr-7"
-              />
-              <Search className="pointer-events-none absolute right-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
-            </div>
+          <div className="rs-toolbar">
+            <HistoryFilter
+              label={t("proxy.filterSettings")}
+              summary={filterSummary}
+              visible={filteredEntries.length}
+              total={entries.length}
+              search={quickSearch}
+              onSearch={setQuickSearch}
+              onEdit={() => setFilterDialogOpen(true)}
+            />
 
             <label className="inline-flex shrink-0 items-center gap-1.5 text-xs text-foreground cursor-pointer select-none">
               <Switch
@@ -1495,7 +1471,7 @@ export function ProxyView({
                 <PopoverPrimitive.Content
                   align="end"
                   sideOffset={6}
-                  className="z-50 w-64 rounded-md border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
+                  className="z-50 max-h-[var(--radix-popover-content-available-height)] w-72 overflow-y-auto overscroll-contain rounded-lg border border-frame-line bg-popover p-3 text-xs text-popover-foreground shadow-floating"
                 >
                   <div className="flex items-center justify-between border-b border-border pb-2 mb-2">
                     <span className="font-semibold text-foreground">
@@ -1577,17 +1553,15 @@ export function ProxyView({
 
           {/* Empty Proxy History panel OR Vertical split table + MessagePair */}
           {entries.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+            <div className="rs-empty">
+              <div className="rs-empty-icon">
                 <Globe className="h-5 w-5" />
               </div>
               <h2 className="text-sm font-semibold text-foreground">
                 {t("proxy.noHistoryTitle")}
               </h2>
               <p className="max-w-md text-xs text-muted-foreground">
-                Launch Rust Suite's preconfigured Chromium browser or send a
-                test request through the active proxy listener to begin
-                capturing HTTP traffic.
+                {t("proxy.noHistoryDesc")}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
                 <span className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-card px-2.5 py-1 text-muted-foreground">
@@ -1626,6 +1600,12 @@ export function ProxyView({
                   <Globe className="h-3.5 w-3.5" aria-hidden="true" />{" "}
                   {t("proxy.openBrowser")}
                 </Button>
+                {onJumpToMobile && (
+                  <Button variant="secondary" size="sm" onClick={onJumpToMobile}>
+                    <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />{" "}
+                    {t("proxy.setupMobileCapture")}
+                  </Button>
+                )}
                 <Button
                   variant="outline"
                   size="sm"
@@ -1662,7 +1642,7 @@ export function ProxyView({
               <ResizablePanel defaultSize={38} minSize={18}>
                 <div
                   ref={historyScrollRef}
-                  className="h-full overflow-auto scroll-pt-8"
+                  className="rs-grid-scroll h-full overflow-auto overscroll-contain"
                 >
                   <DataGridTable grid={httpHistoryGrid}>
                     <thead>
@@ -1855,10 +1835,7 @@ export function ProxyView({
                             className="px-4 py-8 text-center text-muted-foreground"
                           >
                             <div className="flex flex-col items-center gap-2">
-                              <span>
-                                No history items match the current filter
-                                criteria.
-                              </span>
+                              <span>{t("filter.noMatch")}</span>
                               <Button
                                 variant="outline"
                                 size="xs"
@@ -1896,7 +1873,7 @@ export function ProxyView({
                               const sel = selectedEntry?.id === e.id;
                               const ctx = makeContextActions(
                                 e,
-                              ) as RowContextActions;
+                              );
                               const fullUrl = buildFullUrl(e);
                               const isEdited =
                                 e.edited || Boolean(e.originalRequestRaw);
@@ -1907,6 +1884,8 @@ export function ProxyView({
                                 <ContextMenu key={e.id}>
                                   <ContextMenuTrigger asChild>
                                     <tr
+                                      ref={historyVirtualizer.measureElement}
+                                      data-index={rowIdx}
                                       tabIndex={0}
                                       aria-selected={sel}
                                       onClick={() => setSelectedId(e.id)}
@@ -1954,25 +1933,33 @@ export function ProxyView({
                                           </td>
                                         );
                                       case "clientProcess": {
-                                        const procLabel = e.clientProcess
+                                        const isMob = isMobileHttpEntry(e);
+                                        const displayName = isMob
+                                          ? formatMobileProcessLabel(e)
+                                          : e.clientProcess || "";
+                                        const procLabel = displayName
                                           ? e.clientPid
-                                            ? `${e.clientProcess} (${e.clientPid})`
-                                            : e.clientProcess
+                                            ? `${displayName} (${e.clientPid})`
+                                            : displayName
                                           : e.clientPid
                                             ? `PID ${e.clientPid}`
                                             : "";
+                                        const tooltip =
+                                          (e.clientProcess ?? "").toLowerCase() === "adb"
+                                            ? "adb (Android Emulator Proxy)"
+                                            : procLabel || undefined;
                                         return (
                                           <td
                                             key={col.id}
                                             className="px-2.5 font-mono text-xs truncate text-muted-foreground"
-                                            title={procLabel || undefined}
+                                            title={tooltip}
                                           >
                                             {procLabel ? (
                                               <span className="inline-flex items-center gap-1 max-w-full truncate">
                                                 <span className="truncate text-foreground/90">
-                                                  {e.clientProcess || `PID ${e.clientPid}`}
+                                                  {displayName || `PID ${e.clientPid}`}
                                                 </span>
-                                                {e.clientProcess && e.clientPid ? (
+                                                {displayName && e.clientPid ? (
                                                   <span className="shrink-0 tabular-nums text-[11px] text-muted-foreground">
                                                     {e.clientPid}
                                                   </span>
@@ -2018,7 +2005,7 @@ export function ProxyView({
                                             {e.hasParams || e.paramCount > 0 ? (
                                               <Check
                                                 className="mx-auto h-3.5 w-3.5 text-foreground/75"
-                                                aria-label="Has parameters"
+                                                aria-label={t("proxy.withParams")}
                                               />
                                             ) : null}
                                           </td>
@@ -2042,7 +2029,7 @@ export function ProxyView({
                                             {isEdited ? (
                                               <Check
                                                 className="mx-auto h-3.5 w-3.5 text-foreground/75"
-                                                aria-label="Edited"
+                                                aria-label={t("editor.edited")}
                                               />
                                             ) : null}
                                           </td>
@@ -2202,135 +2189,14 @@ export function ProxyView({
 
                                 <ContextMenuSeparator />
 
-                                <ContextMenuItem
-                                  disabled={!ctx.onSendToIntruder}
-                                  onClick={() => ctx.onSendToIntruder?.()}
-                                >
-                                  {t("common.sendToIntruder")}
-                                </ContextMenuItem>
-                                <ContextMenuItem
-                                  disabled={!ctx.onSendToRepeater}
-                                  onClick={() => ctx.onSendToRepeater?.()}
-                                >
-                                  <Send /> {t("common.sendToRepeater")}
-                                </ContextMenuItem>
-                                <ContextMenuItem
-                                  disabled={!ctx.onSendToSequencer}
-                                  onClick={() => ctx.onSendToSequencer?.()}
-                                >
-                                  {t("common.sendToSequencer")}
-                                </ContextMenuItem>
-                                <ContextMenuItem
-                                  disabled={!ctx.onSendToComparer}
-                                  onClick={() => {
-                                    void ensureEntryDetail(e).then((full) =>
-                                      ctx.onSendToComparer?.(full.requestRaw),
-                                    );
-                                  }}
-                                >
-                                  {t("common.sendToComparer")} ({t("editor.request")})
-                                </ContextMenuItem>
-                                <ContextMenuItem
-                                  disabled={
-                                    !ctx.onSendToComparer || !entryHasResponse(e)
-                                  }
-                                  onClick={() => {
-                                    void ensureEntryDetail(e).then((full) =>
-                                      ctx.onSendToComparer?.(full.responseRaw),
-                                    );
-                                  }}
-                                >
-                                  {t("common.sendToComparer")} ({t("editor.response")})
-                                </ContextMenuItem>
-                                <ContextMenuItem
-                                  disabled={!ctx.onSendToDecoder}
-                                  onClick={() => {
-                                    void ensureEntryDetail(e).then((full) =>
-                                      ctx.onSendToDecoder?.(full.requestRaw),
-                                    );
-                                  }}
-                                >
-                                  {t("common.sendToDecoder")}
-                                </ContextMenuItem>
-                                <ContextMenuItem
-                                  disabled={!ctx.onSendToOrganizer}
-                                  onClick={() => ctx.onSendToOrganizer?.()}
-                                >
-                                  {t("common.sendToOrganizer")}
-                                </ContextMenuItem>
-
-                                <ContextMenuSeparator />
-
-                                <ContextMenuItem
-                                  disabled={!entryHasResponse(e)}
-                                  onClick={() => handleOpenResponseInBrowser(e)}
-                                >
-                                  <ExternalLink /> Open response in browser
-                                </ContextMenuItem>
-                                <ContextMenuItem
-                                  onClick={() => handleRequestInBrowser(e)}
-                                >
-                                  <Globe /> Request in browser
-                                </ContextMenuItem>
-
-                                <ContextMenuSeparator />
-
-                                <ContextMenuItem
-                                  onClick={() =>
-                                    setNoteDialog({
-                                      entryId: e.id,
-                                      url: fullUrl,
-                                      notes: e.notes,
-                                    })
-                                  }
-                                >
-                                  <StickyNote /> {t("proxy.addNotes")}
-                                </ContextMenuItem>
-
-                                <ContextMenuPrimitive.Sub>
-                                  <ContextMenuPrimitive.SubTrigger
-                                    className={SUB_TRIGGER_CLASS}
-                                  >
-                                    <span className="inline-flex items-center gap-2">
-                                      <Palette className="h-3.5 w-3.5" />
-                                      {t("proxy.highlight")}
-                                    </span>
-                                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                                  </ContextMenuPrimitive.SubTrigger>
-                                  <ContextMenuPrimitive.Portal>
-                                    <ContextMenuPrimitive.SubContent
-                                      className={SUB_CONTENT_CLASS}
-                                    >
-                                      {HIGHLIGHT_OPTIONS.map((opt) => (
-                                        <ContextMenuItem
-                                          key={opt.color}
-                                          onClick={() =>
-                                            handleSetHighlight(e.id, opt.color)
-                                          }
-                                        >
-                                          <span
-                                            className="h-3.5 w-3.5 shrink-0 rounded-xs border border-border"
-                                            style={{
-                                              backgroundColor: `var(--hl-${opt.color})`,
-                                            }}
-                                          />
-                                          <span>{opt.label}</span>
-                                          {e.highlight === opt.color && (
-                                            <Check className="ml-auto h-3.5 w-3.5" />
-                                          )}
-                                        </ContextMenuItem>
-                                      ))}
-                                      <ContextMenuSeparator />
-                                      <ContextMenuItem
-                                        onClick={() =>
-                                          handleSetHighlight(e.id, null)
-                                        }
-                                      >
-                                        {t("common.clear")}
-                                      </ContextMenuItem>
-                                    </ContextMenuPrimitive.SubContent>
-                                  </ContextMenuPrimitive.Portal>
-                                </ContextMenuPrimitive.Sub>
+                                <HistoryMenuItems
+                                  entry={e}
+                                  actions={ctx}
+                                  onOpenResponse={handleOpenResponseInBrowser}
+                                  onRequest={handleRequestInBrowser}
+                                  onEditNote={() => setNoteDialog({ entryId: e.id, url: fullUrl, notes: e.notes })}
+                                  onHighlight={handleSetHighlight}
+                                />
 
                                 <ContextMenuSeparator />
 
@@ -2489,16 +2355,15 @@ export function ProxyView({
       {subTab === "ws" && (
         <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
           {wsFrames.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+            <div className="rs-empty">
+              <div className="rs-empty-icon">
                 <Globe className="h-5 w-5" />
               </div>
               <h2 className="text-sm font-semibold text-foreground">
                 {t("proxy.noWsHistoryTitle")}
               </h2>
               <p className="max-w-md text-xs text-muted-foreground">
-                Displays all WebSocket frames relayed between Rust Suite's
-                Chromium browser and target applications.
+                {t("proxy.wsEmpty")}
               </p>
               <Button variant="default" size="sm" onClick={onLaunchBrowser}>
                 <Globe className="h-3.5 w-3.5" aria-hidden="true" />{" "}
@@ -2507,20 +2372,20 @@ export function ProxyView({
             </div>
           ) : (
             <>
-              <div className="flex min-h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
+              <div className="rs-toolbar justify-between">
                 <div className="relative w-72">
                   <Input
                     type="search"
                     value={wsSearch}
                     onChange={(e) => setWsSearch(e.target.value)}
-                    placeholder="Search WebSocket URL, opcode, payload..."
-                    aria-label="Search WebSocket frames"
+                    placeholder={t("proxy.wsSearch")}
+                    aria-label={t("proxy.wsSearch")}
                     className="pr-7"
                   />
                   <Search className="pointer-events-none absolute right-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
                 </div>
                 <Badge variant="secondary" className="tabular-nums">
-                  {filteredWsFrames.length} / {wsFrames.length} frames
+                  {filteredWsFrames.length} / {wsFrames.length}
                 </Badge>
               </div>
 
@@ -2529,7 +2394,7 @@ export function ProxyView({
                 className="flex-1 min-h-0"
               >
                 <ResizablePanel defaultSize={42} minSize={18}>
-                  <div className="h-full overflow-auto scroll-pt-8">
+                  <div className="rs-grid-scroll h-full overflow-auto overscroll-contain">
                     <DataGridTable grid={wsHistoryGrid}>
                       <thead>
                         <tr>
@@ -2573,7 +2438,7 @@ export function ProxyView({
                               colSpan={wsHistoryGrid.visibleColumns.length}
                               className="px-4 py-8 text-center text-muted-foreground"
                             >
-                              No WebSocket frames match your search.
+                              {t("filter.noFrames")}
                             </td>
                           </tr>
                         ) : (
@@ -2753,8 +2618,7 @@ export function ProxyView({
       {subTab === "match" && (
         <div className="flex-1 overflow-y-auto">
           <RuleListSection
-            title="HTTP match and replace rules"
-            description="Automatically replace parts of HTTP requests and responses passing through the Proxy."
+            title={t("proxy.httpRules")}
             topControl={
               <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
                 <Switch
@@ -2766,7 +2630,7 @@ export function ProxyView({
                     )
                   }
                 />
-                <span>Only apply to in-scope items</span>
+                <span>{t("proxy.scopeOnly")}</span>
               </label>
             }
             actions={[
@@ -2806,8 +2670,8 @@ export function ProxyView({
                   <th className="px-2.5 py-1.5 whitespace-nowrap">
                     {t("common.type")}
                   </th>
-                  <th className="px-2.5 py-1.5 whitespace-nowrap">Match</th>
-                  <th className="px-2.5 py-1.5 whitespace-nowrap">Replace</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">{t("proxy.matchText")}</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">{t("proxy.replaceText")}</th>
                   <th className="px-2.5 py-1.5 whitespace-nowrap">
                     {t("filter.regex")}
                   </th>
@@ -2823,7 +2687,7 @@ export function ProxyView({
                       colSpan={6}
                       className="px-3 py-6 text-center text-muted-foreground"
                     >
-                      No HTTP match and replace rules configured.
+                      {t("filter.noRules")}
                     </td>
                   </tr>
                 ) : (
@@ -2883,10 +2747,10 @@ export function ProxyView({
                         {r.ruleType === "Regex" ? (
                           <Check
                             className="inline h-3.5 w-3.5 text-foreground"
-                            aria-label="Regex match enabled"
+                            aria-label={t("proxy.useRegex")}
                           />
                         ) : (
-                          <span className="text-muted-foreground">Literal</span>
+                          <span className="text-muted-foreground">{t("proxy.literal")}</span>
                         )}
                       </td>
                       <td className="px-2.5 py-1.5 text-muted-foreground">
@@ -2900,8 +2764,7 @@ export function ProxyView({
           </RuleListSection>
 
           <RuleListSection
-            title="WebSocket match and replace rules"
-            description="Automatically replace parts of WebSocket messages passing through the Proxy."
+            title={t("proxy.wsRules")}
             topControl={
               <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
                 <Switch
@@ -2913,7 +2776,7 @@ export function ProxyView({
                     )
                   }
                 />
-                <span>Only apply to in-scope items</span>
+                <span>{t("proxy.scopeOnly")}</span>
               </label>
             }
             actions={[
@@ -2952,8 +2815,8 @@ export function ProxyView({
                   <th className="px-2.5 py-1.5 whitespace-nowrap">
                     {t("proxy.direction")}
                   </th>
-                  <th className="px-2.5 py-1.5 whitespace-nowrap">Match</th>
-                  <th className="px-2.5 py-1.5 whitespace-nowrap">Replace</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">{t("proxy.matchText")}</th>
+                  <th className="px-2.5 py-1.5 whitespace-nowrap">{t("proxy.replaceText")}</th>
                   <th className="px-2.5 py-1.5 whitespace-nowrap">
                     {t("filter.regex")}
                   </th>
@@ -2969,7 +2832,7 @@ export function ProxyView({
                       colSpan={6}
                       className="px-3 py-6 text-center text-muted-foreground"
                     >
-                      No WebSocket match and replace rules configured.
+                      {t("filter.noRules")}
                     </td>
                   </tr>
                 ) : (
@@ -3029,10 +2892,10 @@ export function ProxyView({
                         {r.ruleType === "Regex" ? (
                           <Check
                             className="inline h-3.5 w-3.5 text-foreground"
-                            aria-label="Regex match enabled"
+                            aria-label={t("proxy.useRegex")}
                           />
                         ) : (
-                          <span className="text-muted-foreground">Literal</span>
+                          <span className="text-muted-foreground">{t("proxy.literal")}</span>
                         )}
                       </td>
                       <td className="px-2.5 py-1.5 text-muted-foreground">
@@ -3069,7 +2932,7 @@ export function ProxyView({
         <DialogContent className="max-w-md p-0 overflow-hidden">
           {noteDialog && (
             <form onSubmit={handleSaveNoteDialog} className="flex flex-col">
-              <div className="border-b border-border bg-sidebar px-5 py-3.5 pr-10">
+              <div className="border-b border-pane-line bg-chrome px-5 py-3 pr-12">
                 <DialogTitle>
                   {t("proxy.addNotes")} #{noteDialog.entryId}
                 </DialogTitle>
@@ -3086,8 +2949,8 @@ export function ProxyView({
                     )
                   }
                   rows={5}
-                  placeholder="Enter triage notes or observations..."
-                  aria-label="Item notes"
+                  placeholder={t("proxy.noteHint")}
+                  aria-label={t("inspector.notes")}
                   autoFocus
                   className="w-full rounded-sm border border-input bg-card p-2.5 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 />
@@ -3120,18 +2983,17 @@ export function ProxyView({
           }
         }}
       >
-        <DialogContent className="max-w-lg p-0 overflow-hidden">
+        <DialogContent className="max-w-lg p-0 overflow-y-auto">
           {ruleDialog && (
             <form onSubmit={handleSaveRuleDialog} className="flex flex-col">
-              <div className="border-b border-border bg-sidebar px-5 py-3.5 pr-10">
+              <div className="border-b border-pane-line bg-chrome px-5 py-3 pr-12">
                 <DialogTitle>
                   {ruleDialog.mode === "add"
-                    ? "Add match and replace rule"
-                    : "Edit match and replace rule"}
+                    ? t("proxy.ruleAdd")
+                    : t("proxy.ruleEdit")}
                 </DialogTitle>
                 <DialogDescription className="mt-1">
-                  Configure pattern replacement for proxied HTTP or WebSocket
-                  traffic.
+                  {t("proxy.rulePurpose")}
                 </DialogDescription>
               </div>
 
@@ -3139,7 +3001,7 @@ export function ProxyView({
                 <div className="grid grid-cols-2 gap-3">
                   <div className="grid gap-1.5">
                     <label className="text-xs font-medium text-foreground">
-                      Scope
+                      {t("target.scope")}
                     </label>
                     <Select
                       value={ruleDialog.scope}
@@ -3159,7 +3021,7 @@ export function ProxyView({
                         );
                       }}
                     >
-                      <SelectTrigger aria-label="Rule scope">
+                      <SelectTrigger aria-label={t("target.scope")}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -3171,7 +3033,7 @@ export function ProxyView({
 
                   <div className="grid gap-1.5">
                     <label className="text-xs font-medium text-foreground">
-                      {ruleDialog.scope === "http" ? "Type" : "Direction"}
+                      {ruleDialog.scope === "http" ? t("common.type") : t("proxy.direction")}
                     </label>
                     <Select
                       value={ruleDialog.item}
@@ -3184,8 +3046,8 @@ export function ProxyView({
                       <SelectTrigger
                         aria-label={
                           ruleDialog.scope === "http"
-                            ? "Match and replace type"
-                            : "WebSocket direction"
+                            ? t("common.type")
+                            : t("proxy.direction")
                         }
                       >
                         <SelectValue />
@@ -3209,7 +3071,7 @@ export function ProxyView({
                     htmlFor="mr-match-input"
                     className="text-xs font-medium text-foreground"
                   >
-                    Match
+                    {t("proxy.matchText")}
                   </label>
                   <Input
                     id="mr-match-input"
@@ -3245,7 +3107,7 @@ export function ProxyView({
                     htmlFor="mr-replace-input"
                     className="text-xs font-medium text-foreground"
                   >
-                    Replace
+                    {t("proxy.replaceText")}
                   </label>
                   <Input
                     id="mr-replace-input"
@@ -3255,7 +3117,7 @@ export function ProxyView({
                         prev ? { ...prev, replace: e.target.value } : null,
                       )
                     }
-                    placeholder="Replacement text (leave blank to remove match)"
+                    placeholder={t("proxy.replaceHint")}
                     className="font-mono"
                   />
                 </div>
@@ -3265,7 +3127,7 @@ export function ProxyView({
                     htmlFor="mr-comment-input"
                     className="text-xs font-medium text-foreground"
                   >
-                    Comment
+                    {t("logger.comment")}
                   </label>
                   <Input
                     id="mr-comment-input"
@@ -3275,7 +3137,7 @@ export function ProxyView({
                         prev ? { ...prev, comment: e.target.value } : null,
                       )
                     }
-                    placeholder="Optional description"
+                    placeholder={t("proxy.optionalDesc")}
                   />
                 </div>
 
@@ -3298,7 +3160,7 @@ export function ProxyView({
                       }
                       className="h-3.5 w-3.5 rounded-xs border border-input accent-primary cursor-pointer"
                     />
-                    <span>Regex match</span>
+                    <span>{t("proxy.useRegex")}</span>
                   </label>
 
                   <label className="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -3310,7 +3172,7 @@ export function ProxyView({
                         )
                       }
                     />
-                    <span>Enabled</span>
+                    <span>{t("common.enabled")}</span>
                   </label>
                 </div>
               </div>

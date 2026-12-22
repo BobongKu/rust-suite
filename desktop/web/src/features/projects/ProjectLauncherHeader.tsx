@@ -16,16 +16,16 @@ export function ProjectLauncherHeader({ isSwitcher, dark, onToggleTheme, onCance
   const { locale, setLocale, t } = useI18n();
 
   return (
-    <div className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-border bg-[var(--chrome)] px-5">
+    <div className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-pane-line bg-chrome px-5">
       <div className="flex min-w-0 items-center gap-3">
-        <BrandMark className="h-9 w-9 rounded-lg shadow-2xs" />
+        <BrandMark className="h-8 w-8 rounded-md shadow-control" />
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <h1 className="text-sm font-semibold tracking-tight text-foreground">
               Rust Suite
             </h1>
             <Badge variant="outline" className="font-mono text-xs bg-background">
-              v0.4.0
+              v0.5.0
             </Badge>
           </div>
           <p className="truncate text-xs text-muted-foreground">

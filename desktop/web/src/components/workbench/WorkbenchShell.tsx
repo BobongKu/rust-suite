@@ -26,6 +26,8 @@ import {
   ScrollText,
   Search,
   Settings,
+  ShieldAlert,
+  Smartphone,
   Sun,
   Trash2,
   Waypoints,
@@ -40,6 +42,14 @@ import { formatShortcut } from "@/lib/platform";
 import { ProjectSaveBar } from "@/features/projects/ProjectSaveBar";
 import { BrandMark } from "@/components/workbench/BrandMark";
 import { CaptureControl } from "@/components/workbench/CaptureControl";
+import {
+  HeaderCaptureStrip,
+  type MobileHeaderState,
+} from "@/components/workbench/HeaderCaptureStrip";
+import type {
+  HeaderTrafficFilter,
+  TrafficProcessHint,
+} from "@/components/workbench/ProcessTrackerControl";
 import {
   WindowControls,
   isFramelessDesktopWindow,
@@ -58,6 +68,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type {
   AlertItem,
+  BrowserTlsRejectionEvent,
   IssueItem,
   McpStatusDto,
   MemoryStatsDto,
@@ -65,6 +76,7 @@ import type {
   ProxyStatusDto,
   RecentProjectDto,
   ToolId,
+  TunCaptureScope,
   TunStatusDto,
 } from "@/bridge/types";
 
@@ -80,6 +92,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: "proxy", labelKey: "nav.proxy", icon: <Waypoints className="h-4 w-4" /> },
   { id: "tcp", labelKey: "nav.tcp", icon: <Cable className="h-4 w-4" /> },
   { id: "udp", labelKey: "nav.udp", icon: <ArrowUpDown className="h-4 w-4" /> },
+  { id: "mobile", labelKey: "nav.mobile", icon: <Smartphone className="h-4 w-4" /> },
   { id: "repeater", labelKey: "nav.repeater", icon: <Repeat2 className="h-4 w-4" /> },
   { id: "collaborator", labelKey: "nav.collaborator", icon: <Radio className="h-4 w-4" /> },
   { id: "sequencer", labelKey: "nav.sequencer", icon: <Dices className="h-4 w-4" /> },
@@ -185,8 +198,33 @@ interface WorkbenchShellProps {
   onCaptureStatusChange?: (next: McpStatusDto) => void;
   tunStatus?: TunStatusDto;
   onTunStatusChange?: (next: TunStatusDto) => void;
+  onSelectTunTarget?: (target: TunCaptureScope) => Promise<void> | void;
+  onTrustOsCa?: () => Promise<void> | void;
+  browserTlsRejection?: BrowserTlsRejectionEvent | null;
+  reapplyingCaTrust?: boolean;
+  onReapplyOsCaTrust?: () => Promise<void> | void;
+  onDismissBrowserTlsRejection?: () => void;
   onCaptureNotifyError?: (message: string) => void;
   tcpRunning?: boolean;
+  udpRunning?: boolean;
+  mobileState?: MobileHeaderState;
+  onToggleMobileCapture?: () => void;
+  onReinstallMobileCa?: (deviceId: string) => void;
+  onToggleMobilePower?: () => void;
+  onToggleMobileQuicFallback?: (enabled: boolean) => void;
+  trafficFilter?: HeaderTrafficFilter | null;
+  trafficProcesses?: TrafficProcessHint[];
+  mobileTrafficCount?: number;
+  onTrackMobileOnly?: () => void;
+  onTrackProcess?: (
+    rootPid: number,
+    rootName: string | null,
+    includeChildren: boolean,
+    scope: "host" | "mobile",
+    deviceId: string | null,
+  ) => void;
+  onToggleTrackChildren?: (includeChildren: boolean) => void;
+  onClearTrafficFilter?: () => void;
   mcpRunning?: boolean;
   memory: MemoryStatsDto;
   alerts: AlertItem[];
@@ -228,8 +266,27 @@ export function WorkbenchShell({
   onCaptureStatusChange,
   tunStatus,
   onTunStatusChange,
+  onSelectTunTarget,
+  onTrustOsCa,
+  browserTlsRejection = null,
+  reapplyingCaTrust = false,
+  onReapplyOsCaTrust,
+  onDismissBrowserTlsRejection,
   onCaptureNotifyError,
   tcpRunning = false,
+  udpRunning = false,
+  mobileState,
+  onToggleMobileCapture,
+  onReinstallMobileCa,
+  onToggleMobilePower,
+  onToggleMobileQuicFallback,
+  trafficFilter = null,
+  trafficProcesses = [],
+  mobileTrafficCount = 0,
+  onTrackMobileOnly,
+  onTrackProcess,
+  onToggleTrackChildren,
+  onClearTrafficFilter,
   mcpRunning = false,
   memory,
   alerts,
@@ -306,10 +363,16 @@ export function WorkbenchShell({
   const isCompact = baseCompact && !hoverExpanded;
   const tunRunning = Boolean(tunStatus?.running);
   const tcpAnyLive = tcpRunning || tunRunning;
+  const udpAnyLive = udpRunning || tunRunning;
   const toolIsLive = (id: ToolId) =>
-    (id === "mcp" && mcpRunning) || (id === "tcp" && tcpAnyLive) || (id === "udp" && tunRunning);
+    (id === "mcp" && mcpRunning) ||
+    (id === "tcp" && tcpAnyLive) ||
+    (id === "udp" && udpAnyLive) ||
+    (id === "mobile" &&
+      Boolean(mobileState?.captureActive) &&
+      (!tunRunning || tunStatus?.captureScope !== "host"));
 
-  const sidebarWidthClass = isCompact ? "w-12 px-1.5" : "w-[168px] px-2";
+  const sidebarWidthClass = isCompact ? "w-12 px-1.5" : "w-44 px-2";
 
   const visibleAlerts = React.useMemo(
     () => alerts.filter((a) => !hiddenAlertIds.has(a.id)),
@@ -413,7 +476,7 @@ export function WorkbenchShell({
   );
 
   return (
-    <div className="flex h-full w-full flex-col bg-sidebar text-foreground overflow-hidden">
+    <div className="rs-workbench flex h-full w-full flex-col bg-sidebar text-foreground overflow-hidden">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-[100] focus:rounded-md focus:border focus:border-border focus:bg-background focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-foreground focus:shadow-md focus:outline-none focus:ring-2 focus:ring-ring"
@@ -424,12 +487,12 @@ export function WorkbenchShell({
       <header
         data-tauri-drag-region
         className={cn(
-          "flex h-10 shrink-0 items-center justify-between bg-sidebar gap-3 select-none",
+          "rs-titlebar flex min-h-10 shrink-0 items-center justify-between bg-sidebar gap-x-2 select-none",
           macTrafficLightInset ? "pl-[78px]" : "pl-3",
           framelessDesktop ? "pr-0" : "pr-3",
         )}
       >
-        <div data-tauri-drag-region className="flex items-center gap-2 min-w-0">
+        <div data-tauri-drag-region className="rs-project flex h-10 min-w-0 items-center gap-1">
           <BrandMark className="h-6 w-6 rounded-md shadow-2xs" />
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
@@ -437,11 +500,11 @@ export function WorkbenchShell({
                 type="button"
                 variant="ghost"
                 size="xs"
-                className="max-w-[240px] gap-1.5 px-1.5 font-semibold tracking-tight text-foreground hover:bg-sidebar-accent"
+                className="max-w-60 gap-1.5 px-1.5 font-semibold tracking-tight text-foreground hover:bg-sidebar-accent"
               >
                 <span className="shrink-0">Rust Suite</span>
                 {projectSession && (
-                  <span className="hidden md:inline-flex items-center gap-1 truncate rounded-sm border border-border/80 bg-background/80 px-1.5 py-0.5 text-xs font-medium text-muted-foreground">
+                  <span className="rs-project-name hidden md:inline-flex items-center gap-1 truncate border-l border-frame-line pl-2 py-0.5 text-xs font-medium text-muted-foreground">
                     <span className="truncate max-w-[110px]">
                       {projectSession.mode === "temporary"
                         ? t("project.modeTemporary")
@@ -540,7 +603,33 @@ export function WorkbenchShell({
           </DropdownMenu>
         </div>
 
-        <div data-tauri-drag-region className="flex min-w-0 flex-1 justify-center">
+        <div data-tauri-drag-region className="rs-capture-slot flex min-w-0 flex-1 items-center gap-2">
+          <HeaderCaptureStrip
+            proxyStatus={proxyStatus}
+            tunStatus={tunStatus}
+            onTunStatusChange={onTunStatusChange}
+            onSelectTunTarget={onSelectTunTarget}
+            certificateTrusted={
+              captureStatus?.osCaTrustSupported ? captureStatus.caTrustedInOs : undefined
+            }
+            onTrustOsCa={onTrustOsCa}
+            tcpRunning={tcpRunning}
+            udpRunning={udpRunning}
+            mobileState={mobileState}
+            onToggleMobileCapture={onToggleMobileCapture}
+            onReinstallMobileCa={onReinstallMobileCa}
+            onToggleMobilePower={onToggleMobilePower}
+            onToggleMobileQuicFallback={onToggleMobileQuicFallback}
+            trafficFilter={trafficFilter}
+            trafficProcesses={trafficProcesses}
+            mobileTrafficCount={mobileTrafficCount}
+            onTrackMobileOnly={onTrackMobileOnly}
+            onTrackProcess={onTrackProcess}
+            onToggleTrackChildren={onToggleTrackChildren}
+            onClearTrafficFilter={onClearTrafficFilter}
+            onSelectTool={onSelectTool}
+            onNotifyError={onCaptureNotifyError}
+          />
           {projectSession && onSaveProject && (
             <ProjectSaveBar session={projectSession} saving={savingProject} onSave={onSaveProject} />
           )}
@@ -548,7 +637,7 @@ export function WorkbenchShell({
 
         {/* Top-Right Action Icons + Integrated OS Window Controls */}
         <div className="flex items-center shrink-0">
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
           <Button
             variant="ghost"
             size="icon"
@@ -613,6 +702,72 @@ export function WorkbenchShell({
         </div>
       </header>
 
+      {/* Actionable browser TLS cert-rejection recovery banner (only shown on real rejection) */}
+      {browserTlsRejection && (
+        <div
+          role="alert"
+          data-testid="browser-tls-rejection-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--warn-fg)]/30 bg-[var(--warn-bg)] px-3 py-1.5 text-xs text-[var(--warn-fg)]"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate font-medium">
+              {t("header.browserTlsRejectedTitle", {
+                proc: browserTlsRejection.clientProcess ?? "Browser",
+                pid: browserTlsRejection.clientPid != null ? String(browserTlsRejection.clientPid) : "?",
+                host: browserTlsRejection.host,
+                alert: browserTlsRejection.alert ?? "cert_rejected",
+              })}
+            </span>
+            <span className="hidden xl:inline truncate text-[11px] opacity-90">
+              {browserTlsRejection.caTrustedInOs
+                ? t("header.browserTlsStaleCacheHint")
+                : t("header.browserTlsUntrustedHint")}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {browserTlsRejection.caTrustedInOs ? (
+              onReapplyOsCaTrust && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={reapplyingCaTrust}
+                  onClick={() => void onReapplyOsCaTrust()}
+                  className="h-6 border-[var(--warn-fg)]/40 bg-background/80 px-2 text-xs text-foreground hover:bg-background"
+                >
+                  {reapplyingCaTrust
+                    ? t("header.browserTlsReapplying")
+                    : t("header.browserTlsReapplyBtn")}
+                </Button>
+              )
+            ) : (
+              onTrustOsCa && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => void onTrustOsCa()}
+                  className="h-6 border-[var(--warn-fg)]/40 bg-background/80 px-2 text-xs text-foreground hover:bg-background"
+                >
+                  {t("header.caUntrustedLabel")}
+                </Button>
+              )
+            )}
+            {onDismissBrowserTlsRejection && (
+              <button
+                type="button"
+                aria-label={t("common.close")}
+                onClick={onDismissBrowserTlsRejection}
+                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-black/10 dark:hover:bg-white/10"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Optional Top Horizontal Tool Bar when toolTabsMode is text-icon, text, or icon */}
       {!isVerticalMode && (
         <div className="rs-scrollbar-slim flex h-9 shrink-0 items-center bg-sidebar px-2 overflow-x-auto">
@@ -651,8 +806,8 @@ export function WorkbenchShell({
                     "relative shrink-0 gap-1.5 rounded-sm text-xs transition-colors",
                     isIconOnly ? "h-7 w-8 px-0" : "h-7 px-2.5",
                     active
-                      ? "bg-background text-foreground font-semibold shadow-2xs ring-1 ring-border/80"
-                      : "text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                      ? "bg-raised text-foreground font-semibold shadow-control ring-1 ring-pane-line"
+                      : "text-sidebar-foreground/90 hover:bg-sidebar-accent hover:text-sidebar-foreground",
                   )}
                 >
                   {!isTextOnly && (
@@ -684,97 +839,104 @@ export function WorkbenchShell({
       {/* 2. Body: Left Collapsible Sidebar (in Vertical mode) + Main Tool Workspace */}
       <div className="flex flex-1 min-h-0 overflow-hidden">
         {isVerticalMode && (
-          <aside
-            aria-label={t("settings.toolTabs")}
-            onMouseEnter={() => setHovered(true)}
-            onMouseLeave={() => setHovered(false)}
-            className={cn(
-              "flex shrink-0 flex-col justify-between overflow-hidden bg-sidebar py-1.5 transition-[width] duration-150 ease-out",
-              sidebarWidthClass,
-            )}
-          >
-            <nav
-              className="rs-tool-tabs flex flex-col gap-0.5"
-              ref={toolTabs}
-              role="tablist"
-              aria-orientation="vertical"
+          <div className={cn("relative shrink-0", baseCompact ? "w-12" : "w-44")}>
+            <aside
               aria-label={t("settings.toolTabs")}
-              onKeyDown={(e) => handleNavKeyDown(e, "vertical")}
+              onMouseEnter={() => setHovered(true)}
+              onMouseLeave={() => setHovered(false)}
+              className={cn(
+                "absolute inset-y-0 left-0 z-30 flex flex-col justify-between overflow-hidden bg-sidebar py-1 transition-[width,box-shadow] duration-150 ease-out",
+                sidebarWidthClass,
+                hoverExpanded && "rounded-r-lg border-r border-pane-line shadow-floating",
+              )}
             >
-              {NAV_ITEMS.map((item) => {
-                const label = t(item.labelKey);
-                const active = activeTool === item.id;
-                const live = toolIsLive(item.id);
-                const showDot =
-                  live ||
-                  (item.id === "proxy" && proxyStatus.interceptEnabled) ||
-                  Boolean(unreadTools[item.id]);
-
-                return (
-                  <Button
-                    key={item.id}
-                    type="button"
-                    role="tab"
-                    tabIndex={active ? 0 : -1}
-                    variant="ghost"
-                    size="default"
-                    aria-selected={active}
-                    aria-label={isCompact ? label : undefined}
-                    title={isCompact ? label : undefined}
-                    onClick={() => onSelectTool(item.id)}
-                    className={cn(
-                      "relative h-8 w-full justify-start gap-2.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-                      isCompact && "justify-center px-0",
-                      active
-                        ? "bg-background text-foreground font-semibold shadow-2xs ring-1 ring-border/80 hover:bg-background"
-                        : "text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-foreground",
-                    )}
-                  >
-                    <span className={cn("shrink-0", active ? "text-foreground" : "text-muted-foreground")}>
-                      {item.icon}
-                    </span>
-                    {!isCompact && <span className="truncate">{label}</span>}
-                    {showDot && (
-                      <>
-                        <span
-                          className={cn(
-                            "h-1.5 w-1.5 rounded-full shrink-0",
-                            live ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
-                            isCompact ? "absolute right-1.5 top-1.5" : "ml-auto",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span className="sr-only">{t("tabs.activeIndicator")}</span>
-                      </>
-                    )}
-                  </Button>
-                );
-              })}
-            </nav>
-
-            {/* Bottom-left sidebar collapse button */}
-            <div className={cn("pt-1", isCompact ? "flex justify-center" : "px-0.5")}>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={() => setCollapsed((c) => !c)}
-                aria-label={baseCompact ? t("shell.expandSidebar") : t("shell.collapseSidebar")}
-                title={baseCompact ? t("shell.expandSidebar") : t("shell.collapseSidebar")}
+              <nav
+                className="rs-tool-tabs rs-scrollbar-slim -mx-1 flex min-h-0 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1"
+                ref={toolTabs}
+                role="tablist"
+                aria-orientation="vertical"
+                aria-label={t("settings.toolTabs")}
+                onKeyDown={(e) => handleNavKeyDown(e, "vertical")}
               >
-                {baseCompact ? (
-                  <PanelLeftOpen className="h-4 w-4" />
-                ) : (
-                  <PanelLeftClose className="h-4 w-4" />
-                )}
-              </Button>
-            </div>
-          </aside>
+                {NAV_ITEMS.map((item) => {
+                  const label = t(item.labelKey);
+                  const active = activeTool === item.id;
+                  const live = toolIsLive(item.id);
+                  const showDot =
+                    live ||
+                    (item.id === "proxy" && proxyStatus.interceptEnabled) ||
+                    Boolean(unreadTools[item.id]);
+
+                  return (
+                    <Button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      tabIndex={active ? 0 : -1}
+                      variant="ghost"
+                      size="default"
+                      aria-selected={active}
+                      aria-label={isCompact ? label : undefined}
+                      title={isCompact ? label : undefined}
+                      onClick={() => onSelectTool(item.id)}
+                      className={cn(
+                        "relative h-8 w-full shrink-0 justify-start gap-2.5 rounded-md px-2.5 text-[0.8125rem] font-medium transition-colors [&_svg]:size-4",
+                        (item.id === "proxy" || item.id === "repeater" || item.id === "logger") && "rs-nav-break",
+                        isCompact && "justify-center px-0",
+                        active
+                          ? "bg-raised text-foreground font-semibold shadow-control ring-1 ring-pane-line hover:bg-background"
+                          : "text-sidebar-foreground/90 hover:bg-sidebar-accent hover:text-sidebar-foreground",
+                      )}
+                    >
+                      <span className={cn("shrink-0", active ? "text-foreground" : "text-muted-foreground")}>
+                        {item.icon}
+                      </span>
+                      {!isCompact && <span className="truncate">{label}</span>}
+                      {showDot && (
+                        <>
+                          <span
+                            className={cn(
+                              "h-1.5 w-1.5 rounded-full shrink-0",
+                              live ? "bg-[var(--ok-fg)]" : "bg-foreground/65",
+                              isCompact ? "absolute right-1.5 top-1.5" : "ml-auto",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="sr-only">{t("tabs.activeIndicator")}</span>
+                        </>
+                      )}
+                    </Button>
+                  );
+                })}
+              </nav>
+
+              {/* Bottom-left sidebar collapse button */}
+              <div className={cn("pt-1", isCompact ? "flex justify-center" : "px-0.5")}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => {
+                    setHovered(false);
+                    setCollapsed((c) => !c);
+                  }}
+                  aria-label={baseCompact ? t("shell.expandSidebar") : t("shell.collapseSidebar")}
+                  title={baseCompact ? t("shell.expandSidebar") : t("shell.collapseSidebar")}
+                >
+                  {baseCompact ? (
+                    <PanelLeftOpen className="h-4 w-4" />
+                  ) : (
+                    <PanelLeftClose className="h-4 w-4" />
+                  )}
+                </Button>
+              </div>
+            </aside>
+          </div>
         )}
 
         {/* Floating Inset Workspace Card + Optional Resizable Bottom Drawer */}
-        <div className={cn("flex flex-1 min-w-0 min-h-0 pb-1 pr-2", !isVerticalMode && "pl-2")}>
-          <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-xl border border-border bg-background shadow-2xs">
-            <main id="main-content" tabIndex={-1} className="flex-1 min-h-0 overflow-hidden outline-none">
+        <div className={cn("flex flex-1 min-w-0 min-h-0 pb-0.5 pr-2", !isVerticalMode && "pl-2")}>
+          <div className="flex flex-1 flex-col min-w-0 min-h-0 overflow-hidden rounded-lg border border-frame-line bg-background shadow-panel">
+            <main id="main-content" tabIndex={-1} className="flex flex-1 flex-col min-h-0 overflow-hidden outline-none">
               <React.Suspense fallback={
                 <div role="status" className="grid h-full place-items-center text-sm text-muted-foreground">
                   {t("common.loading")}
@@ -788,7 +950,7 @@ export function WorkbenchShell({
             <section
               aria-label={drawer === "events" ? t("shell.eventLog") : t("shell.allIssues")}
               style={{ height: `${drawerHeight}px` }}
-              className="flex shrink-0 flex-col border-t border-border bg-card min-h-[144px]"
+              className="flex shrink-0 flex-col border-t border-frame-line bg-card min-h-[144px] shadow-[0_-3px_10px_var(--shadow-soft)]"
             >
               {/* Drag & keyboard resize handle */}
               <div
@@ -815,13 +977,13 @@ export function WorkbenchShell({
                     setDrawerHeight(440);
                   }
                 }}
-                className="h-1 w-full shrink-0 cursor-row-resize bg-transparent hover:bg-ring/30 focus-visible:bg-ring focus-visible:outline-none transition-colors"
+                className="relative h-1 w-full shrink-0 cursor-row-resize bg-chrome after:absolute after:inset-y-0 after:left-1/2 after:w-8 after:-translate-x-1/2 after:rounded-full after:bg-control hover:bg-ring/30 focus-visible:bg-ring focus-visible:outline-none transition-colors"
               />
 
               {drawer === "events" ? (
                 <>
                   {/* Event log top filter strip */}
-                    <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3 py-1.5">
+                    <div className="rs-toolbar justify-between">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="mr-1 text-xs font-medium text-muted-foreground">
                         {t("eventLog.filter")}
@@ -836,7 +998,7 @@ export function WorkbenchShell({
                             size="xs"
                             aria-pressed={active}
                             onClick={() => toggleEventLevel(level)}
-                            className="rounded-full px-2.5 text-xs"
+                            className="rounded-sm px-2 text-xs"
                           >
                             {t(EVENT_LEVEL_KEYS[level])}
                           </Button>
@@ -976,7 +1138,7 @@ export function WorkbenchShell({
                 </>
               ) : (
                 <>
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3 py-1.5">
+                  <div className="rs-pane-header py-1.5">
                     <span className="text-xs font-semibold text-foreground">
                       {t("shell.allIssues")}
                     </span>
@@ -1077,7 +1239,7 @@ export function WorkbenchShell({
       </div>
 
       {/* 3. VS Code-style Seamless Bottom Monitoring Status Bar (28px) */}
-      <footer className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-sidebar px-2.5 text-xs text-muted-foreground">
+      <footer className="rs-statusbar flex h-[var(--status-height)] shrink-0 items-center justify-between gap-2 bg-sidebar px-2 text-xs text-muted-foreground tabular-nums">
         <div className="flex min-w-0 items-center gap-1">
           <Button
             type="button"
@@ -1092,10 +1254,11 @@ export function WorkbenchShell({
                 : "text-foreground/85 hover:bg-sidebar-accent/60",
             )}
           >
+            <ScrollText aria-hidden="true" />
             <span>{t("shell.eventLog")}</span>
             {visibleAlerts.length > 0 && (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                ({visibleAlerts.length})
+              <span className="rs-counter">
+                {visibleAlerts.length}
               </span>
             )}
           </Button>
@@ -1112,10 +1275,11 @@ export function WorkbenchShell({
                 : "text-foreground/85 hover:bg-sidebar-accent/60",
             )}
           >
+            <AlertCircle aria-hidden="true" />
             <span>{t("shell.allIssues")}</span>
             {issues.length > 0 && (
-              <span className="text-xs text-muted-foreground tabular-nums">
-                ({issues.length})
+              <span className="rs-counter">
+                {issues.length}
               </span>
             )}
           </Button>
@@ -1207,7 +1371,7 @@ export function WorkbenchShell({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="hidden lg:flex items-center gap-2 whitespace-nowrap">
           <Info className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
           <span className="text-xs text-foreground tabular-nums">
             {t("shell.memoryStatus", {
@@ -1216,7 +1380,7 @@ export function WorkbenchShell({
             })}
           </span>
           <div
-            className="h-2 w-12 overflow-hidden rounded-full bg-secondary border border-border"
+            className="h-1.5 w-14 overflow-hidden rounded-full bg-frame-line"
             role="progressbar"
             aria-label={t("shell.memoryUsage")}
             aria-valuenow={Math.round(memory.fraction * 100)}

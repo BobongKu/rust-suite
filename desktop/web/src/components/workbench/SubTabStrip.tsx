@@ -15,9 +15,7 @@ export interface ToolHeaderProps {
 }
 
 /**
- * Unified 40px workspace header used by single-surface tools (Logger, Organizer,
- * Comparer, Collaborator) so every one of the 12 tabs shares identical top chrome
- * height, surface tone, border rhythm, and control alignment.
+ * Shared workspace header for tools with a single surface.
  */
 export function ToolHeader({
   title,
@@ -30,9 +28,9 @@ export function ToolHeader({
   const { t } = useI18n();
   const resolvedSettingsLabel = settingsLabel ?? t("shell.openSettings");
   return (
-    <div className="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border bg-[var(--chrome)] px-3">
+    <div className="rs-toolbar justify-between">
       <div className="flex min-w-0 items-center gap-2">
-        <h2 className="truncate text-xs font-semibold tracking-tight text-foreground">
+        <h2 className="shrink-0 truncate text-[0.8125rem] font-semibold tracking-tight text-foreground">
           {title}
         </h2>
         {badge}
@@ -43,7 +41,7 @@ export function ToolHeader({
           </>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {rightSlot}
         {onOpenSettings && (
           <Button
@@ -126,12 +124,12 @@ export function SubTabStrip({
 
   return (
     <div className={cn(
-      "flex shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-3",
+      "flex shrink-0 items-center justify-between border-b border-pane-line bg-chrome px-3",
       wrap ? "min-h-10 flex-wrap gap-x-2" : "h-10 gap-2",
     )}>
       <div
         className={cn(
-          "rs-subtabs rs-scrollbar-slim flex min-w-0 items-center gap-x-1",
+          "rs-subtabs rs-scrollbar-slim -ml-1 flex min-w-0 items-center gap-x-0.5",
           wrap ? "flex-wrap" : "h-full overflow-x-auto",
         )}
         role="tablist"
@@ -149,7 +147,7 @@ export function SubTabStrip({
               aria-selected={active}
               onClick={() => onSelect(tab.id)}
               className={cn(
-                "relative inline-flex shrink-0 items-center gap-1.5 px-2.5 text-xs whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                "relative inline-flex shrink-0 items-center gap-1.5 px-3 text-[0.8125rem] whitespace-nowrap transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                 wrap ? "h-[calc(2.5rem-1px)]" : "h-full",
                 active
                   ? "font-semibold text-foreground"
@@ -172,7 +170,7 @@ export function SubTabStrip({
               {active && (
                 <span
                   aria-hidden="true"
-                  className="absolute inset-x-1.5 bottom-0 h-0.5 rounded-full bg-[var(--tab-indicator)]"
+                  className="absolute inset-x-2 bottom-0 h-0.5 rounded-full bg-[var(--tab-indicator)]"
                 />
               )}
             </button>
@@ -326,9 +324,9 @@ export function DynamicTabStrip({
               <div
                 key={tab.id}
                 className={cn(
-                  "group relative inline-flex h-7 items-center rounded-md border text-xs whitespace-nowrap transition-colors",
+                  "group relative inline-flex h-7 shrink-0 items-center rounded-sm border text-xs whitespace-nowrap transition-colors",
                   active
-                    ? "border-border bg-background font-semibold text-foreground shadow-2xs"
+                    ? "border-control bg-raised font-semibold text-foreground shadow-control"
                     : "border-transparent bg-transparent font-medium text-muted-foreground hover:bg-accent/70 hover:text-foreground",
                 )}
               >
@@ -431,7 +429,7 @@ export function DynamicTabStrip({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t("tabs.filterPlaceholder")}
             aria-label={t("tabs.searchTabs")}
-            className="h-6 w-36 bg-background px-2 text-xs"
+            className="h-7 w-36 bg-background px-2 text-xs"
           />
         )}
         <Button

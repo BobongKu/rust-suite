@@ -19,7 +19,7 @@ function Choices<T extends string>({ value, onChange, choices, mono, inspector, 
 }) {
   return (
     <div role="group" aria-label={label} className={cn(
-      "inline-flex flex-wrap items-center rounded-md border border-border p-0.5",
+      "inline-flex flex-wrap items-center rounded-md border border-pane-line p-px",
       inspector ? "bg-muted" : "bg-[var(--chrome)]",
     )}>
       {choices.map(([id, name]) => (
@@ -27,7 +27,7 @@ function Choices<T extends string>({ value, onChange, choices, mono, inspector, 
           className={cn(
             "h-6 cursor-pointer rounded-sm px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             mono ? "font-mono" : "tabular-nums",
-            value === id ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+            value === id ? "bg-raised text-foreground font-semibold shadow-control" : "text-muted-foreground hover:text-foreground",
           )}>
           {name}
         </button>
@@ -53,9 +53,9 @@ export function TransportHistoryToolbar<T extends string>({ search, onSearch, pl
 }) {
   const { t } = useI18n();
   return (
-    <div className="flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
+    <div className="rs-toolbar justify-between">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative w-64 max-w-full">
+        <div className="relative w-56 max-w-full">
           <Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input type="search" value={search} onChange={e => onSearch(e.target.value)} placeholder={placeholder}
             aria-label={t("common.search")} className="h-7 pl-8 text-xs" />
@@ -84,8 +84,8 @@ export function TransportHistoryEmpty({ children, onOpen, onDemo, demoBusy, repe
 }) {
   const { t } = useI18n();
   return (
-    <div className="flex h-full items-center justify-center overflow-y-auto px-6 py-8">
-      <div className="w-full max-w-lg space-y-5 rounded-lg border border-border bg-card p-6">
+    <div className="flex h-full overflow-y-auto bg-chrome/40 p-5">
+      <div className="m-auto w-full max-w-lg space-y-4 rounded-lg border border-pane-line bg-card p-5 shadow-panel">
         {children}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4 text-xs">
           <div className="flex flex-wrap items-center gap-1">

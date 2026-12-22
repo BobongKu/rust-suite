@@ -227,7 +227,7 @@ export function TransportRepeater({
   }, [stackOnNarrow]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex min-h-10 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
+      <div className="rs-toolbar justify-between">
         <div className="flex flex-wrap items-center gap-2">{target}</div>
         {builders}
       </div>
@@ -239,7 +239,7 @@ export function TransportRepeater({
           <ResizableHandle aria-label={t("tcp.repeaterResponse")} />
           <ResizablePanel defaultSize={50} minSize={30}>
             <div className="flex h-full min-h-0 flex-col bg-background">
-              <div className="flex h-9 shrink-0 items-center justify-between gap-2 overflow-x-auto border-b border-border bg-[var(--chrome)] px-3">
+              <div className="rs-pane-header overflow-x-auto">
                 <div className="flex shrink-0 items-center gap-2 text-xs">
                   <span className="font-semibold text-foreground">{t("tcp.repeaterResponse")}</span>
                   {responseSummary && <span className="font-mono text-muted-foreground tabular-nums">{responseSummary}</span>}
@@ -254,7 +254,7 @@ export function TransportRepeater({
                     </div>
                   </div>
                 ) : emptyMessage ? (
-                  <div role="status" className="flex h-full items-center justify-center px-6 text-center text-xs text-muted-foreground">
+                  <div role="status" className="rs-empty h-full">
                     {emptyMessage}
                   </div>
                 ) : children}

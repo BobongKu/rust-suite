@@ -1,21 +1,18 @@
+import { methodPillClass, renderStatusPill } from "@/components/workbench/HttpIndicators";
+import { HistoryMenuItems } from "@/components/workbench/HistoryMenuItems";
+import { HistoryFilter } from "@/components/workbench/HistoryFilter";
 import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import * as ContextMenuPrimitive from "@radix-ui/react-context-menu";
 import * as PopoverPrimitive from "@radix-ui/react-popover";
 import {
   Check,
-  ChevronRight,
   Copy,
   Download,
-  ExternalLink,
   Filter,
-  Globe,
   Link2,
   MoreVertical,
-  Palette,
   RotateCcw,
-  Search,
-  Send,
   Shield,
   StickyNote,
   Target,
@@ -69,12 +66,10 @@ import type { MessageContextActions } from "@/components/workbench/MessageViewer
 import {
   DEFAULT_LOGGER_CAPTURE_FILTER,
   DEFAULT_LOGGER_VIEW_FILTER,
-  HIGHLIGHT_OPTIONS,
   HttpFilterDialog,
   applyHttpFilter,
   filterToLoggerConfig,
   loggerConfigToFilter,
-  summarizeCaptureFilter,
   summarizeHttpFilter,
   type HttpFilterState,
 } from "@/components/workbench/HttpFilterDialog";
@@ -86,10 +81,7 @@ import {
   useRustBodySearch,
 } from "@/lib/entryDetailCache";
 import type { HighlightColor, HttpEntry } from "@/bridge/types";
-
-type RowContextActions = MessageContextActions & {
-  onSendToSequencer?: () => void;
-};
+import { isMobileHttpEntry } from "@/lib/mobileTraffic";
 
 interface LoggerViewProps {
   entries: HttpEntry[];
@@ -99,6 +91,8 @@ interface LoggerViewProps {
   onUpdateNote?: (id: number, notes: string) => void;
   onSetHighlight?: (id: number, color: HighlightColor | null) => void;
   onDeleteItem?: (id: number) => void;
+  trackedPids?: ReadonlySet<number> | null;
+  mobileOnly?: boolean;
 }
 
 type LoggerColumnKey =
@@ -152,12 +146,6 @@ interface NoteDialogDraft {
   notes: string;
 }
 
-const SUB_TRIGGER_CLASS =
-  "relative flex cursor-pointer select-none items-center justify-between gap-2 rounded-sm px-2 py-1.5 text-xs outline-none focus:bg-accent focus:text-accent-foreground data-[state=open]:bg-accent data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-3.5";
-
-const SUB_CONTENT_CLASS =
-  "z-50 min-w-[11rem] overflow-hidden rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md";
-
 function buildFullUrl(entry: HttpEntry): string {
   if (/^https?:\/\//i.test(entry.url)) return entry.url;
   const base = entry.host.replace(/\/$/, "");
@@ -189,35 +177,6 @@ function saveHttpItemToFile(entry: HttpEntry) {
   URL.revokeObjectURL(url);
 }
 
-function methodPillClass(method: string): string {
-  switch (method.toUpperCase()) {
-    case "GET":
-      return "rs-method-pill rs-method-get";
-    case "POST":
-      return "rs-method-pill rs-method-post";
-    case "PUT":
-      return "rs-method-pill rs-method-put";
-    case "PATCH":
-      return "rs-method-pill rs-method-patch";
-    case "DELETE":
-      return "rs-method-pill rs-method-delete";
-    default:
-      return "rs-method-pill rs-method-other";
-  }
-}
-
-function renderStatusPill(statusCode: number) {
-  if (!statusCode) {
-    return <span className="text-muted-foreground">-</span>;
-  }
-  let tone = "text-muted-foreground";
-  if (statusCode >= 500) tone = "rs-status-5xx";
-  else if (statusCode >= 400) tone = "rs-status-4xx";
-  else if (statusCode >= 300) tone = "rs-status-3xx";
-  else if (statusCode >= 200) tone = "rs-status-2xx";
-  return <span className={cn("rs-status-pill", tone)}>{statusCode}</span>;
-}
-
 function getRowHighlightStyle(
   highlight: HighlightColor | null | undefined,
   selected: boolean,
@@ -235,6 +194,8 @@ export function LoggerView({
   onUpdateNote,
   onSetHighlight,
   onDeleteItem,
+  trackedPids,
+  mobileOnly = false,
 }: LoggerViewProps) {
   const { t } = useI18n();
   const [loggingOn, setLoggingOn] = React.useState(true);
@@ -367,12 +328,16 @@ export function LoggerView({
   const quickBodyMatchIds = useRustBodySearch(query, false, false, entriesRevKey);
 
   const filtered = React.useMemo(() => {
-    const base = applyHttpFilter(
+    const dialogBase = applyHttpFilter(
       activeEntries,
       viewFilter,
       undefined,
       filterBodyMatchIds,
     );
+    const pidBase = trackedPids
+      ? dialogBase.filter((e) => e.clientPid != null && trackedPids.has(e.clientPid))
+      : dialogBase;
+    const base = mobileOnly ? pidBase.filter(isMobileHttpEntry) : pidBase;
     const q = query.trim().toLowerCase();
     if (!q) return base;
     return base.filter(
@@ -382,7 +347,7 @@ export function LoggerView({
           .toLowerCase()
           .includes(q),
     );
-  }, [activeEntries, viewFilter, filterBodyMatchIds, query, quickBodyMatchIds]);
+  }, [activeEntries, viewFilter, trackedPids, mobileOnly, filterBodyMatchIds, query, quickBodyMatchIds]);
 
   const loggerScrollRef = React.useRef<HTMLDivElement | null>(null);
   const loggerVirtualizer = useVirtualizer({
@@ -520,13 +485,13 @@ export function LoggerView({
   };
 
   const captureSummary = React.useMemo(
-    () => summarizeCaptureFilter(captureFilter),
-    [captureFilter],
+    () => summarizeHttpFilter(captureFilter, "logger-capture", t),
+    [captureFilter, t],
   );
 
   const viewSummary = React.useMemo(
-    () => summarizeHttpFilter(viewFilter, "logger-view"),
-    [viewFilter],
+    () => summarizeHttpFilter(viewFilter, "logger-view", t),
+    [viewFilter, t],
   );
 
   return (
@@ -534,23 +499,11 @@ export function LoggerView({
       {/* Unified 40px ToolHeader matching all 10 workbench tools */}
       <ToolHeader
         title={t("nav.logger")}
-        badge={
-          <Badge variant="outline" className="gap-1.5 rounded-full bg-background font-mono text-xs tabular-nums">
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full shrink-0",
-                loggingOn ? "bg-[var(--ok-fg)]" : "bg-muted-foreground",
-              )}
-              aria-hidden="true"
-            />
-            {filtered.length} / {activeEntries.length}
-          </Badge>
-        }
         leftSlot={
           <Button
             type="button"
             variant="outline"
-            size="xs"
+            size="sm"
             onClick={() => setCaptureDialogOpen(true)}
             title={`${t("logger.captureFilter")}: ${captureSummary}`}
             className="flex-1 min-w-0 max-w-2xl justify-start gap-1.5 bg-background font-normal text-foreground"
@@ -576,32 +529,16 @@ export function LoggerView({
       />
 
       {/* Unified Filter & Search sub-bar matching Proxy & Target */}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border bg-[var(--chrome)]/50 px-3">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setViewDialogOpen(true)}
-          title={`${t("logger.viewFilter")}: ${viewSummary}`}
-          className="flex-1 min-w-0 justify-start gap-2 bg-background font-normal text-foreground"
-        >
-          <Filter className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="truncate">
-            {t("logger.viewFilter")}: {viewSummary}
-          </span>
-        </Button>
-
-        <div className="relative w-56 shrink-0">
-          <Input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t("common.search")}
-            aria-label={t("common.search")}
-            className="bg-background pr-7"
-          />
-          <Search className="pointer-events-none absolute right-2 top-1.5 h-3.5 w-3.5 text-muted-foreground" />
-        </div>
+      <div className="rs-toolbar">
+        <HistoryFilter
+          label={t("logger.viewFilter")}
+          summary={viewSummary}
+          visible={filtered.length}
+          total={activeEntries.length}
+          search={query}
+          onSearch={setQuery}
+          onEdit={() => setViewDialogOpen(true)}
+        />
 
         <PopoverPrimitive.Root>
           <PopoverPrimitive.Trigger asChild>
@@ -618,7 +555,7 @@ export function LoggerView({
             <PopoverPrimitive.Content
               align="end"
               sideOffset={6}
-              className="z-50 w-64 rounded-md border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
+              className="z-50 max-h-[var(--radix-popover-content-available-height)] w-72 overflow-y-auto overscroll-contain rounded-lg border border-frame-line bg-popover p-3 text-xs text-popover-foreground shadow-floating"
             >
               <div className="flex items-center justify-between border-b border-border pb-2 mb-2">
                 <span className="font-semibold text-foreground">
@@ -688,7 +625,7 @@ export function LoggerView({
         <ResizablePanel defaultSize={42} minSize={18}>
           <div
             ref={loggerScrollRef}
-            className="h-full overflow-auto scroll-pt-8"
+            className="rs-grid-scroll h-full overflow-auto overscroll-contain"
           >
             <DataGridTable grid={loggerGrid}>
               <thead>
@@ -740,7 +677,7 @@ export function LoggerView({
                       className="px-4 py-10 text-center text-muted-foreground"
                     >
                       {activeEntries.length === 0 ? (
-                        <div className="flex flex-col items-center gap-2.5">
+                        <div className="rs-empty">
                           <div className="space-y-1">
                             <p className="text-sm font-semibold text-foreground">
                               {t("logger.emptyTitle")}
@@ -806,18 +743,21 @@ export function LoggerView({
                         const sel = active?.id === e.id;
                         const rowActions = makeContextActions(
                           e,
-                        ) as RowContextActions;
+                        );
                         const fullUrl = buildFullUrl(e);
                         const startTimerMs = e.startResponseMs ?? e.responseTimeMs;
                         return (
                           <ContextMenu key={e.id}>
                             <ContextMenuTrigger asChild>
                               <tr
+                                ref={loggerVirtualizer.measureElement}
+                                data-index={rowIdx}
                                 tabIndex={0}
                                 aria-selected={sel}
                                 onClick={() => setSelectedId(e.id)}
                                 onContextMenu={() => setSelectedId(e.id)}
                                 onKeyDown={(ev) => {
+                                  if (ev.target !== ev.currentTarget) return;
                                   if (ev.key === "Enter" || ev.key === " ") {
                                     ev.preventDefault();
                                     setSelectedId(e.id);
@@ -834,6 +774,11 @@ export function LoggerView({
                                       align: "auto",
                                     });
                                     setSelectedId(nextEntry.id);
+                                    requestAnimationFrame(() => {
+                                      loggerScrollRef.current
+                                        ?.querySelector<HTMLTableRowElement>(`tr[data-index="${nextIdx}"]`)
+                                        ?.focus({ preventScroll: true });
+                                    });
                                   }
                                 }}
                             data-selected={sel ? "true" : undefined}
@@ -994,133 +939,14 @@ export function LoggerView({
 
                           <ContextMenuSeparator />
 
-                          <ContextMenuItem
-                            disabled={!rowActions.onSendToIntruder}
-                            onClick={() => rowActions.onSendToIntruder?.()}
-                          >
-                            {t("common.sendToIntruder")}
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            disabled={!rowActions.onSendToRepeater}
-                            onClick={() => rowActions.onSendToRepeater?.()}
-                          >
-                            <Send /> {t("common.sendToRepeater")}
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            disabled={!rowActions.onSendToSequencer}
-                            onClick={() => rowActions.onSendToSequencer?.()}
-                          >
-                            {t("common.sendToSequencer")}
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            disabled={!rowActions.onSendToComparer}
-                            onClick={() => {
-                              void ensureEntryDetail(e).then((full) =>
-                                rowActions.onSendToComparer?.(full.requestRaw),
-                              );
-                            }}
-                          >
-                            {t("common.sendToComparer")} ({t("editor.request")})
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            disabled={
-                              !rowActions.onSendToComparer || !entryHasResponse(e)
-                            }
-                            onClick={() => {
-                              void ensureEntryDetail(e).then((full) =>
-                                rowActions.onSendToComparer?.(full.responseRaw),
-                              );
-                            }}
-                          >
-                            {t("common.sendToComparer")} ({t("editor.response")})
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            disabled={!rowActions.onSendToDecoder}
-                            onClick={() => {
-                              void ensureEntryDetail(e).then((full) =>
-                                rowActions.onSendToDecoder?.(full.requestRaw),
-                              );
-                            }}
-                          >
-                            {t("common.sendToDecoder")}
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            disabled={!rowActions.onSendToOrganizer}
-                            onClick={() => rowActions.onSendToOrganizer?.()}
-                          >
-                            {t("common.sendToOrganizer")}
-                          </ContextMenuItem>
-
-                          <ContextMenuSeparator />
-
-                          <ContextMenuItem
-                            disabled={!entryHasResponse(e)}
-                            onClick={() => handleOpenResponseInBrowser(e)}
-                          >
-                            <ExternalLink /> Open response in browser
-                          </ContextMenuItem>
-                          <ContextMenuItem
-                            onClick={() => handleRequestInBrowser(e)}
-                          >
-                            <Globe /> Request in browser
-                          </ContextMenuItem>
-
-                          <ContextMenuSeparator />
-
-                          <ContextMenuItem
-                            onClick={() =>
-                              setNoteDialog({
-                                entryId: e.id,
-                                url: fullUrl,
-                                notes: e.notes,
-                              })
-                            }
-                          >
-                            <StickyNote /> {t("proxy.addNotes")}
-                          </ContextMenuItem>
-
-                          <ContextMenuPrimitive.Sub>
-                            <ContextMenuPrimitive.SubTrigger
-                              className={SUB_TRIGGER_CLASS}
-                            >
-                              <span className="inline-flex items-center gap-2">
-                                <Palette className="h-3.5 w-3.5" />
-                                {t("proxy.highlight")}
-                              </span>
-                              <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                            </ContextMenuPrimitive.SubTrigger>
-                            <ContextMenuPrimitive.Portal>
-                              <ContextMenuPrimitive.SubContent
-                                className={SUB_CONTENT_CLASS}
-                              >
-                                {HIGHLIGHT_OPTIONS.map((opt) => (
-                                  <ContextMenuItem
-                                    key={opt.color}
-                                    onClick={() =>
-                                      handleSetHighlight(e.id, opt.color)
-                                    }
-                                  >
-                                    <span
-                                      className="h-3.5 w-3.5 shrink-0 rounded-xs border border-border"
-                                      style={{
-                                        backgroundColor: `var(--hl-${opt.color})`,
-                                      }}
-                                    />
-                                    <span>{opt.label}</span>
-                                    {e.highlight === opt.color && (
-                                      <Check className="ml-auto h-3.5 w-3.5" />
-                                    )}
-                                  </ContextMenuItem>
-                                ))}
-                                <ContextMenuSeparator />
-                                <ContextMenuItem
-                                  onClick={() => handleSetHighlight(e.id, null)}
-                                >
-                                  {t("common.clear")}
-                                </ContextMenuItem>
-                              </ContextMenuPrimitive.SubContent>
-                            </ContextMenuPrimitive.Portal>
-                          </ContextMenuPrimitive.Sub>
+                          <HistoryMenuItems
+                            entry={e}
+                            actions={rowActions}
+                            onOpenResponse={handleOpenResponseInBrowser}
+                            onRequest={handleRequestInBrowser}
+                            onEditNote={() => setNoteDialog({ entryId: e.id, url: fullUrl, notes: e.notes })}
+                            onHighlight={handleSetHighlight}
+                          />
 
                           <ContextMenuSeparator />
 

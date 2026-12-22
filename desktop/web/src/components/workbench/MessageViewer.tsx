@@ -1643,7 +1643,7 @@ export function MessageViewer({
     return (
       <div
         role="group"
-        aria-label="Message version"
+        aria-label={t("editor.versionLabel")}
         className="inline-flex items-center rounded-sm border border-border bg-secondary p-0.5 text-xs"
       >
         <button
@@ -1995,17 +1995,10 @@ export function MessageViewer({
                 ? parsedStructured.responseAttributes
                 : parsedStructured.attributes;
 
-    const emptyLabel =
-      tab === "body"
-        ? "body parameters"
-        : tab === "query"
-          ? "query parameters"
-          : tab;
-
     if (rows.length === 0) {
       return (
         <div className="flex h-full items-center justify-center p-4 text-xs text-muted-foreground">
-          No {emptyLabel} found in this message.
+          {t("inspector.emptyHere")}
         </div>
       );
     }
@@ -2341,7 +2334,7 @@ export function MessageViewer({
       />
 
       {/* Unified Pane Header (Title + Segmented View Tabs + Tools; wraps cleanly when narrow) */}
-      <div className="flex min-h-9 h-auto shrink-0 flex-wrap items-center justify-between gap-x-1.5 gap-y-1 border-b border-border bg-[var(--chrome)] px-2 py-1">
+      <div className="rs-pane-header flex-wrap gap-y-1 px-2 py-1">
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {!hideTitleBar && (
             <>
@@ -2353,7 +2346,7 @@ export function MessageViewer({
           )}
           {renderVariantToggle()}
           <div
-            className="rs-scrollbar-slim inline-flex max-w-full shrink-0 items-center overflow-x-auto rounded-md border border-border/70 bg-secondary/80 p-0.5"
+            className="rs-scrollbar-slim inline-flex max-w-full shrink-0 items-center overflow-x-auto rounded-md border border-pane-line bg-sidebar p-0.5"
             role="tablist"
             aria-label={t("editor.messageViews")}
             onKeyDown={handleModeTabKeyDown}
@@ -2372,9 +2365,9 @@ export function MessageViewer({
                   aria-selected={active}
                   onClick={() => setMode(m.id)}
                   className={cn(
-                    "inline-flex h-5 shrink-0 items-center rounded-sm px-1.5 text-xs cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-6 shrink-0 items-center rounded-sm px-2 text-xs cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     active
-                      ? "bg-background font-semibold text-foreground shadow-2xs ring-1 ring-border/70"
+                      ? "bg-raised font-semibold text-foreground shadow-control ring-1 ring-pane-line"
                       : "font-medium text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -2529,10 +2522,10 @@ export function MessageViewer({
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem disabled={!value} onClick={handleChangeMethod}>
-                    Change request method
+                    {t("editor.changeMethod")}
                   </DropdownMenuItem>
                   <DropdownMenuItem disabled={!value} onClick={handleChangeBodyEncoding}>
-                    Change body encoding
+                    {t("editor.changeEncoding")}
                   </DropdownMenuItem>
                   <DropdownMenuItem onClick={() => void handlePasteUrlAsRequest()}>
                     <ClipboardPaste /> {t("editor.pasteUrlAsRequest")}
@@ -2664,10 +2657,10 @@ export function MessageViewer({
             {effectiveEditable && !isResponse && (
               <>
                 <ContextMenuItem disabled={!value} onClick={handleChangeMethod}>
-                  Change request method
+                  {t("editor.changeMethod")}
                 </ContextMenuItem>
                 <ContextMenuItem disabled={!value} onClick={handleChangeBodyEncoding}>
-                  Change body encoding
+                  {t("editor.changeEncoding")}
                 </ContextMenuItem>
                 <ContextMenuItem onClick={() => void handlePasteUrlAsRequest()}>
                   <ClipboardPaste /> {t("editor.pasteUrlAsRequest")}
@@ -2829,13 +2822,13 @@ export function MessageViewer({
       )}
 
       {/* Search footer with Settings gear popover, Prev/Next, compact tabular match count, and Selection */}
-      <div className="flex min-h-8 h-auto shrink-0 flex-wrap items-center gap-1.5 border-t border-border bg-background/60 px-2 py-1">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1.5 border-t border-pane-line bg-chrome px-2 py-1">
         <PopoverPrimitive.Root>
           <PopoverPrimitive.Trigger asChild>
             <Button
               variant={caseSensitive || regexMode ? "secondary" : "ghost"}
               size="icon-xs"
-              aria-label="Search settings"
+              aria-label={t("editor.searchOptions")}
               title="Search settings"
             >
               <Settings className="h-3.5 w-3.5" />
@@ -2982,7 +2975,7 @@ export function MessageViewer({
           {onCharsetChange && (
             <Select value={effectiveCharsetValue} onValueChange={onCharsetChange}>
               <SelectTrigger
-                aria-label={`Character encoding for ${title}`}
+                aria-label={t("editor.charsetFor", { name: title })}
                 title="Message character encoding"
                 className="h-6 w-auto min-w-[68px] max-w-[136px] gap-1 bg-background px-2 py-0 font-mono text-xs"
               >

@@ -33,11 +33,15 @@ use crate::platform_proxy::{live_home_for_dotfiles, runtime_base_dir};
 use crate::AppState;
 
 use self::driver::{detect_default_outbound_interface, TunDriver};
+pub use self::stack::TunCaptureScope;
 use self::stack::{TunStack, TunStackConfig};
 
 const TUN_INSTALLED_KEY: &str = "tun.transparent.installed";
-// New sessions relay UDP on every port. Older helper configurations may explicitly block port 443.
-const DROP_UDP_443_BY_DEFAULT: bool = false;
+// Reject PC UDP:443 (QUIC / HTTP/3) with ICMPv4 Port Unreachable by default when capturing PC
+// traffic (All or Host scope) so desktop browsers (Chrome, Safari, Edge, Brave, Arc, Firefox)
+// fall back to TCP:443 and appear in Proxy History while logging PolicyDrop in UDP History.
+// Emulator QUIC fallback is controlled independently via Android iptables (`mobile_set_quic_fallback`).
+const DROP_UDP_443_BY_DEFAULT: bool = true;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +57,8 @@ pub struct TunStatusDto {
     pub install_summary: String,
     pub installed: bool,
     pub running: bool,
+    #[serde(default)]
+    pub capture_scope: TunCaptureScope,
     pub interface_name: Option<String>,
     pub outbound_interface: Option<String>,
     pub active_flows: usize,
@@ -79,6 +85,8 @@ struct TunHelperSessionConfig {
     bypass_hosts: Vec<String>,
     #[serde(default)]
     bypass_llm_apis: bool,
+    #[serde(default)]
+    capture_scope: TunCaptureScope,
     drop_quic_udp_443: bool,
 }
 
@@ -143,6 +151,7 @@ struct TunRuntimeInner {
     installed: bool,
     starting: bool,
     running: bool,
+    capture_scope: TunCaptureScope,
     session_id: u64,
     interface_name: Option<String>,
     outbound_interface: Option<String>,
@@ -247,6 +256,7 @@ pub fn current_tun_status(state: &AppState) -> TunStatusDto {
         install_summary: tun_install_summary().to_string(),
         installed: g.installed,
         running: g.running,
+        capture_scope: g.capture_scope,
         interface_name: g.interface_name.clone(),
         outbound_interface: g.outbound_interface.clone(),
         active_flows: g.active_flows,
@@ -357,15 +367,33 @@ pub fn sync_live_tun_bypass(state: &AppState) {
     let Some(writer) = active_control_writer(state) else { return };
     let (bypass_llm_apis, bypass_hosts) = build_tun_bypass_config(state);
     let port = crate::mcp::active_tun_listener(state).map(|addr| addr.port());
-    let epoch = state.tun.inner.lock().unwrap().history_epoch;
+    let (epoch, capture_scope) = {
+        let g = state.tun.inner.lock().unwrap();
+        (g.history_epoch, g.capture_scope)
+    };
     let msg = serde_json::json!({
         "cmd": "update_bypass",
         "proxyPort": port,
         "historyEpoch": epoch,
         "bypassLlmApis": bypass_llm_apis,
         "bypassHosts": bypass_hosts,
+        "captureScope": capture_scope,
     });
     send_control(writer, &msg);
+}
+
+pub fn set_tun_capture_scope(state: &AppState, capture_scope: TunCaptureScope) -> TunStatusDto {
+    let running = {
+        let mut g = state.tun.inner.lock().unwrap();
+        g.capture_scope = capture_scope;
+        g.running
+    };
+    if running {
+        crate::sync_effective_tls_passthrough(state);
+    }
+    let st = current_tun_status(state);
+    state.tun.emit_status(&st);
+    st
 }
 
 fn active_control_writer(state: &AppState) -> Option<Arc<TcpStream>> {
@@ -444,13 +472,22 @@ impl<'a> Drop for StartSessionGuard<'a> {
     }
 }
 
+#[allow(dead_code)]
 pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
+    start_tun_with_scope(state, None)
+}
+
+pub fn start_tun_with_scope(
+    state: &Arc<AppState>,
+    capture_scope: Option<TunCaptureScope>,
+) -> Result<TunStatusDto, String> {
     let operation = state.tun.lifecycle.lock().unwrap();
     let _start = state.tun.startup.try_lock()
         .map_err(|_| "A previous TUN startup is still finishing. Try again shortly.".to_string())?;
     if !tun_supported_on_platform() {
         return Err("Transparent TUN capture is not supported on this OS.".to_string());
     }
+    let requested_scope = capture_scope.unwrap_or(TunCaptureScope::All);
     let my_session_id = {
         let mut g = state.tun.inner.lock().unwrap();
         if !g.installed {
@@ -460,13 +497,21 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
             return Err("TUN is stopping. Try again after shutdown finishes.".to_string());
         }
         if g.running {
+            g.capture_scope = requested_scope;
             drop(g);
-            return Ok(current_tun_status(state));
+            if live_home_for_dotfiles(state).is_some() {
+                let _ = crate::platform_proxy::refresh_os_ca_trust(state);
+            }
+            sync_live_tun_bypass(state);
+            let st = current_tun_status(state);
+            state.tun.emit_status(&st);
+            return Ok(st);
         }
         if g.starting {
             return Err("Transparent TUN capture is already starting.".to_string());
         }
         g.starting = true;
+        g.capture_scope = requested_scope;
         g.last_heartbeat_ms = None;
         g.session_id = g.session_id.wrapping_add(1).max(1);
         g.session_id
@@ -541,6 +586,7 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
         outbound_iface_index: Some(outbound.index),
         bypass_hosts,
         bypass_llm_apis,
+        capture_scope: requested_scope,
         drop_quic_udp_443: DROP_UDP_443_BY_DEFAULT,
     };
     let base = runtime_base_dir(state);
@@ -563,6 +609,9 @@ pub fn start_tun(state: &Arc<AppState>) -> Result<TunStatusDto, String> {
 
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("Failed to resolve Rust Suite executable path: {}", e))?;
+
+    // Read-only OS CA trust refresh before launching TUN (never mutates Keychain).
+    let _ = crate::platform_proxy::refresh_os_ca_trust(state);
 
     // Clear stale auto-bypassed hosts before starting transparent capture
     crate::sync_effective_tls_passthrough(state);
@@ -847,7 +896,30 @@ fn receive_heartbeats(mut reader: BufReader<TcpStream>, state: &Arc<AppState>, s
                 g.dns_cached_hosts = hb.dns_cached;
                 g.bypassed_llm_flows = hb.bypassed_llm;
                 if hb.history_epoch == g.history_epoch {
-                    for row in hb.udp {
+                    let scope = g.capture_scope;
+                    for mut row in hb.udp {
+                        let is_emu = row
+                            .process
+                            .as_ref()
+                            .is_some_and(|p| crate::mobile::android::socket_map::is_emulator_host_process(&p.name));
+                        match scope {
+                            TunCaptureScope::All => {}
+                            TunCaptureScope::Host if is_emu => continue,
+                            TunCaptureScope::Mobile if !is_emu => continue,
+                            TunCaptureScope::Host | TunCaptureScope::Mobile => {}
+                        }
+                        if is_emu {
+                            if let (Some(rip), Some(rport)) = (row.remote_ip.as_deref(), row.remote_port) {
+                                if let Some((android_pid, android_name)) =
+                                    state.mobile.socket_tracker.resolve_udp_cached(rip, rport)
+                                {
+                                    row.process = Some(rustsuite_core::core::process_lookup::ClientProcess {
+                                        pid: android_pid,
+                                        name: format!("Android · {android_name}"),
+                                    });
+                                }
+                            }
+                        }
                         g.udp.push(row);
                     }
                 }
@@ -1287,6 +1359,8 @@ fn run_tun_helper(session_path: &Path) {
         },
         driver.mtu(),
     );
+    stack.set_capture_scope(cfg.capture_scope, &mut driver);
+    let mut current_scope = cfg.capture_scope;
 
     let mut last_heartbeat = Instant::now();
     let mut history_epoch = cfg.history_epoch;
@@ -1360,9 +1434,15 @@ fn run_tun_helper(session_path: &Path) {
                                                 .collect::<Vec<String>>()
                                         })
                                         .unwrap_or_default();
-                                    stack.update_bypass(
+                                    if let Some(scope_val) = v.get("captureScope") {
+                                        if let Ok(parsed_scope) = serde_json::from_value::<TunCaptureScope>(scope_val.clone()) {
+                                            current_scope = parsed_scope;
+                                        }
+                                    }
+                                    stack.update_capture_policy(
                                         bypass_llm_apis,
                                         bypass_hosts,
+                                        current_scope,
                                         &mut driver,
                                     );
                                 }
@@ -1538,11 +1618,22 @@ pub async fn tun_uninstall(state: State<'_, Arc<AppState>>) -> Result<TunStatusD
 }
 
 #[tauri::command]
-pub async fn tun_start(state: State<'_, Arc<AppState>>) -> Result<TunStatusDto, String> {
+pub async fn tun_start(
+    state: State<'_, Arc<AppState>>,
+    capture_scope: Option<TunCaptureScope>,
+) -> Result<TunStatusDto, String> {
     let st = Arc::clone(&state);
-    tauri::async_runtime::spawn_blocking(move || start_tun(&st))
+    tauri::async_runtime::spawn_blocking(move || start_tun_with_scope(&st, capture_scope))
         .await
         .map_err(|e| format!("TUN start task failed: {}", e))?
+}
+
+#[tauri::command]
+pub fn tun_set_capture_scope(
+    state: State<'_, Arc<AppState>>,
+    capture_scope: TunCaptureScope,
+) -> TunStatusDto {
+    set_tun_capture_scope(&state, capture_scope)
 }
 
 #[tauri::command]
@@ -1809,6 +1900,7 @@ mod tests {
             outbound_iface_index: Some(1),
             bypass_hosts: vec!["example.com:443".to_string()],
             bypass_llm_apis: true,
+            capture_scope: TunCaptureScope::All,
             drop_quic_udp_443: true,
         };
         let bytes = serde_json::to_vec(&cfg).unwrap();

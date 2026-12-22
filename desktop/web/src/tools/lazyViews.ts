@@ -7,6 +7,9 @@ export const ProxyView = lazy(() =>
 export const UdpView = lazy(() =>
   import("@/tools/UdpView").then(({ UdpView }) => ({ default: UdpView })),
 );
+export const MobileView = lazy(() =>
+  import("@/tools/MobileView").then(({ MobileView }) => ({ default: MobileView })),
+);
 
 export const TcpView = lazy(() =>
   import("@/tools/TcpView").then(({ TcpView }) => ({ default: TcpView })),

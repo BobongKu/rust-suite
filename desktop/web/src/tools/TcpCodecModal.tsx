@@ -579,9 +579,9 @@ export function TcpCodecModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[88vh] max-h-[840px] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0">
+      <DialogContent className="flex h-[90dvh] max-h-[54rem] w-[96vw] max-w-6xl flex-col gap-0 overflow-hidden p-0">
         {/* Modal Header */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-4 py-2.5 pr-10">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-pane-line bg-chrome px-5 py-3 pr-12">
           <div className="min-w-0">
             <DialogTitle className="flex items-center gap-2 text-sm font-semibold text-foreground">
               <KeyRound className="h-4 w-4 shrink-0 text-primary" />
@@ -591,7 +591,7 @@ export function TcpCodecModal({
               </span>
             </DialogTitle>
             <DialogDescription className="sr-only">
-              Configure per-listener TCP decryption pipeline, framing integrity, dynamic keys, or custom Rhai scripts.
+              {t("tcp.codecConfigHint")}
             </DialogDescription>
           </div>
 
@@ -605,7 +605,7 @@ export function TcpCodecModal({
                   className={cn(
                     "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     scopeMode === "listener"
-                      ? "bg-background text-foreground shadow-xs"
+                      ? "bg-raised text-foreground shadow-control"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -618,7 +618,7 @@ export function TcpCodecModal({
                   className={cn(
                     "h-6 rounded-sm px-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     scopeMode === "connection"
-                      ? "bg-background text-foreground shadow-xs"
+                      ? "bg-raised text-foreground shadow-control"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -690,7 +690,7 @@ export function TcpCodecModal({
         </div>
 
         {/* Main 2-Column Body */}
-        <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-[minmax(0,1.22fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
+        <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 divide-y divide-pane-line overflow-hidden lg:grid-cols-[minmax(0,1.22fr)_minmax(0,1fr)] lg:grid-rows-1 lg:divide-x lg:divide-y-0">
           {/* LEFT COLUMN: Configuration */}
           <div className="flex min-h-0 flex-col overflow-hidden bg-background">
             {scopeMode === "connection" && initialConnectionId ? (
@@ -847,7 +847,7 @@ export function TcpCodecModal({
             ) : (
               <>
                 {/* Top Enable + Quick Presets */}
-                <div className="shrink-0 space-y-2 border-b border-border bg-[var(--chrome)]/50 px-4 py-2.5">
+                <div className="max-h-[60%] shrink-0 space-y-2 overflow-y-auto border-b border-pane-line bg-chrome/50 px-4 py-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-foreground">
                       <Switch
@@ -929,7 +929,7 @@ export function TcpCodecModal({
                           className={cn(
                             "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             active
-                              ? "border-primary/40 bg-background text-foreground shadow-xs"
+                              ? "border-primary/40 bg-raised text-foreground shadow-control"
                               : "border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground",
                           )}
                         >
@@ -960,7 +960,7 @@ export function TcpCodecModal({
                           className={cn(
                             "h-6 rounded-sm px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             !draft.splitDirections
-                              ? "bg-background text-foreground shadow-xs"
+                              ? "bg-raised text-foreground shadow-control"
                               : "text-muted-foreground hover:text-foreground",
                           )}
                         >
@@ -975,7 +975,7 @@ export function TcpCodecModal({
                           className={cn(
                             "h-6 rounded-sm px-2.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                             draft.splitDirections
-                              ? "bg-background text-foreground shadow-xs"
+                              ? "bg-raised text-foreground shadow-control"
                               : "text-muted-foreground hover:text-foreground",
                           )}
                         >
@@ -998,7 +998,7 @@ export function TcpCodecModal({
                                 className={cn(
                                   "h-6 rounded-sm px-2.5 font-mono text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                                   dirFocus === d
-                                    ? "bg-background text-foreground shadow-xs"
+                                    ? "bg-raised text-foreground shadow-control"
                                     : "text-muted-foreground hover:text-foreground",
                                 )}
                               >
@@ -2224,7 +2224,7 @@ export function TcpCodecModal({
 
           {/* RIGHT COLUMN: Sticky Live Decrypt Test & Byte Map */}
           <div className="flex min-h-0 flex-col overflow-hidden bg-[var(--chrome)]/35">
-            <div className="shrink-0 space-y-2 border-b border-border bg-[var(--chrome)] px-4 py-2.5">
+            <div className="max-h-[60%] shrink-0 space-y-2 overflow-y-auto border-b border-pane-line bg-chrome px-4 py-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-foreground">
                   {t("tcp.codecLiveTest")}
@@ -2407,7 +2407,7 @@ export function TcpCodecModal({
                         className={cn(
                           "h-5 rounded-xs px-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           previewView === "text"
-                            ? "bg-background text-foreground shadow-xs"
+                            ? "bg-raised text-foreground shadow-control"
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >
@@ -2420,7 +2420,7 @@ export function TcpCodecModal({
                         className={cn(
                           "h-5 rounded-xs px-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                           previewView === "hex"
-                            ? "bg-background text-foreground shadow-xs"
+                            ? "bg-raised text-foreground shadow-control"
                             : "text-muted-foreground hover:text-foreground",
                         )}
                       >
@@ -2455,7 +2455,7 @@ export function TcpCodecModal({
           </div>
         )}
         {/* Footer */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-[var(--chrome)] px-4 py-2.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-pane-line bg-chrome px-5 py-3">
           <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-foreground">
             <Switch
               checked={redecryptHistory}

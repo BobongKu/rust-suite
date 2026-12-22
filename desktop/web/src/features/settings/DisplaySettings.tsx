@@ -53,17 +53,17 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
   return (
     <div className="flex flex-col">
       {/* Language */}
-      <section className="flex flex-col gap-3 border-b border-border px-5 py-4">
+      <section className="flex flex-col gap-3 border-b border-pane-line px-5 py-4">
         <div className="flex items-center gap-1.5">
           <Languages className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-          <h2 className="text-xs font-semibold text-foreground">
+          <h2 className="text-[0.8125rem] font-semibold text-foreground">
             {t("settings.languageSection")}
           </h2>
         </div>
         <p className="text-xs text-muted-foreground max-w-[78ch]">
           {t("settings.languageDesc")}
         </p>
-        <div className="flex flex-col gap-3 rounded-md border border-border bg-background/50 p-4">
+        <div className="flex flex-col gap-3 rounded-md border border-pane-line bg-chrome/60 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-col gap-0.5">
               <label
@@ -72,9 +72,6 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
               >
                 {t("settings.languageLabel")}
               </label>
-              <span className="text-xs text-muted-foreground">
-                {t("settings.languageFutureHint")}
-              </span>
             </div>
             <div className="w-60">
               <Select
@@ -101,11 +98,11 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
       </section>
 
       {/* Appearance */}
-      <section className="flex flex-col gap-3 border-b border-border px-5 py-4">
+      <section className="flex flex-col gap-3 border-b border-pane-line px-5 py-4">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Monitor className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-            <h2 className="text-xs font-semibold text-foreground">
+            <h2 className="text-[0.8125rem] font-semibold text-foreground">
               {t("settings.appearance")}
             </h2>
           </div>
@@ -118,9 +115,6 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
             <RotateCcw className="h-3.5 w-3.5" /> {t("common.restoreDefaults")}
           </Button>
         </div>
-        <p className="text-xs text-muted-foreground max-w-[78ch]">
-          {t("settings.appearanceDescription")}
-        </p>
 
         <div
           role="status"
@@ -135,7 +129,7 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
           )}
         </div>
 
-        <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
+        <div className="flex flex-col gap-4">
           {/* Color theme gallery */}
           <div className="flex flex-col gap-3">
             <div className="flex flex-col gap-0.5">
@@ -159,7 +153,7 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
                   <div
                     role="group"
                     aria-label={label}
-                    className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2.5"
+                    className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,9.5rem),1fr))] gap-2.5"
                   >
                     {THEME_PRESETS.filter((preset) => preset.mode === mode).map((preset) => (
                       <ThemePresetCard
@@ -180,7 +174,7 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
           {/* UI Font + Change font ... + Font size */}
           <div className="grid grid-cols-1 gap-4 border-t border-border pt-3 sm:grid-cols-12 sm:items-end">
             <div className="flex flex-col gap-1.5 sm:col-span-7">
-              <span className="text-xs font-medium text-foreground">UI Font</span>
+              <span className="text-xs font-medium text-foreground">{t("settings.fontFamily")}</span>
               <div className="flex items-center gap-2">
                 <div
                   className="flex-1 truncate rounded-sm border border-input bg-card px-2.5 py-1.5 text-xs tabular-nums text-foreground"
@@ -261,16 +255,16 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
       </section>
 
       {/* Scaling */}
-      <section className="flex flex-col gap-3 border-b border-border px-5 py-4">
+      <section className="flex flex-col gap-3 border-b border-pane-line px-5 py-4">
         <div>
-          <h2 className="text-xs font-semibold text-foreground">
+          <h2 className="text-[0.8125rem] font-semibold text-foreground">
             {t("settings.scaling")}
           </h2>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {t("settings.scaleDescription")}
           </p>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border bg-background/50 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-pane-line bg-chrome/60 p-4">
           <span className="text-xs font-medium text-foreground">
             {t("settings.scaling")}
           </span>
@@ -296,22 +290,18 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
       </section>
 
       {/* Tool tabs (4 modes + Expand collapsed sidebar on hover) */}
-      <section className="flex flex-col gap-3 border-b border-border px-5 py-4">
+      <section className="flex flex-col gap-3 border-b border-pane-line px-5 py-4">
         <div className="flex items-center gap-1.5">
           <LayoutPanelLeft className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-          <h2 className="text-xs font-semibold text-foreground">
+          <h2 className="text-[0.8125rem] font-semibold text-foreground">
             {t("settings.toolTabs")}
           </h2>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Choose how top-level tool tabs are positioned and displayed in the main
-          workbench window.
-        </p>
-        <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
+        <div className="flex flex-col gap-4 rounded-md border border-pane-line bg-chrome/60 p-4">
           <div
             role="radiogroup"
             aria-label={t("settings.toolTabs")}
-            className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+            className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-1.5"
           >
             {(
               [
@@ -341,7 +331,7 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
 
           <SwitchRow
             label={t("settings.expandOnHover")}
-            description="Temporarily reveals tool names when hovering over the collapsed vertical sidebar."
+            description={t("settings.hoverHint")}
             checked={prefs.expandSidebarOnHover}
             disabled={prefs.toolTabsMode !== "vertical"}
             onCheckedChange={(checked) =>
@@ -352,16 +342,13 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
       </section>
 
       {/* Table appearance */}
-      <section className="flex flex-col gap-3 border-b border-border px-5 py-4">
+      <section className="flex flex-col gap-3 border-b border-pane-line px-5 py-4">
         <div>
-          <h2 className="text-xs font-semibold text-foreground">
+          <h2 className="text-[0.8125rem] font-semibold text-foreground">
             {t("settings.tableAppearance")}
           </h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Adjust zebra striping, row density, and Comparer synchronized scrolling.
-          </p>
         </div>
-        <div className="flex flex-col gap-4 rounded-md border border-border bg-background/50 p-4">
+        <div className="flex flex-col gap-4 rounded-md border border-pane-line bg-chrome/60 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs font-medium text-foreground">
               {t("settings.tableAppearance")}
@@ -391,13 +378,13 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-            <span className="text-xs font-medium text-foreground">Row density</span>
+            <span className="text-xs font-medium text-foreground">{t("settings.density")}</span>
             <div className="inline-flex rounded-sm border border-border bg-secondary p-0.5">
               {(
                 [
-                  { id: "compact", label: "Compact" },
-                  { id: "standard", label: "Standard" },
-                  { id: "comfortable", label: "Comfortable" },
+                  { id: "compact", label: t("settings.compact") },
+                  { id: "standard", label: t("settings.standard") },
+                  { id: "comfortable", label: t("settings.comfortable") },
                 ] as { id: TableDensity; label: string }[]
               ).map((density) => (
                 <Button
@@ -418,7 +405,7 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
           <div className="border-t border-border pt-3">
             <SwitchRow
               label={t("comparer.syncScroll")}
-              description="Scrolls left and right diff panes together in Comparer."
+              description={t("settings.syncHint")}
               checked={prefs.comparerSyncScroll}
               onCheckedChange={(checked) =>
                 updatePrefs({ comparerSyncScroll: checked })
@@ -431,13 +418,13 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
       {/* Live UI Preview */}
       <section className="flex flex-col gap-2.5 px-5 py-4">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-xs font-semibold text-foreground">Live UI Preview</h2>
+          <h2 className="text-[0.8125rem] font-semibold text-foreground">{t("settings.livePreview")}</h2>
           <span className="font-mono text-xs tabular-nums text-muted-foreground">
             {prefs.uiFontFamily} / {prefs.uiFontSize}px ({prefs.scaleFactor}x)
           </span>
         </div>
         <div
-          className="overflow-hidden rounded-md border border-border bg-card"
+          className="overflow-auto rounded-md border border-pane-line bg-card"
           style={{
             fontFamily: "var(--ui-font-family)",
             fontSize: `${Math.round(prefs.uiFontSize * prefs.scaleFactor)}px`,
@@ -445,42 +432,42 @@ export function DisplaySettings({ onChooseFont }: DisplaySettingsProps) {
         >
           <div className="flex items-center justify-between border-b border-border bg-muted/40 px-3 py-2">
             <span className="font-medium text-foreground">
-              POST /api/v2/로그인 -&gt; 200 OK
+              POST /api/v2/login -&gt; 200 OK
             </span>
             <Badge variant="secondary" className="text-xs">
-              UTF-8 / Korean
+              UTF-8
             </Badge>
           </div>
-          <table className="w-full text-left">
+          <table className="rs-grid w-full text-left">
             <thead className="border-b border-border bg-muted/50 text-xs text-muted-foreground">
               <tr>
                 <th className="px-3 py-1.5 font-medium">#</th>
-                <th className="px-3 py-1.5 font-medium">Method</th>
-                <th className="px-3 py-1.5 font-medium">Path</th>
-                <th className="px-3 py-1.5 font-medium">Status</th>
+                <th className="px-3 py-1.5 font-medium">{t("target.method")}</th>
+                <th className="px-3 py-1.5 font-medium">{t("logger.path")}</th>
+                <th className="px-3 py-1.5 font-medium">{t("common.status")}</th>
               </tr>
             </thead>
             <tbody>
               <tr className="border-b border-border/60">
                 <td className="px-3 tabular-nums text-muted-foreground">221</td>
-                <td className="px-3 font-medium text-foreground">POST</td>
-                <td className="px-3 text-foreground">/api/v2/로그인</td>
-                <td className="px-3 font-mono text-[var(--ok-fg)]">200 OK</td>
+                <td className="px-3"><span className="rs-method-pill rs-method-post">POST</span></td>
+                <td className="px-3 text-foreground">/api/v2/login</td>
+                <td className="px-3"><span className="rs-status-pill rs-status-2xx">200</span></td>
               </tr>
               <tr className="border-b border-border/60">
                 <td className="px-3 tabular-nums text-muted-foreground">220</td>
-                <td className="px-3 font-medium text-foreground">GET</td>
+                <td className="px-3"><span className="rs-method-pill rs-method-get">GET</span></td>
                 <td className="px-3 text-foreground">
-                  /api/v2/계좌조회?tab=쇼핑블록
+                  /api/v2/accounts?tab=shop
                 </td>
-                <td className="px-3 font-mono text-[var(--ok-fg)]">200 OK</td>
+                <td className="px-3"><span className="rs-status-pill rs-status-2xx">200</span></td>
               </tr>
               <tr>
                 <td className="px-3 tabular-nums text-muted-foreground">219</td>
-                <td className="px-3 font-medium text-foreground">DELETE</td>
-                <td className="px-3 text-foreground">/api/v2/세션/old_88</td>
-                <td className="px-3 font-mono text-[var(--err-fg)]">
-                  403 Forbidden
+                <td className="px-3"><span className="rs-method-pill rs-method-delete">DELETE</span></td>
+                <td className="px-3 text-foreground">/api/v2/session/old_88</td>
+                <td className="px-3">
+                  <span className="rs-status-pill rs-status-4xx">403</span>
                 </td>
               </tr>
             </tbody>

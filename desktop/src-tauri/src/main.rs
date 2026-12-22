@@ -56,6 +56,9 @@ mod desktop_settings;
 mod document_text;
 mod fonts;
 mod mcp;
+mod mcp_mobile;
+mod mobile;
+mod process_tree;
 mod platform_proxy;
 mod project;
 mod project_db;
@@ -105,6 +108,7 @@ struct AppState {
     tcp: Arc<tcp_proxy::TcpProxyManager>,
     attack_surface: Arc<attack_surface::AttackSurfaceManager>,
     tun: Arc<tun_capture::TunManager>,
+    mobile: Arc<mobile::MobileManager>,
 }
 
 fn default_true() -> bool {
@@ -2225,6 +2229,75 @@ fn record_and_emit(app: &AppHandle, state: &Arc<AppState>, entry: LogEntry) {
     let _ = app.emit("traffic-added", dto);
 }
 
+pub(crate) fn record_mobile_http_entry(state: &Arc<AppState>, entry: LogEntry) -> u64 {
+    if !state.logging_enabled.load(Ordering::SeqCst) {
+        return 0;
+    }
+    let id = state.next_id.fetch_add(1, Ordering::SeqCst);
+    state.project_db.put_http_entry(id, None, &entry);
+    let dto = entry_to_summary_dto(id, state, &entry);
+    let mem_limit_bytes = {
+        let cfg = state.logger_config.read().unwrap();
+        (cfg.memory_limit_mb as usize).saturating_mul(1024 * 1024)
+    };
+    {
+        let mut idx = state.entry_index.lock().unwrap();
+        idx.push((id, entry));
+        if mem_limit_bytes > 0 && idx.len() > 64 {
+            let mut resident_total: usize = idx.iter().map(|(_, e)| e.resident_bytes()).sum();
+            if resident_total > mem_limit_bytes {
+                let target_bytes = mem_limit_bytes.saturating_mul(3) / 4;
+                let loader: Arc<dyn rustsuite_core::core::log_entry::ExternalBodyLoader> =
+                    state.project_db.loader();
+                let offloadable_len = idx.len().saturating_sub(64);
+                for (old_id, old_entry) in idx.iter().take(offloadable_len) {
+                    if resident_total <= target_bytes {
+                        break;
+                    }
+                    let rb = old_entry.resident_bytes();
+                    if rb > 0 {
+                        if !state.project_db.active().has_http_entry(*old_id) {
+                            let hl = state
+                                .highlights
+                                .read()
+                                .unwrap()
+                                .get(old_id)
+                                .cloned()
+                                .flatten();
+                            state.project_db.put_http_entry(*old_id, hl, old_entry);
+                        }
+                        old_entry.detach_bodies_for_external(*old_id, Arc::clone(&loader));
+                        resident_total = resident_total.saturating_sub(rb);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(app) = state.mobile.app_handle() {
+        let _ = app.emit("traffic-added", dto);
+    }
+    id
+}
+
+pub(crate) fn update_mobile_http_response(
+    state: &Arc<AppState>,
+    entry_id: u64,
+    res: HttpMessage,
+) {
+    let mut updated_dto = None;
+    {
+        let idx = state.entry_index.lock().unwrap();
+        if let Some((_, entry)) = idx.iter().find(|(id, _)| *id == entry_id) {
+            entry.set_response(Some(res));
+            state.project_db.put_http_entry(entry_id, None, entry);
+            updated_dto = Some(entry_to_summary_dto(entry_id, state, entry));
+        }
+    }
+    if let (Some(app), Some(dto)) = (state.mobile.app_handle(), updated_dto) {
+        let _ = app.emit("traffic-added", dto);
+    }
+}
+
 // ---- Live Observers & Listeners ----
 
 struct TauriNonHttpTunnelHandler {
@@ -2265,6 +2338,61 @@ impl ProxyObserver for TauriProxyObserver {
                 .emit("proxy-status-changed", current_proxy_status(&state.proxy));
         }
     }
+
+    fn client_tls_rejected(&self, event: &rustsuite_core::proxy::proxy_server::ClientTlsRejection) {
+        if !event.is_browser {
+            return;
+        }
+        static LAST_EMITTED: std::sync::OnceLock<Mutex<HashMap<(Option<u32>, String, Option<String>), std::time::Instant>>> =
+            std::sync::OnceLock::new();
+        let key = (event.client_pid, event.host.clone(), event.alert.clone());
+        let now = std::time::Instant::now();
+        {
+            let map = LAST_EMITTED.get_or_init(|| Mutex::new(HashMap::new()));
+            let mut g = map.lock().unwrap();
+            if let Some(prev) = g.get(&key) {
+                if now.duration_since(*prev) < Duration::from_millis(1500) {
+                    return;
+                }
+            }
+            if g.len() > 256 {
+                g.retain(|_, t| now.duration_since(*t) < Duration::from_secs(30));
+            }
+            g.insert(key, now);
+        }
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let payload = BrowserTlsRejectionDto {
+            host: event.host.clone(),
+            target_port: event.target_port,
+            sni: event.sni.clone(),
+            client_pid: event.client_pid,
+            client_process: event.client_process.clone(),
+            alert: event.alert.clone(),
+            detail: event.detail.clone(),
+            leaf_sha256: event.leaf_sha256.clone(),
+            ca_trusted_in_os: event.ca_trusted_in_os,
+            timestamp_ms,
+        };
+        let _ = self.app.emit("browser-tls-rejected", payload);
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BrowserTlsRejectionDto {
+    host: String,
+    target_port: u16,
+    sni: Option<String>,
+    client_pid: Option<u32>,
+    client_process: Option<String>,
+    alert: Option<String>,
+    detail: String,
+    leaf_sha256: Option<String>,
+    ca_trusted_in_os: bool,
+    timestamp_ms: u64,
 }
 
 struct TauriInterceptPresenter {
@@ -2783,15 +2911,21 @@ async fn proxy_ca_regenerate(
             cert: fresh.ca_certificate(),
             key: fresh.ca_key_der(),
         };
-        let adopt_res = state.proxy.ca().adopt(pair).map_err(|e| e.to_string());
-        let _ = fs::remove_dir_all(&tmp_dir);
+        let adopt_res = {
+            let _ca_guard = state.mcp.capture.lock_ca_trust();
+            let res = state.proxy.ca().adopt(pair).map_err(|e| e.to_string());
+            let _ = fs::remove_dir_all(&tmp_dir);
+            if res.is_ok() {
+                let _ = platform_proxy::refresh_os_ca_trust_locked(&state);
+            }
+            res
+        };
         adopt_res?;
         let fingerprint = state
             .proxy
             .ca()
             .spki_fingerprint()
             .map_err(|e| e.to_string())?;
-        let _ = mcp::refresh_os_ca_trust(&state);
         mcp::sync_live_agent_files(&state);
         let _ = app.emit("proxy-status-changed", current_proxy_status(&state.proxy));
         let _ = app.emit("mcp-status-changed", mcp::current_status_dto(&state));
@@ -3290,6 +3424,7 @@ pub(crate) fn sync_effective_tls_passthrough(state: &AppState) {
         }
     }
     TlsPassThrough::set_entries(&settings, &effective);
+    state.proxy.clear_auto_tls_passthrough();
     tun_capture::sync_live_tun_bypass(state);
 }
 
@@ -11682,7 +11817,7 @@ pub(crate) fn strip_poisoned_builtin_passthrough_rules(
             llm_hits += 1;
         }
     }
-    if noise_hits < 5 || llm_hits < 5 {
+    if !(noise_hits >= 15 || (noise_hits >= 5 && llm_hits >= 5)) {
         return (rules, false);
     }
     let orig_len = rules.len();
@@ -11886,6 +12021,7 @@ mod signal_guard {
 
 fn run_clean_shutdown(state: &Arc<AppState>) {
     tun_capture::stop_tun(state);
+    state.mobile.shutdown_all();
     udp_tools::stop_all();
     tcp_proxy::stop_all_tcp_listeners(state);
     mcp::cleanup_on_exit(state);
@@ -11979,8 +12115,27 @@ fn main() {
         )),
         attack_surface: Arc::new(attack_surface::AttackSurfaceManager::new()),
         tun: Arc::new(tun_capture::TunManager::new(init_tun_installed)),
+        mobile: Arc::new(mobile::MobileManager::new()),
     });
     bind_unified_non_http_handler(&state);
+    {
+        let weak_state = Arc::downgrade(&state);
+        state.proxy.set_tun_process_rewriter(Some(Arc::new(
+            move |dst_host, dst_port, _host_pid, host_proc_name| {
+                let proc_name = host_proc_name?;
+                if !mobile::android::socket_map::is_emulator_host_process(proc_name) {
+                    return None;
+                }
+                let st = weak_state.upgrade()?;
+                let (android_pid, android_name) =
+                    st.mobile.socket_tracker.resolve_tcp(dst_host, dst_port)?;
+                Some(rustsuite_core::core::process_lookup::ClientProcess {
+                    pid: android_pid,
+                    name: format!("Android · {android_name}"),
+                })
+            },
+        )));
+    }
     sync_effective_tls_passthrough(&state);
     mcp::recover_stale_proxy_state_on_startup(&state);
     tcp_proxy::stop_managed_socks5_listener(&state);
@@ -12038,6 +12193,7 @@ fn main() {
             state.mcp.bind_app(handle.clone());
             state.tcp.bind_app(handle.clone());
             state.tun.bind_app(handle.clone());
+            state.mobile.bind_app(handle.clone());
             state.attack_surface.bind_app(handle);
             if let Some(win) = app.get_webview_window("main") {
                 #[cfg(not(target_os = "macos"))]
@@ -12145,6 +12301,7 @@ fn main() {
             mcp::mcp_stop,
             mcp::mcp_config_save,
             mcp::mcp_set_os_ca_trust,
+            mcp::mcp_reapply_os_ca_trust,
             mcp::mcp_clear_auto_bypassed_hosts,
             platform_proxy::proxy_launch_terminal,
             platform_proxy::proxy_capture_diagnose,
@@ -12160,6 +12317,7 @@ fn main() {
             tun_capture::tun_install,
             tun_capture::tun_uninstall,
             tun_capture::tun_start,
+            tun_capture::tun_set_capture_scope,
             tun_capture::tun_stop,
             ai_clients::ai_clients_list,
             ai_clients::ai_clients_sync_all,
@@ -12194,6 +12352,38 @@ fn main() {
             attack_surface::attack_surface_rename_principal,
             attack_surface::attack_surface_toggle_pin,
             attack_surface::attack_surface_ai_export,
+            mobile::commands::mobile_status,
+            mobile::commands::mobile_get_snapshot,
+            mobile::commands::mobile_list_devices,
+            mobile::commands::mobile_launch_emulator,
+            mobile::commands::mobile_stop_emulator,
+            mobile::commands::mobile_configure_network,
+            mobile::commands::mobile_app_control,
+            mobile::commands::mobile_screenshot,
+            mobile::commands::mobile_read_logs,
+            mobile::commands::mobile_clear_logs,
+            mobile::commands::mobile_ui_interact,
+            mobile::commands::mobile_list_symbols,
+            mobile::commands::mobile_list_probes,
+            mobile::commands::mobile_attach_probe,
+            mobile::commands::mobile_detach_probe,
+            mobile::commands::mobile_remove_probe,
+            mobile::commands::mobile_query_events,
+            mobile::commands::mobile_clear_events,
+            mobile::commands::mobile_set_capture_active,
+            mobile::commands::mobile_start_capture,
+            mobile::commands::mobile_stop_capture,
+            mobile::commands::mobile_set_firewall_policy,
+            mobile::commands::mobile_set_quic_fallback,
+            mobile::commands::mobile_list_system_images,
+            mobile::commands::mobile_list_hardware_profiles,
+            mobile::commands::mobile_create_avd,
+            mobile::commands::mobile_delete_avd,
+            mobile::commands::mobile_pick_apk_file,
+            mobile::commands::mobile_list_processes,
+            mobile::commands::mobile_resolve_process_tree,
+            process_tree::process_list_running,
+            process_tree::process_resolve_tree,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Rust Suite desktop application")
@@ -13111,5 +13301,31 @@ mod tests {
         assert!(healed_changed);
         assert_eq!(healed.len(), 1);
         assert_eq!(healed[0].host, "corp-pinned.internal");
+
+        // Bulk dump containing >=15 uncommented noise rules (without LLM defaults) is also healed.
+        let mut noise_only_poisoned: Vec<TlsPassthroughRuleDto> = default_browser_noise_hosts()
+            .into_iter()
+            .take(20)
+            .enumerate()
+            .map(|(i, h)| TlsPassthroughRuleDto {
+                id: format!("tls-pt-{}", i + 1),
+                enabled: true,
+                host: h,
+                port: String::new(),
+                comment: String::new(),
+            })
+            .collect();
+        noise_only_poisoned.push(TlsPassthroughRuleDto {
+            id: "custom-2".to_string(),
+            enabled: true,
+            host: "bank-pinned.example".to_string(),
+            port: String::new(),
+            comment: String::new(),
+        });
+        let (healed_noise, noise_changed) =
+            strip_poisoned_builtin_passthrough_rules(noise_only_poisoned);
+        assert!(noise_changed);
+        assert_eq!(healed_noise.len(), 1);
+        assert_eq!(healed_noise[0].host, "bank-pinned.example");
     }
 }

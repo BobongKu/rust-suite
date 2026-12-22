@@ -401,7 +401,7 @@ export function MessagePair({
 
   const layoutSwitch = (
     <div
-      className="inline-flex items-center rounded-md border border-border/70 bg-secondary/80 p-0.5"
+      className="inline-flex items-center rounded-md border border-pane-line bg-sidebar p-px"
       role="group"
       aria-label={t("editor.messageViews")}
     >
@@ -414,7 +414,7 @@ export function MessagePair({
         className={cn(
           "inline-flex h-6 w-6 items-center justify-center rounded-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           mode === "side"
-            ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
+            ? "bg-raised text-foreground shadow-control ring-1 ring-pane-line"
             : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -429,7 +429,7 @@ export function MessagePair({
         className={cn(
           "inline-flex h-6 w-6 items-center justify-center rounded-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           mode === "stack"
-            ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
+            ? "bg-raised text-foreground shadow-control ring-1 ring-pane-line"
             : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -444,7 +444,7 @@ export function MessagePair({
         className={cn(
           "inline-flex h-6 w-6 items-center justify-center rounded-sm cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           mode === "tabs"
-            ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
+            ? "bg-raised text-foreground shadow-control ring-1 ring-pane-line"
             : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -456,7 +456,7 @@ export function MessagePair({
   const pairContent =
     mode === "tabs" ? (
       <div className="flex h-full min-h-0 flex-col bg-card">
-        <div className="flex h-9 shrink-0 items-center justify-between border-b border-border bg-[var(--chrome)] px-2">
+        <div className="rs-pane-header h-9">
           <div
             className="flex h-full items-center gap-1"
             role="tablist"
@@ -628,7 +628,7 @@ export function MessagePair({
       <div className="flex-1 min-w-0">{pairContent}</div>
       <aside
         aria-label={t("inspector.title")}
-        className="h-full w-[320px] shrink-0 overflow-y-auto overscroll-contain border-l border-border bg-card"
+        className="h-full w-[clamp(15rem,30%,23rem)] shrink-0 overflow-y-auto overscroll-contain border-l border-border bg-card"
       >
         <InspectorPanel
           requestRaw={effectiveRequestRaw}

@@ -218,7 +218,7 @@ function MqttDetailView({ mqtt }: { mqtt: MqttPacketDto }) {
       </div>
 
       <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
-        <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
+        <div className="rs-pane-header text-xs font-medium text-muted-foreground">
           <span className="tabular-nums">
             {t("tcp.mqttPayload")} ({mqtt.payloadLen} B)
           </span>
@@ -301,7 +301,7 @@ export function PacketInspectionPane({
     }
     return (
       <div className="flex h-full min-h-0 flex-col">
-        <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 text-xs">
+        <div className="rs-pane-header text-xs">
           <span className="font-mono font-medium text-foreground tabular-nums">
             {streamLabel ?? t("tcp.streamHeader", { id: connectionId ?? 0, count: items.length })}
           </span>
@@ -505,7 +505,7 @@ export function PacketInspectionPane({
       className="h-full space-y-3 overflow-auto p-3.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
     >
       {meta && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-[var(--chrome)]/55 px-3 py-1.5 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-pane-line bg-chrome px-3 py-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <span className="font-semibold text-foreground">{meta.displayName}</span>
             {meta.signature && (
@@ -580,7 +580,7 @@ export function PacketInspectionPane({
           </div>
 
           <div className="flex flex-col overflow-hidden rounded-md border border-border bg-card">
-            <div className="flex h-7 items-center justify-between border-b border-border bg-[var(--chrome)] px-2.5 text-xs font-medium text-muted-foreground">
+            <div className="rs-pane-header text-xs font-medium text-muted-foreground">
               <span>
                 {parsed.detectedProtocol === "binary" ||
                 parsed.detectedProtocol === "tls_passthrough"

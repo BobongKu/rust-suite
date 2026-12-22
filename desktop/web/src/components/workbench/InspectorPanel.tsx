@@ -515,7 +515,7 @@ function InspectorSectionTable({
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="border-b border-border">
       <div className="flex items-center justify-between gap-1 bg-[var(--chrome)]/55 pr-2 hover:bg-[var(--chrome)]">
-        <CollapsibleTrigger className="flex min-w-0 flex-1 items-center justify-between px-3 py-2 text-xs font-semibold text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
+        <CollapsibleTrigger className="flex min-w-0 flex-1 min-h-9 items-center justify-between px-3 py-1 text-xs font-semibold text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
           <span className="truncate">{title}</span>
           <span className="inline-flex shrink-0 items-center gap-2">
             <Badge variant="secondary" className="tabular-nums">
@@ -533,8 +533,8 @@ function InspectorSectionTable({
           size="icon-xs"
           onClick={() => setWrapValues((w) => !w)}
           aria-pressed={wrapValues}
-          aria-label={`Toggle wrap for ${title}`}
-          title="Wrap table values"
+          aria-label={t("inspector.toggleWrap", { name: title })}
+          title={t("inspector.toggleWrap", { name: title })}
         >
           <WrapText className="h-3.5 w-3.5" />
         </Button>
@@ -542,7 +542,7 @@ function InspectorSectionTable({
 
       <CollapsibleContent className="bg-background/40 px-2 pb-2 pt-1">
         {items.length === 0 ? (
-          <div className="flex flex-col items-center justify-center gap-2 rounded-sm border border-dashed border-border bg-card/60 p-3 text-center">
+          <div className="flex flex-col items-center justify-center gap-2 rounded-sm bg-chrome p-3 text-center">
             <span className="text-xs text-muted-foreground">{t("inspector.emptyHere")}</span>
             {canMutateList && (
               <Button variant="outline" size="xs" onClick={onAddRow}>
@@ -1719,7 +1719,7 @@ export function InspectorPanel({
   return (
     <div className="flex flex-col">
       {/* Compact Inspector control header (suppress duplicate Expand/Collapse when hosted inside RightRailDock) */}
-      <div className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)]/70 px-2">
+      <div className="rs-pane-header">
         <span className="text-xs font-medium text-muted-foreground">
           {effectiveEditable ? t("inspector.editable") : t("inspector.readOnly")}
         </span>

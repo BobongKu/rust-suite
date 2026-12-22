@@ -1,10 +1,11 @@
 import * as React from "react";
 import { backend, isTauri, listenEvent } from "@/bridge/client";
-import { clearEntryDetailCache, fetchEntryDetail } from "@/lib/entryDetailCache";
+import { clearEntryDetailCache, fetchEntryDetail, invalidateEntryDetail } from "@/lib/entryDetailCache";
 import { usePreferences } from "@/lib/preferences";
 import { useI18n, type TranslationKey } from "@/lib/i18n";
 import type {
   AlertItem,
+  BrowserTlsRejectionEvent,
   HighlightColor,
   HttpEntry,
   InterceptItem,
@@ -25,11 +26,17 @@ import type {
   TcpPacketDto,
   TcpStatusDto,
   ToolId,
+  TunCaptureScope,
   TunStatusDto,
   WsFrameItem,
 } from "@/bridge/types";
 import { createDefaultTcpCodec } from "@/lib/tcpCodecHelpers";
 import { WorkbenchShell, type BottomDrawerTab } from "@/components/workbench/WorkbenchShell";
+import type { MobileHeaderState } from "@/components/workbench/HeaderCaptureStrip";
+import type {
+  HeaderTrafficFilter,
+  TrafficProcessHint,
+} from "@/components/workbench/ProcessTrackerControl";
 import {
   ProjectSaveAsDialog,
   ProjectStartupScreen,
@@ -45,11 +52,13 @@ import type { DecoderTabModel } from "@/tools/DecoderView";
 import type { ComparerItemModel } from "@/tools/ComparerView";
 import { mergeNoteColors } from "@/features/projects/legacyNoteColors";
 import { afterCollectionRemoval, restoreLocalDocuments, withNoteHighlight, type NoteHighlights } from "@/features/projects/localDocuments";
+import { isMobileHttpEntry } from "@/lib/mobileTraffic";
 import type { SequencerRequestItem } from "@/tools/SequencerAndCollaborator";
 import {
   ProxyView,
   TcpView,
   UdpView,
+  MobileView,
   RepeaterView,
   TargetView,
   IntruderView,
@@ -165,6 +174,7 @@ const TOOL_TITLE_KEYS: Record<ToolId, TranslationKey> = {
   proxy: "nav.proxy",
   tcp: "nav.tcp",
   udp: "nav.udp",
+  mobile: "nav.mobile",
   repeater: "nav.repeater",
   collaborator: "nav.collaborator",
   sequencer: "nav.sequencer",
@@ -185,6 +195,14 @@ export default function App() {
     [dark, updatePrefs],
   );
   const [activeTool, setActiveTool] = React.useState<ToolId>("proxy");
+  const [proxyJumpRequest, setProxyJumpRequest] = React.useState<{
+    entryId?: number;
+    nonce: number;
+  } | null>(null);
+  const [tcpJumpRequest, setTcpJumpRequest] = React.useState<{
+    packetId?: number;
+    nonce: number;
+  } | null>(null);
   const [unreadTools, setUnreadTools] = React.useState<Partial<Record<ToolId, boolean>>>({});
   // Defer the settings bundle until first use, then retain the navigation state.
   const [settingsOpen, setSettingsOpen] = React.useState<boolean | null>(null);
@@ -216,6 +234,9 @@ export default function App() {
   const [organizerItems, setOrganizerItems] = React.useState<OrganizerItemDto[]>([]);
   const [alerts, setAlerts] = React.useState<AlertItem[]>([]);
   const [issues, setIssues] = React.useState<IssueItem[]>([]);
+  const [browserTlsRejection, setBrowserTlsRejection] =
+    React.useState<BrowserTlsRejectionEvent | null>(null);
+  const [reapplyingCaTrust, setReapplyingCaTrust] = React.useState(false);
   const [memory, setMemory] = React.useState<MemoryStatsDto>({
     usedMb: 0,
     totalGb: 16.0,
@@ -228,7 +249,7 @@ export default function App() {
     sseUrl: "http://127.0.0.1:9877/sse",
     protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.4.0",
+    serverVersion: "0.5.0",
     totalCalls: 0,
     activeSseSessions: 0,
     lastError: null,
@@ -278,6 +299,7 @@ export default function App() {
     installSummary: "",
     installed: false,
     running: false,
+    captureScope: "all",
     interfaceName: null,
     outboundInterface: null,
     activeFlows: 0,
@@ -295,6 +317,52 @@ export default function App() {
     totalListeners: 0,
     packetCount: 0,
   });
+  const [udpRunningListeners, setUdpRunningListeners] = React.useState(0);
+  const [mobileHeaderState, setMobileHeaderState] = React.useState<MobileHeaderState>({
+    runningDeviceId: null,
+    runningDeviceName: null,
+    runningDeviceApiLevel: null,
+    runningDeviceSerial: null,
+    runningDeviceIsEmulator: true,
+    runningDeviceState: null,
+    firstStoppedAvdName: null,
+    proxyWired: false,
+    caInstalled: false,
+    caStatus: null,
+    ebpfRunning: false,
+    ebpfStatus: null,
+    captureActive: false,
+    captureSessionState: null,
+    quicFallback: true,
+    ipv6TcpBlock: true,
+    busy: false,
+  });
+  const [selectedMobileDeviceId, setSelectedMobileDeviceId] = React.useState<string | null>(null);
+  const captureTransitionGenRef = React.useRef(0);
+  const [mobileRefreshNonce, setMobileRefreshNonce] = React.useState(0);
+  const [trafficFilter, setTrafficFilter] = React.useState<HeaderTrafficFilter | null>(null);
+  const trackedPidSet = React.useMemo(
+    () => (trafficFilter?.mode === "pid" ? new Set(trafficFilter.trackedPids) : null),
+    [trafficFilter],
+  );
+  const trackedMobilePids = React.useMemo(
+    () =>
+      trafficFilter?.mode === "pid" && trafficFilter.scope === "mobile"
+        ? new Set(trafficFilter.trackedPids)
+        : null,
+    [trafficFilter],
+  );
+  const trackedMobileLabel = React.useMemo(
+    () =>
+      trafficFilter?.mode === "pid" && trafficFilter.scope === "mobile"
+        ? trafficFilter.rootName
+        : null,
+    [trafficFilter],
+  );
+  const globalMobileOnly =
+    trafficFilter?.mode === "mobile" ||
+    (trafficFilter?.mode === "pid" && trafficFilter.scope === "mobile");
+  const globalHostOnly = trafficFilter?.mode === "pid" && trafficFilter.scope === "host";
   const [tcpListeners, setTcpListeners] = React.useState<TcpListenerDto[]>([]);
   const [tcpPackets, setTcpPackets] = React.useState<TcpPacketDto[]>([]);
   const [tcpCodec, setTcpCodec] = React.useState<TcpCodecConfigDto>(() => createDefaultTcpCodec());
@@ -613,10 +681,118 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [proxyStatus.interceptEnabled, sessionReady]);
 
+  const selectedMobileDeviceIdRef = React.useRef<string | null>(selectedMobileDeviceId);
+  selectedMobileDeviceIdRef.current = selectedMobileDeviceId;
+
+  const applyMobileHeaderStateIfChanged = React.useCallback(
+    (next: Omit<MobileHeaderState, "busy">, forceBusy?: boolean) => {
+      setMobileHeaderState((prev) => {
+        const busy = forceBusy !== undefined ? forceBusy : prev.busy;
+        if (
+          prev.runningDeviceId === next.runningDeviceId &&
+          prev.runningDeviceName === next.runningDeviceName &&
+          prev.runningDeviceApiLevel === next.runningDeviceApiLevel &&
+          prev.runningDeviceSerial === next.runningDeviceSerial &&
+          prev.runningDeviceIsEmulator === next.runningDeviceIsEmulator &&
+          prev.runningDeviceState === next.runningDeviceState &&
+          prev.firstStoppedAvdName === next.firstStoppedAvdName &&
+          prev.proxyWired === next.proxyWired &&
+          prev.caInstalled === next.caInstalled &&
+          prev.caStatus === next.caStatus &&
+          prev.ebpfRunning === next.ebpfRunning &&
+          prev.ebpfStatus === next.ebpfStatus &&
+          prev.captureActive === next.captureActive &&
+          prev.captureSessionState === next.captureSessionState &&
+          prev.quicFallback === next.quicFallback &&
+          prev.ipv6TcpBlock === next.ipv6TcpBlock &&
+          prev.busy === busy
+        ) {
+          return prev;
+        }
+        return { ...next, busy };
+      });
+    },
+    [],
+  );
+
+  const refreshMobileHeaderState = React.useCallback(async () => {
+    try {
+      const snap = await backend.mobileGetSnapshot();
+      const devs = snap.devices;
+      const probes = snap.probes;
+      const session = snap.captureSession ?? null;
+      const preferredId = selectedMobileDeviceIdRef.current;
+      const preferredRunning = preferredId
+        ? devs.find((d) => d.id === preferredId && d.state === "running") ?? null
+        : null;
+      const sessionRunning = session
+        ? devs.find((d) => d.id === session.deviceId && d.state === "running") ?? null
+        : null;
+      const running = sessionRunning ?? preferredRunning ?? devs.find((d) => d.state === "running") ?? null;
+      const booting = devs.find((d) => d.state === "booting") ?? null;
+      const firstStoppedAvd = devs.find((d) => d.state === "stopped" && d.avdName) ?? null;
+      const ebpfRunning = Boolean(
+        running &&
+          probes.some(
+            (p) =>
+              p.deviceId === running.id &&
+              p.backend === "ebpf_uprobe" &&
+              p.state === "running",
+          ),
+      );
+      const quicState = snap.firewall?.quicFallback;
+      const v6State = snap.firewall?.ipv6TcpBlock;
+      applyMobileHeaderStateIfChanged(
+        {
+          runningDeviceId: running?.id ?? null,
+          runningDeviceName: running?.name ?? booting?.name ?? null,
+          runningDeviceApiLevel: running?.capabilities.apiLevel ?? null,
+          runningDeviceSerial: running?.serial ?? null,
+          runningDeviceIsEmulator: running?.isEmulator ?? true,
+          runningDeviceState: running?.state ?? booting?.state ?? null,
+          firstStoppedAvdName: firstStoppedAvd?.avdName ?? null,
+          proxyWired: Boolean(running?.proxyWired),
+          caInstalled: Boolean(running?.caInstalled),
+          caStatus: session && running && session.deviceId === running.id ? session.caStatus : running?.caInstalled ? "verified" : null,
+          ebpfRunning,
+          ebpfStatus: session && running && session.deviceId === running.id ? session.ebpfStatus : ebpfRunning ? "running" : "idle",
+          captureActive: Boolean(running && (session?.deviceId === running.id || running.captureActive || ebpfRunning)),
+          captureSessionState: session && running && session.deviceId === running.id ? session.state : null,
+          quicFallback: quicState === "enabled" ? true : quicState === "disabled" ? false : (session?.quicFallback ?? true),
+          ipv6TcpBlock: v6State === "enabled" ? true : v6State === "disabled" ? false : (session?.ipv6TcpBlock ?? true),
+        },
+        false,
+      );
+    } catch {
+      // Keep previous snapshot when ADB is unavailable or slow.
+    }
+  }, [applyMobileHeaderStateIfChanged]);
+
+  // Background poll ONLY while an emulator is actively booting (even outside Mobile tab).
+  React.useEffect(() => {
+    if (mobileHeaderState.runningDeviceState !== "booting") return;
+    const timer = window.setInterval(() => {
+      void refreshMobileHeaderState();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [mobileHeaderState.runningDeviceState, refreshMobileHeaderState]);
+
+  const handleMobileStateSync = React.useCallback(
+    (summary: Omit<MobileHeaderState, "busy">) => {
+      applyMobileHeaderStateIfChanged(summary);
+    },
+    [applyMobileHeaderStateIfChanged],
+  );
+
   // Initial load + live Tauri events + periodic memory poll
   const refreshAll = React.useCallback(async () => {
     const notesEpoch = noteProject.current;
     void backend.tunStatus().then(setTunStatus).catch(() => {});
+    void backend
+      .udpListenersList()
+      .then((list) => setUdpRunningListeners(list.filter((l) => l.active !== false).length))
+      .catch(() => {});
+    void refreshMobileHeaderState();
     const [
       st,
       hist,
@@ -672,10 +848,185 @@ export default function App() {
     setTcpPackets(tcpH);
     setTcpCodec(tcpC);
     setTcpCodecProfiles(tcpP);
-  }, [setTunStatus]);
+  }, [setTunStatus, refreshMobileHeaderState]);
 
   const entriesRef = React.useRef<HttpEntry[]>(entries);
   entriesRef.current = entries;
+  const mobileEntries = React.useMemo(() => entries.filter(isMobileHttpEntry), [entries]);
+  const trafficProcesses = React.useMemo<TrafficProcessHint[]>(() => {
+    const map = new Map<number, { name: string; count: number }>();
+    const add = (pid: number | null | undefined, name: string | null | undefined) => {
+      if (pid == null || pid <= 0) return;
+      const prev = map.get(pid);
+      if (prev) {
+        prev.count += 1;
+        if (!prev.name && name) prev.name = name;
+      } else {
+        map.set(pid, { name: (name ?? "").trim() || `PID ${pid}`, count: 1 });
+      }
+    };
+    for (const e of entries) add(e.clientPid, e.clientProcess);
+    for (const p of tcpPackets) add(p.clientPid, p.clientProcess);
+    return Array.from(map.entries())
+      .map(([pid, info]) => ({ pid, name: info.name, count: info.count }))
+      .sort((a, b) => b.count - a.count || a.pid - b.pid)
+      .slice(0, 12);
+  }, [entries, tcpPackets]);
+
+  const handleTrackMobileOnly = React.useCallback(() => {
+    setTrafficFilter({ mode: "mobile" });
+  }, []);
+
+  const handleTrackProcess = React.useCallback(
+    (
+      rootPid: number,
+      rootName: string | null,
+      includeChildren: boolean,
+      scope: "host" | "mobile" = "host",
+      deviceId: string | null = null,
+    ) => {
+      const resolvedDeviceId = scope === "mobile" ? (deviceId ?? mobileHeaderState.runningDeviceId) : null;
+      setTrafficFilter({
+        mode: "pid",
+        scope,
+        deviceId: resolvedDeviceId,
+        rootPid,
+        rootName: (rootName ?? "").trim() || `PID ${rootPid}`,
+        alive: true,
+        includeChildren,
+        liveChildCount: 0,
+        trackedPids: [rootPid],
+      });
+      const resolver =
+        scope === "mobile" && resolvedDeviceId
+          ? backend.mobileResolveProcessTree(resolvedDeviceId, rootPid, includeChildren)
+          : backend.processResolveTree(rootPid, includeChildren);
+      void resolver
+        .then((snap) => {
+          setTrafficFilter((prev) => {
+            if (
+              !prev ||
+              prev.mode !== "pid" ||
+              prev.scope !== scope ||
+              prev.rootPid !== rootPid ||
+              prev.includeChildren !== includeChildren
+            ) {
+              return prev;
+            }
+            const merged = includeChildren
+              ? Array.from(new Set([...prev.trackedPids, ...snap.pids])).sort((a, b) => a - b)
+              : [snap.rootPid];
+            return {
+              ...prev,
+              rootName: snap.rootName?.trim() || prev.rootName,
+              alive: snap.alive,
+              liveChildCount: snap.childCount,
+              trackedPids: merged,
+            };
+          });
+        })
+        .catch(() => {});
+    },
+    [mobileHeaderState.runningDeviceId],
+  );
+
+  const handleToggleTrackChildren = React.useCallback((includeChildren: boolean) => {
+    setTrafficFilter((prev) => {
+      if (!prev || prev.mode !== "pid") return prev;
+      const rootPid = prev.rootPid;
+      const scope = prev.scope;
+      const deviceId = prev.deviceId ?? null;
+      const resolver =
+        scope === "mobile" && deviceId
+          ? backend.mobileResolveProcessTree(deviceId, rootPid, includeChildren)
+          : backend.processResolveTree(rootPid, includeChildren);
+      void resolver
+        .then((snap) => {
+          setTrafficFilter((curr) => {
+            if (
+              !curr ||
+              curr.mode !== "pid" ||
+              curr.scope !== scope ||
+              curr.rootPid !== rootPid ||
+              curr.includeChildren !== includeChildren
+            ) {
+              return curr;
+            }
+            return {
+              ...curr,
+              rootName: snap.rootName?.trim() || curr.rootName,
+              alive: snap.alive,
+              liveChildCount: snap.childCount,
+              trackedPids: includeChildren ? snap.pids : [snap.rootPid],
+            };
+          });
+        })
+        .catch(() => {});
+      return {
+        ...prev,
+        includeChildren,
+        liveChildCount: includeChildren ? prev.liveChildCount : 0,
+        trackedPids: includeChildren ? prev.trackedPids : [prev.rootPid],
+      };
+    });
+  }, []);
+
+  const handleClearTrafficFilter = React.useCallback(() => {
+    setTrafficFilter(null);
+  }, []);
+
+  // Poll descendant PIDs every 2s while PID tracking is active so newly spawned children are captured.
+  const trackedRootPid = trafficFilter?.mode === "pid" ? trafficFilter.rootPid : null;
+  const trackedScope = trafficFilter?.mode === "pid" ? trafficFilter.scope : "host";
+  const trackedDeviceId = trafficFilter?.mode === "pid" ? (trafficFilter.deviceId ?? null) : null;
+  const trackedIncludeChildren = trafficFilter?.mode === "pid" ? trafficFilter.includeChildren : true;
+  React.useEffect(() => {
+    if (trackedRootPid == null) return;
+    let disposed = false;
+    const poll = () => {
+      const resolver =
+        trackedScope === "mobile" && trackedDeviceId
+          ? backend.mobileResolveProcessTree(trackedDeviceId, trackedRootPid, trackedIncludeChildren)
+          : backend.processResolveTree(trackedRootPid, trackedIncludeChildren);
+      void resolver
+        .then((snap) => {
+          if (disposed) return;
+          setTrafficFilter((prev) => {
+            if (
+              !prev ||
+              prev.mode !== "pid" ||
+              prev.scope !== trackedScope ||
+              prev.rootPid !== trackedRootPid ||
+              prev.includeChildren !== trackedIncludeChildren
+            ) {
+              return prev;
+            }
+            const nextPids = trackedIncludeChildren
+              ? Array.from(new Set([...prev.trackedPids, ...snap.pids])).sort((a, b) => a - b)
+              : [snap.rootPid];
+            const changed =
+              prev.alive !== snap.alive ||
+              prev.liveChildCount !== snap.childCount ||
+              nextPids.length !== prev.trackedPids.length ||
+              (snap.rootName && snap.rootName.trim() !== prev.rootName);
+            if (!changed) return prev;
+            return {
+              ...prev,
+              rootName: snap.rootName?.trim() || prev.rootName,
+              alive: snap.alive,
+              liveChildCount: snap.childCount,
+              trackedPids: nextPids,
+            };
+          });
+        })
+        .catch(() => {});
+    };
+    const timer = window.setInterval(poll, 2000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [trackedRootPid, trackedScope, trackedDeviceId, trackedIncludeChildren]);
   const knownEntryIdsRef = React.useRef<Set<number>>(new Set());
   const scopeRulesRef = React.useRef<ScopeRuleDto[]>(scopeRules);
   scopeRulesRef.current = scopeRules;
@@ -737,6 +1088,9 @@ export default function App() {
           if (!knownEntryIdsRef.current.has(item.id)) {
             knownEntryIdsRef.current.add(item.id);
             addedCount += 1;
+          } else {
+            // Existing entry updated (e.g., eBPF response arrived or PID backfilled) -> invalidate cached detail!
+            invalidateEntryDetail(item.id);
           }
         }
       }
@@ -751,6 +1105,22 @@ export default function App() {
         setProjectSession((prev) =>
           prev ? { ...prev, dirty: true, entryCount: prev.entryCount + addedCount } : prev,
         );
+        // Verified recovery auto-clear: dismiss browser cert-rejection banner ONLY once
+        // the rejected browser itself delivers a real HTTP response.
+        setBrowserTlsRejection((rej) => {
+          if (!rej) return null;
+          const recovered = dedupIncoming.some((e) => {
+            if (!e.statusCode || e.statusCode <= 0) return false;
+            if (rej.clientPid != null && e.clientPid != null) {
+              return e.clientPid === rej.clientPid;
+            }
+            if (rej.clientProcess && e.clientProcess) {
+              return e.clientProcess.toLowerCase() === rej.clientProcess.toLowerCase();
+            }
+            return false;
+          });
+          return recovered ? null : rej;
+        });
       }
     };
 
@@ -826,6 +1196,12 @@ export default function App() {
     register(
       listenEvent<TunStatusDto>("tun-status-changed", (st) => {
         if (!disposed) setTunStatus(st);
+      }),
+    );
+
+    register(
+      listenEvent<BrowserTlsRejectionEvent>("browser-tls-rejected", (ev) => {
+        if (!disposed) setBrowserTlsRejection(ev);
       }),
     );
 
@@ -970,6 +1346,348 @@ export default function App() {
       ...prev,
     ]);
   }, []);
+
+  const handleMobileNotifyError = React.useCallback(
+    (msg: string) => pushAlert("mobile", msg),
+    [pushAlert],
+  );
+
+  const handleCaptureNotifyError = React.useCallback(
+    (msg: string) => pushAlert("proxy", msg),
+    [pushAlert],
+  );
+
+  const startMobileCapture = React.useCallback(
+    async (devId: string, skipTunStart = false): Promise<string> => {
+      const gen = ++captureTransitionGenRef.current;
+      setMobileHeaderState((prev) => ({ ...prev, busy: true }));
+      try {
+        // 1. Ensure transparent TUN capture covers mobile traffic (proxy-free path).
+        if (!skipTunStart) {
+          if (!tunStatus.running) {
+            if (!tunStatus.installed) {
+              const msg = "TUN is not installed yet. Enable/install TUN from the header first.";
+              pushAlert("mobile", msg);
+              return msg;
+            }
+            const nextTun = await backend.tunStart("mobile");
+            if (gen !== captureTransitionGenRef.current) return "";
+            setTunStatus(nextTun);
+          } else if (tunStatus.captureScope === "host") {
+            // Promote PC -> All so existing PC capture is preserved!
+            const nextTun = await backend.tunSetCaptureScope("all");
+            if (gen !== captureTransitionGenRef.current) return "";
+            setTunStatus(nextTun);
+          }
+        }
+
+        // 2. Delegate atomic CA + dedicated firewall + socket tracker + owned eBPF probe to Rust.
+        const session = await backend.mobileStartCapture(devId);
+        if (gen !== captureTransitionGenRef.current) {
+          // Superseded by a newer transition (e.g., switched back to PC): roll back!
+          void backend.mobileStopCapture(devId).catch(() => {});
+          return "";
+        }
+
+        await refreshMobileHeaderState();
+        setMobileRefreshNonce((n) => n + 1);
+
+        const parts: string[] = [];
+        parts.push(
+          session.caStatus === "verified"
+            ? t("mobile.quickStartProxyCaOk")
+            : `${t("mobile.quickStartProxyPartial")} (${session.caStatus})`,
+        );
+        if (session.ebpfStatus === "running") {
+          parts.push(t("mobile.quickStartEbpfOk"));
+        } else if (session.ebpfStatus === "error") {
+          parts.push(t("mobile.quickStartEbpfFail"));
+        } else {
+          parts.push(t("mobile.quickStartEbpfSkipped"));
+        }
+        parts.push(t("mobile.quickStartReopenHint"));
+        return parts.join(" · ");
+      } finally {
+        if (gen === captureTransitionGenRef.current) {
+          setMobileHeaderState((prev) => ({ ...prev, busy: false }));
+        }
+      }
+    },
+    [tunStatus.running, tunStatus.installed, tunStatus.captureScope, setTunStatus, refreshMobileHeaderState, pushAlert, t],
+  );
+
+  const stopMobileCapture = React.useCallback(
+    async (devId: string, adjustTunScope = true): Promise<string> => {
+      const gen = ++captureTransitionGenRef.current;
+      setMobileHeaderState((prev) => ({ ...prev, busy: true }));
+      try {
+        await backend.mobileStopCapture(devId);
+        if (adjustTunScope && gen === captureTransitionGenRef.current) {
+          if (tunStatus.running && tunStatus.captureScope === "all") {
+            const nextTun = await backend.tunSetCaptureScope("host");
+            setTunStatus(nextTun);
+          } else if (tunStatus.running && tunStatus.captureScope === "mobile") {
+            const nextTun = await backend.tunStop();
+            setTunStatus(nextTun);
+          }
+        }
+        setTrafficFilter((prev) =>
+          prev?.mode === "pid" && prev.scope === "mobile" ? null : prev,
+        );
+        await refreshMobileHeaderState();
+        setMobileRefreshNonce((n) => n + 1);
+        return t("mobile.quickStopDone");
+      } finally {
+        if (gen === captureTransitionGenRef.current) {
+          setMobileHeaderState((prev) => ({ ...prev, busy: false }));
+        }
+      }
+    },
+    [tunStatus.running, tunStatus.captureScope, setTunStatus, refreshMobileHeaderState, t],
+  );
+
+  const handleToggleMobileCapture = React.useCallback(async () => {
+    const devId = mobileHeaderState.runningDeviceId;
+    if (!devId) {
+      setActiveTool("mobile");
+      return;
+    }
+    try {
+      if (mobileHeaderState.captureActive) {
+        await stopMobileCapture(devId);
+      } else {
+        await startMobileCapture(devId);
+      }
+    } catch (err) {
+      pushAlert("mobile", err instanceof Error ? err.message : String(err));
+    }
+  }, [mobileHeaderState.runningDeviceId, mobileHeaderState.captureActive, startMobileCapture, stopMobileCapture, pushAlert]);
+
+  const handleTunStatusChange = React.useCallback(
+    (next: TunStatusDto) => {
+      const wasRunning = tunStatus.running;
+      setTunStatus(next);
+      // Switching back to Proxy mode: clean up hidden filters & deactivate mobile capture rules.
+      if (wasRunning && !next.running) {
+        setTrafficFilter(null);
+        if (mobileHeaderState.captureActive && mobileHeaderState.runningDeviceId) {
+          const devId = mobileHeaderState.runningDeviceId;
+          void stopMobileCapture(devId, false).catch(() => {});
+        }
+        return;
+      }
+      // Automatically ensure Android emulator CA is installed (proxy-free) when TUN turns ON for All/Mobile.
+      if (
+        !wasRunning &&
+        next.running &&
+        next.captureScope !== "host" &&
+        mobileHeaderState.runningDeviceId &&
+        !mobileHeaderState.caInstalled
+      ) {
+        const devId = mobileHeaderState.runningDeviceId;
+        void backend
+          .mobileConfigureNetwork(devId, proxyStatus.port || null, true, true)
+          .then(() => {
+            void refreshMobileHeaderState();
+            setMobileRefreshNonce((n) => n + 1);
+            pushAlert("mobile", "TUN enabled — synced Android CA trust store automatically (no proxy)");
+          })
+          .catch(() => {});
+      }
+    },
+    [
+      tunStatus.running,
+      setTunStatus,
+      mobileHeaderState.captureActive,
+      mobileHeaderState.runningDeviceId,
+      mobileHeaderState.caInstalled,
+      proxyStatus.port,
+      stopMobileCapture,
+      refreshMobileHeaderState,
+      pushAlert,
+    ],
+  );
+
+  const handleTrustOsCa = React.useCallback(async () => {
+    try {
+      const next = await backend.mcpSetOsCaTrust(true);
+      setMcpStatus(next);
+    } catch (err) {
+      pushAlert("proxy", err instanceof Error ? err.message : String(err));
+    }
+  }, [pushAlert]);
+
+  const handleReapplyOsCaTrust = React.useCallback(async () => {
+    if (reapplyingCaTrust) return;
+    setReapplyingCaTrust(true);
+    try {
+      const next = await backend.mcpReapplyOsCaTrust();
+      setMcpStatus(next);
+      pushAlert("proxy", t("header.browserTlsReappliedNotice"));
+    } catch (err) {
+      pushAlert("proxy", err instanceof Error ? err.message : String(err));
+    } finally {
+      setReapplyingCaTrust(false);
+    }
+  }, [reapplyingCaTrust, pushAlert, t]);
+
+  const handleSelectTunTarget = React.useCallback(
+    async (target: TunCaptureScope) => {
+      const nextTun = tunStatus.running
+        ? await backend.tunSetCaptureScope(target)
+        : await backend.tunStart(target);
+      setTunStatus(nextTun);
+
+      const devId = mobileHeaderState.runningDeviceId;
+      if (target === "host") {
+        setTrafficFilter((prev) =>
+          prev?.mode === "mobile" || (prev?.mode === "pid" && prev.scope === "mobile")
+            ? null
+            : prev,
+        );
+        if (devId && mobileHeaderState.captureActive) {
+          await stopMobileCapture(devId, false).catch(() => {});
+        } else {
+          // Cancel any in-flight mobile start transition cleanly!
+          captureTransitionGenRef.current += 1;
+          setMobileHeaderState((prev) => ({ ...prev, busy: false }));
+        }
+      } else if (target === "mobile") {
+        setTrafficFilter((prev) =>
+          prev?.mode === "pid" && prev.scope === "host" ? null : prev,
+        );
+        if (devId && !mobileHeaderState.captureActive) {
+          await startMobileCapture(devId, true).catch((err) =>
+            pushAlert("mobile", err instanceof Error ? err.message : String(err)),
+          );
+        }
+      } else if (target === "all") {
+        if (devId && !mobileHeaderState.captureActive) {
+          await startMobileCapture(devId, true).catch((err) =>
+            pushAlert("mobile", err instanceof Error ? err.message : String(err)),
+          );
+        } else if (devId && !mobileHeaderState.caInstalled) {
+          await backend
+            .mobileConfigureNetwork(devId, null, true, true)
+            .then(() => {
+              void refreshMobileHeaderState();
+              setMobileRefreshNonce((n) => n + 1);
+            })
+            .catch(() => {});
+        }
+      }
+    },
+    [
+      tunStatus.running,
+      setTunStatus,
+      mobileHeaderState.runningDeviceId,
+      mobileHeaderState.captureActive,
+      mobileHeaderState.caInstalled,
+      startMobileCapture,
+      stopMobileCapture,
+      refreshMobileHeaderState,
+      pushAlert,
+    ],
+  );
+
+  const handleReinstallMobileCa = React.useCallback(
+    (devId: string) => {
+      setMobileHeaderState((prev) => ({ ...prev, busy: true }));
+      void backend
+        .mobileConfigureNetwork(devId, null, true, true)
+        .then((rep) => {
+          void refreshMobileHeaderState();
+          setMobileRefreshNonce((n) => n + 1);
+          const caStatus = rep.caReport?.status ?? (rep.systemCaInstalled ? "verified" : "failed");
+          pushAlert(
+            "mobile",
+            caStatus === "verified"
+              ? "Android CA trust store verified (proxy-free)"
+              : `Android CA install status: ${caStatus}`,
+          );
+        })
+        .catch((err) => {
+          setMobileHeaderState((prev) => ({ ...prev, busy: false }));
+          pushAlert("mobile", err instanceof Error ? err.message : String(err));
+        });
+    },
+    [refreshMobileHeaderState, pushAlert],
+  );
+
+  const handleToggleMobilePower = React.useCallback(() => {
+    const devId = mobileHeaderState.runningDeviceId;
+    if (devId) {
+      if (mobileHeaderState.runningDeviceIsEmulator === false) return;
+      setMobileHeaderState((prev) => ({ ...prev, busy: true }));
+      void backend
+        .mobileStopEmulator(devId)
+        .then(() => {
+          void refreshMobileHeaderState();
+          setMobileRefreshNonce((n) => n + 1);
+        })
+        .catch((err) => {
+          setMobileHeaderState((prev) => ({ ...prev, busy: false }));
+          pushAlert("mobile", err instanceof Error ? err.message : String(err));
+        });
+      return;
+    }
+    const avdName =
+      (selectedMobileDeviceId?.startsWith("avd:") ? selectedMobileDeviceId.slice(4) : null) ||
+      mobileHeaderState.firstStoppedAvdName;
+    if (!avdName) {
+      setActiveTool("mobile");
+      return;
+    }
+    setMobileHeaderState((prev) => ({ ...prev, busy: true }));
+    void backend
+      .mobileLaunchEmulator({
+        avdName,
+        proxyPort: null,
+        headless: false,
+        writableSystem: true,
+        waitBoot: false,
+      })
+      .then(() => {
+        void refreshMobileHeaderState();
+        setMobileRefreshNonce((n) => n + 1);
+      })
+      .catch((err) => {
+        setMobileHeaderState((prev) => ({ ...prev, busy: false }));
+        pushAlert("mobile", err instanceof Error ? err.message : String(err));
+      });
+  }, [
+    mobileHeaderState.runningDeviceId,
+    mobileHeaderState.runningDeviceIsEmulator,
+    mobileHeaderState.firstStoppedAvdName,
+    selectedMobileDeviceId,
+    refreshMobileHeaderState,
+    pushAlert,
+  ]);
+
+  const handleToggleMobileQuicFallback = React.useCallback(
+    (enabled: boolean) => {
+      const devId = mobileHeaderState.runningDeviceId;
+      if (!devId) return;
+      setMobileHeaderState((prev) => ({ ...prev, quicFallback: enabled, busy: true }));
+      void backend
+        .mobileSetQuicFallback(devId, enabled)
+        .then((ok) => {
+          setMobileHeaderState((prev) => ({ ...prev, quicFallback: ok, busy: false }));
+        })
+        .catch((err) => {
+          setMobileHeaderState((prev) => ({ ...prev, quicFallback: !enabled, busy: false }));
+          pushAlert("mobile", err instanceof Error ? err.message : String(err));
+        });
+    },
+    [mobileHeaderState.runningDeviceId, pushAlert],
+  );
+
+  const handleStartTunFromMobile = React.useCallback(() => {
+    void backend
+      .tunStart()
+      .then((next) => handleTunStatusChange(next))
+      .catch((err) => pushAlert("mobile", err instanceof Error ? err.message : String(err)));
+  }, [handleTunStatusChange, pushAlert]);
 
   const handleProjectOpened = React.useCallback(
     (result: ProjectOpenResultDto) => {
@@ -1332,9 +2050,28 @@ export default function App() {
         captureStatus={mcpStatus}
         onCaptureStatusChange={setMcpStatus}
         tunStatus={tunStatus}
-        onTunStatusChange={setTunStatus}
-        onCaptureNotifyError={(msg) => pushAlert("proxy", msg)}
+        onTunStatusChange={handleTunStatusChange}
+        onSelectTunTarget={handleSelectTunTarget}
+        onTrustOsCa={handleTrustOsCa}
+        browserTlsRejection={browserTlsRejection}
+        reapplyingCaTrust={reapplyingCaTrust}
+        onReapplyOsCaTrust={handleReapplyOsCaTrust}
+        onDismissBrowserTlsRejection={() => setBrowserTlsRejection(null)}
+        onCaptureNotifyError={handleCaptureNotifyError}
         tcpRunning={tcpStatus.runningListeners > 0}
+        udpRunning={udpRunningListeners > 0}
+        mobileState={mobileHeaderState}
+        onToggleMobileCapture={() => void handleToggleMobileCapture()}
+        onReinstallMobileCa={handleReinstallMobileCa}
+        onToggleMobilePower={handleToggleMobilePower}
+        onToggleMobileQuicFallback={handleToggleMobileQuicFallback}
+        trafficFilter={trafficFilter}
+        trafficProcesses={trafficProcesses}
+        mobileTrafficCount={mobileEntries.length}
+        onTrackMobileOnly={handleTrackMobileOnly}
+        onTrackProcess={handleTrackProcess}
+        onToggleTrackChildren={handleToggleTrackChildren}
+        onClearTrafficFilter={handleClearTrafficFilter}
         mcpRunning={mcpStatus.running}
         memory={memory}
         alerts={alerts}
@@ -1380,6 +2117,11 @@ export default function App() {
             onClearHistory={handleClearHistory}
             onAlert={pushAlert}
             makeContextActions={makeContextActions}
+            onJumpToMobile={() => selectTool("mobile")}
+            jumpRequest={proxyJumpRequest}
+            trackedPids={trackedPidSet}
+            globalMobileOnly={globalMobileOnly}
+            globalHostOnly={globalHostOnly}
           />
         )}
 
@@ -1388,7 +2130,48 @@ export default function App() {
             key={projectEpoch}
             certificateTrusted={mcpStatus.osCaTrustSupported ? mcpStatus.caTrustedInOs : undefined}
             status={tunStatus}
-            onStatusChange={setTunStatus}
+            onStatusChange={handleTunStatusChange}
+            trackedPids={trackedPidSet}
+            mobileOnly={globalMobileOnly}
+          />
+        )}
+        {activeTool === "mobile" && (
+          <MobileView
+            proxyPort={proxyStatus.port}
+            mobileTrafficCount={mobileEntries.length}
+            trackedMobilePids={trackedMobilePids}
+            trackedMobileLabel={trackedMobileLabel}
+            onClearMobileFilter={handleClearTrafficFilter}
+            selectedDeviceId={selectedMobileDeviceId}
+            onSelectDeviceId={setSelectedMobileDeviceId}
+            tunRunning={tunStatus.running}
+            tunInstalled={tunStatus.installed}
+            tunCaptureScope={tunStatus.running ? tunStatus.captureScope : undefined}
+            onStartTun={tunStatus.supported && tunStatus.installed ? handleStartTunFromMobile : undefined}
+            onStartMobileCapture={startMobileCapture}
+            onStopMobileCapture={stopMobileCapture}
+            onActivateMobileFilter={handleTrackMobileOnly}
+            refreshNonce={mobileRefreshNonce}
+            onMobileStateSync={handleMobileStateSync}
+            onOpenProxyHistory={(opts) => {
+              if (opts?.mobileOnly && tunStatus.running && tunStatus.captureScope !== "host") {
+                handleTrackMobileOnly();
+              }
+              setProxyJumpRequest({
+                entryId: opts?.entryId,
+                nonce: Date.now(),
+              });
+              selectTool("proxy");
+            }}
+            onOpenTcpHistory={(opts) => {
+              setTcpJumpRequest({
+                packetId: opts?.packetId,
+                nonce: Date.now(),
+              });
+              selectTool("tcp");
+            }}
+            onJumpToTool={selectTool}
+            onNotifyError={handleMobileNotifyError}
           />
         )}
         {activeTool === "tcp" && (
@@ -1406,8 +2189,12 @@ export default function App() {
             onCodecChange={setTcpCodec}
             onProfilesChange={setTcpCodecProfiles}
             tunStatus={tunStatus}
-            onTunStatusChange={setTunStatus}
+            onTunStatusChange={handleTunStatusChange}
             onNotifyError={(msg) => pushAlert("tcp", msg)}
+            trackedPids={trackedPidSet}
+            mobileOnly={globalMobileOnly}
+            hostOnly={globalHostOnly}
+            jumpRequest={tcpJumpRequest}
           />
         )}
 
@@ -1563,6 +2350,8 @@ export default function App() {
             onUpdateNote={handleUpdateNote}
             onSetHighlight={handleSetEntryHighlight}
             onDeleteItem={handleDeleteProxyItem}
+            trackedPids={trackedPidSet}
+            mobileOnly={globalMobileOnly}
           />
         )}
 

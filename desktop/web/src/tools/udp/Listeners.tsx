@@ -125,12 +125,12 @@ export function Listeners({ listeners, onChange }: Props) {
                 name="name"
                 value={fields.name}
                 onChange={(e) => setFields({ ...fields, name: e.target.value })}
-                className="h-8 text-xs"
+                className="h-7 text-xs"
               />
             </div>
             <div className="md:col-span-2 space-y-1">
               <label htmlFor="udp-l-mode" className="block text-xs text-muted-foreground">{t("tcp.listenerMode")}</label>
-              <Input id="udp-l-mode" readOnly value={t("tcp.modeForward")} className="h-8 text-xs" />
+              <Input id="udp-l-mode" readOnly value={t("tcp.modeForward")} className="h-7 text-xs" />
             </div>
             {(["bindHost", "listenPort", "targetHost", "targetPort"] as const).map((name) => {
               const isPort = name.endsWith("Port");
@@ -150,7 +150,7 @@ export function Listeners({ listeners, onChange }: Props) {
                     pattern={isPort ? undefined : ".*\\S.*"}
                     value={fields[name]}
                     onChange={(e) => setFields({ ...fields, [name]: e.target.value })}
-                    className="h-8 font-mono text-xs tabular-nums"
+                    className="h-7 font-mono text-xs tabular-nums"
                   />
                 </div>
               );

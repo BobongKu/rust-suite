@@ -738,7 +738,7 @@ export function IntruderPayloadsPanel({
       {/* Active payload items list */}
       <div className="max-h-44 overflow-y-auto rounded-sm border border-border bg-card divide-y divide-border/50 font-mono text-xs">
         {activeItems.length === 0 ? (
-          <div className="p-3 text-center font-sans text-muted-foreground">No items in this set.</div>
+          <div className="p-3 text-center font-sans text-muted-foreground">{t("common.noItems")}</div>
         ) : (
           activeItems.slice(0, 200).map((item, idx) => (
             <div key={`${item}-${idx}`} className="flex items-center justify-between gap-2 px-2 py-0.5">
@@ -748,7 +748,7 @@ export function IntruderPayloadsPanel({
               <Button
                 variant="ghost"
                 size="icon-xs"
-                aria-label={`Remove item ${idx + 1}`}
+                aria-label={t("common.removeIndex", { number: idx + 1 })}
                 onClick={() => commitActiveSet(activeItems.filter((_, i) => i !== idx))}
               >
                 <X className="h-3 w-3" />

@@ -44,7 +44,7 @@ export function SwitchRow({
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex items-start justify-between gap-4 text-xs text-foreground cursor-pointer">
+    <label className="flex min-h-7 items-center justify-between gap-4 text-xs text-foreground cursor-pointer has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-60">
       <span className="flex flex-col gap-0.5">
         <span className="font-medium text-foreground">{label}</span>
         {description && (
@@ -56,7 +56,7 @@ export function SwitchRow({
         disabled={disabled}
         aria-label={label}
         onCheckedChange={onCheckedChange}
-        className="mt-0.5"
+        className="my-1"
       />
     </label>
   );
@@ -80,8 +80,8 @@ export function RadioOptionButton({
       className={cn(
         "rounded-md border transition-colors",
         selected
-          ? "border-primary bg-accent/45"
-          : "border-border bg-background/50 hover:bg-accent/25",
+          ? "border-ring bg-selection-bg/60 shadow-control"
+          : "border-pane-line bg-raised hover:border-control hover:bg-accent/40",
       )}
     >
       <Button

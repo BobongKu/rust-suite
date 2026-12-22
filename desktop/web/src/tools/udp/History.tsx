@@ -7,6 +7,7 @@ import { DirectionBadge, PacketInspectionPane, ProtocolBadge, type InspectorMode
 import { HistoryInspectorModes, TransportHistoryEmpty, TransportHistorySplit, TransportHistoryToolbar, type DirectionFilter } from "@/components/workbench/TransportHistory";
 import { useI18n } from "@/lib/i18n";
 import { base64ToBytes, formatPlainHex } from "@/lib/packetDisplay";
+import { isMobileUdpEvent } from "@/lib/mobileTraffic";
 import { category, clock, DatagramTable, direction, processLabel, target } from "./DatagramTable";
 import { inspectUdpPreview } from "./inspection";
 
@@ -24,6 +25,8 @@ interface Props {
   onClear: () => Promise<void>;
   onDemo: () => Promise<void>;
   demoBusy: boolean;
+  trackedPids?: ReadonlySet<number> | null;
+  mobileOnly?: boolean;
 }
 
 function EmptyHistory({ status, tunBusy, onTunAction, onOpen, onDemo, demoBusy }: Props) {
@@ -135,7 +138,7 @@ function DatagramDetails({ row, rows, onTransfer, showProcess }: {
   const missing = row.payloadBase64 == null;
   return (
     <section aria-label={t("udp.details")} className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-3 py-1">
+      <div className="rs-toolbar justify-between">
         <div className="flex min-w-0 items-center gap-2">
           <ProtocolBadge protocol="udp" />
           <DirectionBadge direction={direction(row)} />
@@ -177,7 +180,7 @@ function DatagramDetails({ row, rows, onTransfer, showProcess }: {
 const searchDecoder = new TextDecoder();
 
 export function History(props: Props) {
-  const { rows, status, paused, onPause, onTransfer } = props;
+  const { rows, status, paused, onPause, onTransfer, trackedPids, mobileOnly = false } = props;
   const { t, formatNumber } = useI18n();
   const showProcess = ["macos", "windows", "linux"].includes(status.platform);
   const [filter, setFilter] = React.useState<Filter>("all");
@@ -190,6 +193,8 @@ export function History(props: Props) {
     const counts = { all: rows.length, drop: 0, errors: 0 };
     const query = search.trim().toLowerCase();
     const visible = rows.filter(row => {
+      if (mobileOnly && !isMobileUdpEvent(row)) return false;
+      if (trackedPids && (row.process?.pid == null || !trackedPids.has(row.process.pid))) return false;
       const result = category(row);
       if (result !== "ok") counts[result]++;
       if ((filter !== "all" && filter !== result) || (dir !== "all" && dir !== direction(row))) return false;
@@ -202,7 +207,7 @@ export function History(props: Props) {
         formatPlainHex(row.payloadBase64).includes(query);
     });
     return { visible, counts };
-  }, [rows, search, filter, dir, showProcess, t]);
+  }, [rows, search, filter, dir, showProcess, t, trackedPids, mobileOnly]);
   const selected = visible.find(row => selection?.id === row.id && selection.timeMs === row.timeMs) ?? visible[0];
 
   async function clear() {

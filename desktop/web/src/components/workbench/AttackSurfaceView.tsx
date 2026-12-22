@@ -1,3 +1,4 @@
+import { statusPillClass } from "@/components/workbench/HttpIndicators";
 import * as React from "react";
 import {
   ArrowDown,
@@ -233,15 +234,6 @@ function methodColor(method: string): string {
   if (u === "DELETE") return "var(--method-delete-fg)";
   if (u === "DISCOVERED") return "var(--muted-foreground)";
   return "var(--info-fg)";
-}
-
-function httpStatusPillClass(code: number | undefined): string {
-  if (!code) return "text-muted-foreground";
-  if (code >= 200 && code < 300) return "rs-status-pill rs-status-2xx";
-  if (code >= 300 && code < 400) return "rs-status-pill rs-status-3xx";
-  if (code >= 400 && code < 500) return "rs-status-pill rs-status-4xx";
-  if (code >= 500) return "rs-status-pill rs-status-5xx";
-  return "text-muted-foreground";
 }
 
 function authCellTone(cell: SurfaceEndpointDto["authCells"][number]): {
@@ -809,7 +801,7 @@ const OverviewLens = React.memo(function OverviewLens({
           </div>
 
           {/* 4-Segment Proportional Vertical Tick-Strip (container-responsive, zero truncation) */}
-          <div className="rs-dot-grid-dense grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-4 divide-y @md:divide-y-0 @3xl:divide-x divide-border overflow-hidden rounded-xl border border-border bg-[var(--background)]">
+          <div className="grid grid-cols-1 @md:grid-cols-2 @3xl:grid-cols-4 divide-y @md:divide-y-0 @3xl:divide-x divide-border overflow-hidden rounded-xl border border-border bg-[var(--background)]">
             {[
               {
                 key: null as SegmentFilter,
@@ -1223,7 +1215,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
   const hiddenPillCount = Math.max(0, allScopedHostBoards.length - quickJumpPills.length);
 
   return (
-    <div className="rs-dot-grid relative flex flex-1 flex-col min-h-0 overflow-hidden bg-[var(--background)]">
+    <div className="relative flex flex-1 flex-col min-h-0 overflow-hidden bg-[var(--background)]">
       {/* Top Host Quick-Jump Pill Strip (fast 1-click navigation across dozens of domains) */}
       <div className="rs-scrollbar-slim flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border bg-[var(--card)]/95 px-4 py-2 text-xs">
         <button
@@ -1281,7 +1273,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
           <button
             type="button"
             onClick={() => setShowAllHostPills((v) => !v)}
-            className="shrink-0 rounded-full border border-dashed border-border px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted-foreground hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="shrink-0 rounded-full border border-border px-2.5 py-1 font-mono text-[11px] tabular-nums text-muted-foreground hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {showAllHostPills ? t("surface.collapseZone") : `+${hiddenPillCount}`}
           </button>
@@ -1472,7 +1464,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                     {!ep.observed ? (
                                       <span
                                         className={cn(
-                                          "shrink-0 rounded-xs border border-dashed px-1 font-mono text-[10px]",
+                                          "shrink-0 rounded-xs border px-1 font-mono text-[10px]",
                                           epSel
                                             ? "border-[var(--selection-fg)]/45 text-[var(--selection-fg)]/90"
                                             : "border-border text-muted-foreground",
@@ -1481,7 +1473,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                                         JS
                                       </span>
                                     ) : primaryStatus ? (
-                                      <span className={cn("shrink-0", httpStatusPillClass(primaryStatus))}>
+                                      <span className={cn("shrink-0", statusPillClass(primaryStatus))}>
                                         {primaryStatus}
                                       </span>
                                     ) : null}
@@ -1543,7 +1535,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
                       <button
                         type="button"
                         onClick={() => toggleColumn(hb.host)}
-                        className="w-full rounded-xl border border-dashed border-border bg-[var(--card)]/70 py-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="w-full rounded-xl border border-border bg-[var(--card)]/70 py-2 text-center text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
                         {colExpanded
                           ? t("surface.collapseZone")
@@ -1559,7 +1551,7 @@ const SitemapBoardLens = React.memo(function SitemapBoardLens({
               <button
                 type="button"
                 onClick={() => setVisibleHostCap((n) => n + 16)}
-                className="flex h-36 w-[220px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-border bg-[var(--card)]/70 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex h-36 w-[220px] shrink-0 flex-col items-center justify-center gap-1.5 rounded-xl border border-border bg-[var(--card)]/70 text-xs font-medium text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span>{t("surface.showMoreDomains", { count: hiddenBoardCount })}</span>
               </button>
@@ -1690,14 +1682,14 @@ const EndpointsLens = React.memo(function EndpointsLens({
   };
 
   return (
-    <div className="flex flex-1 flex-col min-h-0 p-5">
-      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col min-h-0 overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xs">
+    <div className="flex flex-1 flex-col min-h-0 p-3">
+      <div className="mx-auto flex w-full max-w-6xl flex-1 flex-col min-h-0 overflow-hidden rounded-lg border border-pane-line bg-card shadow-panel">
         <div className="rs-grid-scroll flex-1 min-h-0 overflow-auto overscroll-contain scroll-pt-8">
-          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+          <table className="rs-grid w-full min-w-[780px] text-left text-xs">
             <thead className="sticky top-0 z-10 border-b border-border bg-[var(--grid-header)] text-[11px] font-medium text-[var(--grid-header-fg)]">
               <tr>
                 <th className="w-10 px-2.5 py-2.5 text-center" aria-label={t("surface.focusStar")}>
-                  ★
+                  <Star className="mx-auto size-3.5" aria-hidden="true" />
                 </th>
                 <th
                   className="w-24 px-2.5 py-2.5"
@@ -1858,7 +1850,7 @@ const EndpointsLens = React.memo(function EndpointsLens({
                           {!ep.observed && (
                             <span
                               className={cn(
-                                "rounded-xs border border-dashed px-1 font-mono text-[10px]",
+                                "rounded-xs border px-1 font-mono text-[10px]",
                                 isSel
                                   ? "border-[var(--selection-fg)]/45 text-[var(--selection-fg)]/90"
                                   : "border-border text-muted-foreground",
@@ -1933,14 +1925,14 @@ const EndpointsLens = React.memo(function EndpointsLens({
                       <td className="px-2.5 py-2">
                         {ep.observed ? (
                           primaryStatus ? (
-                            <span className={httpStatusPillClass(primaryStatus)}>
+                            <span className={statusPillClass(primaryStatus)}>
                               {ep.statuses.slice(0, 2).join("/")}
                             </span>
                           ) : (
                             <span className="font-mono text-[11px] text-muted-foreground">—</span>
                           )
                         ) : (
-                          <span className="rounded-xs border border-dashed border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          <span className="rounded-xs border border-border px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                             {t("surface.unvisitedBadge")}
                           </span>
                         )}
@@ -2181,7 +2173,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
     <div className="flex-1 min-h-0 overflow-y-auto p-5">
       <div className="mx-auto max-w-6xl space-y-5 pb-4">
         {/* Auth Matrix Card */}
-        <section className="overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xs">
+        <section className="overflow-hidden rounded-lg border border-pane-line bg-card shadow-panel">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-foreground">
@@ -2397,7 +2389,7 @@ const AuthFlowsLens = React.memo(function AuthFlowsLens({
         </section>
 
         {/* Data Flows Card */}
-        <section className="overflow-hidden rounded-2xl border border-border bg-[var(--card)] shadow-2xs">
+        <section className="overflow-hidden rounded-lg border border-pane-line bg-card shadow-panel">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3.5">
             <div>
               <h2 className="text-sm font-semibold text-foreground">
@@ -2636,7 +2628,7 @@ function ScopeRulesDialog({
                 </span>
               </div>
               {group.items.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border px-3 py-2 text-[11px] text-muted-foreground">
+                <div className="rounded-lg border border-border px-3 py-2 text-[11px] text-muted-foreground">
                   —
                 </div>
               ) : (
@@ -3419,14 +3411,14 @@ export function AttackSurfaceView({
       </div>
 
       {/* PURPOSEFUL 2-TIER WORKBENCH HEADER (Tier 1: Navigation + Utilities | Tier 2: Search + Filters) */}
-      <header className="shrink-0 border-b border-border bg-[var(--card)]">
+      <header className="shrink-0 border-b border-pane-line bg-chrome">
         {/* Tier 1: Primary View Switcher + Workspace Utilities */}
-        <div className="flex h-10 items-center justify-between gap-3 px-4">
+        <div className="flex h-10 items-center justify-between gap-2 px-3">
           <nav
             role="tablist"
             aria-label={t("surface.viewsLabel")}
             onKeyDown={handleSurfaceTabKeyDown}
-            className="inline-flex items-center rounded-lg border border-border bg-[var(--chrome)]/70 p-0.5 text-xs"
+            className="rs-subtabs rs-scrollbar-slim inline-flex h-full min-w-0 items-center gap-0.5 overflow-x-auto text-[0.8125rem]"
           >
             {surfaceTabs.map(({ id, label, count }) => {
               const active = tab === id;
@@ -3439,10 +3431,10 @@ export function AttackSurfaceView({
                   tabIndex={active ? 0 : -1}
                   onClick={() => setTab(id)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "inline-flex h-full shrink-0 items-center gap-1.5 px-3 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                     active
-                      ? "border border-border bg-[var(--card)] text-foreground shadow-2xs"
-                      : "border border-transparent text-muted-foreground hover:text-foreground",
+                      ? "font-semibold text-foreground shadow-[inset_0_-2px_var(--tab-indicator)]"
+                      : "font-medium text-muted-foreground hover:text-foreground",
                   )}
                 >
                   <span>{label}</span>
@@ -3515,8 +3507,8 @@ export function AttackSurfaceView({
         </div>
 
         {/* Tier 2: Search + Target/Protocol Selectors + Quick Toggles */}
-        <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/65 bg-[var(--chrome)]/50 px-4 py-1.5">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="rs-toolbar justify-between border-t border-b-0">
+          <div className="flex min-w-0 flex-auto flex-wrap items-center gap-2">
             <div className="relative min-w-[200px] max-w-xs flex-1">
               <Search
                 aria-hidden="true"
@@ -3734,13 +3726,13 @@ export function AttackSurfaceView({
 
       {/* MAIN STAGE */}
       {isInitialLoading ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+        <div className="rs-empty">
           <RefreshCw className="h-5 w-5 animate-spin text-muted-foreground" />
           <p className="text-xs text-muted-foreground">{t("surface.refresh")}…</p>
         </div>
       ) : isEmpty ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-border bg-secondary text-foreground">
+        <div className="rs-empty">
+          <div className="rs-empty-icon">
             <Crosshair className="h-5 w-5 text-muted-foreground" />
           </div>
           <h2 className="text-sm font-semibold text-foreground">
@@ -3751,7 +3743,7 @@ export function AttackSurfaceView({
           </p>
         </div>
       ) : staticOnlyHidden && snapshot ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+        <div className="rs-empty">
           <div className="text-sm font-semibold text-foreground">
             {t("surface.noMatchingEndpoints")}
           </div>

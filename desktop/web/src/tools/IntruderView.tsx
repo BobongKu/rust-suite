@@ -1,3 +1,4 @@
+import { renderStatusPill } from "@/components/workbench/HttpIndicators";
 import * as React from "react";
 import {
   AlertCircle,
@@ -229,18 +230,6 @@ function estimateRequestCount(
   if (counts.length === 0 || counts.some((c) => c === 0)) return 0;
   const prod = counts.reduce((acc, c) => Math.min(5000, acc * c), 1);
   return prod + baseExtra;
-}
-
-function renderStatusPill(statusCode: number) {
-  if (!statusCode || statusCode <= 0) {
-    return <span className="text-muted-foreground">-</span>;
-  }
-  let tone = "bg-muted text-muted-foreground border-border";
-  if (statusCode >= 500) tone = "rs-status-5xx";
-  else if (statusCode >= 400) tone = "rs-status-4xx";
-  else if (statusCode >= 300) tone = "rs-status-3xx";
-  else if (statusCode >= 200) tone = "rs-status-2xx";
-  return <span className={cn("rs-status-pill", tone)}>{statusCode}</span>;
 }
 
 function csvEscape(value: string | number | boolean): string {
@@ -774,7 +763,7 @@ export function IntruderView({
         {/* Main Workspace: Attack Toolbar + Configure or Live Results */}
         <div className="flex flex-1 flex-col min-w-0">
           {/* Attack type bar + Start/Stop attack + View Switcher + Live Progress */}
-          <div className="flex flex-wrap items-center gap-2 border-b border-border bg-[var(--chrome)]/50 px-3 py-1.5">
+          <div className="rs-toolbar">
             <Button
               variant="ghost"
               size="icon-xs"
@@ -955,7 +944,7 @@ export function IntruderView({
               </div>
 
               {/* Positions toolbar */}
-              <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-3 py-1.5 text-xs">
+              <div className="rs-toolbar text-xs">
                 <span className="font-semibold text-foreground mr-1">
                   {t("intruder.positions")}
                 </span>
@@ -992,7 +981,7 @@ export function IntruderView({
 
               {/* Highlighted marked positions preview bar */}
               {markedPositions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-xs">
+                <div className="rs-toolbar text-xs">
                   <span className="text-muted-foreground">{t("intruder.marked")}</span>
                   {markedPositions.map((val, i) => (
                     <span
@@ -1041,7 +1030,7 @@ export function IntruderView({
             /* ---- LIVE ATTACK RESULTS VIEW ---- */
             <div className="flex flex-1 flex-col min-h-0 overflow-hidden">
               {/* Filter + Grep matches switch + Export CSV bar */}
-              <div className="flex flex-wrap items-center gap-2 border-b border-border bg-background/60 px-3 py-1.5 text-xs">
+              <div className="rs-toolbar text-xs">
                 <div className="relative w-64 shrink-0">
                   <Input
                     type="search"

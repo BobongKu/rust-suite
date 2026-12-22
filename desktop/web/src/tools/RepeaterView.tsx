@@ -1605,9 +1605,9 @@ export function RepeaterView({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Unified 40px Repeater Tab Strip matching DynamicTabStrip */}
-      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border bg-[var(--chrome)] px-2.5">
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-pane-line bg-chrome px-2.5">
         <div className="rs-scrollbar-slim flex items-center gap-1 overflow-x-auto min-w-0">
-          <div className="flex items-center gap-1 min-w-0" role="tablist" aria-label="Repeater tabs">
+          <div className="flex items-center gap-1 min-w-0" role="tablist" aria-label={t("repeater.tabList")}>
             {visibleTabs.map((tab, visibleIdx) => {
               const isActive = tab.id === active.id;
               const isTabStop = isActive || (!activeInVisible && visibleIdx === 0);
@@ -1740,19 +1740,19 @@ export function RepeaterView({
                       disabled={tabs.length <= 1}
                       onClick={() => handleCloseOtherTabs(tab.id)}
                     >
-                      <span>Close other tabs</span>
+                      <span>{t("repeater.otherClose")}</span>
                     </ContextMenuItem>
                     <ContextMenuItem
                       disabled={tabIdx <= 0}
                       onClick={() => handleCloseTabsToLeft(tab.id)}
                     >
-                      <span>Close tabs to the left</span>
+                      <span>{t("repeater.leftClose")}</span>
                     </ContextMenuItem>
                     <ContextMenuItem
                       disabled={tabIdx < 0 || tabIdx >= tabs.length - 1}
                       onClick={() => handleCloseTabsToRight(tab.id)}
                     >
-                      <span>Close tabs to the right</span>
+                      <span>{t("repeater.rightClose")}</span>
                     </ContextMenuItem>
                     <ContextMenuSeparator />
                     <ContextMenuItem
@@ -1827,7 +1827,7 @@ export function RepeaterView({
               <Button
                 variant="ghost"
                 size="icon-xs"
-                aria-label="All tabs"
+                aria-label={t("repeater.everyTab")}
                 title={`All tabs (${tabs.length})`}
               >
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -1891,7 +1891,7 @@ export function RepeaterView({
       </div>
 
       {/* Repeater Action Toolbar */}
-      <div className="flex min-h-10 h-auto shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-3 py-1">
+      <div className="rs-toolbar justify-between">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {/* Primary Send split button */}
           <div className="inline-flex shrink-0">
@@ -1912,8 +1912,8 @@ export function RepeaterView({
                   variant="default"
                   size="icon"
                   disabled={sending}
-                  aria-label="Send mode"
-                  title="Send mode"
+                  aria-label={t("repeater.modeLabel")}
+                  title={t("repeater.modeLabel")}
                   className="rounded-l-none border-l border-primary-foreground/25 w-6"
                 >
                   <ChevronDown className="h-3 w-3" />
@@ -1939,8 +1939,8 @@ export function RepeaterView({
               <Button
                 variant={settingsOpen ? "secondary" : "outline"}
                 size="icon"
-                aria-label="Repeater settings for this tab"
-                title="Repeater settings for this tab"
+                aria-label={t("repeater.tabPreferences")}
+                title={t("repeater.tabPreferences")}
                 className="relative shrink-0"
               >
                 <Settings className="h-3.5 w-3.5" />
@@ -2456,8 +2456,8 @@ export function RepeaterView({
             variant="ghost"
             size="icon-xs"
             onClick={() => setHelpDialog(true)}
-            aria-label="Repeater shortcuts and help"
-            title="Repeater shortcuts and help"
+            aria-label={t("repeater.tabHelp")}
+            title={t("repeater.tabHelp")}
           >
             <HelpCircle className="h-3.5 w-3.5" />
           </Button>
@@ -2539,7 +2539,7 @@ export function RepeaterView({
       </div>
 
       {/* Status Footer: Left status & persistent error alerts | Right bytes & ms */}
-      <div className="flex min-h-7 h-auto shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-background/60 px-3 py-1 text-xs text-muted-foreground tabular-nums">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-between gap-2 border-t border-pane-line bg-chrome px-3 py-1 text-xs text-muted-foreground tabular-nums">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           {isErrorStatus ? (
             <div

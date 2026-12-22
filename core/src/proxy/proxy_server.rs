@@ -43,9 +43,25 @@ use crate::proxy::start_page::StartPage;
 use crate::proxy::tls_pass_through::TlsPassThrough;
 use crate::proxy::web_socket_connection::{ClientSide, WebSocketConnection};
 
+/// Typed TLS handshake rejection telemetry emitted independently of `TlsPassThrough::auto_add`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientTlsRejection {
+    pub host: String,
+    pub target_port: u16,
+    pub sni: Option<String>,
+    pub client_pid: Option<u32>,
+    pub client_process: Option<String>,
+    pub is_browser: bool,
+    pub alert: Option<String>,
+    pub detail: String,
+    pub leaf_sha256: Option<String>,
+    pub ca_trusted_in_os: bool,
+}
+
 pub trait Observer: Send + Sync {
     fn exchange_logged(&self, entry: &LogEntry);
     fn status_changed(&self, text: &str);
+    fn client_tls_rejected(&self, _event: &ClientTlsRejection) {}
 }
 
 /// Client-side transport handed off to a non-HTTP TCP/TLS inspector when content-driven
@@ -78,6 +94,13 @@ pub struct NonHttpTunnel {
 pub trait NonHttpTunnelHandler: Send + Sync {
     fn handle_tunnel(&self, tunnel: NonHttpTunnel);
 }
+
+/// Optional callback invoked during `RS-TUN/1` handoff so the host runtime can rewrite
+/// an emulator's host process identity (e.g., `qemu-system-aarch64`) to the guest's
+/// internal process `(pid, "Android · <package>")`.
+pub type TunProcessRewriter = Arc<
+    dyn Fn(&str, u16, Option<u32>, Option<&str>) -> Option<ClientProcess> + Send + Sync,
+>;
 
 // Note: Java's Semaphore(MAX_CONNECTIONS) has no std equivalent; a bounded permit counter
 // with a Condvar provides blocking acquire() and release().
@@ -250,6 +273,9 @@ pub struct ProxyServer {
     observer: RwLock<Option<Arc<dyn Observer>>>,
     non_http_handler: RwLock<Option<Arc<dyn NonHttpTunnelHandler>>>,
     tun_handoff_token: RwLock<Option<String>>,
+    tun_process_rewriter: RwLock<Option<TunProcessRewriter>>,
+    os_ca_trusted: AtomicBool,
+    auto_tls_passthrough_by_process: RwLock<HashSet<(String, String)>>,
     show_by_token: Mutex<StagedMap>,
     pending_show_by_url: Mutex<HashMap<String, Vec<u8>>>,
     has_pending_show_by_url: AtomicBool,
@@ -407,6 +433,9 @@ impl ProxyServer {
             observer: RwLock::new(None),
             non_http_handler: RwLock::new(None),
             tun_handoff_token: RwLock::new(None),
+            tun_process_rewriter: RwLock::new(None),
+            os_ca_trusted: AtomicBool::new(true),
+            auto_tls_passthrough_by_process: RwLock::new(HashSet::new()),
             show_by_token: Mutex::new(StagedMap::new()),
             pending_show_by_url: Mutex::new(HashMap::new()),
             has_pending_show_by_url: AtomicBool::new(false),
@@ -457,6 +486,61 @@ impl ProxyServer {
     /// transparent TUN handoff connections.
     pub fn set_tun_handoff_token(&self, token: Option<String>) {
         *self.tun_handoff_token.write().unwrap() = token;
+    }
+
+    pub fn set_os_ca_trusted(&self, trusted: bool) {
+        self.os_ca_trusted.store(trusted, Ordering::SeqCst);
+    }
+
+    pub fn os_ca_trusted(&self) -> bool {
+        self.os_ca_trusted.load(Ordering::SeqCst)
+    }
+
+    pub fn clear_auto_tls_passthrough(&self) {
+        self.auto_tls_passthrough_by_process.write().unwrap().clear();
+    }
+
+    pub fn auto_tls_passthrough_entries(&self) -> Vec<(String, String)> {
+        let mut entries: Vec<(String, String)> = self
+            .auto_tls_passthrough_by_process
+            .read()
+            .unwrap()
+            .iter()
+            .cloned()
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    fn is_process_auto_passthrough(&self, proc_name: Option<&str>, host: &str) -> bool {
+        let Some(proc_name) = proc_name.map(str::trim).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let proc_key = proc_name.to_ascii_lowercase();
+        let host_key = host.trim().to_ascii_lowercase();
+        if host_key.is_empty() {
+            return false;
+        }
+        self.auto_tls_passthrough_by_process
+            .read()
+            .unwrap()
+            .contains(&(proc_key, host_key))
+    }
+
+    fn add_process_auto_passthrough(&self, proc_name: &str, host: &str) -> bool {
+        let proc_key = proc_name.trim().to_ascii_lowercase();
+        let host_key = host.trim().to_ascii_lowercase();
+        if proc_key.is_empty() || host_key.is_empty() {
+            return false;
+        }
+        self.auto_tls_passthrough_by_process
+            .write()
+            .unwrap()
+            .insert((proc_key, host_key))
+    }
+
+    pub fn set_tun_process_rewriter(&self, rewriter: Option<TunProcessRewriter>) {
+        *self.tun_process_rewriter.write().unwrap() = rewriter;
     }
 
     #[allow(dead_code)]
@@ -1598,6 +1682,56 @@ pub fn extract_tls_client_hello_info(data: &[u8]) -> (Option<String>, Vec<String
     (sni, alpn)
 }
 
+pub fn is_desktop_browser_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const EXACT_OR_PREFIX: &[&str] = &[
+        "google chrome",
+        "chromium",
+        "brave browser",
+        "microsoft edge",
+        "arc",
+        "safari",
+        "com.apple.webkit.networking",
+        "firefox",
+        "opera",
+        "vivaldi",
+        "zen",
+        "headlesschrome",
+        "chrome",
+    ];
+    EXACT_OR_PREFIX.iter().any(|browser| {
+        lower == *browser
+            || lower
+                .strip_prefix(browser)
+                .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with('(') || rest.starts_with('.'))
+    })
+}
+
+fn extract_rustls_alert(err: &io::Error) -> Option<rustls::AlertDescription> {
+    err.get_ref()
+        .and_then(|e| e.downcast_ref::<rustls::Error>())
+        .and_then(|e| match e {
+            rustls::Error::AlertReceived(alert) => Some(*alert),
+            _ => None,
+        })
+}
+
+fn is_cert_rejection_alert(alert: rustls::AlertDescription) -> bool {
+    matches!(
+        alert,
+        rustls::AlertDescription::CertificateUnknown
+            | rustls::AlertDescription::UnknownCA
+            | rustls::AlertDescription::BadCertificate
+            | rustls::AlertDescription::CertificateExpired
+            | rustls::AlertDescription::CertificateRevoked
+            | rustls::AlertDescription::UnsupportedCertificate
+            | rustls::AlertDescription::AccessDenied
+    )
+}
+
 /// True only when a TLS handshake failure reflects an actual client TLS alert or protocol/cert
 /// rejection (NOT speculative browser preconnect cancellations like EOF / ConnectionReset / Timeout).
 pub fn is_client_tls_protocol_error(err: &io::Error) -> bool {
@@ -2209,15 +2343,32 @@ impl Connection {
             let mut first_buf = [0u8; 9];
             match self.client.peek(&mut first_buf) {
                 Ok(0) => return Ok(()),
-                Ok(n) => {
-                    if n >= 9
-                        && &first_buf[..9] == b"RS-TUN/1 "
-                        && self
-                            .client
-                            .peer_addr()
-                            .map(|p| p.ip().is_loopback())
-                            .unwrap_or(false)
-                    {
+                Ok(mut n) => {
+                    let is_loopback = self
+                        .client
+                        .peer_addr()
+                        .map(|p| p.ip().is_loopback())
+                        .unwrap_or(false);
+                    if is_loopback && n > 0 && n < 9 && b"RS-TUN/1 ".starts_with(&first_buf[..n]) {
+                        let _ = self.client.set_nonblocking(true);
+                        let deadline = Instant::now() + Duration::from_millis(50);
+                        while Instant::now() < deadline
+                            && n < 9
+                            && b"RS-TUN/1 ".starts_with(&first_buf[..n])
+                        {
+                            match self.client.peek(&mut first_buf) {
+                                Ok(0) => break,
+                                Ok(m) if m > n => n = m,
+                                Ok(_) => thread::sleep(Duration::from_millis(1)),
+                                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                                    thread::sleep(Duration::from_millis(1));
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let _ = self.client.set_nonblocking(false);
+                    }
+                    if n >= 9 && &first_buf[..9] == b"RS-TUN/1 " && is_loopback {
                         return self.handle_tun_handoff();
                     }
                     // Resolve owning local PID/process ONCE per direct connection
@@ -2336,7 +2487,13 @@ impl Connection {
         } else {
             None
         };
-        if let Some(pid_val) = pid {
+        let rewriter = self.server.tun_process_rewriter.read().unwrap().clone();
+        let rewritten = rewriter
+            .as_ref()
+            .and_then(|f| f(&target_host, target_port, pid, proc_name.as_deref()));
+        if let Some(cp) = rewritten {
+            *self.client_proc.write().unwrap() = Some(cp);
+        } else if let Some(pid_val) = pid {
             *self.client_proc.write().unwrap() = Some(ClientProcess {
                 pid: pid_val,
                 name: proc_name.unwrap_or_else(|| format!("pid-{}", pid_val)),
@@ -2514,11 +2671,15 @@ impl Connection {
             client_out.flush()?;
             return Ok(());
         }
+        let (client_pid, client_process) = self.client_pid_and_name();
         if TlsPassThrough::matches(
             &TlsPassThrough::entries(&self.server.ctx.settings()),
             host,
             port,
-        ) {
+        ) || self
+            .server
+            .is_process_auto_passthrough(client_process.as_deref(), host)
+        {
             let connect_svc = HttpService::new(host.to_string(), port, false);
             let rerouted =
                 self.server.ctx.live_scan_router().is_some() || HttpClient::rerouted(&connect_svc);
@@ -2536,7 +2697,6 @@ impl Connection {
                         )))?;
                         client_out.flush()?;
                         let client_sock = self.client.try_clone()?;
-                        let (client_pid, client_process) = self.client_pid_and_name();
                         return self.dispatch_non_http(NonHttpTunnel {
                             listener_port: self.listener_port(),
                             target_host: host.to_string(),
@@ -2674,13 +2834,20 @@ impl Connection {
                     .to_string();
 
                 // Check TLS pass-through against BOTH target_host and sniffed SNI (never bypass plain HTTP:80!)
+                let (client_pid, client_process) = self.client_pid_and_name();
                 if TlsPassThrough::matches(&pt_entries, target_host, i32::from(target_port))
                     || (effective_host != target_host
                         && TlsPassThrough::matches(&pt_entries, &effective_host, i32::from(target_port)))
+                    || self
+                        .server
+                        .is_process_auto_passthrough(client_process.as_deref(), target_host)
+                    || (effective_host != target_host
+                        && self
+                            .server
+                            .is_process_auto_passthrough(client_process.as_deref(), &effective_host))
                 {
                     if self.server.non_http_handler.read().unwrap().is_some() {
                         let client_sock = self.client.try_clone()?;
-                        let (client_pid, client_process) = self.client_pid_and_name();
                         return self.dispatch_non_http(NonHttpTunnel {
                             listener_port: self.listener_port(),
                             target_host: target_host.to_string(),
@@ -2724,15 +2891,81 @@ impl Connection {
                     }
                 };
 
+                let leaf_sha256 = self.server.ca.cached_leaf_sha256(
+                    &effective_host,
+                    Some(&self.cfg),
+                    alpn_slice,
+                );
                 let mut tunnel_service =
                     HttpService::new(effective_host.clone(), i32::from(target_port), true);
                 tunnel_service.original_ip = original_ip;
 
                 let handle_tls_client_failure = |host: &str, err: &io::Error| {
+                    let alert = extract_rustls_alert(err);
+                    let (client_pid, client_process) = self.client_pid_and_name();
+                    let is_browser = client_process
+                        .as_deref()
+                        .is_some_and(is_desktop_browser_process);
+                    let os_ca_trusted = self.server.os_ca_trusted();
+
+                    // Emit typed TLS rejection telemetry INDEPENDENTLY of auto_add / scope / passthrough.
+                    if alert.is_some_and(is_cert_rejection_alert)
+                        || (is_browser && is_client_tls_protocol_error(err))
+                    {
+                        let rejection = ClientTlsRejection {
+                            host: host.to_string(),
+                            target_port,
+                            sni: sni.clone(),
+                            client_pid,
+                            client_process: client_process.clone(),
+                            is_browser,
+                            alert: alert.map(|a| format!("{a:?}")),
+                            detail: err.to_string(),
+                            leaf_sha256: leaf_sha256.clone(),
+                            ca_trusted_in_os: os_ca_trusted,
+                        };
+                        if let Some(obs) = self.server.observer.read().unwrap().clone() {
+                            obs.client_tls_rejected(&rejection);
+                        }
+                        if is_browser {
+                            let proc_label = client_process.as_deref().unwrap_or("Browser");
+                            let pid_label = client_pid
+                                .map(|p| format!(" (PID {p})"))
+                                .unwrap_or_default();
+                            let alert_label = rejection
+                                .alert
+                                .as_deref()
+                                .unwrap_or("TLS certificate rejected");
+                            let hint = if os_ca_trusted {
+                                "macOS trusts Rust Suite CA, but this running browser may hold a stale trust cache — re-apply CA trust or fully quit and reopen the browser."
+                            } else {
+                                "Trust the Rust Suite CA in macOS Keychain for HTTPS capture."
+                            };
+                            self.server.ctx.alert(
+                                Some("proxy"),
+                                Some(&format!(
+                                    "{proc_label}{pid_label} rejected Rust Suite certificate for {host} ({alert_label}). {hint}"
+                                )),
+                            );
+                        }
+                    }
+
                     // Never blacklist a domain because a browser cancelled a speculative preconnect
                     // (EOF / ConnectionReset / BrokenPipe / Timeout). Only genuine TLS alert or
                     // protocol errors may trigger auto-add.
                     if !is_client_tls_protocol_error(err) {
+                        return;
+                    }
+                    if !os_ca_trusted {
+                        if !is_browser {
+                            self.server.ctx.alert(
+                                Some("proxy"),
+                                Some(&format!(
+                                    "TLS negotiation failed for {}; OS CA is not trusted for browsers — trust the Rust Suite CA in macOS Keychain (skipped TLS pass-through auto-add)",
+                                    host
+                                )),
+                            );
+                        }
                         return;
                     }
                     if !TlsPassThrough::auto_add(&self.server.ctx.settings()) {
@@ -2751,7 +2984,23 @@ impl Connection {
                         );
                         return;
                     }
-                    if TlsPassThrough::add(&self.server.ctx.settings(), host) {
+                    if let Some(proc_name) = client_process.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if is_browser {
+                            return;
+                        }
+                        if self.server.add_process_auto_passthrough(proc_name, host) {
+                            self.server.ctx.alert(
+                                Some("proxy"),
+                                Some(&format!(
+                                    "TLS negotiation with {} failed for {}; added per-process TLS pass-through bypass (other apps stay captured)",
+                                    proc_name, host
+                                )),
+                            );
+                        }
+                        return;
+                    }
+                    // Never globally poison TUN traffic from unattributed sockets.
+                    if ingress != "tun" && TlsPassThrough::add(&self.server.ctx.settings(), host) {
                         self.server.ctx.alert(
                             Some("proxy"),
                             Some(&format!(
@@ -2765,8 +3014,14 @@ impl Connection {
                 let mut server_conn = match ServerConnection::new(ssl_cfg) {
                     Ok(c) => c,
                     Err(e) => {
-                        let io_err = io::Error::new(ErrorKind::InvalidData, e);
-                        handle_tls_client_failure(&effective_host, &io_err);
+                        // Local ServerConnection construction error — do NOT attribute as a client TLS rejection.
+                        self.server.ctx.alert(
+                            Some("proxy"),
+                            Some(&format!(
+                                "Could not initialize TLS server state for {}: {}",
+                                effective_host, e
+                            )),
+                        );
                         return Ok(());
                     }
                 };
@@ -3798,5 +4053,244 @@ mod tests {
             resp.contains("TLS-OK"),
             "force_tls listener must connect upstream via TLS: {resp:?}"
         );
+    }
+
+    #[test]
+    fn is_desktop_browser_process_matches_browsers_only() {
+        for browser in [
+            "Google Chrome",
+            "Google Chrome Helper",
+            "Google Chrome Helper (Networking)",
+            "Chromium",
+            "Brave Browser",
+            "Microsoft Edge",
+            "Arc",
+            "Safari",
+            "com.apple.WebKit.Networking",
+            "firefox",
+            "Opera",
+            "Vivaldi",
+            "Zen",
+            "HeadlessChrome",
+            "chrome",
+        ] {
+            assert!(
+                is_desktop_browser_process(browser),
+                "expected browser process match for {browser:?}"
+            );
+        }
+        for non_browser in [
+            "",
+            "GitHub",
+            "GitHub Desktop",
+            "curl",
+            "Slack",
+            "Android · com.example.app",
+            "arcgis",
+            "chromedriver",
+        ] {
+            assert!(
+                !is_desktop_browser_process(non_browser),
+                "did not expect browser process match for {non_browser:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn process_auto_passthrough_is_isolated_per_process() {
+        std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
+        let seq = PS_TEST_SEQ.fetch_add(1, Ordering::SeqCst);
+        let ca_dir = std::env::temp_dir().join(format!(
+            "opensuite-ps-procpt-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&ca_dir);
+        fs::create_dir_all(&ca_dir).unwrap();
+        let ctx = SuiteContext::new_isolated();
+        let server = ProxyServer::new(ctx, &ca_dir).unwrap();
+
+        assert!(server.add_process_auto_passthrough("GitHub", "github.com"));
+        assert!(!server.add_process_auto_passthrough("github", "GITHUB.COM"));
+        assert!(server.is_process_auto_passthrough(Some("GitHub"), "github.com"));
+        assert!(!server.is_process_auto_passthrough(Some("Google Chrome"), "github.com"));
+        assert!(!server.is_process_auto_passthrough(Some("curl"), "github.com"));
+        assert!(!server.is_process_auto_passthrough(None, "github.com"));
+
+        assert_eq!(
+            server.auto_tls_passthrough_entries(),
+            vec![("github".to_string(), "github.com".to_string())]
+        );
+        server.clear_auto_tls_passthrough();
+        assert!(!server.is_process_auto_passthrough(Some("GitHub"), "github.com"));
+        assert!(server.auto_tls_passthrough_entries().is_empty());
+
+        let _ = fs::remove_dir_all(&ca_dir);
+    }
+
+    #[test]
+    fn os_ca_untrusted_prevents_global_auto_add_even_when_enabled() {
+        std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
+        let seq = PS_TEST_SEQ.fetch_add(1, Ordering::SeqCst);
+        let ca_dir = std::env::temp_dir().join(format!(
+            "opensuite-ps-untrusted-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&ca_dir);
+        fs::create_dir_all(&ca_dir).unwrap();
+
+        let port = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let ctx = SuiteContext::new_isolated();
+        ctx.settings().set(TlsPassThrough::AUTO_ADD_KEY, "true");
+        let server = ProxyServer::new(ctx.clone(), &ca_dir).unwrap();
+        server.set_os_ca_trusted(false);
+        assert!(!server.os_ca_trusted());
+
+        {
+            let ls = server.listeners().lock().unwrap();
+            let mut g = ls[0].lock().unwrap();
+            g.port = i32::from(port);
+        }
+        server.start_all();
+
+        // Send a CONNECT + ClientHello followed by a TLS fatal alert (bad_certificate / unknown_ca)
+        {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            c.write_all(
+                b"CONNECT untrusted-check.example:443 HTTP/1.1\r\nHost: untrusted-check.example:443\r\n\r\n",
+            )
+            .unwrap();
+            let mut hdr = [0u8; 128];
+            let _ = c.read(&mut hdr);
+            let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+            cfg.enable_sni = true;
+            let server_name =
+                rustls::pki_types::ServerName::try_from("untrusted-check.example").unwrap();
+            let mut client_conn = rustls::ClientConnection::new(Arc::new(cfg), server_name).unwrap();
+            let _ = (|| -> io::Result<()> {
+                while client_conn.is_handshaking() {
+                    client_conn.complete_io(&mut c)?;
+                }
+                Ok(())
+            })();
+        }
+
+        thread::sleep(Duration::from_millis(120));
+        let pt = TlsPassThrough::entries(&ctx.settings());
+        assert!(
+            !pt.iter().any(|h| h == "untrusted-check.example"),
+            "global auto-add must not poison host when os_ca_trusted is false: {pt:?}"
+        );
+        assert!(
+            server.auto_tls_passthrough_entries().is_empty(),
+            "per-process auto-add must not trigger when os_ca_trusted is false"
+        );
+        assert!(
+            ctx.alerts().iter().any(|a| {
+                let m = a.message.to_ascii_lowercase();
+                m.contains("trust the rust suite ca") || m.contains("rejected rust suite certificate")
+            }),
+            "expected alert explaining OS CA trust rejection, got {:?}",
+            ctx.alerts().iter().map(|a| &a.message).collect::<Vec<_>>()
+        );
+
+        server.stop_all();
+        let _ = fs::remove_dir_all(&ca_dir);
+    }
+
+    #[test]
+    fn typed_certificate_unknown_alert_notifies_observer_even_when_autoadd_disabled() {
+        std::env::set_var("OPENSUITE_TEST_IN_MEMORY_SETTINGS", "1");
+        let seq = PS_TEST_SEQ.fetch_add(1, Ordering::SeqCst);
+        let ca_dir = std::env::temp_dir().join(format!(
+            "opensuite-ps-alert46-{}-{}",
+            std::process::id(),
+            seq
+        ));
+        let _ = fs::remove_dir_all(&ca_dir);
+        fs::create_dir_all(&ca_dir).unwrap();
+
+        struct CaptureObserver(Mutex<Vec<ClientTlsRejection>>);
+        impl Observer for CaptureObserver {
+            fn exchange_logged(&self, _entry: &LogEntry) {}
+            fn status_changed(&self, _text: &str) {}
+            fn client_tls_rejected(&self, event: &ClientTlsRejection) {
+                self.0.lock().unwrap().push(event.clone());
+            }
+        }
+
+        let port = {
+            let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+            probe.local_addr().unwrap().port()
+        };
+        let ctx = SuiteContext::new_isolated();
+        ctx.settings().set(TlsPassThrough::AUTO_ADD_KEY, "false");
+        let server = ProxyServer::new(ctx.clone(), &ca_dir).unwrap();
+        server.set_os_ca_trusted(true);
+        let obs = Arc::new(CaptureObserver(Mutex::new(Vec::new())));
+        server.set_observer(Some(obs.clone()));
+
+        {
+            let ls = server.listeners().lock().unwrap();
+            let mut g = ls[0].lock().unwrap();
+            g.port = i32::from(port);
+        }
+        server.start_all();
+
+        {
+            let mut c = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            c.write_all(
+                b"CONNECT alert46-check.example:443 HTTP/1.1\r\nHost: alert46-check.example:443\r\n\r\n",
+            )
+            .unwrap();
+            let mut hdr = [0u8; 128];
+            let _ = c.read(&mut hdr);
+            let mut cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+            cfg.enable_sni = true;
+            let server_name =
+                rustls::pki_types::ServerName::try_from("alert46-check.example").unwrap();
+            let mut client_conn = rustls::ClientConnection::new(Arc::new(cfg), server_name).unwrap();
+            let _ = (|| -> io::Result<()> {
+                while client_conn.is_handshaking() {
+                    client_conn.complete_io(&mut c)?;
+                }
+                Ok(())
+            })();
+        }
+
+        thread::sleep(Duration::from_millis(120));
+        let events = obs.0.lock().unwrap();
+        assert!(
+            events.iter().any(|e| {
+                e.host == "alert46-check.example"
+                    && e.ca_trusted_in_os
+                    && e.leaf_sha256.is_some()
+                    && e.alert.is_some()
+            }),
+            "expected typed ClientTlsRejection telemetry even with auto_add=false, got {:?}",
+            *events
+        );
+        assert!(TlsPassThrough::entries(&ctx.settings()).is_empty());
+
+        server.stop_all();
+        let _ = fs::remove_dir_all(&ca_dir);
     }
 }

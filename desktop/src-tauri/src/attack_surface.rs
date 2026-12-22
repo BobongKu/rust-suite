@@ -4470,6 +4470,7 @@ mod tests {
             tcp: Arc::new(crate::tcp_proxy::TcpProxyManager::new()),
             attack_surface: Arc::new(AttackSurfaceManager::new()),
             tun: Arc::new(crate::tun_capture::TunManager::new(false)),
+            mobile: Arc::new(crate::mobile::MobileManager::new()),
         })
     }
 

@@ -40,6 +40,23 @@ const TCP_SOCK_BUF: usize = 65_536;
 
 static NEXT_IPV4_FRAG_ID: AtomicU16 = AtomicU16::new(1);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TunCaptureScope {
+    #[default]
+    All,
+    Host,
+    Mobile,
+}
+
+pub(crate) fn is_mobile_emulator_process(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    lower == "emulator" || lower.contains("qemu-system") || lower.contains("netsimd")
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct TunStackStats {
     pub active_flows: usize,
@@ -161,6 +178,8 @@ struct UdpNatEntry {
     client_ip: Ipv4Addr,
     client_port: u16,
     last_activity: Instant,
+    last_process: Option<process_lookup::ClientProcess>,
+    has_port_443: bool,
     pending_dns_queries: VecDeque<(u16, Ipv4Addr, String, Instant)>,
 }
 
@@ -179,6 +198,7 @@ struct DnsHint {
 
 pub struct TunStack {
     cfg: TunStackConfig,
+    capture_scope: TunCaptureScope,
     start_instant: Instant,
     vdev: VirtualTunDevice,
     iface: Interface,
@@ -219,6 +239,7 @@ impl TunStack {
 
         Self {
             cfg,
+            capture_scope: TunCaptureScope::All,
             start_instant,
             vdev,
             iface,
@@ -247,21 +268,59 @@ impl TunStack {
         s
     }
 
-    /// Updates `bypass_llm_apis` and `bypass_hosts` live while TUN is running (without restarting
-    /// the OS TUN adapter), immediately resetting any existing non-self TCP flows whose bypass
-    /// classification flipped so apps reconnect cleanly along the newly selected path.
+    pub fn set_capture_scope(&mut self, scope: TunCaptureScope, driver: &mut dyn TunDriver) {
+        let bypass_llm_apis = self.cfg.bypass_llm_apis;
+        let bypass_hosts = self.cfg.bypass_hosts.clone();
+        self.update_capture_policy(bypass_llm_apis, bypass_hosts, scope, driver);
+    }
+
+    /// Updates `bypass_llm_apis`, `bypass_hosts`, and `capture_scope` live while TUN is running
+    /// (without restarting the OS TUN adapter), immediately resetting any existing non-self TCP flows
+    /// whose bypass classification flipped so apps reconnect cleanly along the newly selected path.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn update_bypass(
         &mut self,
         bypass_llm_apis: bool,
         bypass_hosts: Vec<String>,
         driver: &mut dyn TunDriver,
     ) {
+        self.update_capture_policy(bypass_llm_apis, bypass_hosts, self.capture_scope, driver);
+    }
+
+    pub fn update_capture_policy(
+        &mut self,
+        bypass_llm_apis: bool,
+        bypass_hosts: Vec<String>,
+        capture_scope: TunCaptureScope,
+        driver: &mut dyn TunDriver,
+    ) {
         let changed = self.cfg.bypass_llm_apis != bypass_llm_apis
-            || self.cfg.bypass_hosts != bypass_hosts;
+            || self.cfg.bypass_hosts != bypass_hosts
+            || self.capture_scope != capture_scope;
         self.cfg.bypass_llm_apis = bypass_llm_apis;
         self.cfg.bypass_hosts = bypass_hosts;
+        self.capture_scope = capture_scope;
         if !changed {
             return;
+        }
+        if self.cfg.drop_quic_udp_443
+            && matches!(self.capture_scope, TunCaptureScope::All | TunCaptureScope::Host)
+        {
+            self.udp_nat.retain(|_, entry| {
+                if !entry.has_port_443 {
+                    return true;
+                }
+                let is_emu = entry
+                    .last_process
+                    .as_ref()
+                    .is_some_and(|p| is_mobile_emulator_process(&p.name));
+                let is_ai = self.cfg.bypass_llm_apis
+                    && entry
+                        .last_process
+                        .as_ref()
+                        .is_some_and(|p| is_bypassed_ai_agent_process(&p.name));
+                is_emu || is_ai
+            });
         }
         let mut drop_keys = Vec::new();
         for (&key, flow) in self.flows.iter() {
@@ -300,12 +359,33 @@ impl TunStack {
         }
     }
 
+    fn should_record_udp(&self, process: Option<&process_lookup::ClientProcess>) -> bool {
+        match self.capture_scope {
+            TunCaptureScope::All => true,
+            TunCaptureScope::Host => !process.is_some_and(|p| is_mobile_emulator_process(&p.name)),
+            TunCaptureScope::Mobile => process.is_some_and(|p| is_mobile_emulator_process(&p.name)),
+        }
+    }
+
     fn should_bypass_flow(
         &self,
         key: TcpFlowKey,
         client_proc_name: Option<&str>,
         dns_host: Option<&str>,
     ) -> bool {
+        match self.capture_scope {
+            TunCaptureScope::All => {}
+            TunCaptureScope::Host => {
+                if client_proc_name.is_some_and(is_mobile_emulator_process) {
+                    return true;
+                }
+            }
+            TunCaptureScope::Mobile => {
+                if !client_proc_name.is_some_and(is_mobile_emulator_process) {
+                    return true;
+                }
+            }
+        }
         let is_bypassed_ai_process = self.cfg.bypass_llm_apis
             && client_proc_name.is_some_and(is_bypassed_ai_agent_process);
         is_bypassed_ai_process
@@ -378,7 +458,7 @@ impl TunStack {
         let ihl = ((pkt[0] & 0x0f) as usize) * 4;
         let ip_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
         if ihl < 20 || ip_len < ihl || ip_len > pkt.len() {
-            if pkt[9] == 17 {
+            if pkt[9] == 17 && self.should_record_udp(None) {
                 self.udp_log.record(false, None, None, None, Outcome::Invalid);
             }
             return;
@@ -426,9 +506,10 @@ impl TunStack {
     }
 
     fn expire_udp_fragments(&mut self, now: Instant) {
+        let record_udp = self.should_record_udp(None);
         self.udp_fragments.retain(|_, fragment| {
             let keep = now.duration_since(fragment.last_seen) < Duration::from_secs(5);
-            if !keep {
+            if !keep && record_udp {
                 self.udp_log.record(false, None, None, None, Outcome::Fragment);
             }
             keep
@@ -450,14 +531,18 @@ impl TunStack {
         let end = offset.checked_add(payload.len())?;
         if payload.is_empty() || end > 65_515 || (frag_field & 0x2000 != 0 && payload.len() % 8 != 0) {
             self.udp_fragments.remove(&key);
-            self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            if self.should_record_udp(None) {
+                self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            }
             return None;
         }
         if !self.udp_fragments.contains_key(&key) {
             if self.udp_fragments.len() >= 64 {
                 if let Some(oldest) = self.udp_fragments.iter().min_by_key(|(_, v)| v.last_seen).map(|(k, _)| *k) {
                     self.udp_fragments.remove(&oldest);
-                    self.udp_log.record(false, None, None, None, Outcome::Fragment);
+                    if self.should_record_udp(None) {
+                        self.udp_log.record(false, None, None, None, Outcome::Fragment);
+                    }
                 }
             }
             self.udp_fragments.insert(key, UdpFragments {
@@ -470,7 +555,9 @@ impl TunStack {
             || entry.total.is_some_and(|total| end > total)
         {
             self.udp_fragments.remove(&key);
-            self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            if self.should_record_udp(None) {
+                self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            }
             return None;
         }
         if offset == 0 { entry.first_header = Some(pkt[..ihl].to_vec()); }
@@ -483,7 +570,9 @@ impl TunStack {
         let Some(header) = entry.first_header.as_ref() else { return None };
         if header.len() + total > 65_535 {
             self.udp_fragments.remove(&key);
-            self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            if self.should_record_udp(None) {
+                self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            }
             return None;
         }
         entry.ranges.sort_unstable();
@@ -515,14 +604,18 @@ impl TunStack {
     ) {
         let ip_len = u16::from_be_bytes([pkt[2], pkt[3]]) as usize;
         if ip_len < ihl + 8 || ip_len > pkt.len() {
-            self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            if self.should_record_udp(None) {
+                self.udp_log.record(false, None, None, None, Outcome::Invalid);
+            }
             return;
         }
         let src_port = u16::from_be_bytes([pkt[ihl], pkt[ihl + 1]]);
         let dst_port = u16::from_be_bytes([pkt[ihl + 2], pkt[ihl + 3]]);
         let udp_len = u16::from_be_bytes([pkt[ihl + 4], pkt[ihl + 5]]) as usize;
         if udp_len < 8 || ihl + udp_len > ip_len {
-            self.udp_log.record(false, Some(src_port), Some(dst_port), None, Outcome::Invalid);
+            if self.should_record_udp(None) {
+                self.udp_log.record(false, Some(src_port), Some(dst_port), None, Outcome::Invalid);
+            }
             return;
         }
         let payload = &pkt[ihl + 8..ihl + udp_len];
@@ -530,12 +623,25 @@ impl TunStack {
         let process = self.udp_owners.lookup(SocketAddrV4::new(src_ip, src_port), SocketAddrV4::new(dst_ip, dst_port));
         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         let process = None;
-        let record = |outcome| {
-            self.udp_log.record_datagram(false, src_port, dst_port, dst_ip, payload, outcome, process);
+        let allow_record = self.should_record_udp(process.as_ref());
+        let mut record = |outcome| {
+            if allow_record {
+                self.udp_log.record_datagram(false, src_port, dst_port, dst_ip, payload, outcome, process.clone());
+            }
         };
 
-        // Drop UDP 443 (QUIC / HTTP3) with instant ICMPv4 Port Unreachable -> Chrome falls back to TCP:443!
-        if dst_port == 443 && self.cfg.drop_quic_udp_443 {
+        let is_emu = process
+            .as_ref()
+            .is_some_and(|p| is_mobile_emulator_process(&p.name));
+        let is_bypassed_ai = self.cfg.bypass_llm_apis
+            && process
+                .as_ref()
+                .is_some_and(|p| is_bypassed_ai_agent_process(&p.name));
+        // Drop PC UDP:443 (QUIC/HTTP3) with instant ICMPv4 Port Unreachable when capturing PC traffic
+        // (All or Host scope) so desktop browsers fall back to TCP:443 for HTTP/HTTPS capture.
+        // Emulator QUIC fallback is controlled independently via Android iptables (`mobile_set_quic_fallback`),
+        // and bypassed AI agents are never disrupted.
+        if dst_port == 443 && self.cfg.drop_quic_udp_443 && allow_record && !is_bypassed_ai && !is_emu {
             self.stats.dropped_quic_packets += 1;
             record(Outcome::PolicyDrop);
             let icmp = build_icmp_unreachable(dst_ip, src_ip, &pkt[..ip_len], ihl, 3);
@@ -580,6 +686,8 @@ impl TunStack {
                         client_ip: src_ip,
                         client_port: src_port,
                         last_activity: Instant::now(),
+                        last_process: process.clone(),
+                        has_port_443: dst_port == 443,
                         pending_dns_queries: VecDeque::new(),
                     },
                 );
@@ -589,6 +697,12 @@ impl TunStack {
             }
         }
         if let Some(entry) = self.udp_nat.get_mut(&key) {
+            if process.is_some() {
+                entry.last_process = process.clone();
+            }
+            if dst_port == 443 {
+                entry.has_port_443 = true;
+            }
             let now = Instant::now();
             match entry.sock.send_to(payload, SocketAddrV4::new(dst_ip, dst_port)) {
                 Ok(n) if n == payload.len() => record(Outcome::Sent),
@@ -624,6 +738,7 @@ impl TunStack {
         let now = Instant::now();
         let mtu = driver.mtu();
 
+        let capture_scope = self.capture_scope;
         self.udp_nat.retain(|_, entry| {
             for _ in 0..8 {
                 match entry.sock.recv_from(buf) {
@@ -663,20 +778,36 @@ impl TunStack {
                         );
                         // A DNS client can close its socket as soon as the reply is injected.
                         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-                        let process = self.udp_owners.lookup(SocketAddrV4::new(entry.client_ip, entry.client_port), remote);
+                        let process = self
+                            .udp_owners
+                            .lookup(SocketAddrV4::new(entry.client_ip, entry.client_port), remote)
+                            .or_else(|| entry.last_process.clone());
                         #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-                        let process = None;
+                        let process = entry.last_process.clone();
                         let ok = !packets.is_empty()
                             && packets.iter().all(|pkt| driver.write_packet(pkt).is_ok());
-                        self.udp_log.record_datagram(
-                            true, entry.client_port, remote.port(), *remote.ip(), &buf[..n],
-                            if ok { Outcome::Received } else { Outcome::WriteError }, process,
-                        );
+                        let record_reply = match capture_scope {
+                            TunCaptureScope::All => true,
+                            TunCaptureScope::Host => {
+                                !process.as_ref().is_some_and(|p| is_mobile_emulator_process(&p.name))
+                            }
+                            TunCaptureScope::Mobile => {
+                                process.as_ref().is_some_and(|p| is_mobile_emulator_process(&p.name))
+                            }
+                        };
+                        if record_reply {
+                            self.udp_log.record_datagram(
+                                true, entry.client_port, remote.port(), *remote.ip(), &buf[..n],
+                                if ok { Outcome::Received } else { Outcome::WriteError }, process,
+                            );
+                        }
                     }
                     Err(err) if err.kind() == ErrorKind::Interrupted => continue,
                     Err(err) if err.kind() == ErrorKind::WouldBlock => break,
                     _ => {
-                        self.udp_log.record(true, Some(entry.client_port), None, None, Outcome::ReceiveError);
+                        if matches!(capture_scope, TunCaptureScope::All | TunCaptureScope::Host) {
+                            self.udp_log.record(true, Some(entry.client_port), None, None, Outcome::ReceiveError);
+                        }
                         break;
                     }
                 }
@@ -1837,7 +1968,7 @@ mod tests {
     #[test]
     fn default_udp_443_uses_relay_and_never_sends_on_an_unbound_interface() {
         let mut stack = udp_stack();
-        stack.cfg.drop_quic_udp_443 = super::super::DROP_UDP_443_BY_DEFAULT;
+        stack.cfg.drop_quic_udp_443 = false;
         stack.cfg.outbound_iface = Some(OutboundInterface { name: String::new(), index: 0 });
         let mut driver = MockTunDriver { inbound: VecDeque::new(), outbound: Vec::new() };
         for (target, expected_rows) in [(Ipv4Addr::new(10,198,0,88), 0), (Ipv4Addr::new(10,198,2,88), 1)] {
@@ -2716,6 +2847,114 @@ mod tests {
         assert!(
             drv.outbound.iter().any(|p| p.len() >= 40 && p[9] == 6 && (p[33] & 0x04) != 0),
             "live bypass flip must emit TCP RST so client reconnects through :8080"
+        );
+    }
+
+    #[test]
+    fn capture_scope_gates_tcp_bypass_and_udp_recording() {
+        let mut stack = udp_stack();
+        let mut drv = MockTunDriver { inbound: VecDeque::new(), outbound: Vec::new() };
+        let key = TcpFlowKey {
+            src_ip: TUN_LOCAL_IP,
+            src_port: 55000,
+            dst_ip: Ipv4Addr::new(93, 184, 216, 34),
+            dst_port: 443,
+        };
+        let desktop = process_lookup::ClientProcess { pid: 100, name: "Google Chrome".to_string() };
+        let emu = process_lookup::ClientProcess { pid: 200, name: "qemu-system-aarch64".to_string() };
+
+        // All: intercept both desktop and emulator TCP, record both UDP
+        stack.set_capture_scope(TunCaptureScope::All, &mut drv);
+        assert!(!stack.should_bypass_flow(key, Some(&desktop.name), None));
+        assert!(!stack.should_bypass_flow(key, Some(&emu.name), None));
+        assert!(stack.should_record_udp(Some(&desktop)));
+        assert!(stack.should_record_udp(Some(&emu)));
+
+        // Host: capture desktop TCP/UDP, bypass emulator TCP and skip emulator UDP
+        stack.set_capture_scope(TunCaptureScope::Host, &mut drv);
+        assert!(!stack.should_bypass_flow(key, Some(&desktop.name), None));
+        assert!(stack.should_bypass_flow(key, Some(&emu.name), None));
+        assert!(stack.should_record_udp(Some(&desktop)));
+        assert!(!stack.should_record_udp(Some(&emu)));
+
+        // Mobile: bypass desktop TCP & ignore desktop UDP, capture only emulator TCP/UDP
+        stack.set_capture_scope(TunCaptureScope::Mobile, &mut drv);
+        assert!(stack.should_bypass_flow(key, Some(&desktop.name), None));
+        assert!(!stack.should_bypass_flow(key, Some(&emu.name), None));
+        assert!(!stack.should_record_udp(Some(&desktop)));
+        assert!(stack.should_record_udp(Some(&emu)));
+    }
+
+    #[test]
+    fn pc_mode_drops_quic_udp_443_and_resets_previously_bypassed_flows() {
+        use std::net::TcpListener;
+
+        // 1. Default policy must drop PC UDP:443 so desktop browsers fall back to TCP:443.
+        assert!(super::super::DROP_UDP_443_BY_DEFAULT);
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let mut stack = TunStack::new(
+            TunStackConfig {
+                proxy_port,
+                handoff_token: "pc-quic-tok".to_string(),
+                parent_pid: 0,
+                outbound_iface: Some(OutboundInterface { name: String::new(), index: 0 }),
+                bypass_hosts: Vec::new(),
+                bypass_llm_apis: true,
+                drop_quic_udp_443: super::super::DROP_UDP_443_BY_DEFAULT,
+            },
+            TUN_MTU,
+        );
+        let mut drv = MockTunDriver { inbound: VecDeque::new(), outbound: Vec::new() };
+        let quic_pkt = build_ipv4_udp_packet(
+            TUN_LOCAL_IP,
+            55123,
+            Ipv4Addr::new(172, 66, 147, 243),
+            443,
+            b"QUIC-INITIAL",
+        )
+        .unwrap();
+
+        // 2. Host mode drops PC UDP:443 with ICMPv4 Type 3 Code 3 Port Unreachable.
+        stack.set_capture_scope(TunCaptureScope::Host, &mut drv);
+        stack.handle_inbound_ip_packet(&quic_pkt, &mut drv);
+        assert_eq!(stack.stats().dropped_quic_packets, 1);
+        assert_eq!(stack.udp_log.rows.len(), 1);
+        assert_eq!(stack.udp_log.rows[0].outcome, Outcome::PolicyDrop);
+        assert_eq!(drv.outbound.len(), 1);
+        assert_eq!(drv.outbound[0][9], 1);
+        assert_eq!(drv.outbound[0][20], 3);
+        assert_eq!(drv.outbound[0][21], 3);
+
+        // 3. Mobile mode does NOT drop PC UDP:443.
+        drv.outbound.clear();
+        stack.udp_log.rows.clear();
+        stack.set_capture_scope(TunCaptureScope::Mobile, &mut drv);
+        stack.handle_inbound_ip_packet(&quic_pkt, &mut drv);
+        assert_eq!(stack.stats().dropped_quic_packets, 1);
+        assert!(drv.outbound.is_empty());
+
+        // 4. Live Mobile -> Host switch resets previously bypassed PC TCP flows with TCP RST.
+        // Accept the flow against the local mock proxy listener while in All scope, then simulate
+        // it having been accepted as bypassed under Mobile scope before switching live to Host.
+        stack.set_capture_scope(TunCaptureScope::All, &mut drv);
+        let dst_ip = Ipv4Addr::new(93, 184, 216, 34);
+        let syn = build_ipv4_tcp_packet(TUN_LOCAL_IP, 55200, dst_ip, 443, 1000, 0, 0x02, &[]);
+        drv.inbound.push_back(syn);
+        stack.step(&mut drv);
+        assert_eq!(stack.stats().active_flows, 1);
+        if let Some(f) = stack.flows.values_mut().next() {
+            f.bypassed = true;
+            f.client_proc_name = Some("Google Chrome".to_string());
+        }
+        stack.capture_scope = TunCaptureScope::Mobile;
+        drv.outbound.clear();
+        stack.set_capture_scope(TunCaptureScope::Host, &mut drv);
+        assert_eq!(stack.stats().active_flows, 0);
+        assert!(
+            drv.outbound.iter().any(|p| p.len() >= 40 && p[9] == 6 && (p[33] & 0x04) != 0),
+            "switching Mobile -> Host must emit TCP RST so PC flows reconnect through :8080"
         );
     }
 }

@@ -15,6 +15,8 @@ export default defineConfig({
       output: {
         onlyExplicitManualChunks: true,
         manualChunks(id) {
+          // Keep both dictionaries available for instant language switches.
+          if (/\/src\/lib\/i18n\/(en|ko)\.ts$/.test(id)) return "locales";
           // Keep shared UI dependencies cacheable across independently loaded views.
           if (id.includes("commonjsHelpers") || /\/node_modules\/(react|react-dom|scheduler)\//.test(id)) return "react";
           if (id.includes("/node_modules/lucide-react/")) return "icons";

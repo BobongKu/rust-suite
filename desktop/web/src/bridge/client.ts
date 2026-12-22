@@ -31,6 +31,31 @@ import type {
   McpRiskLevel,
   McpStatusDto,
   McpToolInfoDto,
+  ActiveProbeDto,
+  DeclarativeProbeSpec,
+  MobileAppControlRequest,
+  MobileAppControlResultDto,
+  MobileDeviceDto,
+  MobileEventQuery,
+  ProcessTreeSnapshotDto,
+  RunningProcessDto,
+  MobileLaunchRequest,
+  MobileLaunchResultDto,
+  MobileSnapshotDto,
+  MobileCaptureSessionDto,
+  MobileFirewallStateDto,
+  MobileSystemImageDto,
+  MobileHardwareProfileDto,
+  MobileCreateAvdRequest,
+  MobileCreateAvdResultDto,
+  MobileLogEntryDto,
+  MobileNetworkConfigReportDto,
+  MobileScreenshotResultDto,
+  MobileStatusDto,
+  MobileSymbolsResultDto,
+  MobileUiInteractRequest,
+  MobileUiInteractResultDto,
+  RuntimeProbeEventDto,
   MemoryStatsDto,
   NetworkOptionsDto,
   OastInteractionDto,
@@ -71,6 +96,7 @@ import type {
   TcpStatusDto,
   TlsPassthroughConfigDto,
   TlsPassthroughRuleDto,
+  TunCaptureScope,
   TunStatusDto,
   UdpEvent,
   UdpListenerDto,
@@ -4388,6 +4414,18 @@ export const backend = {
     return st;
   },
 
+  async mcpReapplyOsCaTrust(expectedCaSha256?: string): Promise<McpStatusDto> {
+    if (isTauri()) {
+      return tauriInvoke("mcp_reapply_os_ca_trust", {
+        expectedCaSha256: expectedCaSha256 ?? null,
+      });
+    }
+    previewCaTrustedInOs = true;
+    const st = buildPreviewMcpStatus();
+    emitLocal("mcp-status-changed", st);
+    return st;
+  },
+
   async mcpClearAutoBypassedHosts(): Promise<McpStatusDto> {
     if (isTauri()) return tauriInvoke("mcp_clear_auto_bypassed_hosts");
     previewAutoBypassedHosts = [];
@@ -4493,6 +4531,314 @@ export const backend = {
     return tauriInvoke("udp_listener_remove", { id });
   },
 
+  async mobileStatus(): Promise<MobileStatusDto> {
+    if (isTauri()) return tauriInvoke("mobile_status");
+    return {
+      sdk: {
+        adbPath: null,
+        emulatorPath: null,
+        avdmanagerPath: null,
+        sdkRoot: null,
+        lldbPath: null,
+        ebpfAgentDir: "~/.rustsuite/mobile/agents",
+        availableEbpfAgents: [],
+        ready: false,
+        warnings: ["Preview mode: native Android SDK detection requires the desktop app."],
+      },
+      devicesCount: 0,
+      runningEmulators: 0,
+      activeProbes: 0,
+      bufferedEvents: 0,
+      droppedEvents: 0,
+      proxyPort: 8080,
+      caPemPath: "",
+      caSubjectHashOld: null,
+    };
+  },
+
+  async mobileGetSnapshot(): Promise<MobileSnapshotDto> {
+    if (isTauri()) return tauriInvoke("mobile_get_snapshot");
+    const status = await this.mobileStatus();
+    return { status, devices: [], probes: [], captureSession: null, firewall: null };
+  },
+
+  async mobileStartCapture(
+    deviceId: string,
+    quicFallback?: boolean,
+    ipv6TcpBlock?: boolean,
+  ): Promise<MobileCaptureSessionDto> {
+    if (isTauri()) {
+      return tauriInvoke("mobile_start_capture", {
+        deviceId,
+        quicFallback: quicFallback ?? null,
+        ipv6TcpBlock: ipv6TcpBlock ?? null,
+      });
+    }
+    return {
+      sessionId: "preview-1",
+      deviceId,
+      revision: 1,
+      state: "running",
+      tunScope: "mobile",
+      caStatus: "verified",
+      ebpfStatus: "running",
+      pidTrackingStatus: "enabled",
+      quicFallback: quicFallback ?? true,
+      ipv6TcpBlock: ipv6TcpBlock ?? true,
+      ownedProbeIds: [],
+      warnings: [],
+      lastError: null,
+    };
+  },
+
+  async mobileStopCapture(deviceId?: string | null): Promise<MobileCaptureSessionDto | null> {
+    if (isTauri()) {
+      return tauriInvoke("mobile_stop_capture", { deviceId: deviceId ?? null });
+    }
+    return null;
+  },
+
+  async mobileSetFirewallPolicy(
+    deviceId: string,
+    quicFallback: boolean,
+    ipv6TcpBlock: boolean,
+  ): Promise<MobileFirewallStateDto> {
+    if (isTauri()) {
+      return tauriInvoke("mobile_set_firewall_policy", {
+        deviceId,
+        quicFallback,
+        ipv6TcpBlock,
+      });
+    }
+    return {
+      quicFallback: quicFallback ? "enabled" : "disabled",
+      ipv6TcpBlock: ipv6TcpBlock ? "enabled" : "disabled",
+      chainInstalled: quicFallback || ipv6TcpBlock,
+      verified: true,
+      error: null,
+    };
+  },
+
+  async mobileRemoveProbe(probeId: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("mobile_remove_probe", { probeId });
+  },
+
+  async mobileListSystemImages(): Promise<MobileSystemImageDto[]> {
+    if (isTauri()) return tauriInvoke("mobile_list_system_images");
+    return [
+      {
+        id: "system-images/android-35/google_apis/arm64-v8a@preview",
+        apiLevel: 35,
+        tag: "google_apis",
+        tagDisplay: "Google APIs",
+        abi: "arm64-v8a",
+        revision: "9",
+        sdkRoot: "/opt/homebrew/share/android-commandlinetools",
+        relPath: "system-images/android-35/google_apis/arm64-v8a",
+        hostCompatible: true,
+        recommendedForCapture: true,
+      },
+    ];
+  },
+
+  async mobileListHardwareProfiles(): Promise<MobileHardwareProfileDto[]> {
+    if (isTauri()) return tauriInvoke("mobile_list_hardware_profiles");
+    return [
+      { id: "pixel_8", name: "Pixel 8", manufacturer: "Google", width: 1080, height: 2400, density: 420, ramMb: 4096, dataPartitionGb: 8 },
+      { id: "pixel_7", name: "Pixel 7", manufacturer: "Google", width: 1080, height: 2400, density: 420, ramMb: 3072, dataPartitionGb: 8 },
+      { id: "pixel_6", name: "Pixel 6", manufacturer: "Google", width: 1080, height: 2400, density: 411, ramMb: 3072, dataPartitionGb: 8 },
+      { id: "medium_phone", name: "Medium Phone", manufacturer: "Generic", width: 1080, height: 2400, density: 420, ramMb: 2048, dataPartitionGb: 6 },
+    ];
+  },
+
+  async mobileCreateAvd(req: MobileCreateAvdRequest): Promise<MobileCreateAvdResultDto> {
+    if (isTauri()) return tauriInvoke("mobile_create_avd", { req });
+    return {
+      avdName: req.name,
+      deviceId: `avd:${req.name}`,
+      avdDir: `~/.android/avd/${req.name}.avd`,
+      sdkRoot: "/opt/homebrew/share/android-commandlinetools",
+      imageRelPath: "system-images/android-35/google_apis/arm64-v8a",
+      launched: req.launchAfterCreate,
+    };
+  },
+
+  async mobileDeleteAvd(avdName: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("mobile_delete_avd", { avdName });
+  },
+
+  async mobileClearLogs(deviceId: string): Promise<void> {
+    if (isTauri()) return tauriInvoke("mobile_clear_logs", { deviceId });
+  },
+
+  async mobilePickApkFile(): Promise<string | null> {
+    if (isTauri()) return tauriInvoke("mobile_pick_apk_file");
+    return null;
+  },
+
+  async mobileListDevices(): Promise<MobileDeviceDto[]> {
+    if (isTauri()) return tauriInvoke("mobile_list_devices");
+    return [];
+  },
+
+  async mobileLaunchEmulator(req: MobileLaunchRequest): Promise<MobileLaunchResultDto> {
+    return tauriInvoke("mobile_launch_emulator", { req });
+  },
+
+  async mobileStopEmulator(deviceId: string): Promise<void> {
+    return tauriInvoke("mobile_stop_emulator", { deviceId });
+  },
+
+  async mobileConfigureNetwork(
+    deviceId: string,
+    proxyPort: number | null,
+    installSystemCa: boolean,
+    clearProxy = false,
+  ): Promise<MobileNetworkConfigReportDto> {
+    return tauriInvoke("mobile_configure_network", {
+      deviceId,
+      proxyPort,
+      installSystemCa,
+      clearProxy,
+    });
+  },
+
+  async mobileAppControl(req: MobileAppControlRequest): Promise<MobileAppControlResultDto> {
+    if (isTauri()) return tauriInvoke("mobile_app_control", { req });
+    return {
+      deviceId: req.deviceId,
+      action: req.action,
+      ok: true,
+      message: "Preview mode",
+      items:
+        req.action === "list_user_apps" || req.action === "list_packages"
+          ? ["com.android.chrome", "com.android.settings"]
+          : [],
+    };
+  },
+
+  async mobileScreenshot(deviceId: string): Promise<MobileScreenshotResultDto> {
+    return tauriInvoke("mobile_screenshot", { deviceId });
+  },
+
+  async mobileReadLogs(
+    deviceId: string,
+    opts?: { appId?: string; pid?: number; tag?: string; minLevel?: string; limit?: number },
+  ): Promise<MobileLogEntryDto[]> {
+    if (isTauri()) {
+      return tauriInvoke("mobile_read_logs", {
+        deviceId,
+        appId: opts?.appId ?? null,
+        pid: opts?.pid ?? null,
+        tag: opts?.tag ?? null,
+        minLevel: opts?.minLevel ?? null,
+        limit: opts?.limit ?? 200,
+      });
+    }
+    return [];
+  },
+
+  async mobileUiInteract(req: MobileUiInteractRequest): Promise<MobileUiInteractResultDto> {
+    return tauriInvoke("mobile_ui_interact", { req });
+  },
+
+  async mobileListSymbols(
+    deviceId: string,
+    opts?: { appId?: string; pid?: number; filter?: string; source?: string; limit?: number },
+  ): Promise<MobileSymbolsResultDto> {
+    return tauriInvoke("mobile_list_symbols", {
+      deviceId,
+      appId: opts?.appId ?? null,
+      pid: opts?.pid ?? null,
+      filter: opts?.filter ?? null,
+      source: opts?.source ?? "auto",
+      limit: opts?.limit ?? 150,
+    });
+  },
+
+  async mobileListProbes(): Promise<ActiveProbeDto[]> {
+    if (isTauri()) return tauriInvoke("mobile_list_probes");
+    return [];
+  },
+
+  async mobileAttachProbe(spec: DeclarativeProbeSpec): Promise<ActiveProbeDto> {
+    return tauriInvoke("mobile_attach_probe", { spec });
+  },
+
+  async mobileDetachProbe(probeId: string): Promise<ActiveProbeDto> {
+    return tauriInvoke("mobile_detach_probe", { probeId });
+  },
+
+  async mobileQueryEvents(query: MobileEventQuery = {}): Promise<RuntimeProbeEventDto[]> {
+    if (isTauri()) return tauriInvoke("mobile_query_events", { query });
+    return [];
+  },
+
+  async mobileClearEvents(): Promise<number> {
+    if (isTauri()) return tauriInvoke("mobile_clear_events");
+    return 0;
+  },
+
+  async mobileSetCaptureActive(deviceId: string | null, active: boolean): Promise<boolean> {
+    if (isTauri()) return tauriInvoke("mobile_set_capture_active", { deviceId, active });
+    return active;
+  },
+
+  async mobileSetQuicFallback(deviceId: string, enabled: boolean): Promise<boolean> {
+    if (isTauri()) return tauriInvoke("mobile_set_quic_fallback", { deviceId, enabled });
+    return enabled;
+  },
+
+  async mobileListProcesses(deviceId: string): Promise<RunningProcessDto[]> {
+    if (isTauri()) return tauriInvoke("mobile_list_processes", { deviceId });
+    return [
+      { pid: 20527, ppid: 374, name: "com.android.chrome", childCount: 4 },
+      { pid: 16357, ppid: 374, name: "com.android.youtube", childCount: 0 },
+      { pid: 1109, ppid: 374, name: "com.google.android.gms.persistent", childCount: 0 },
+    ];
+  },
+
+  async mobileResolveProcessTree(
+    deviceId: string,
+    rootPid: number,
+    includeChildren: boolean,
+  ): Promise<ProcessTreeSnapshotDto> {
+    if (isTauri()) {
+      return tauriInvoke("mobile_resolve_process_tree", { deviceId, rootPid, includeChildren });
+    }
+    return {
+      rootPid,
+      rootName: `com.android.app (${rootPid})`,
+      alive: true,
+      includeChildren,
+      pids: includeChildren ? [rootPid, rootPid + 1, rootPid + 2] : [rootPid],
+      childCount: includeChildren ? 2 : 0,
+    };
+  },
+
+  async processListRunning(): Promise<RunningProcessDto[]> {
+    if (isTauri()) return tauriInvoke("process_list_running");
+    return [
+      { pid: 1000, ppid: 1, name: "Google Chrome", childCount: 4 },
+      { pid: 2000, ppid: 1, name: "adb", childCount: 0 },
+    ];
+  },
+
+  async processResolveTree(
+    rootPid: number,
+    includeChildren: boolean,
+  ): Promise<ProcessTreeSnapshotDto> {
+    if (isTauri()) return tauriInvoke("process_resolve_tree", { rootPid, includeChildren });
+    return {
+      rootPid,
+      rootName: `PID ${rootPid}`,
+      alive: true,
+      includeChildren,
+      pids: includeChildren ? [rootPid, rootPid + 1, rootPid + 2] : [rootPid],
+      childCount: includeChildren ? 2 : 0,
+    };
+  },
+
   async tunStatus(): Promise<TunStatusDto> {
     if (isTauri()) return tauriInvoke("tun_status");
     return { ...previewTunStatus };
@@ -4525,14 +4871,17 @@ export const backend = {
     return next;
   },
 
-  async tunStart(): Promise<TunStatusDto> {
-    if (isTauri()) return tauriInvoke("tun_start");
+  async tunStart(captureScope?: TunCaptureScope): Promise<TunStatusDto> {
+    if (isTauri()) {
+      return tauriInvoke("tun_start", captureScope ? { captureScope } : undefined);
+    }
     if (!previewTunStatus.installed) {
       throw new Error("Transparent TUN capture is not installed yet.");
     }
     previewTunStatus = {
       ...previewTunStatus,
       running: true,
+      captureScope: captureScope ?? previewTunStatus.captureScope ?? "all",
       interfaceName: "utun9",
       outboundInterface: "en0",
       activeFlows: 4,
@@ -4541,6 +4890,17 @@ export const backend = {
       dnsCachedHosts: 28,
       bypassedLlmFlows: previewTunStatus.bypassedLlmFlows + 3,
       lastError: null,
+    };
+    const next = { ...previewTunStatus };
+    emitLocal("tun-status-changed", next);
+    return next;
+  },
+
+  async tunSetCaptureScope(captureScope: TunCaptureScope): Promise<TunStatusDto> {
+    if (isTauri()) return tauriInvoke("tun_set_capture_scope", { captureScope });
+    previewTunStatus = {
+      ...previewTunStatus,
+      captureScope,
     };
     const next = { ...previewTunStatus };
     emitLocal("tun-status-changed", next);
@@ -5892,9 +6252,117 @@ const PREVIEW_MCP_TOOLS: PreviewMcpToolDef[] = [
     inputSchema: { type: "object", properties: { endpoint_id: { type: "string" }, coverage_status: { type: "string" }, human_priority: { type: "boolean" }, notes: { type: "string" }, add_tags: { type: "array" }, remove_tags: { type: "array" }, hypothesis: { type: "object" }, principal_id: { type: "string" }, principal_label: { type: "string" } } },
   },
   {
+    name: "mobile_status",
+    risk: "read",
+    description: "Return Android SDK/ADB/emulator/LLDB/eBPF agent readiness, active emulator/probe counts, buffered event count, active proxy port, and CA subject_hash_old.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "mobile_list_devices",
+    risk: "read",
+    description: "List connected ADB devices/emulators and configured AVDs with API level, ABI, kernel version, BTF/eBPF readiness, and supported Non-Frida probe backends.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "mobile_launch_emulator",
+    risk: "write",
+    description: "Launch an Android AVD proxy-free by default (TUN + CA + eBPF path). Pass proxy_port only for explicit legacy HTTP proxy wiring.",
+    inputSchema: { type: "object", required: ["avd_name"], properties: { avd_name: { type: "string" }, proxy_port: { type: "integer" }, headless: { type: "boolean" }, writable_system: { type: "boolean" }, wait_boot: { type: "boolean" } } },
+  },
+  {
+    name: "mobile_stop_emulator",
+    risk: "write",
+    description: "Stop a running Android emulator via adb emu kill.",
+    inputSchema: { type: "object", required: ["device_id"], properties: { device_id: { type: "string" } } },
+  },
+  {
+    name: "mobile_configure_network",
+    risk: "write",
+    description: "Install Rust Suite CA PEM (<subject_hash_old>.0) and optionally clear or wire Android http_proxy.",
+    inputSchema: { type: "object", required: ["device_id"], properties: { device_id: { type: "string" }, proxy_port: { type: "integer" }, install_system_ca: { type: "boolean" }, clear_proxy: { type: "boolean" } } },
+  },
+  {
+    name: "mobile_app_control",
+    risk: "write",
+    description: "List installed packages/apps/processes, install an .apk, launch, restart, or force-stop an app on an Android device.",
+    inputSchema: { type: "object", required: ["device_id", "action"], properties: { device_id: { type: "string" }, action: { type: "string" }, app_id: { type: "string" }, apk_path: { type: "string" }, filter: { type: "string" } } },
+  },
+  {
+    name: "mobile_list_system_images",
+    risk: "read",
+    description: "List installed Android system images across all local SDK roots without requiring Java.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "mobile_create_avd",
+    risk: "write",
+    description: "Create a new Android AVD offline (zero Java required) from an installed system image ID and hardware profile preset.",
+    inputSchema: { type: "object", required: ["name", "image_id"], properties: { name: { type: "string" }, image_id: { type: "string" }, profile_id: { type: "string" }, ram_mb: { type: "integer" }, data_partition_gb: { type: "integer" }, cpu_cores: { type: "integer" }, launch_after_create: { type: "boolean" } } },
+  },
+  {
+    name: "mobile_delete_avd",
+    risk: "write",
+    description: "Delete a stopped Android AVD.",
+    inputSchema: { type: "object", required: ["avd_name"], properties: { avd_name: { type: "string" } } },
+  },
+  {
+    name: "mobile_manage_capture",
+    risk: "write",
+    description: "Start, stop, inspect, or update firewall policies for the managed Android capture session.",
+    inputSchema: { type: "object", required: ["action"], properties: { action: { type: "string" }, device_id: { type: "string" }, quic_fallback: { type: "boolean" }, ipv6_tcp_block: { type: "boolean" } } },
+  },
+  {
+    name: "mobile_screenshot",
+    risk: "read",
+    description: "Capture a PNG screenshot from an Android device via adb exec-out screencap -p.",
+    inputSchema: { type: "object", required: ["device_id"], properties: { device_id: { type: "string" } } },
+  },
+  {
+    name: "mobile_read_logs",
+    risk: "read",
+    description: "Read filtered Android logcat entries (threadtime format).",
+    inputSchema: { type: "object", required: ["device_id"], properties: { device_id: { type: "string" }, app_id: { type: "string" }, pid: { type: "integer" }, tag: { type: "string" }, min_level: { type: "string" }, limit: { type: "integer" } } },
+  },
+  {
+    name: "mobile_ui_interact",
+    risk: "active",
+    description: "Interact with an Android device screen via adb input (tap, swipe, text, keyevent) or ui_dump.",
+    inputSchema: { type: "object", required: ["device_id", "action"], properties: { device_id: { type: "string" }, action: { type: "string" }, x: { type: "integer" }, y: { type: "integer" }, text: { type: "string" }, keyevent: { type: "string" } } },
+  },
+  {
+    name: "mobile_list_symbols",
+    risk: "read",
+    description: "Inspect Android app classes/methods via pure-Rust JDWP or loaded native .so modules via /proc/<pid>/maps.",
+    inputSchema: { type: "object", required: ["device_id"], properties: { device_id: { type: "string" }, app_id: { type: "string" }, pid: { type: "integer" }, filter: { type: "string" }, source: { type: "string" }, limit: { type: "integer" } } },
+  },
+  {
+    name: "mobile_list_probes",
+    risk: "read",
+    description: "List active and stopped Non-Frida mobile probes with backend type, event counts, dropped counts, and errors.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "mobile_manage_probe",
+    risk: "write",
+    description: "Attach a declarative Non-Frida probe (auto | ebpf_uprobe | jdwp_art | lldb_native | android_trace), detach a probe, or clear buffered events.",
+    inputSchema: { type: "object", required: ["action"], properties: { action: { type: "string" }, probe_id: { type: "string" }, device_id: { type: "string" }, app_id: { type: "string" }, pid: { type: "integer" }, backend: { type: "string" }, probe_type: { type: "string" }, class_filter: { type: "string" }, module_filter: { type: "string" }, symbols: { type: "array" }, categories: { type: "array" } } },
+  },
+  {
+    name: "mobile_query_events",
+    risk: "read",
+    description: "Query buffered Non-Frida mobile probe events with correlated HTTP Proxy and TCP stream IDs.",
+    inputSchema: { type: "object", properties: { event_id: { type: "integer" }, device_id: { type: "string" }, probe_id: { type: "string" }, app_id: { type: "string" }, backend: { type: "string" }, symbol: { type: "string" }, correlated_http_id: { type: "integer" }, limit: { type: "integer" } } },
+  },
+  {
+    name: "mobile_debug_eval",
+    risk: "active",
+    description: "Evaluate an LLDB expression against a running Android process via loopback lldb-server. Disabled by default in MCP Permissions.",
+    inputSchema: { type: "object", required: ["device_id", "expression"], properties: { device_id: { type: "string" }, app_id: { type: "string" }, pid: { type: "integer" }, expression: { type: "string" } } },
+  },
+  {
     name: "discover_tools",
     risk: "read",
-    description: "Search all Rust Suite MCP tools by keyword or profile (core, surface, web, tcp, browser, full) without loading full schemas.",
+    description: "Search all Rust Suite MCP tools by keyword or profile (core, surface, web, tcp, browser, mobile, full) without loading full schemas.",
     inputSchema: { type: "object", properties: { query: { type: "string" }, profile: { type: "string" } } },
   },
 ];
@@ -5948,7 +6416,7 @@ let previewMcpLogs: McpLogEntryDto[] = [
         id: 1,
         result: {
           protocolVersion: "2025-03-26",
-          serverInfo: { name: "rust-suite-mcp", version: "0.4.0" },
+          serverInfo: { name: "rust-suite-mcp", version: "0.5.0" },
         },
       },
       null,
@@ -6263,6 +6731,7 @@ let previewTunStatus: TunStatusDto = {
     "macOS built-in utun kernel interface (no external driver needed). Starting TUN asks for administrator approval via Touch ID / password.",
   installed: false,
   running: false,
+  captureScope: "all",
   interfaceName: null,
   outboundInterface: "en0",
   activeFlows: 0,
@@ -6290,7 +6759,7 @@ let previewMcpConfig: McpConfigDto = {
   authToken: "rsmcp_8b4e2f7a1c9043d6e10b5f2a9c4d7e310a",
   readOnly: false,
   maxBodyBytes: 16384,
-  disabledTools: ["browser_eval_js"],
+  disabledTools: ["browser_eval_js", "mobile_debug_eval"],
   defaultProfile: "full",
   bypassLlmApis: true,
   redactSecrets: true,
@@ -6320,7 +6789,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     sseUrl: `http://${addr}/sse`,
     protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.4.0",
+    serverVersion: "0.5.0",
     totalCalls: previewMcpTotalCalls,
     activeSseSessions: 0,
     lastError: previewMcpLastError,

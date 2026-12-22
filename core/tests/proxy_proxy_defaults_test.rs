@@ -274,15 +274,20 @@ fn tls_passthrough_auto_add_skips_in_scope_targets_and_allows_out_of_scope() {
     trigger_failed_tls("outofscope.example.test");
 
     let entries = TlsPassThrough::entries(&ctx.settings());
+    let proc_entries = srv.auto_tls_passthrough_entries();
     assert!(
-        !entries.iter().any(|h| h == "inscope.example.test"),
-        "in-scope target must NEVER be silently auto-added to TLS pass-through: {:?}",
-        entries
+        !entries.iter().any(|h| h == "inscope.example.test")
+            && !proc_entries.iter().any(|(_, h)| h == "inscope.example.test"),
+        "in-scope target must NEVER be silently auto-added (global or per-process): global={:?}, per_proc={:?}",
+        entries,
+        proc_entries
     );
     assert!(
-        entries.iter().any(|h| h == "outofscope.example.test"),
-        "out-of-scope host should still honor auto-add when enabled: {:?}",
-        entries
+        entries.iter().any(|h| h == "outofscope.example.test")
+            || proc_entries.iter().any(|(_, h)| h == "outofscope.example.test"),
+        "out-of-scope host should be isolated per-process (or global when unattributed) when auto-add is enabled: global={:?}, per_proc={:?}",
+        entries,
+        proc_entries
     );
 
     srv.stop_all();

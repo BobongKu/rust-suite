@@ -533,7 +533,7 @@ export function CaptureControl({
                       setInstallDialogOpen(true);
                     }}
                     className={cn(
-                      "flex w-full items-start gap-2.5 rounded-md border border-dashed border-border bg-background/60 px-2.5 py-2 text-left transition-colors cursor-pointer hover:border-foreground/30 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "flex w-full items-start gap-2.5 rounded-md border border-border bg-background/60 px-2.5 py-2 text-left transition-colors cursor-pointer hover:border-foreground/30 hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       !tunStatus.supported && "cursor-not-allowed opacity-55",
                     )}
                   >

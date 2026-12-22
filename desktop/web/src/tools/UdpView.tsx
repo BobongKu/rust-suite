@@ -13,9 +13,11 @@ interface Props {
   certificateTrusted?: boolean;
   status: TunStatusDto;
   onStatusChange: (next: TunStatusDto) => void;
+  trackedPids?: ReadonlySet<number> | null;
+  mobileOnly?: boolean;
 }
 
-export function UdpView({ status, onStatusChange, certificateTrusted }: Props) {
+export function UdpView({ status, onStatusChange, certificateTrusted, trackedPids, mobileOnly = false }: Props) {
   const { t } = useI18n();
   const [tab, setTab] = React.useState<TransportTab>("history");
   const [install, setInstall] = React.useState(false);
@@ -154,7 +156,7 @@ export function UdpView({ status, onStatusChange, certificateTrusted }: Props) {
       {tab === "history" && historyError && (
         <div
           role="alert"
-          className="flex items-center justify-between gap-2 bg-[var(--err-bg)] px-3 py-1.5 text-[var(--err-fg)]"
+          className="flex items-center justify-between gap-2 border-b border-err-border bg-err-bg px-3 py-1.5 text-[var(--err-fg)]"
         >
           <span className="break-all">{historyError}</span>
           <Button
@@ -182,10 +184,12 @@ export function UdpView({ status, onStatusChange, certificateTrusted }: Props) {
             onClear={() => updateHistory(backend.tunUdpHistoryClear)}
             onOpen={setTab}
             onTransfer={transfer}
+            trackedPids={trackedPids}
+            mobileOnly={mobileOnly}
           />
         ) : (
           !historyError && (
-            <p role="status" className="p-4 text-muted-foreground">
+            <p role="status" className="rs-empty">
               {t("common.loading")}
             </p>
           )
@@ -196,7 +200,7 @@ export function UdpView({ status, onStatusChange, certificateTrusted }: Props) {
       </div>
       <div className={tab === "listeners" ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"}>
         {loadingListeners ? (
-          <p role="status" className="p-4 text-muted-foreground">
+          <p role="status" className="rs-empty">
             {t("common.loading")}
           </p>
         ) : listenerError ? (
