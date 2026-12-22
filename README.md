@@ -1,110 +1,64 @@
-<a name="rust-suite"></a>
+# Rust Suite
 
-![Rust Suite](docs/assets/rust-suite-wordmark.svg)
+**Did your AI pentest agent stay in scope?**
 
-# See what your AI agent sends
+Rust Suite is an open-source desktop proxy that shows **where your agent’s tools connected, what they sent, and what came back**. Turn on TUN to follow local CLI tools and browsers without setting a proxy in each one or installing an agent plugin.
 
-**[Website](https://bobongku.github.io/rust-suite/?lang=en) · [Try the interactive demo](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview)** · [한국어](README.ko.md)
+**Running Docker under WSL 2? Testing in an Android virtual device (AVD)?** Review [traffic that crosses the host TUN](#what-can-you-see) in the same workspace. When the OS identifies the process, you can follow the agent and its children.
 
-Rust Suite brings a familiar Burp Suite workflow to agent-driven development. Select a request and read the server’s reply beside it. A virtual network interface (TUN) brings in IPv4 traffic from CLI tools and desktop apps, even those with no proxy setting. Open source for Windows, macOS, and Linux.
+[**Try the web demo**](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview) · [**Download v0.5.0**](#download) · [Quick start](#quick-start) · [Website](https://bobongku.github.io/rust-suite/?lang=en) · [한국어](README.ko.md)
 
-**[Download v0.5.0](#download)** · [First capture](#quick-start) · [Android](#android) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Menu guide](#workbench-menu-guide)
+Rust + Tauri · Windows, macOS, Linux · 13.74–15.24 MiB installers · [AGPL-3.0-or-later](LICENSE)
 
-**New in [v0.5.0](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0)** — Connect an Android phone or create a virtual device on Windows, macOS or Linux. Download system images inside Rust Suite and use the TUN controls to switch between **All**, **PC** and **Mobile**.
+## “Just check the receipt.” So who placed the order?
 
-[![Rust Suite in its light theme, with the receipt request selected in HTTP history and its JSON response visible alongside.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
+Suppose the only action in scope is **reading the receipt for order 42**. Your agent reports that the receipt is still pending. Open **HTTP history** in the [sample workspace](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview) and search for `/api/`. Two of the 24 requests match.
 
-**The order went through. The receipt wasn’t ready.** In the [sample workspace](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview), checkout **#322** returned `201 Created`. Select **#323** to see why the receipt request returned `409 Conflict`. The response asks the client to retry in five seconds.
+```text
+#322  node 24500  POST  /api/checkout           201 Created
+#323  node 24500  GET   /api/orders/42/receipt  409 Conflict
+```
 
-<a name="architecture"></a>
+[![Rust Suite shows two requests from the same node process. The response to #323 contains receipt_pending and retryAfterSeconds.](docs/assets/readme-http-en.png)](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview)
 
-## Beneath an agent run
+**#323** says to retry in five seconds. Now open **#322**. The response contains `"orderId": 42`. The same `node` process that checked the receipt, PID `24500`, also created the order.
 
-![Rust Suite architecture. TUN captures IPv4 traffic between AI agents, apps, and servers. Agents can query the saved records through a read-only MCP connection.](docs/assets/rust-suite-architecture.jpg)
+This example uses synthetic data. During an assessment, match the PID and timestamps to the agent’s run log. Multiple tasks can share a process.
 
-When an agent hands work to a CLI tool or browser, you can still open that tool’s exchanges with your test server if they’re routed through TUN. HTTP, WebSocket, and other TCP streams go through the local proxy. UDP datagrams take a separate relay.
+## What can you see?
 
-<details>
-<summary><strong>HTTP · Read the two calls behind one checkout</strong></summary>
+When you use a pentesting tool such as ARTEX or Xint, start with **where the requests originate**. Traffic that passes through your local TUN is visible even if the agent has no MCP integration. Requests sent directly from a vendor’s remote infrastructure to a target never cross your PC.
 
-| Request in the sample workspace | What the server returned |
+| Where the work runs | What to look for in Rust Suite |
 | --- | --- |
-| `POST /api/checkout` | `201 Created` — the order exists. |
-| `GET /api/orders/42/receipt` | `409 Conflict` — the body contains `receipt_pending` and `retryAfterSeconds: 5`. |
-
-</details>
-
-<details>
-<summary><strong>TCP · Follow both ends of an MQTT conversation</strong></summary>
-
-In **TCP → Stream history**, the built-in demo client publishes to `rustsuite/demo/ping`. The local server replies on `rustsuite/demo/ack` with `"status":"captured"`. Both messages belong to the same TCP connection. This example uses the local SOCKS5 listener.
-
-</details>
-
-<details>
-<summary><strong>UDP · See the outgoing datagram and its reply</strong></summary>
-
-The **Sent** row records what left the demo client. The **Received** row contains the same 19-byte payload from the loopback echo socket. Select either row to read it.
-
-[![Rust Suite UDP history in the light theme. The received datagram is selected and its 19-byte payload is visible.](docs/assets/readme-udp-en.png)](docs/assets/readme-udp-en.png)
-
-</details>
-
-IPv6 follows the operating system’s existing routes. Connections matched by **Bypass LLM & IDE APIs** can go directly to their destination, outside the proxy history.
+| **Local CLI or browser** | Choose **TUN → PC** to see hosts, paths and responses. When the OS identifies the process, filter by the agent’s PID and include its child processes. |
+| **WSL 2 or Docker Desktop** | Inspect IPv4 traffic that crosses the host TUN. Depending on the [WSL network mode](https://learn.microsoft.com/windows/wsl/networking) and [Docker’s network path](https://docs.docker.com/desktop/features/networking/), you may see a host process or no PID for a connection from the guest. [WSL 2 test notes in Korean](docs/tun-audit.ko.md) |
+| **Android virtual device (AVD)** | [Create and launch an AVD in Mobile](#android), then choose **Devices → Start Capture**. Choose **Mobile** to isolate device traffic or **All** to review it alongside PC traffic. App attribution and HTTPS visibility depend on device permissions and certificate trust. |
+| **AI client connected over MCP** | [AI → Activity](#ai--mcp-integration) records tools called through Rust Suite, their arguments and their results. Open the HTTP entry the assistant used to answer your question. |
 
 ## Quick Start
 
-1. **Start a temporary project**. In the top bar, open **TUN** and select **PC** for a local CLI or browser.
-2. Have your agent call a known HTTP endpoint on your test server once.
-3. Open **Proxy → HTTP history** and select that host and path. Read the status and body alongside the request, then compare them with the agent’s report.
+1. [Download Rust Suite](#download), **Start a temporary project** and select **TUN → PC** in the top bar. The OS may ask you to approve the initial network setup.
+2. Send one HTTP request to a test server you control from the same environment as the agent. If it runs in WSL or a container, send the request from there. Confirm the host and path in **Proxy → HTTP history**.
+3. Start the authorized run. To narrow the view, choose the agent’s PID under **All PC apps** and enable **Include child PIDs**. When the PID is unavailable, compare hosts and timestamps with your run log.
+4. Add notes to the requests you want to review. **Save to file** keeps HTTP and WebSocket history, notes and comparison tabs in a local `.rsuite` project. When you reopen it, Rust Suite reads message bodies from disk on demand.
 
-**Try it with no test server.** Open **UDP → Datagram history → Send 1 test packet**. Two local sockets exchange `Rust Suite UDP demo`. You’ll see 19 bytes sent and 19 bytes received. This demo works with TUN off.
+**Missing traffic?** Check the route first. TUN handles IPv4 traffic routed through it. IPv6 and connections covered by **Bypass LLM & IDE APIs** can stay outside the history. Reading HTTPS bodies through the standard proxy requires the test client to trust the Rust Suite CA.
 
-## Android
-
-[Try creating an AVD](https://bobongku.github.io/rust-suite/?lang=en&view=avd#workspace-preview) with a sample Pixel 8. The web demo uses sample images. It never contacts your phone or installs an SDK. Use the desktop app for the steps below.
-
-### Create a virtual device
-
-1. Install Android Emulator. Open **Mobile → Add Device → Create Virtual Device (AVD)** and choose a device model.
-2. Select an installed image, or open **Download system images**. Choose an API level and image, check the destination and select **Download and install**. Review any license prompt. You can cancel while the download runs.
-3. The new image is selected automatically. Check the device name, choose **Launch after creating** if you want to start it now, then click **Create AVD**. **Devices** shows the Android API, CPU architecture and current state.
-
-<img src="docs/assets/readme-mobile-en.png" width="480" alt="Create Virtual Device with Pixel 8, API 36 and the Download system images button">
-
-Image downloads require Java and [sdkmanager](https://developer.android.com/tools/sdkmanager) from Android SDK Command-line Tools. Creating an AVD from an installed image also works offline without Java.
-
-### Connect a phone over USB
-
-Install Android SDK Platform-Tools, enable USB debugging on your test device and connect it to the computer. Open **Mobile → Add Device → Connect Android Device**. Review the prompt on the phone and refresh **Devices**. Select the device to see its apps and logs.
-
-<details>
-<summary>SDK paths, USB permissions and Linux without KVM</summary>
-
-- Rust Suite looks in <code>%LOCALAPPDATA%\Android\Sdk</code> on Windows, <code>~/Library/Android/sdk</code> on macOS, and <code>~/Android/Sdk</code>, <code>/opt/android-sdk</code> and <code>/usr/lib/android-sdk</code> on Linux. For custom locations, set <code>ANDROID_HOME</code> and reopen Rust Suite.
-- If no SDK directory is writable, images go to <code>~/.rustsuite/mobile/android-sdk</code>. Launching a virtual device requires a system image compatible with your CPU.
-- If ADB reports access denied on Linux, check the Android udev rules and your group permissions.
-- On x86_64 Linux without <code>/dev/kvm</code>, select a stopped x86 or x86_64 AVD in **Devices**, check **Use software CPU emulation**, then click **Launch**. This mode uses more CPU and can take several minutes to boot.
-
-</details>
-
-## In Action
-
-- **You want to follow a click in your own web app.** Choose **Open browser** in the toolbar, perform the action, then find its request in **Proxy → HTTP history**.
-- **A live page stops updating.** In **Proxy → WebSockets history**, read the last incoming message alongside the one the client sent just before it.
-- **An API changes after a release.** Send the two responses to **Comparer** to see which header, field, or byte changed.
-- **You need the evidence tomorrow.** Choose **Save to file** to keep HTTP and WebSocket history, notes, and comparison tabs together in a local `.rsuite` project.
+[Traffic flow](#architecture) · [AI & MCP](#ai--mcp-integration) · [Android setup](#android) · [Menu guide](#workbench-menu-guide) · [Build from source](#build-from-source)
 
 ## AI & MCP Integration
 
-TUN captures traffic from an app. MCP (Model Context Protocol) lets an assistant look up records in the open Rust Suite project. With the order example captured, ask *“Which request returned 409, and how long did the server say to wait?”*
+**What did the agent read before it answered?** In the [AI activity demo](https://bobongku.github.io/rust-suite/?lang=en&view=mcp#workspace-preview), select the `get_http_message` call for **#323**. Choose **Open in Proxy**, then select the same ID in HTTP history to compare the result with the receipt response.
+
+MCP (Model Context Protocol) lets a connected assistant query your current project. Read-only mode applies to Rust Suite’s MCP tools. An agent can still make its own requests through a separate browser or CLI.
 
 ### Connect an assistant and check its first lookup
 
 1. In **AI → Advanced → Engine & security**, turn on **Read-only safety mode** and set **Default tool profile** to `core` for this walkthrough.
 2. Open **AI → MCP & Skills** and choose **Connect** beside your client. Rust Suite starts its local server and registers the connection and bundled skills. The eight client entries are **Antigravity, OpenCode, DSH (DeepSeek), Claude Code, Gemini CLI, Cursor, Codex CLI, and Windsurf**.
-3. Open a new session in that client. With the order example captured, ask the question above. The assistant can use `list_proxy_history` to find the 409 row and `get_http_message` to read that entry by ID. In the example, the body says `retryAfterSeconds: 5`.
-4. Open **AI → Activity** and select the message lookup. The row shows the tool, outcome, and duration. The detail pane shows the arguments and returned data. Choose **Open in Proxy** to read the same exchange yourself.
+3. Start a new session in that client. Ask *“Did this run create an order? Show me the request ID and response code.”* The assistant can use `list_proxy_history` to find the request and `get_http_message` to read it. For the example above, the answer is **#322 · 201 Created**.
+4. Open **AI → Activity** and select the message lookup. The row shows the tool, outcome, and duration. The detail pane shows the arguments and returned data. Match the request ID to the original exchange in HTTP history.
 
 <details>
 <summary>See the read-only lookups in the sample workspace</summary>
@@ -140,6 +94,67 @@ For UDP datagrams, open **UDP → Datagram history** in the desktop app. In clie
 - **A specific tool is missing.** Check the client’s selected profile and **Advanced → Tool permissions**. In read-only mode the server lists tools classified as reads. [Client setup reference](plugin/README.md).
 
 </details>
+
+## Android
+
+[Try creating an AVD](https://bobongku.github.io/rust-suite/?lang=en&view=avd#workspace-preview) with a sample Pixel 8. The web demo uses sample images. It never contacts your phone or installs an SDK. Use the desktop app for the steps below.
+
+### Create a virtual device
+
+1. Install Android Emulator. Open **Mobile → Add Device → Create Virtual Device (AVD)** and choose a device model.
+2. Select an installed image, or open **Download system images**. Choose an API level and image, check the destination and select **Download and install**. Review any license prompt. You can cancel while the download runs.
+3. The new image is selected automatically. Check the device name, choose **Launch after creating** if you want to start it now, then click **Create AVD**. **Devices** shows the Android API, CPU architecture and current state.
+
+<img src="docs/assets/readme-mobile-en.png" width="480" alt="Create Virtual Device with Pixel 8, API 36 and the Download system images button">
+
+Image downloads require Java and [sdkmanager](https://developer.android.com/tools/sdkmanager) from Android SDK Command-line Tools. Creating an AVD from an installed image also works offline without Java.
+
+### Connect a phone over USB
+
+Install Android SDK Platform-Tools, enable USB debugging on your test device and connect it to the computer. Open **Mobile → Add Device → Connect Android Device**. Review the prompt on the phone and refresh **Devices**. Select the device to see its apps and logs.
+
+<details>
+<summary>SDK paths, USB permissions and Linux without KVM</summary>
+
+- Rust Suite looks in <code>%LOCALAPPDATA%\Android\Sdk</code> on Windows, <code>~/Library/Android/sdk</code> on macOS, and <code>~/Android/Sdk</code>, <code>/opt/android-sdk</code> and <code>/usr/lib/android-sdk</code> on Linux. For custom locations, set <code>ANDROID_HOME</code> and reopen Rust Suite.
+- If no SDK directory is writable, images go to <code>~/.rustsuite/mobile/android-sdk</code>. Launching a virtual device requires a system image compatible with your CPU.
+- If ADB reports access denied on Linux, check the Android udev rules and your group permissions.
+- On x86_64 Linux without <code>/dev/kvm</code>, select a stopped x86 or x86_64 AVD in **Devices**, check **Use software CPU emulation**, then click **Launch**. This mode uses more CPU and can take several minutes to boot.
+
+</details>
+
+<a name="architecture"></a>
+
+## How the traffic reaches Rust Suite
+
+![Rust Suite architecture. TUN captures IPv4 traffic between AI agents, apps, and servers. Agents can query the saved records through a read-only MCP connection.](docs/assets/rust-suite-architecture.jpg)
+
+When an agent hands work to a CLI tool or browser, you can still open that tool’s exchanges with your test server if they’re routed through TUN. HTTP, WebSocket, and other TCP streams go through the local proxy. UDP datagrams take a separate relay.
+
+**Try it with no test server.** Open **UDP → Datagram history → Send 1 test packet**. Two local sockets exchange `Rust Suite UDP demo`. You’ll see 19 bytes sent and 19 bytes received. This demo works with TUN off.
+
+<details>
+<summary><strong>TCP · Follow both ends of an MQTT conversation</strong></summary>
+
+In **TCP → Stream history**, the built-in demo client publishes to `rustsuite/demo/ping`. The local server replies on `rustsuite/demo/ack` with `"status":"captured"`. Both messages belong to the same TCP connection. This example uses the local SOCKS5 listener.
+
+</details>
+
+<details>
+<summary><strong>UDP · See the outgoing datagram and its reply</strong></summary>
+
+The **Sent** row records what left the demo client. The **Received** row contains the same 19-byte payload from the loopback echo socket. Select either row to read it.
+
+[![Rust Suite UDP history in the light theme. The received datagram is selected and its 19-byte payload is visible.](docs/assets/readme-udp-en.png)](docs/assets/readme-udp-en.png)
+
+</details>
+
+## In Action
+
+- **You want to follow a click in your own web app.** Choose **Open browser** in the toolbar, perform the action, then find its request in **Proxy → HTTP history**.
+- **A live page stops updating.** In **Proxy → WebSockets history**, read the last incoming message alongside the one the client sent just before it.
+- **An API changes after a release.** Send the two responses to **Comparer** to see which header, field, or byte changed.
+- **You need the evidence tomorrow.** Choose **Save to file** to keep HTTP and WebSocket history, notes, and comparison tabs together in a local `.rsuite` project.
 
 ## Workbench menu guide
 
