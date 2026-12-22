@@ -72,6 +72,10 @@ function localizeDeviceState(state: string, t: (k: never) => string): string {
       return t("mobile.deviceStopped" as never);
     case "offline":
       return t("mobile.deviceOffline" as never);
+    case "no_permissions":
+      return t("mobile.usbNoPermission" as never);
+    case "unauthorized":
+      return t("mobile.usbUnauthorized" as never);
     default:
       return state;
   }
@@ -103,6 +107,7 @@ export function DevicesTab({
 }: DevicesTabProps) {
   const { t } = useI18n();
   const [headless, setHeadless] = React.useState(false);
+  const [softwareCpu, setSoftwareCpu] = React.useState(false);
   const [writableSystem, setWritableSystem] = React.useState(true);
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
   const [actionNote, setActionNote] = React.useState<string>("");
@@ -150,6 +155,20 @@ export function DevicesTab({
   const isSelectedRunning = selected?.state === "running";
   const isSelectedBooting = selected?.state === "booting";
   const isSelectedEmulator = Boolean(selected?.isEmulator);
+  const missingEmulator = Boolean(status && !status.sdk.emulatorPath);
+  const canUseSoftwareCpu = (device: MobileDeviceDto) =>
+    !missingEmulator && status?.sdk.linuxKvmMissing && device.state === "stopped" &&
+    (device.capabilities.abi === "x86_64" || device.capabilities.abi === "x86");
+  let sdkNotice: string | null = null;
+  if (status && !status.sdk.adbPath) {
+    sdkNotice = t("mobile.adbMissing");
+  } else if (selected?.state === "no_permissions") {
+    sdkNotice = t("mobile.usbPermissionHint");
+  } else if (selected?.state === "unauthorized") {
+    sdkNotice = t("mobile.usbUnauthorizedHint");
+  } else if (missingEmulator && (!selected || (selected.state === "stopped" && selected.avdName))) {
+    sdkNotice = t("mobile.emulatorMissing");
+  }
   const isCaptureOnSelected = Boolean(
     selected &&
       isSelectedRunning &&
@@ -219,6 +238,7 @@ export function DevicesTab({
         avdName: dev.avdName,
         proxyPort: null,
         headless: forceHeadless ?? headless,
+        softwareCpu: Boolean(softwareCpu && canUseSoftwareCpu(dev)),
         writableSystem,
         waitBoot: false,
       });
@@ -447,6 +467,7 @@ export function DevicesTab({
         <div className="space-y-1">
           <div className="text-sm font-medium text-foreground">{t("mobile.noDevicesTitle")}</div>
           <div className="text-xs text-muted-foreground">{t("mobile.noDevicesDesc")}</div>
+          {sdkNotice && <div role="status" className="text-xs text-[var(--warn-fg)]">{sdkNotice}</div>}
         </div>
         <Button type="button" variant="default" size="sm" onClick={onAddDevice} className="gap-1.5">
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -791,7 +812,7 @@ export function DevicesTab({
                   size="sm"
                   variant="default"
                   data-testid="btn-hero-launch-selected"
-                  disabled={busyAction !== null}
+                  disabled={busyAction !== null || missingEmulator}
                   onClick={() => void handleLaunch(selected)}
                   className="gap-1.5"
                 >
@@ -814,6 +835,18 @@ export function DevicesTab({
 
           {actionNote && (
             <div className="mt-1.5 text-xs text-muted-foreground">{actionNote}</div>
+          )}
+          {sdkNotice && <div role="status" className="pt-1 text-xs text-[var(--warn-fg)]">{sdkNotice}</div>}
+          {canUseSoftwareCpu(selected) && (
+            <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-xs text-[var(--warn-fg)]">
+              <input
+                type="checkbox"
+                checked={softwareCpu}
+                onChange={(e) => setSoftwareCpu(e.target.checked)}
+                className="h-3.5 w-3.5 accent-primary"
+              />
+              {t("mobile.kvmSoftwareCpu")}
+            </label>
           )}
           {selected.lastError && (
             <div className="mt-1.5 rounded border border-[var(--err-fg)]/35 bg-[var(--err-bg)] px-2 py-1 text-xs text-[var(--err-fg)]">
@@ -905,7 +938,7 @@ export function DevicesTab({
                               type="button"
                               size="xs"
                               variant="outline"
-                              disabled={busyAction !== null}
+                              disabled={busyAction !== null || missingEmulator}
                               onClick={() => void handleLaunch(dev)}
                             >
                               {t("mobile.launch")}

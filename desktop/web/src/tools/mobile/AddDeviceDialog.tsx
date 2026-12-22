@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ChevronDown, ChevronRight, Loader2, RefreshCw, Smartphone } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, Loader2, RefreshCw, Smartphone } from "lucide-react";
 import { backend } from "@/bridge/client";
 import type {
   AndroidSdkStatusDto,
@@ -17,6 +17,16 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useI18n } from "@/lib/i18n";
+import { ImageDownloadPanel } from "./ImageDownloadPanel";
+
+function suggestedName(profile: string, api: number, names: string[]) {
+  const base = `${profile.replace(/\s+/g, "_")}_API_${api}`;
+  const taken = new Set(names.map((name) => name.toLowerCase()));
+  let next = base;
+  let n = 2;
+  while (taken.has(next.toLowerCase())) next = `${base}_${n++}`;
+  return next;
+}
 
 export interface AddDeviceDialogProps {
   mode: "avd" | "connect" | null;
@@ -40,6 +50,8 @@ export function AddDeviceDialog({
   const [profiles, setProfiles] = React.useState<MobileHardwareProfileDto[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
+  const [downloading, setDownloading] = React.useState(false);
+  const suggested = React.useRef("");
   const [error, setError] = React.useState<string | null>(null);
 
   const [name, setName] = React.useState("");
@@ -50,12 +62,19 @@ export function AddDeviceDialog({
   const [ramMb, setRamMb] = React.useState("4096");
   const [storageGb, setStorageGb] = React.useState("8");
   const [cpuCores, setCpuCores] = React.useState("4");
+  // Snapshot refreshes should update duplicate detection without resetting an open form.
+  const namesRef = React.useRef(existingAvdNames);
+  namesRef.current = existingAvdNames;
 
   React.useEffect(() => {
+    setDownloading(false);
     if (mode !== "avd") return;
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setImages([]);
+    setImageId("");
+    setName("");
     void Promise.all([
       backend.mobileListSystemImages(),
       backend.mobileListHardwareProfiles(),
@@ -70,18 +89,14 @@ export function AddDeviceDialog({
           setRamMb(String(defaultProf.ramMb));
           setStorageGb(String(defaultProf.dataPartitionGb));
         }
-        const defaultImg = imgs.find((i) => i.hostCompatible && i.recommendedForCapture) ?? imgs[0];
+        const defaultImg =
+          imgs.find((i) => i.hostCompatible && i.recommendedForCapture) ??
+          imgs.find((i) => i.hostCompatible) ??
+          imgs[0];
         if (defaultImg) {
           setImageId(defaultImg.id);
-          const base = `${(defaultProf?.name ?? "Pixel_8").replace(/\s+/g, "_")}_API_${defaultImg.apiLevel}`;
-          const lowerSet = new Set(existingAvdNames.map((n) => n.toLowerCase()));
-          let suggested = base;
-          let idx = 2;
-          while (lowerSet.has(suggested.toLowerCase())) {
-            suggested = `${base}_${idx}`;
-            idx += 1;
-          }
-          setName(suggested);
+          suggested.current = suggestedName(defaultProf?.name ?? "Pixel_8", defaultImg.apiLevel, namesRef.current);
+          setName(suggested.current);
         }
       })
       .catch((err) => {
@@ -93,14 +108,25 @@ export function AddDeviceDialog({
     return () => {
       cancelled = true;
     };
-  }, [mode, existingAvdNames]);
+  }, [mode]);
 
+  const selectedImg = images.find((i) => i.id === imageId);
+  const launchWarning = !selectedImg?.hostCompatible
+    ? t("mobile.imageCpuMismatch")
+    : sdkStatus && !sdkStatus.emulatorPath
+      ? t("mobile.emulatorMissing")
+      : sdkStatus?.linuxKvmMissing
+        ? t("mobile.kvmCreateHint")
+        : null;
   const trimmedName = name.trim();
   const isDuplicate =
     trimmedName.length > 0 &&
     existingAvdNames.some((n) => n.toLowerCase() === trimmedName.toLowerCase());
+  const invalidOnWindows = /Windows/i.test(navigator.userAgent) &&
+    (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(trimmedName) || trimmedName.endsWith("."));
   const invalidName =
-    trimmedName.length > 0 && !/^[A-Za-z0-9_.-]+$/.test(trimmedName);
+    invalidOnWindows || trimmedName.length > 128 || trimmedName.includes("..") ||
+    (trimmedName.length > 0 && !/^[A-Za-z0-9_.-]+$/.test(trimmedName));
   const canSubmit =
     mode === "avd" &&
     !loading &&
@@ -108,7 +134,7 @@ export function AddDeviceDialog({
     trimmedName.length > 0 &&
     !isDuplicate &&
     !invalidName &&
-    Boolean(imageId) &&
+    Boolean(selectedImg) &&
     Boolean(profileId);
 
   const handleProfileChange = (nextId: string) => {
@@ -136,7 +162,7 @@ export function AddDeviceDialog({
         ramMb: Number.isFinite(parsedRam) ? parsedRam : null,
         dataPartitionGb: Number.isFinite(parsedStorage) ? parsedStorage : null,
         cpuCores: Number.isFinite(parsedCores) ? parsedCores : null,
-        launchAfterCreate: launchAfter,
+        launchAfterCreate: launchAfter && !launchWarning,
       });
       await onCreated(res.avdName, res.launched);
       onOpenChange(false);
@@ -147,7 +173,25 @@ export function AddDeviceDialog({
     }
   };
 
-  const selectedImg = images.find((i) => i.id === imageId) ?? null;
+  const onInstalled = (image: MobileSystemImageDto) => {
+    setImages((existing) => [image, ...existing.filter((i) => i.id !== image.id)]);
+    setImageId(image.id);
+    if (!name || name === suggested.current) {
+      const profile = profiles.find((p) => p.id === profileId)?.name ?? "Pixel_8";
+      suggested.current = suggestedName(profile, image.apiLevel, existingAvdNames);
+      setName(suggested.current);
+    }
+    setError(null);
+    setDownloading(false);
+    void onRefreshDevices();
+  };
+  const downloadButton = (
+    <Button type="button" variant="outline" size="sm" disabled={creating}
+      className="h-6 gap-1.5 px-2 text-[11px]" onClick={() => setDownloading(true)}>
+      <Download className="size-3" aria-hidden="true" />
+      {t("mobile.downloadImages")}
+    </Button>
+  );
 
   return (
     <Dialog open={mode !== null} onOpenChange={onOpenChange}>
@@ -156,7 +200,8 @@ export function AddDeviceDialog({
           <DialogTitle className="flex items-center gap-2 text-sm">
             <Smartphone className="h-4 w-4 text-primary" aria-hidden="true" />
             <span>
-              {mode === "connect" ? t("mobile.connectDeviceTitle") : t("mobile.createAvdTitle")}
+              {mode === "connect" ? t("mobile.connectDeviceTitle")
+                : downloading ? t("mobile.downloadImages") : t("mobile.createAvdTitle")}
             </span>
           </DialogTitle>
           <DialogDescription className="sr-only">{t("mobile.noDevicesDesc")}</DialogDescription>
@@ -194,6 +239,8 @@ export function AddDeviceDialog({
               </Button>
             </div>
           </div>
+        ) : downloading ? (
+          <ImageDownloadPanel onBack={() => setDownloading(false)} onInstalled={onInstalled} />
         ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 px-5 pt-4 text-xs">
             {loading ? (
@@ -205,10 +252,9 @@ export function AddDeviceDialog({
               <div className="space-y-2 rounded-md border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] p-3 text-[var(--warn-fg)]">
                 <div className="font-medium">{t("mobile.noImages")}</div>
                 <div className="text-[11px] opacity-90">
-                  {sdkStatus?.canDownloadImages
-                    ? t("mobile.installImages")
-                    : t("mobile.imageRequired")}
+                  {t(sdkStatus?.canDownloadImages === false ? "mobile.imageToolsRequired" : "mobile.installImages")}
                 </div>
+                {downloadButton}
               </div>
             ) : (
               <>
@@ -227,7 +273,7 @@ export function AddDeviceDialog({
                   />
                   {(isDuplicate || invalidName) && (
                     <div id="avd-name-error" role="alert" className="text-xs text-err-fg">
-                      {t(isDuplicate ? "mobile.duplicateName" : "mobile.nameFormat")}
+                      {t(isDuplicate ? "mobile.duplicateName" : invalidOnWindows ? "mobile.windowsName" : "mobile.nameFormat")}
                     </div>
                   )}
                 </div>
@@ -249,7 +295,10 @@ export function AddDeviceDialog({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="mobile-avdImageLabel" className="font-medium text-foreground">{t("mobile.avdImageLabel")}</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="mobile-avdImageLabel" className="font-medium text-foreground">{t("mobile.avdImageLabel")}</label>
+                    {downloadButton}
+                  </div>
                   <Select value={imageId} onValueChange={setImageId}>
                     <SelectTrigger id="mobile-avdImageLabel" className="h-7 text-xs">
                       <SelectValue />
@@ -326,10 +375,16 @@ export function AddDeviceDialog({
                   )}
                 </div>
 
+                {launchWarning && (
+                  <div role="status" className="text-xs text-[var(--warn-fg)]">
+                    {launchWarning}
+                  </div>
+                )}
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
                   <input
                     type="checkbox"
-                    checked={launchAfter}
+                    disabled={Boolean(launchWarning)}
+                    checked={launchAfter && !launchWarning}
                     onChange={(e) => setLaunchAfter(e.target.checked)}
                     className="h-3.5 w-3.5 accent-primary"
                   />

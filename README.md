@@ -124,6 +124,7 @@ The sidebar follows the order below. For a first session, **Proxy**, **TCP**, an
 | **Proxy** | Use **HTTP history** for request/response pairs and **WebSockets history** for individual messages. Select a row to read its contents in the lower pane. |
 | **TCP** | **Stream history** shows both directions on a connection. Select an entry to inspect its bytes. **TCP Repeater** holds a message to send manually, and **Listeners** shows the configured listeners. |
 | **UDP** | **Datagram history** shows one row per datagram with direction, peer, outcome, and size. **UDP Repeater** works with individual datagrams. **Listeners** lists local forwarding rules. |
+| **Mobile** | Choose **Add Device** to find an Android device connected over USB or create a virtual device (AVD) from an installed system image. Check the Android API and CPU architecture in **Devices** before launching. |
 | **Repeater** | Send a captured HTTP request to a tab. For example, resend the receipt lookup to your test API after the retry interval and compare the new response with the previous one. |
 
 </details>
@@ -140,6 +141,17 @@ The sidebar follows the order below. For a first session, **Proxy**, **TCP**, an
 | **Logger** | Trace HTTP activity across tools by time, tool, host, path, and status. Select a row to read the underlying exchange. |
 | **Organizer** | Bookmark an exchange, add a note, and group related items into a collection so you can return to them later. |
 | **AI** | **MCP & Skills** manages client connections. **Activity** shows tool calls. **Advanced** manages the server, profiles, and permissions. |
+
+</details>
+
+<details>
+<summary>Troubleshoot Android devices on Windows and Linux</summary>
+
+- Open **Mobile → Add Device → Create Virtual Device (AVD) → Download system images**. Choose an API version and image, check the installation folder and click **Download and install**. Review any license prompt before continuing. Once installed, the image is selected in the creation form.
+- Downloads use [sdkmanager](https://developer.android.com/tools/sdkmanager) from Android SDK Command-line Tools and require Java. If no SDK directory is writable, Rust Suite installs into <code>.rustsuite/mobile/android-sdk</code> in your home directory. You can still create an AVD from installed images without Java.
+- For a physical device, install Android SDK Platform-Tools, review the USB debugging prompt on the device, then refresh **Mobile → Devices**. On Linux, check Android udev rules and user group permissions if ADB reports access denied.
+- To launch an AVD, install Android Emulator and a system image that matches your CPU. Rust Suite checks <code>%LOCALAPPDATA%\Android\Sdk</code> on Windows and <code>~/Android/Sdk</code>, <code>/opt/android-sdk</code> and <code>/usr/lib/android-sdk</code> on Linux. For a custom installation, set <code>ANDROID_HOME</code> to the SDK directory and reopen the app.
+- On x86_64 Linux without <code>/dev/kvm</code>, select a stopped x86 or x86_64 AVD in **Devices**, check **Use software CPU emulation**, then click **Launch**. This mode uses more CPU and can take several minutes to boot.
 
 </details>
 

@@ -36,10 +36,11 @@ struct TrackedEmulator {
     serial: Option<String>,
     #[allow(dead_code)]
     proxy_port: Option<u16>,
-    stderr_tail: Arc<Mutex<String>>,
+    diagnostics: std::sync::mpsc::Receiver<String>,
 }
 
 pub struct MobileManager {
+    image_installer: android::images::Installer,
     tracked_emulators: Mutex<HashMap<String, TrackedEmulator>>,
     last_launch_errors: Mutex<HashMap<String, String>>,
     active_probes: Mutex<HashMap<String, ActiveProbeHandle>>,
@@ -68,6 +69,7 @@ impl MobileManager {
     pub fn new() -> Self {
         Self {
             tracked_emulators: Mutex::new(HashMap::new()),
+            image_installer: Default::default(),
             last_launch_errors: Mutex::new(HashMap::new()),
             active_probes: Mutex::new(HashMap::new()),
             events: Mutex::new(VecDeque::new()),
@@ -300,14 +302,8 @@ impl MobileManager {
             map.retain(|name, emu| match emu.child.try_wait() {
                 Ok(None) => true,
                 Ok(Some(st)) => {
-                    let tail = emu.stderr_tail.lock().unwrap_or_else(|e| e.into_inner()).trim().to_string();
-                    if !st.success() || !tail.is_empty() {
-                        let msg = if tail.is_empty() {
-                            format!("Emulator exited early with status {st}.")
-                        } else {
-                            tail.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ")
-                        };
-                        dead.push((name.clone(), msg));
+                    if !st.success() {
+                        dead.push((name.clone(), avd::exit_diagnostic(&emu.diagnostics, st)));
                     }
                     false
                 }
@@ -547,7 +543,7 @@ fn list_devices_with_sdk(state: &AppState, sdk_info: &AndroidSdkStatusDto) -> Ve
             proxy_wired: false,
             ca_installed: false,
             capture_active: false,
-            capabilities: Default::default(),
+            capabilities: avd::avd_capabilities(&sdk_info.avd_home, &avd_name),
         });
     }
 
@@ -592,41 +588,7 @@ pub fn launch_emulator(
         return Err(format!("AVD '{avd_name}' is already running or booting."));
     }
     let sdk_info = sdk::discover_android_sdk();
-    let emu_bin = sdk_info.emulator_path.ok_or_else(|| {
-        "Android emulator binary was not found. Install Android Emulator in ANDROID_HOME/emulator."
-            .to_string()
-    })?;
-    // Default AVD launches stay proxy-free (TUN + CA + eBPF handles capture).
-    let proxy_port = req.proxy_port;
-
-    let (result, mut child) = avd::launch_avd(&emu_bin, sdk_info.adb_path.as_deref(), req, proxy_port)?;
-    let stderr_tail = Arc::new(Mutex::new(String::new()));
-    if let Some(err_stream) = child.stderr.take() {
-        let slot = Arc::clone(&stderr_tail);
-        let _ = std::thread::Builder::new()
-            .name(format!("rustsuite-emu-err-{avd_name}"))
-            .spawn(move || {
-                use std::io::Read;
-                let mut reader = err_stream;
-                let mut buf = [0u8; 1024];
-                while let Ok(n) = reader.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let chunk = String::from_utf8_lossy(&buf[..n]);
-                    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.push_str(&chunk);
-                    if guard.len() > 16 * 1024 {
-                        let trim = guard.len() - 8 * 1024;
-                        let mut cut = trim;
-                        while cut < guard.len() && !guard.is_char_boundary(cut) {
-                            cut += 1;
-                        }
-                        guard.drain(..cut);
-                    }
-                }
-            });
-    }
+    let (result, tracked) = avd::launch_avd(&sdk_info, req)?;
     state
         .mobile
         .last_launch_errors
@@ -638,16 +600,7 @@ pub fn launch_emulator(
         .tracked_emulators
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(
-            avd_name.clone(),
-            TrackedEmulator {
-                avd_name,
-                child,
-                serial: result.serial.clone(),
-                proxy_port,
-                stderr_tail,
-            },
-        );
+        .insert(avd_name, tracked);
     Ok(result)
 }
 
@@ -663,12 +616,23 @@ pub fn create_avd(
             avd_name: created.avd_name.clone(),
             proxy_port: None,
             headless: false,
+            software_cpu: false,
             writable_system: true,
             wait_boot: false,
         };
-        if let Ok(res) = launch_emulator(state, &launch_req) {
-            created.device_id = res.device_id;
-            created.launched = true;
+        match launch_emulator(state, &launch_req) {
+            Ok(res) => {
+                created.device_id = res.device_id;
+                created.launched = true;
+            }
+            Err(error) => {
+                state
+                    .mobile
+                    .last_launch_errors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(created.avd_name.clone(), error);
+            }
         }
     }
     Ok(created)

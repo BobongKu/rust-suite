@@ -81,6 +81,8 @@ pub enum ProbeStatusState {
 pub struct AndroidSdkStatusDto {
     pub adb_path: Option<String>,
     pub emulator_path: Option<String>,
+    #[serde(default)]
+    pub linux_kvm_missing: bool,
     pub avdmanager_path: Option<String>,
     #[serde(default)]
     pub sdkmanager_path: Option<String>,
@@ -397,6 +399,8 @@ pub struct MobileLaunchRequest {
     #[serde(default)]
     pub headless: bool,
     #[serde(default)]
+    pub software_cpu: bool,
+    #[serde(default)]
     pub writable_system: bool,
     #[serde(default)]
     pub wait_boot: bool,
@@ -625,6 +629,16 @@ pub fn validate_avd_name(raw: &str) -> Result<String, String> {
     }
     if trimmed.contains("..") || has_shell_metachars(trimmed) {
         return Err(format!("Invalid characters in AVD name '{}'.", trimmed));
+    }
+    #[cfg(windows)]
+    {
+        let stem = trimmed.split('.').next().unwrap_or_default().to_ascii_uppercase();
+        if trimmed.ends_with('.')
+            || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || matches!(stem.as_bytes(), [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9'])
+        {
+            return Err(format!("Invalid Windows AVD name '{trimmed}'."));
+        }
     }
     if !trimmed
         .chars()
@@ -962,6 +976,10 @@ mod tests {
         assert!(validate_avd_name("bad;rm -rf /").is_err());
         assert!(validate_avd_name("../escape").is_err());
         assert!(validate_avd_name("").is_err());
+        #[cfg(windows)]
+        for name in ["CON", "nul", "COM1.test", "LPT9", "Pixel."] {
+            assert!(validate_avd_name(name).is_err());
+        }
 
         assert_eq!(validate_adb_serial("emulator-5554").unwrap(), "emulator-5554");
         assert_eq!(validate_adb_serial("127.0.0.1:5555").unwrap(), "127.0.0.1:5555");

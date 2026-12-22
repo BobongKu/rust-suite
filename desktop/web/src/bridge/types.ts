@@ -1505,6 +1505,7 @@ export type ProbeStatusState = "running" | "stopped" | "error";
 export interface AndroidSdkStatusDto {
   adbPath: string | null;
   emulatorPath: string | null;
+  linuxKvmMissing?: boolean;
   avdmanagerPath: string | null;
   sdkmanagerPath?: string | null;
   sdkRoot: string | null;
@@ -1590,6 +1591,21 @@ export interface MobileSnapshotDto {
   captureSession?: MobileCaptureSessionDto | null;
   firewall?: MobileFirewallStateDto | null;
 }
+
+export interface MobileImageCatalog {
+  sdkRoot: string;
+  images: Array<{
+    packageId: string;
+    api: string;
+    tag: string;
+    abi: string;
+    description: string;
+  }>;
+}
+
+export type MobileImageProgress =
+  | { kind: "installing"; percent: number | null }
+  | { kind: "license"; text: string };
 
 export interface MobileSystemImageDto {
   id: string;
@@ -1719,6 +1735,7 @@ export interface MobileLaunchRequest {
   avdName: string;
   proxyPort?: number | null;
   headless?: boolean;
+  softwareCpu?: boolean;
   writableSystem?: boolean;
   waitBoot?: boolean;
 }

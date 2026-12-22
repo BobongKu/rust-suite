@@ -45,6 +45,8 @@ import type {
   MobileCaptureSessionDto,
   MobileFirewallStateDto,
   MobileSystemImageDto,
+  MobileImageCatalog,
+  MobileImageProgress,
   MobileHardwareProfileDto,
   MobileCreateAvdRequest,
   MobileCreateAvdResultDto,
@@ -4639,6 +4641,26 @@ export const backend = {
         recommendedForCapture: true,
       },
     ];
+  },
+
+  async mobileListDownloadableImages(): Promise<MobileImageCatalog> {
+    return tauriInvoke("mobile_list_downloadable_images");
+  },
+
+  async mobileInstallSystemImage(
+    requestId: string,
+    packageId: string,
+    sdkRoot: string,
+    onProgress: (update: MobileImageProgress) => void,
+  ): Promise<MobileSystemImageDto | null> {
+    const { Channel } = await import("@tauri-apps/api/core");
+    const progress = new Channel<MobileImageProgress>();
+    progress.onmessage = onProgress;
+    return tauriInvoke("mobile_install_system_image", { requestId, packageId, sdkRoot, progress });
+  },
+
+  async mobileImageInstallAction(requestId: string, license: string | null): Promise<void> {
+    return tauriInvoke("mobile_image_install_action", { requestId, license });
   },
 
   async mobileListHardwareProfiles(): Promise<MobileHardwareProfileDto[]> {

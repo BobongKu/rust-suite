@@ -7,6 +7,7 @@ import { en } from "@/lib/i18n/en";
 import { ko } from "@/lib/i18n/ko";
 import { invalidateEntryDetail, getEntryDetailRevision } from "@/lib/entryDetailCache";
 import { MobileView } from "@/tools/MobileView";
+import { AddDeviceDialog } from "@/tools/mobile/AddDeviceDialog";
 import { LogsTab } from "@/tools/mobile/LogsTab";
 import { EventsTab } from "@/tools/mobile/EventsTab";
 import { ProbesTab } from "@/tools/mobile/ProbesTab";
@@ -20,6 +21,9 @@ vi.mock("@/bridge/client", () => ({
     mobileSetFirewallPolicy: vi.fn(),
     mobileRemoveProbe: vi.fn(),
     mobileListSystemImages: vi.fn(),
+    mobileListDownloadableImages: vi.fn(),
+    mobileInstallSystemImage: vi.fn(),
+    mobileImageInstallAction: vi.fn(),
     mobileListHardwareProfiles: vi.fn(),
     mobileCreateAvd: vi.fn(),
     mobileDeleteAvd: vi.fn(),
@@ -214,6 +218,13 @@ beforeEach(() => {
       recommendedForCapture: true,
     },
   ]);
+  vi.mocked(backend.mobileListDownloadableImages).mockResolvedValue({
+    sdkRoot: "/home/test/Android SDK",
+    images: [{
+      packageId: "system-images;android-36;google_apis;x86_64",
+      api: "36", tag: "google_apis", abi: "x86_64", description: "Google APIs x86_64",
+    }],
+  });
   vi.mocked(backend.mobileListHardwareProfiles).mockResolvedValue([
     { id: "pixel_8", name: "Pixel 8", manufacturer: "Google", width: 1080, height: 2400, density: 420, ramMb: 4096, dataPartitionGb: 8 },
   ]);
@@ -241,6 +252,185 @@ it("maintains 1:1 EN/KO parity for all mobile, proxy mobile, and MCP mobile keys
   );
   expect(enKeys.length).toBeGreaterThan(90);
   expect(koKeys.sort()).toEqual(enKeys.sort());
+});
+
+const imageButton = (key: "mobile.downloadImages" | "mobile.installImage" | "mobile.acceptImageLicense" | "common.cancel") =>
+  [...document.querySelectorAll("button")].find((button) =>
+    [en[key], ko[key]].includes(button.textContent?.trim() ?? ""))!;
+
+it("installs the first system image after explicit license review, then creates the AVD from it", async () => {
+  const [template] = await backend.mobileListSystemImages();
+  const installed = { ...template, id: "image-36", apiLevel: 36, abi: "x86_64" };
+  vi.mocked(backend.mobileListSystemImages).mockResolvedValue([]);
+  vi.mocked(backend.mobileCreateAvd).mockResolvedValue({
+    avdName: "Pixel_8_API_36", deviceId: "avd:Pixel_8_API_36", avdDir: "", sdkRoot: "", imageRelPath: "", launched: true,
+  });
+  let finish!: () => void;
+  vi.mocked(backend.mobileInstallSystemImage).mockImplementation((_id, _pkg, _root, update) =>
+    new Promise((resolve) => {
+      update({ kind: "license", text: "License test-1" });
+      finish = () => resolve(installed);
+    }));
+  vi.mocked(backend.mobileImageInstallAction).mockImplementation(async () => finish());
+  const refresh = vi.fn();
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(
+      <AddDeviceDialog mode="avd" existingAvdNames={[]} sdkStatus={{ ...baseStatus.sdk, canDownloadImages: true }}
+        onOpenChange={vi.fn()} onRefreshDevices={refresh} onCreated={vi.fn()} />,
+    ));
+    expect(backend.mobileListDownloadableImages).not.toHaveBeenCalled();
+    await act(async () => imageButton("mobile.downloadImages").click());
+    expect(document.body.textContent).toContain("/home/test/Android SDK");
+    await act(async () => imageButton("mobile.installImage").click());
+    expect(backend.mobileInstallSystemImage).toHaveBeenCalledWith(
+      expect.any(String), "system-images;android-36;google_apis;x86_64", "/home/test/Android SDK", expect.any(Function),
+    );
+    expect(document.body.textContent).toContain("License test-1");
+    expect(backend.mobileImageInstallAction).not.toHaveBeenCalled();
+    await act(async () => imageButton("mobile.acceptImageLicense").click());
+    expect(backend.mobileImageInstallAction).toHaveBeenCalledExactlyOnceWith(expect.any(String), "License test-1");
+    expect(refresh).toHaveBeenCalledOnce();
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    expect(backend.mobileCreateAvd).toHaveBeenCalledWith(expect.objectContaining({
+      imageId: installed.id, name: "Pixel_8_API_36",
+    }));
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("cancels an image download without creating a device", async () => {
+  let cancel!: () => void;
+  vi.mocked(backend.mobileInstallSystemImage).mockImplementation((_id, _pkg, _root, update) =>
+    new Promise((resolve) => {
+      update({ kind: "installing", percent: 42 });
+      cancel = () => resolve(null);
+    }));
+  vi.mocked(backend.mobileImageInstallAction).mockImplementation(async () => cancel());
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(
+      <AddDeviceDialog mode="avd" existingAvdNames={[]} sdkStatus={baseStatus.sdk}
+        onOpenChange={vi.fn()} onRefreshDevices={vi.fn()} onCreated={vi.fn()} />,
+    ));
+    await act(async () => imageButton("mobile.downloadImages").click());
+    await act(async () => imageButton("mobile.installImage").click());
+    expect(document.querySelector("progress")?.value).toBe(42);
+    await act(async () => imageButton("common.cancel").click());
+    expect(backend.mobileImageInstallAction).toHaveBeenCalledExactlyOnceWith(expect.any(String), null);
+    expect(backend.mobileCreateAvd).not.toHaveBeenCalled();
+    expect(imageButton("mobile.installImage")).toBeTruthy();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("keeps the compatible image and typed name when a new device snapshot arrives", async () => {
+  const [arm] = await backend.mobileListSystemImages();
+  const x64 = {
+    ...arm,
+    id: "x86_64@C:\\Android SDK",
+    abi: "x86_64",
+    recommendedForCapture: false,
+  };
+  vi.mocked(backend.mobileListSystemImages).mockClear().mockResolvedValue([
+    { ...arm, hostCompatible: false }, x64,
+  ]);
+  vi.mocked(backend.mobileCreateAvd).mockResolvedValue({
+    avdName: "MyTest", deviceId: "avd:MyTest", avdDir: "", sdkRoot: "", imageRelPath: "", launched: true,
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const renderDialog = (names: string[]) => (
+    <AddDeviceDialog mode="avd" existingAvdNames={names} sdkStatus={baseStatus.sdk}
+      onOpenChange={vi.fn()} onRefreshDevices={vi.fn()} onCreated={vi.fn()} />
+  );
+  try {
+    await act(async () => root.render(renderDialog([])));
+    const input = document.querySelector<HTMLInputElement>("#avd-name-input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "MyTest");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => root.render(renderDialog(["OtherDevice"])));
+    expect(backend.mobileListSystemImages).toHaveBeenCalledTimes(1);
+    expect(input.value).toBe("MyTest");
+    await act(async () => input.form!.requestSubmit());
+    expect(backend.mobileCreateAvd).toHaveBeenCalledWith(
+      expect.objectContaining({ imageId: x64.id, name: "MyTest", launchAfterCreate: true }),
+    );
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it.each(["incompatible ABI", "missing emulator", "missing KVM"])("keeps offline creation available for %s", async (issue) => {
+  const [image] = await backend.mobileListSystemImages();
+  vi.mocked(backend.mobileListSystemImages).mockResolvedValue([
+    { ...image, hostCompatible: issue !== "incompatible ABI" },
+  ]);
+  const sdk = {
+    ...baseStatus.sdk,
+    emulatorPath: issue === "missing emulator" ? null : "/opt/emulator",
+    linuxKvmMissing: issue === "missing KVM",
+  };
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(
+      <AddDeviceDialog mode="avd" existingAvdNames={[]} sdkStatus={sdk}
+        onOpenChange={vi.fn()} onRefreshDevices={vi.fn()} onCreated={vi.fn()} />,
+    ));
+    const checkbox = document.querySelector<HTMLInputElement>('form input[type="checkbox"]')!;
+    expect(checkbox.disabled).toBe(true);
+    expect(checkbox.checked).toBe(false);
+    expect(document.querySelector('form [role="status"]')?.textContent).toBeTruthy();
+    expect(document.querySelector<HTMLButtonElement>('form button[type="submit"]')?.disabled).toBe(false);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("does not offer to launch a stopped AVD without an emulator executable", async () => {
+  vi.mocked(backend.mobileGetSnapshot).mockResolvedValue({
+    status: { ...baseStatus, sdk: { ...baseStatus.sdk, emulatorPath: null }, runningEmulators: 0 },
+    devices: [{ ...runningDevice, id: "avd:Pixel", avdName: "Pixel", state: "stopped", serial: null }],
+    probes: [], captureSession: null, firewall: null,
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(<MobileView proxyPort={8080} />));
+    const launch = document.querySelector<HTMLButtonElement>('[data-testid="btn-hero-launch-selected"]');
+    expect(launch?.disabled).toBe(true);
+    expect(document.body.textContent).toContain("SDK Manager");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("only requests software CPU emulation after opting in on Linux without KVM", async () => {
+  const device = {
+    ...runningDevice, id: "avd:Pixel", avdName: "Pixel", state: "stopped", serial: null,
+    capabilities: { ...runningDevice.capabilities, abi: "x86_64" },
+  };
+  vi.mocked(backend.mobileGetSnapshot).mockResolvedValue({
+    status: { ...baseStatus, sdk: { ...baseStatus.sdk, linuxKvmMissing: true }, runningEmulators: 0 },
+    devices: [device], probes: [], captureSession: null, firewall: null,
+  });
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(<MobileView proxyPort={8080} />));
+    const option = [...document.querySelectorAll("label")].find((el) => el.textContent?.includes("KVM"))
+      ?.querySelector("input")!;
+    expect(option.checked).toBe(false);
+    await act(async () => option.click());
+    const launch = document.querySelector<HTMLButtonElement>('[data-testid="btn-hero-launch-selected"]')!;
+    await act(async () => launch.click());
+    expect(backend.mobileLaunchEmulator).toHaveBeenCalledWith(
+      expect.objectContaining({ avdName: "Pixel", softwareCpu: true }),
+    );
+  } finally {
+    await act(async () => root.unmount());
+  }
 });
 
 it("P0-01: does not loop mobileGetSnapshot when parent passes inline callbacks", async () => {

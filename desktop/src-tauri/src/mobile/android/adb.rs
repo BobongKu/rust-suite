@@ -8,7 +8,7 @@ use super::super::types::{
 use base64::Engine as _;
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -72,7 +72,7 @@ pub fn run_command_with_timeout(
     timeout: Duration,
     max_stdout: usize,
 ) -> Result<CmdOutput, String> {
-    let mut child = Command::new(program)
+    let mut child = super::sdk_command(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -183,6 +183,12 @@ pub fn parse_adb_devices_output(text: &str) -> Vec<ConnectedAdbDevice> {
         };
         let Some(state) = parts.next() else {
             continue;
+        };
+        // On Linux a device without a matching udev rule is listed as "no permissions".
+        let state = if state == "no" && parts.clone().next() == Some("permissions") {
+            "no_permissions"
+        } else {
+            state
         };
         let mut model = None;
         let mut device_name = None;
@@ -673,7 +679,7 @@ pub fn pidof_package(adb: &str, serial: &str, package: &str) -> Result<Option<u3
 pub fn list_jdwp_pids(adb: &str, serial: &str) -> Result<Vec<u32>, String> {
     let serial = validate_adb_serial(serial)?;
     // `adb jdwp` is a continuous stream that never exits on its own; capture briefly then terminate.
-    let mut child = Command::new(adb)
+    let mut child = super::sdk_command(adb)
         .args(["-s", &serial, "jdwp"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1227,6 +1233,11 @@ mod tests {
         assert_eq!(devs[0].state, "device");
         assert_eq!(devs[1].state, "offline");
         assert!(!devs[1].is_emulator);
+        let usb = parse_adb_devices_output(
+            "List of devices attached\r\nABC123\tno permissions (missing udev rules?)\r\nDEF456\tunauthorized usb:1-2\r\n",
+        );
+        assert_eq!(usb[0].state, "no_permissions");
+        assert_eq!(usb[1].state, "unauthorized");
 
         let entry = parse_logcat_threadtime_line(
             "12-22 10:15:30.123  1234  5678 I OkHttp : GET https://example.com/api",

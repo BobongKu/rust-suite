@@ -10,6 +10,7 @@ use super::types::{
     RuntimeProbeEventDto,
 };
 use crate::AppState;
+use super::android::images::{self, Catalog, Progress};
 use std::sync::Arc;
 use tauri::State;
 
@@ -302,6 +303,40 @@ pub async fn mobile_list_system_images() -> Result<Vec<MobileSystemImageDto>, St
 }
 
 #[tauri::command]
+pub async fn mobile_list_downloadable_images() -> Result<Catalog, String> {
+    tauri::async_runtime::spawn_blocking(images::catalog)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn mobile_install_system_image(
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+    package_id: String,
+    sdk_root: String,
+    progress: tauri::ipc::Channel<Progress>,
+) -> Result<Option<MobileSystemImageDto>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        st.mobile.image_installer.install(request_id, &package_id, &sdk_root, |update| {
+            progress.send(update).map_err(|e| e.to_string())
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn mobile_image_install_action(
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+    license: Option<String>,
+) -> Result<(), String> {
+    state.mobile.image_installer.action(&request_id, license)
+}
+
+#[tauri::command]
 pub fn mobile_list_hardware_profiles() -> Vec<MobileHardwareProfileDto> {
     super::android::avd::list_hardware_profiles()
 }
@@ -339,6 +374,50 @@ pub async fn mobile_clear_logs(
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn mobile_pick_apk_file(window: tauri::Window) -> Result<Option<String>, String> {
+    // GTK objects must stay on the UI thread. Await the response without blocking IPC.
+    let (send, mut receive) = tauri::async_runtime::channel(1);
+    let parent = window.clone();
+    window
+        .run_on_main_thread(move || {
+            gtk::glib::MainContext::default().spawn_local(async move {
+                let _ = send.send(pick_linux_apk(&parent).await).await;
+            });
+        })
+        .map_err(|e| e.to_string())?;
+    receive.recv().await.ok_or("APK picker closed unexpectedly.")?
+}
+
+#[cfg(target_os = "linux")]
+async fn pick_linux_apk(window: &tauri::Window) -> Result<Option<String>, String> {
+    use gtk::prelude::*;
+
+    let parent = window.gtk_window().map_err(|e| e.to_string())?;
+    let dialog = gtk::FileChooserNative::new(
+        Some("Select Android APK"),
+        Some(&parent),
+        gtk::FileChooserAction::Open,
+        None,
+        None,
+    );
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Android Package (*.apk)"));
+    filter.add_pattern("*.[aA][pP][kK]");
+    dialog.add_filter(filter);
+    dialog.set_modal(true);
+    if dialog.run_future().await != gtk::ResponseType::Accept {
+        return Ok(None);
+    }
+    dialog
+        .filename()
+        .and_then(|p| p.into_os_string().into_string().ok())
+        .map(Some)
+        .ok_or_else(|| "Select a local APK with a UTF-8 path.".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
 #[tauri::command]
 pub async fn mobile_pick_apk_file() -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(pick_apk_file_blocking)
@@ -346,6 +425,7 @@ pub async fn mobile_pick_apk_file() -> Result<Option<String>, String> {
         .map_err(|e| e.to_string())?
 }
 
+#[cfg(not(target_os = "linux"))]
 fn pick_apk_file_blocking() -> Result<Option<String>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -375,7 +455,7 @@ fn pick_apk_file_blocking() -> Result<Option<String>, String> {
                 "-NoProfile",
                 "-STA",
                 "-Command",
-                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Select Android APK'; $d.Filter='Android Package (*.apk)|*.apk|All files (*.*)|*.*'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}",
+                "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Add-Type -AssemblyName System.Windows.Forms; $d=New-Object System.Windows.Forms.OpenFileDialog; $d.Title='Select Android APK'; $d.Filter='Android Package (*.apk)|*.apk|All files (*.*)|*.*'; if($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK){[Console]::Write($d.FileName)}",
             ])
             .creation_flags(CREATE_NO_WINDOW)
             .output()

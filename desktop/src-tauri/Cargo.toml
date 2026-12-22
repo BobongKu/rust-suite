@@ -43,7 +43,11 @@ smoltcp = { version = "0.12", default-features = false, features = ["std", "medi
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
 [target.'cfg(windows)'.dependencies]
+dunce = "1"
 ureq = "2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = [
@@ -55,6 +59,7 @@ windows-sys = { version = "0.59", features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }
 

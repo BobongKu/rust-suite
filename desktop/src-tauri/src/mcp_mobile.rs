@@ -372,6 +372,7 @@ pub(crate) fn execute_mobile_tool(
                 avd_name: avd_name.to_string(),
                 proxy_port: args.get("proxy_port").and_then(|v| v.as_u64()).map(|p| p as u16),
                 headless: args.get("headless").and_then(|v| v.as_bool()).unwrap_or(false),
+                software_cpu: false,
                 writable_system: args.get("writable_system").and_then(|v| v.as_bool()).unwrap_or(false),
                 wait_boot: args.get("wait_boot").and_then(|v| v.as_bool()).unwrap_or(false),
             };

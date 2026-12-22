@@ -8,14 +8,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 - **Android Non-Frida Mobile Workbench**:
-  - Offline pure-Rust AVD creation and deletion (zero Java required) with multi-root SDK discovery, curated hardware profiles, and `Add Device` / USB-ADB connection modal.
+  - Create and delete Android virtual devices (AVDs) offline using installed system images. Rust Suite detects SDK installations across macOS, Windows and Linux and offers hardware profiles and a USB device connection dialog.
+  - Download compatible Android system images from **Mobile → Add Device → Create Virtual Device (AVD)**. Choose the API level and image, review any required license, and track or cancel the installation. Downloads require Android SDK Command-line Tools and Java.
+  - On Linux x86_64 hosts without KVM, launch x86 and x86_64 AVDs with optional software CPU emulation. Booting in this mode can take several minutes.
   - Zero-MITM eBPF TLS plaintext capture (`ecapture`) with automatic Proxy History correlation, plus LLDB and `android_trace` probes.
   - Pure-Rust JDWP ART tracing and live method return-value override (`return_override`) via DEX return-site breakpoints and `StackFrame.SetValues`, working on non-debuggable apps without Frida.
   - Compact Devices, Probes, Events, and Logs tabs with `Apps` launcher/APK installer, collapsible screen preview, symbol picker, removable app filter badge, and 22-tool `mobile` MCP profile.
 - **Dynamic Morphing Header Capture Island**:
   - Unified header control switching seamlessly between Proxy mode (collapsed `0fr`) and TUN mode (`All` / `PC` / `Mobile`) with hover preview, protocol status indicators, and per-mode process/PID tree tracking.
 - **Whole-App UI/UX Overhaul**:
-  - Unified 3-tier tonal hierarchy, control geometry, HTTP indicators, shared history filter/menu components, 17 theme presets (including GitHub Dark, Solarized Dark, and Monokai), split locale chunks, and 1:1 KO/EN translation parity (1,699 keys).
+  - Unified 3-tier tonal hierarchy, control geometry, HTTP indicators, shared history filter/menu components, 17 theme presets (including GitHub Dark, Solarized Dark, and Monokai), split locale chunks, and matching Korean and English translations.
 
 ### Changed
 - Managed mobile capture session uses dedicated IPv4/IPv6 `RUSTSUITE_OUT` firewall chains with separate `QUIC → TCP` and `IPv6 TCP` block toggles and honest 3-store + zygote CA trust verification.
