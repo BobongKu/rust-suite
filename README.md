@@ -1,13 +1,13 @@
-<p align="center">
-  <a name="rust-suite"></a>
-  <img src="docs/assets/agent-traffic.svg" width="100%" alt="Rust Suite · Sample Python process 24503 sends two requests to search, one to catalog and two to dashboard">
-</p>
-
 <h1 align="center">Who’s watching your pentest agent?</h1>
 
 <p align="center">
-  <strong>See what your AI agent sends and where it goes across local tools, WSL 2, Docker and Android AVDs.</strong><br>
-  Turn on local TUN capture once. Skip per-tool proxy settings and agent plugins.
+  <a name="rust-suite"></a>
+  <strong>See where your AI agent sends requests in real time with Rust Suite.</strong><br>
+  Turn on PC TUN capture once. Skip per-tool proxy setup.
+</p>
+
+<p align="center">
+  <a href="docs/guide.md#what-can-you-see"><img src="docs/assets/capture-paths-en.svg" width="100%" alt="Rust Suite combines IPv4 traffic crossing the PC TUN from agent tools, WSL 2 and Docker with separate Android AVD captures. The example HTTP history shows PC and mobile requests together."></a>
 </p>
 
 <p align="center">
@@ -18,11 +18,11 @@
   <a href="README.ko.md">한국어</a>
 </p>
 
-[![HTTP history filtered to five requests from PID 24503, with a 503 from the dashboard selected. Click to open the sample workspace.](docs/assets/agent-pid-en.png)](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview)
+## One host in scope. Three hosts contacted.
 
-> **Only `search.example.test` was in scope. Which two other hosts did the process contact?**
->
-> Open the [sample workspace](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview) and search HTTP history for `24503`. Five requests match. Select `#311` to see the body of the dashboard’s `503` response.
+Search HTTP history for PID `24503` in the [demo](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview). The same Python process that contacted the search server also reached the catalog and dashboard. Open `#311` to read the dashboard’s `503` response.
+
+[![HTTP history filtered to five requests from PID 24503, with a 503 from the dashboard selected. Click to open the sample workspace.](docs/assets/agent-pid-en.png)](https://bobongku.github.io/rust-suite/?lang=en#workspace-preview)
 
 ## Follow a run
 

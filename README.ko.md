@@ -1,13 +1,13 @@
-<p align="center">
-  <a name="rust-suite"></a>
-  <img src="docs/assets/agent-traffic.svg" width="100%" alt="Rust Suite · 샘플 Python 프로세스 24503이 검색 서버에 2건, 카탈로그에 1건, 대시보드에 2건을 보낸 경로">
-</p>
-
 <h1 align="center">AI 펜테스트 에이전트, 누&#8288;가 감시하나요?</h1>
 
 <p align="center">
-  <strong>CLI부터 WSL 2, Docker, Android AVD까지. AI가 어디에 어떤 요청을 보냈는지 실시간으로 확인하세요.</strong><br>
-  로컬 TUN을 켜면 도구마다 프록시를 설정하거나 에이전트에 플러그인을 설치할 필요가 없습니다.
+  <a name="rust-suite"></a>
+  <strong>Rust Suite로 AI가 보낸 요청을 추적하세요.</strong><br>
+  PC TUN을 켜면 도구별 프록시 설정은 필요 없습니다.
+</p>
+
+<p align="center">
+  <a href="docs/guide.ko.md#어디까지-볼-수-있나요"><img src="docs/assets/capture-paths-ko.svg" width="100%" alt="AI가 실행한 CLI·브라우저와 WSL 2·Docker의 통신 중 PC TUN을 지나는 IPv4 트래픽이 Android AVD에서 별도로 캡처한 통신과 함께 Rust Suite HTTP 히스토리에 표시되는 예시"></a>
 </p>
 
 <p align="center">
@@ -18,11 +18,11 @@
   <a href="README.md">English</a>
 </p>
 
-[![HTTP 히스토리에서 PID 24503으로 좁힌 요청 다섯 건과 대시보드의 503 응답. 클릭하면 샘플 워크스페이스가 열립니다.](docs/assets/agent-pid-ko.png)](https://bobongku.github.io/rust-suite/#workspace-preview)
+## 허용한 서버는 한 곳, 접속한 서버는 세 곳
 
-> **허용한 대상은 `search.example.test` 한 곳입니다. 나머지 두 곳은 어디일까요?**
->
-> [샘플 워크스페이스](https://bobongku.github.io/rust-suite/#workspace-preview)의 HTTP 히스토리에서 `24503`을 검색하세요. 요청 다섯 건 중 `#311`을 열면 대시보드가 보낸 `503` 응답의 본문까지 확인할 수 있습니다.
+[체험판](https://bobongku.github.io/rust-suite/#workspace-preview)의 HTTP 히스토리에서 PID `24503`을 검색하세요. 같은 Python 프로세스가 검색 서버 외에 카탈로그와 대시보드에도 요청을 보냈습니다. `#311`을 열면 대시보드의 `503` 응답 본문까지 확인할 수 있습니다.
+
+[![HTTP 히스토리에서 PID 24503으로 좁힌 요청 다섯 건과 대시보드의 503 응답. 클릭하면 샘플 워크스페이스가 열립니다.](docs/assets/agent-pid-ko.png)](https://bobongku.github.io/rust-suite/#workspace-preview)
 
 ## 에이전트가 움직이는 동안
 
