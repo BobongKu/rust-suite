@@ -8,9 +8,9 @@
 
 Burp Suite에서 브라우저 요청을 골라 서버 응답을 읽던 방식으로, 에이전트가 실행한 CLI의 통신도 따라가 보세요. Rust Suite는 가상 네트워크 인터페이스(TUN)로 앱별 프록시 설정 없이 IPv4 트래픽을 기록하는 Windows·macOS·Linux용 오픈소스 데스크톱 프록시입니다.
 
-**[v0.5.0 다운로드](#다운로드)** · [첫 요청 확인하기](#빠른-시작) · [Android](#android) · [TUN 동작 원리](#아키텍처) · [AI · MCP 연동](#ai--mcp-연동) · [메뉴 가이드](#메뉴-사용-가이드)
+**[v0.5.1 다운로드](#다운로드)** · [첫 요청 확인하기](#빠른-시작) · [Android](#android) · [TUN 동작 원리](#아키텍처) · [AI · MCP 연동](#ai--mcp-연동) · [메뉴 가이드](#메뉴-사용-가이드)
 
-**[v0.5.0](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0)에서 달라진 점** — Windows·macOS·Linux에서 Android 휴대폰을 연결하거나 가상 기기를 만들 수 있습니다. 앱에서 시스템 이미지를 내려받고 상단 TUN 메뉴에서 **전체**, **PC**, **모바일** 중 기록할 대상을 고르세요.
+**[v0.5.1](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.1)에서 달라진 점** — Java나 Android Studio 없이도 Windows·macOS·Linux 앱 안에서 Android Platform-Tools(ADB)·Emulator와 시스템 이미지를 직접 설치할 수 있으며, 상단 TUN 메뉴에서 **전체**, **PC**, **모바일** 중 기록할 대상을 고를 수 있습니다.
 
 [![Rust Suite 라이트 테마의 HTTP 히스토리. 영수증 요청을 선택하면 요청과 서버의 JSON 응답이 나란히 보입니다.](docs/assets/readme-http-ko.png)](docs/assets/readme-http-ko.png)
 
@@ -177,41 +177,41 @@ UDP 데이터그램은 데스크톱 앱의 **UDP → 데이터그램 히스토�
 
 ## 다운로드
 
-[v0.5.0 릴리스](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0)에서 운영체제에 맞는 파일을 내려받으세요.
+[v0.5.1 릴리스](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.1)에서 운영체제에 맞는 파일을 내려받으세요.
 
 | 플랫폼 | 다운로드 | 크기 |
 |---|---|---:|
-| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_aarch64.dmg) | 14.33 MiB |
-| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_x64_en-US.msi) | 13.74 MiB |
-| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_amd64.deb) | 15.24 MiB |
-| macOS (Apple Silicon) | [앱 번들 (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_aarch64.app.tar.gz) | 13.87 MiB |
+| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_0.5.1_aarch64.dmg) | 14.56 MiB |
+| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_0.5.1_x64_en-US.msi) | 13.83 MiB |
+| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_0.5.1_amd64.deb) | 15.50 MiB |
+| macOS (Apple Silicon) | [앱 번들 (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_aarch64.app.tar.gz) | 14.10 MiB |
 
 <details>
-<summary>v0.5.0 파일별 SHA-256 체크섬 확인</summary>
+<summary>v0.5.1 파일별 SHA-256 체크섬 확인</summary>
 
 | 파일명 | SHA-256 |
 |---|---|
-| `Rust.Suite_0.5.0_aarch64.dmg` | `43e447895eb1ae4b654b0e0387be9383421cbf4044ccceab0530aed373f7c564` |
-| `Rust.Suite_0.5.0_x64_en-US.msi` | `95e6524188c9450df01d8a773e1e51065682c337aef851a00454715a3720d6eb` |
-| `Rust.Suite_0.5.0_amd64.deb` | `f5ccaddaa8dd6f0e7fc436fcc451b6b28cb47884054c4b12fe5ca6b4baf9852b` |
-| `Rust.Suite_aarch64.app.tar.gz` | `39adc04a8c16fe3186a15024babf60975f8e728c223676c600f72878e378068c` |
+| `Rust.Suite_0.5.1_aarch64.dmg` | `4dd6da4e315cf3e67f3ba081a208203263c3df47989de24d2790b8abca477b00` |
+| `Rust.Suite_0.5.1_x64_en-US.msi` | `d41b4df90b5bcf9ca0eca27e0f90adb088746be035027a4802abe9c30796e13e` |
+| `Rust.Suite_0.5.1_amd64.deb` | `bae1b09ec5f9848e729af971ba54503818b85e1b6bd2ad52e3c960406f0ce4cf` |
+| `Rust.Suite_aarch64.app.tar.gz` | `978ca5de1e4d7daa83c51912864583d63609e315e6897412d760d591779002c0` |
 
 ```sh
 # macOS
-shasum -a 256 Rust.Suite_0.5.0_aarch64.dmg
+shasum -a 256 Rust.Suite_0.5.1_aarch64.dmg
 
 # Linux
-sha256sum Rust.Suite_0.5.0_amd64.deb
+sha256sum Rust.Suite_0.5.1_amd64.deb
 ```
 
 ```powershell
 # Windows
-Get-FileHash Rust.Suite_0.5.0_x64_en-US.msi -Algorithm SHA256
+Get-FileHash Rust.Suite_0.5.1_x64_en-US.msi -Algorithm SHA256
 ```
 
 </details>
 
-macOS 앱은 임시 서명(ad-hoc) 방식으로 배포되며 Windows에서는 게시자 경고가 표시될 수 있습니다. 운영체제별 설치 안내는 [v0.5.0 릴리스 노트](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0#installation-notes)에서 확인하세요.
+macOS 앱은 임시 서명(ad-hoc) 방식으로 배포되며 Windows에서는 게시자 경고가 표시될 수 있습니다. 운영체제별 설치 안내는 [v0.5.1 릴리스 노트](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.1#installation-notes)에서 확인하세요.
 
 ## 주요 기능
 

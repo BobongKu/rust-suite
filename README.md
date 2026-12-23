@@ -8,9 +8,9 @@
 
 Rust Suite brings a familiar Burp Suite workflow to agent-driven development. Select a request and read the server’s reply beside it. A virtual network interface (TUN) brings in IPv4 traffic from CLI tools and desktop apps, even those with no proxy setting. Open source for Windows, macOS, and Linux.
 
-**[Download v0.5.0](#download)** · [First capture](#quick-start) · [Android](#android) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Menu guide](#workbench-menu-guide)
+**[Download v0.5.1](#download)** · [First capture](#quick-start) · [Android](#android) · [How TUN works](#architecture) · [AI & MCP](#ai--mcp-integration) · [Menu guide](#workbench-menu-guide)
 
-**New in [v0.5.0](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0)** — Connect an Android phone or create a virtual device on Windows, macOS or Linux. Download system images inside Rust Suite and use the TUN controls to switch between **All**, **PC** and **Mobile**.
+**New in [v0.5.1](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.1)** — Set up Android Platform-Tools (ADB), Android Emulator, and system images directly inside Rust Suite on Windows, macOS, and Linux with zero Java or Android Studio required, then switch TUN capture between **All**, **PC**, and **Mobile**.
 
 [![Rust Suite in its light theme, with the receipt request selected in HTTP history and its JSON response visible alongside.](docs/assets/readme-http-en.png)](docs/assets/readme-http-en.png)
 
@@ -177,41 +177,41 @@ The sidebar follows the order below. For a first session, **Proxy**, **TCP**, an
 
 ## Download
 
-Choose a package from the [v0.5.0 release](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0).
+Choose a package from the [v0.5.1 release](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.1).
 
 | Platform | Download | Size |
 |---|---|---:|
-| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_aarch64.dmg) | 14.33 MiB |
-| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_x64_en-US.msi) | 13.74 MiB |
-| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_0.5.0_amd64.deb) | 15.24 MiB |
-| macOS (Apple Silicon) | [App bundle (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.5.0/Rust.Suite_aarch64.app.tar.gz) | 13.87 MiB |
+| macOS (Apple Silicon) | [DMG](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_0.5.1_aarch64.dmg) | 14.56 MiB |
+| Windows x64 | [MSI](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_0.5.1_x64_en-US.msi) | 13.83 MiB |
+| Linux x64 | [DEB](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_0.5.1_amd64.deb) | 15.50 MiB |
+| macOS (Apple Silicon) | [App bundle (.tar.gz)](https://github.com/BobongKu/rust-suite/releases/download/v0.5.1/Rust.Suite_aarch64.app.tar.gz) | 14.10 MiB |
 
 <details>
-<summary>Verify the SHA-256 checksums for v0.5.0</summary>
+<summary>Verify the SHA-256 checksums for v0.5.1</summary>
 
 | File | SHA-256 |
 |---|---|
-| `Rust.Suite_0.5.0_aarch64.dmg` | `43e447895eb1ae4b654b0e0387be9383421cbf4044ccceab0530aed373f7c564` |
-| `Rust.Suite_0.5.0_x64_en-US.msi` | `95e6524188c9450df01d8a773e1e51065682c337aef851a00454715a3720d6eb` |
-| `Rust.Suite_0.5.0_amd64.deb` | `f5ccaddaa8dd6f0e7fc436fcc451b6b28cb47884054c4b12fe5ca6b4baf9852b` |
-| `Rust.Suite_aarch64.app.tar.gz` | `39adc04a8c16fe3186a15024babf60975f8e728c223676c600f72878e378068c` |
+| `Rust.Suite_0.5.1_aarch64.dmg` | `4dd6da4e315cf3e67f3ba081a208203263c3df47989de24d2790b8abca477b00` |
+| `Rust.Suite_0.5.1_x64_en-US.msi` | `d41b4df90b5bcf9ca0eca27e0f90adb088746be035027a4802abe9c30796e13e` |
+| `Rust.Suite_0.5.1_amd64.deb` | `bae1b09ec5f9848e729af971ba54503818b85e1b6bd2ad52e3c960406f0ce4cf` |
+| `Rust.Suite_aarch64.app.tar.gz` | `978ca5de1e4d7daa83c51912864583d63609e315e6897412d760d591779002c0` |
 
 ```sh
 # macOS
-shasum -a 256 Rust.Suite_0.5.0_aarch64.dmg
+shasum -a 256 Rust.Suite_0.5.1_aarch64.dmg
 
 # Linux
-sha256sum Rust.Suite_0.5.0_amd64.deb
+sha256sum Rust.Suite_0.5.1_amd64.deb
 ```
 
 ```powershell
 # Windows
-Get-FileHash Rust.Suite_0.5.0_x64_en-US.msi -Algorithm SHA256
+Get-FileHash Rust.Suite_0.5.1_x64_en-US.msi -Algorithm SHA256
 ```
 
 </details>
 
-The macOS app is ad-hoc signed and the Windows installer may show a publisher warning. Platform-specific installation notes are on the [v0.5.0 release page](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.0#installation-notes).
+The macOS app is ad-hoc signed and the Windows installer may show a publisher warning. Platform-specific installation notes are on the [v0.5.1 release page](https://github.com/BobongKu/rust-suite/releases/tag/v0.5.1#installation-notes).
 
 ## Capabilities
 
