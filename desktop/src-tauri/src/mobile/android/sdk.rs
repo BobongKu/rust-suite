@@ -120,10 +120,10 @@ pub fn list_candidate_sdk_roots() -> Vec<PathBuf> {
         let local = std::env::var_os("LOCALAPPDATA")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| home.join("AppData/Local"));
-        raw.push(local.join("Android/Sdk"));
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        raw.push(local.join("Android").join("Sdk"));
         if let Some(base) = std::env::var_os("ProgramFiles(x86)").filter(|v| !v.is_empty()) {
-            raw.push(PathBuf::from(base).join("Android/android-sdk"));
+            raw.push(PathBuf::from(base).join("Android").join("android-sdk"));
         }
     }
     #[cfg(target_os = "macos")]
@@ -193,7 +193,10 @@ fn find_sdk_tool(roots: &[PathBuf], dir: &str, name: &str) -> Option<PathBuf> {
 }
 
 pub(super) fn user_sdk_dir() -> PathBuf {
-    user_home_dir().join(".rustsuite/mobile/android-sdk")
+    user_home_dir()
+        .join(".rustsuite")
+        .join("mobile")
+        .join("android-sdk")
 }
 
 pub fn preferred_writable_sdk_root() -> PathBuf {
@@ -206,7 +209,7 @@ pub fn preferred_writable_sdk_root() -> PathBuf {
 pub(super) fn find_cmdline_tool(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
     for root in roots {
         let dir = root.join("cmdline-tools");
-        if let Some(tool) = find_tool(&dir.join("latest/bin"), name) {
+        if let Some(tool) = find_tool(&dir.join("latest").join("bin"), name) {
             return Some(tool);
         }
         if let Ok(entries) = fs::read_dir(dir) {
@@ -242,7 +245,12 @@ pub(super) fn java_binary() -> Option<PathBuf> {
     #[cfg(windows)]
     for base in ["ProgramFiles", "LOCALAPPDATA"] {
         if let Some(dir) = std::env::var_os(base).filter(|v| !v.is_empty()) {
-            let bin = PathBuf::from(dir).join("Android/Android Studio/jbr/bin/java.exe");
+            let bin = PathBuf::from(dir)
+                .join("Android")
+                .join("Android Studio")
+                .join("jbr")
+                .join("bin")
+                .join("java.exe");
             if is_executable(&bin) {
                 return Some(bin);
             }

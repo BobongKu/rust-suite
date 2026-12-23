@@ -440,4 +440,137 @@ mod tests {
         ));
         assert!(sdk_root.join("platforms").is_dir());
     }
+
+    #[test]
+    fn builds_cross_platform_env_plans_for_windows_and_linux() {
+        let xml = r#"<sdk-repository>
+          <remotePackage path="platform-tools">
+            <revision><major>37</major><minor>0</minor><micro>3</micro></revision>
+            <display-name>Android SDK Platform-Tools</display-name>
+            <channelRef ref="channel-0"/>
+            <archives>
+              <archive>
+                <complete><size>8000000</size><checksum type="sha1">1111111111111111111111111111111111111111</checksum><url>pt-win.zip</url></complete>
+                <host-os>windows</host-os>
+              </archive>
+              <archive>
+                <complete><size>9000000</size><checksum type="sha1">2222222222222222222222222222222222222222</checksum><url>pt-lin.zip</url></complete>
+                <host-os>linux</host-os>
+              </archive>
+            </archives>
+          </remotePackage>
+          <remotePackage path="emulator">
+            <revision><major>37</major><minor>3</minor><micro>10</micro></revision>
+            <display-name>Android Emulator</display-name>
+            <channelRef ref="channel-0"/>
+            <archives>
+              <archive>
+                <complete><size>450000000</size><checksum type="sha1">3333333333333333333333333333333333333333</checksum><url>emu-win.zip</url></complete>
+                <host-os>windows</host-os><host-arch>x64</host-arch>
+              </archive>
+              <archive>
+                <complete><size>350000000</size><checksum type="sha1">4444444444444444444444444444444444444444</checksum><url>emu-lin.zip</url></complete>
+                <host-os>linux</host-os><host-arch>x64</host-arch>
+              </archive>
+            </archives>
+          </remotePackage>
+        </sdk-repository>"#;
+        let manifest = repo::parse_manifest(xml, repo::REPO_BASE_URL).unwrap();
+
+        let empty_sdk = AndroidSdkStatusDto::default();
+        for (os, arch, pt_size, emu_size) in [
+            ("windows", "x64", 8_000_000u64, 450_000_000u64),
+            ("linux", "x64", 9_000_000u64, 350_000_000u64),
+        ] {
+            let plan = build_plan_from_manifest(&empty_sdk, Path::new("/sdk"), Some(&manifest), os, arch);
+            assert!(!plan.ready);
+            assert!(plan.can_install);
+            assert_eq!(plan.components.len(), 2);
+            assert_eq!(plan.components[0].download_bytes, Some(pt_size));
+            assert_eq!(plan.components[0].version.as_deref(), Some("37.0.3"));
+            assert_eq!(plan.components[1].download_bytes, Some(emu_size));
+            assert_eq!(plan.components[1].version.as_deref(), Some("37.3.10"));
+            assert!(plan.components.iter().all(|c| !c.installed && c.supported));
+        }
+
+        // Unsupported host architecture should mark emulator unsupported rather than panicking.
+        let arm_linux = build_plan_from_manifest(&empty_sdk, Path::new("/sdk"), Some(&manifest), "linux", "aarch64");
+        assert!(!arm_linux.ready);
+        assert!(arm_linux.components[0].supported);
+        assert!(!arm_linux.components[1].supported);
+    }
+
+    #[test]
+    #[ignore = "Downloads and executes real platform-tools and emulator from dl.google.com into a temp SDK dir"]
+    fn live_downloads_extracts_and_runs_platform_tools_and_emulator() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sdk_root = tmp.path();
+        let temp_dir = repo::ensure_sdk_layout(sdk_root).unwrap();
+        let manifest = repo::fetch_core_manifest().unwrap();
+        let os = repo::host_repo_os();
+        let arch = repo::host_repo_arch();
+
+        for comp_id in [COMPONENT_PLATFORM_TOOLS, COMPONENT_EMULATOR] {
+            let (pkg, ar) = repo::select_latest_stable(&manifest, comp_id, os, arch)
+                .unwrap_or_else(|| panic!("missing {comp_id} archive for {os}/{arch}"));
+            let zip_path = temp_dir.join(format!("{comp_id}.zip"));
+            let mut saw_progress = false;
+            let ok = repo::download_verified_zip(
+                &ar.url,
+                &ar.sha1,
+                ar.size,
+                &zip_path,
+                &|| false,
+                |done, total| {
+                    if done > 0 && total > 0 {
+                        saw_progress = true;
+                    }
+                },
+            )
+            .unwrap();
+            assert!(ok, "download returned cancelled for {comp_id}");
+            assert!(saw_progress, "no download progress emitted for {comp_id}");
+
+            let extracted = install_component_zip(
+                comp_id,
+                &zip_path,
+                sdk_root,
+                &temp_dir,
+                &|| false,
+                |_| {},
+            )
+            .unwrap();
+            assert!(extracted, "extract returned cancelled for {comp_id}");
+            eprintln!(
+                "installed {comp_id} {} ({} bytes) on {os}/{arch}",
+                pkg.revision.display_string(),
+                ar.size
+            );
+        }
+
+        let adb = component_executable_path(sdk_root, COMPONENT_PLATFORM_TOOLS).unwrap();
+        let emu = component_executable_path(sdk_root, COMPONENT_EMULATOR).unwrap();
+        assert!(sdk::is_executable(&adb));
+        assert!(sdk::is_executable(&emu));
+
+        let adb_out = super::super::adb::run_command_with_timeout(
+            &adb.to_string_lossy(),
+            &["version"],
+            std::time::Duration::from_secs(15),
+            65536,
+        )
+        .unwrap();
+        assert!(adb_out.success(), "adb version failed: {}", adb_out.stderr_lossy());
+        eprintln!("adb version:\n{}", adb_out.stdout_lossy().trim());
+
+        let emu_out = super::super::adb::run_command_with_timeout(
+            &emu.to_string_lossy(),
+            &["-version"],
+            std::time::Duration::from_secs(15),
+            65536,
+        )
+        .unwrap();
+        assert!(emu_out.success(), "emulator -version failed: {}", emu_out.stderr_lossy());
+        eprintln!("emulator -version:\n{}", emu_out.stdout_lossy().trim());
+    }
 }

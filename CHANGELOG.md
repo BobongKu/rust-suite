@@ -4,6 +4,17 @@ All notable changes to Rust Suite are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-23
+
+### Added
+- **Zero-Java In-App Android Environment Setup & Direct Image Installer**:
+  - Install **Platform-Tools (ADB)** and **Android Emulator** directly inside Rust Suite (**Mobile → Add Device → Set up Android environment**) from Google's official SDK Repository v2-3 manifests (`dl.google.com`) with AOSP license review, SHA-1 checksum verification, progress tracking, cancellation, and atomic extraction — no Java, `sdkmanager`, or Android Studio required.
+  - Replaced external `sdkmanager`/Java subprocess execution in **Download system images** with the same pure-Rust repository client across macOS, Windows x64, and Linux x64.
+
+### Fixed
+- Eliminated Windows mixed path separators in discovered SDK roots, added Windows directory-rename retries during atomic ZIP extraction to tolerate transient antivirus locks, removed an `Instant` subtraction underflow risk in download progress throttling, and cleared a Windows unused-variable compiler warning.
+- Fixed the **Set up Android environment → Download system images → Create AVD** flow so hardware profiles stay loaded and the AVD creation form can be submitted immediately after installation.
+
 ## [0.5.0] - 2026-12-22
 
 ### Added

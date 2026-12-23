@@ -249,7 +249,7 @@ export default function App() {
     sseUrl: "http://127.0.0.1:9877/sse",
     protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.5.0",
+    serverVersion: "0.5.1",
     totalCalls: 0,
     activeSseSessions: 0,
     lastError: null,

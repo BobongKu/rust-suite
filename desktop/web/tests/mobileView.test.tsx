@@ -408,12 +408,18 @@ const envButton = (key: "mobile.envSetupBtn" | "mobile.envInstallBtn" | "mobile.
   [...document.querySelectorAll("button")].find((button) =>
     [en[key], ko[key]].includes(button.textContent?.trim() ?? ""))!;
 
-it("installs missing Android environment after license review and transitions to image download", async () => {
-  let finish!: () => void;
+it("installs missing Android environment after license review, downloads an image, and creates an AVD", async () => {
+  const [template] = await backend.mobileListSystemImages();
+  const installedImg = { ...template, id: "image-36", apiLevel: 36, abi: "x86_64" };
+  vi.mocked(backend.mobileListSystemImages).mockResolvedValue([]);
+  vi.mocked(backend.mobileCreateAvd).mockResolvedValue({
+    avdName: "Pixel_8_API_36", deviceId: "avd:Pixel_8_API_36", avdDir: "", sdkRoot: "", imageRelPath: "", launched: true,
+  });
+  let finishEnv!: () => void;
   vi.mocked(backend.mobileInstallAndroidEnv).mockImplementation((_id, _root, update) =>
     new Promise((resolve) => {
       update({ kind: "license", text: "License android-sdk-license:\n\nTerms" });
-      finish = () => {
+      finishEnv = () => {
         update({
           kind: "progress",
           componentId: "emulator",
@@ -430,7 +436,8 @@ it("installs missing Android environment after license review and transitions to
         });
       };
     }));
-  vi.mocked(backend.mobileEnvInstallAction).mockImplementation(async () => finish());
+  vi.mocked(backend.mobileEnvInstallAction).mockImplementation(async () => finishEnv());
+  vi.mocked(backend.mobileInstallSystemImage).mockResolvedValue(installedImg);
   const refresh = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   try {
@@ -450,7 +457,15 @@ it("installs missing Android environment after license review and transitions to
       expect.any(String), "License android-sdk-license:\n\nTerms",
     );
     expect(refresh).toHaveBeenCalledOnce();
-    expect(imageButton("mobile.downloadImages")).toBeTruthy();
+    await act(async () => imageButton("mobile.downloadImages").click());
+    await act(async () => imageButton("mobile.installImage").click());
+    // Transitioning from setup -> download -> AVD form must keep profiles loaded and allow submitting.
+    const submit = document.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+    expect(submit.disabled).toBe(false);
+    await act(async () => document.querySelector("form")!.requestSubmit());
+    expect(backend.mobileCreateAvd).toHaveBeenCalledWith(expect.objectContaining({
+      imageId: installedImg.id, name: "Pixel_8_API_36", profileId: "pixel_8",
+    }));
   } finally {
     await act(async () => root.unmount());
   }

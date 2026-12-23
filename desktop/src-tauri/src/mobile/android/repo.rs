@@ -676,7 +676,7 @@ pub fn download_verified_zip(
     let mut hasher = Sha1::new();
     let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
     let mut downloaded: u64 = 0;
-    let mut last_report = Instant::now() - Duration::from_secs(1);
+    let mut last_report: Option<Instant> = None;
     let mut last_percent: Option<u8> = None;
 
     let res = (|| -> Result<bool, String> {
@@ -695,9 +695,11 @@ pub fn download_verified_zip(
             hasher.update(&buf[..n]);
             downloaded += n as u64;
             let percent = (total > 0).then(|| ((downloaded.saturating_mul(100)) / total).min(100) as u8);
-            if percent != last_percent || last_report.elapsed() >= Duration::from_millis(120) {
+            if percent != last_percent
+                || last_report.is_none_or(|t| t.elapsed() >= Duration::from_millis(120))
+            {
                 last_percent = percent;
-                last_report = Instant::now();
+                last_report = Some(Instant::now());
                 on_progress(downloaded, total);
             }
         }
@@ -868,6 +870,7 @@ pub fn extract_zip_atomically(
             continue;
         }
         let out_path = stage_dir.join(&rel);
+        #[cfg(unix)]
         let unix_mode = entry.unix_mode();
 
         if entry.is_dir() {
@@ -961,7 +964,7 @@ pub fn extract_zip_atomically(
     let backup_dir = temp_root.join(format!("backup-{ts}-{}", std::process::id()));
     let had_existing = target_dir.exists();
     if had_existing {
-        fs::rename(target_dir, &backup_dir).map_err(|e| {
+        rename_dir_with_retry(target_dir, &backup_dir).map_err(|e| {
             format!(
                 "Failed moving existing directory '{}' aside: {e}",
                 target_dir.display()
@@ -969,7 +972,7 @@ pub fn extract_zip_atomically(
         })?;
     }
 
-    match fs::rename(&stage_dir, target_dir) {
+    match rename_dir_with_retry(&stage_dir, target_dir) {
         Ok(()) => {
             stage_guard.0 = None;
             if had_existing {
@@ -980,7 +983,7 @@ pub fn extract_zip_atomically(
         }
         Err(e) => {
             if had_existing {
-                let _ = fs::rename(&backup_dir, target_dir);
+                let _ = rename_dir_with_retry(&backup_dir, target_dir);
             }
             Err(format!(
                 "Failed finalizing extracted directory '{}': {e}",
@@ -988,6 +991,31 @@ pub fn extract_zip_atomically(
             ))
         }
     }
+}
+
+fn rename_dir_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        for attempt in 0..15 {
+            match fs::rename(src, dst) {
+                Ok(()) => return Ok(()),
+                Err(e)
+                    if attempt < 14
+                        && (e.kind() == io::ErrorKind::PermissionDenied
+                            || matches!(
+                                e.raw_os_error(),
+                                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                            )) =>
+                {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    fs::rename(src, dst)
 }
 
 pub fn ensure_sdk_layout(sdk_root: &Path) -> Result<PathBuf, String> {

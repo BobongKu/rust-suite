@@ -66,13 +66,13 @@ IPv6는 운영체제의 기존 경로를 따릅니다. **LLM · IDE API 제외**
 
 ### 가상 기기 만들기
 
-1. Android Emulator를 설치하세요. **모바일 → 기기 추가 → 가상 기기 생성 (AVD)**에서 기기 모델을 고릅니다.
-2. 설치된 이미지를 선택하거나 **시스템 이미지 다운로드**를 여세요. API 버전과 이미지, 설치 위치를 확인하고 **다운로드 및 설치**를 누릅니다. 약관이 표시되면 내용을 확인하세요. 다운로드 도중 취소할 수 있습니다.
+1. ADB나 Android Emulator가 아직 없다면 **모바일 → 기기 추가 → Android 환경 설치**를 여세요. Rust Suite가 Google 공식 저장소에서 Platform-Tools와 Android Emulator를 직접 내려받아 SHA-1 체크섬 검증 후 설치하며, Java나 Android Studio가 필요하지 않습니다.
+2. **가상 기기 생성 (AVD)**에서 기기 모델을 고르고, 설치된 이미지를 선택하거나 **시스템 이미지 다운로드**를 여세요. API 버전과 이미지, 설치 위치를 확인하고 약관에 동의한 뒤 **다운로드 및 설치**를 누릅니다. 다운로드 도중 취소할 수 있습니다.
 3. 설치가 끝나면 새 이미지가 자동으로 선택됩니다. 이름을 확인하고 바로 시작하려면 **생성 후 실행**을 체크한 뒤 **AVD 생성**을 누르세요. **기기** 목록에서 API 버전과 CPU 종류, 실행 상태를 확인할 수 있습니다.
 
 <img src="docs/assets/readme-mobile-ko.png" width="480" alt="가상 기기 생성 화면에서 선택한 Pixel 8, API 36과 시스템 이미지 다운로드 버튼">
 
-이미지를 내려받으려면 Android SDK Command-line Tools의 [sdkmanager](https://developer.android.com/tools/sdkmanager)와 Java가 필요합니다. 이미 설치된 이미지로 가상 기기를 만들 때는 인터넷이나 Java 없이도 작업할 수 있습니다.
+환경 설치, 시스템 이미지 다운로드, 가상 기기 생성 모두 Java·`sdkmanager`·Android Studio 없이 앱 안에서 바로 동작합니다. 이미 설치된 이미지로 가상 기기를 만들 때는 오프라인에서도 작업할 수 있습니다.
 
 ### USB로 휴대폰 연결하기
 

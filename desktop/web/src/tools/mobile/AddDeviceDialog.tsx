@@ -52,6 +52,7 @@ export function AddDeviceDialog({
   const [loading, setLoading] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
   const [panel, setPanel] = React.useState<"form" | "download" | "setup">("form");
+  const [downloadOrigin, setDownloadOrigin] = React.useState<"form" | "setup">("form");
   const suggested = React.useRef("");
   const [error, setError] = React.useState<string | null>(null);
 
@@ -67,9 +68,12 @@ export function AddDeviceDialog({
   const namesRef = React.useRef(existingAvdNames);
   namesRef.current = existingAvdNames;
 
+  const isAvdFlow = mode === "avd" || mode === "setup";
+
   React.useEffect(() => {
     setPanel(mode === "setup" ? "setup" : "form");
-    if (mode !== "avd") return;
+    setDownloadOrigin("form");
+    if (!isAvdFlow) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -109,7 +113,7 @@ export function AddDeviceDialog({
     return () => {
       cancelled = true;
     };
-  }, [mode]);
+  }, [isAvdFlow, mode]);
 
   const envIncomplete = Boolean(sdkStatus && (!sdkStatus.adbPath || !sdkStatus.emulatorPath));
   const selectedImg = images.find((i) => i.id === imageId);
@@ -130,7 +134,7 @@ export function AddDeviceDialog({
     invalidOnWindows || trimmedName.length > 128 || trimmedName.includes("..") ||
     (trimmedName.length > 0 && !/^[A-Za-z0-9_.-]+$/.test(trimmedName));
   const canSubmit =
-    mode === "avd" &&
+    isAvdFlow &&
     !loading &&
     !creating &&
     trimmedName.length > 0 &&
@@ -189,7 +193,7 @@ export function AddDeviceDialog({
   };
   const downloadButton = (
     <Button type="button" variant="outline" size="sm" disabled={creating}
-      className="h-6 gap-1.5 px-2 text-[11px]" onClick={() => setPanel("download")}>
+      className="h-6 gap-1.5 px-2 text-[11px]" onClick={() => { setDownloadOrigin("form"); setPanel("download"); }}>
       <Download className="size-3" aria-hidden="true" />
       {t("mobile.downloadImages")}
     </Button>
@@ -252,14 +256,18 @@ export function AddDeviceDialog({
         ) : panel === "setup" ? (
           <EnvSetupPanel
             onBack={mode === "avd" ? () => setPanel("form") : undefined}
+            onContinueToAvd={() => setPanel("form")}
             onClose={() => onOpenChange(false)}
             onCompleted={() => {
               void onRefreshDevices();
             }}
-            onOpenDownloadImages={() => setPanel("download")}
+            onOpenDownloadImages={() => {
+              setDownloadOrigin("setup");
+              setPanel("download");
+            }}
           />
         ) : panel === "download" ? (
-          <ImageDownloadPanel onBack={() => setPanel("form")} onInstalled={onInstalled} />
+          <ImageDownloadPanel onBack={() => setPanel(downloadOrigin)} onInstalled={onInstalled} />
         ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 px-5 pt-4 text-xs">
             {loading ? (

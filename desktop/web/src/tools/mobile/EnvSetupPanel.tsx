@@ -8,6 +8,7 @@ import { useI18n } from "@/lib/i18n";
 
 interface Props {
   onBack?: () => void;
+  onContinueToAvd?: () => void;
   onClose: () => void;
   onCompleted: (result: MobileEnvInstallResult | null, hasImages: boolean) => void;
   onOpenDownloadImages: () => void;
@@ -21,6 +22,7 @@ function formatBytesMb(bytes: number | null | undefined): string | null {
 
 export function EnvSetupPanel({
   onBack,
+  onContinueToAvd,
   onClose,
   onCompleted,
   onOpenDownloadImages,
@@ -317,8 +319,8 @@ export function EnvSetupPanel({
               {t("mobile.downloadImages")}
             </Button>
           ) : (
-            <Button type="button" size="sm" onClick={onBack ?? onClose}>
-              {onBack ? t("mobile.envNextCreateAvd") : t("common.close")}
+            <Button type="button" size="sm" onClick={onContinueToAvd ?? onBack ?? onClose}>
+              {onContinueToAvd || onBack ? t("mobile.envNextCreateAvd") : t("common.close")}
             </Button>
           )
         ) : !progress && plan?.canInstall ? (

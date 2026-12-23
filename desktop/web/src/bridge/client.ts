@@ -6471,7 +6471,7 @@ let previewMcpLogs: McpLogEntryDto[] = [
         id: 1,
         result: {
           protocolVersion: "2025-03-26",
-          serverInfo: { name: "rust-suite-mcp", version: "0.5.0" },
+          serverInfo: { name: "rust-suite-mcp", version: "0.5.1" },
         },
       },
       null,
@@ -6844,7 +6844,7 @@ function buildPreviewMcpStatus(): McpStatusDto {
     sseUrl: `http://${addr}/sse`,
     protocolVersion: "2025-06-18",
     serverName: "rust-suite-mcp",
-    serverVersion: "0.5.0",
+    serverVersion: "0.5.1",
     totalCalls: previewMcpTotalCalls,
     activeSseSessions: 0,
     lastError: previewMcpLastError,

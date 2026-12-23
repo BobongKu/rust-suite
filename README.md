@@ -66,13 +66,13 @@ IPv6 follows the operating system’s existing routes. Connections matched by **
 
 ### Create a virtual device
 
-1. Install Android Emulator. Open **Mobile → Add Device → Create Virtual Device (AVD)** and choose a device model.
-2. Select an installed image, or open **Download system images**. Choose an API level and image, check the destination and select **Download and install**. Review any license prompt. You can cancel while the download runs.
+1. Open **Mobile → Add Device → Set up Android environment** if ADB or Android Emulator is not installed yet. Rust Suite downloads Platform-Tools and Android Emulator directly from Google’s official repository, verifies their SHA-1 checksums, and installs them without Java or Android Studio.
+2. Open **Create Virtual Device (AVD)** and choose a device model. Select an installed image, or open **Download system images**, pick an API level and image, review any license prompt, and select **Download and install**. You can cancel while the download runs.
 3. The new image is selected automatically. Check the device name, choose **Launch after creating** if you want to start it now, then click **Create AVD**. **Devices** shows the Android API, CPU architecture and current state.
 
 <img src="docs/assets/readme-mobile-en.png" width="480" alt="Create Virtual Device with Pixel 8, API 36 and the Download system images button">
 
-Image downloads require Java and [sdkmanager](https://developer.android.com/tools/sdkmanager) from Android SDK Command-line Tools. Creating an AVD from an installed image also works offline without Java.
+Environment setup, system image downloads, and AVD creation all work without Java, `sdkmanager`, or Android Studio. Creating an AVD from an already-installed image also works offline.
 
 ### Connect a phone over USB
 
