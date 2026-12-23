@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn exe_name(base: &str) -> String {
+pub(super) fn exe_name(base: &str) -> String {
     if cfg!(windows) {
         format!("{base}.exe")
     } else {
@@ -13,7 +13,7 @@ fn exe_name(base: &str) -> String {
     }
 }
 
-fn is_executable(path: &Path) -> bool {
+pub(super) fn is_executable(path: &Path) -> bool {
     let Ok(meta) = path.metadata() else {
         return false;
     };
@@ -179,6 +179,7 @@ fn existing_sdk_roots(raw: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
+#[allow(dead_code)]
 pub fn detect_sdk_root() -> Option<PathBuf> {
     list_candidate_sdk_roots().into_iter().next()
 }
@@ -193,6 +194,13 @@ fn find_sdk_tool(roots: &[PathBuf], dir: &str, name: &str) -> Option<PathBuf> {
 
 pub(super) fn user_sdk_dir() -> PathBuf {
     user_home_dir().join(".rustsuite/mobile/android-sdk")
+}
+
+pub fn preferred_writable_sdk_root() -> PathBuf {
+    list_candidate_sdk_roots()
+        .into_iter()
+        .find(|root| tempfile::tempfile_in(root).is_ok())
+        .unwrap_or_else(user_sdk_dir)
 }
 
 pub(super) fn find_cmdline_tool(roots: &[PathBuf], name: &str) -> Option<PathBuf> {
@@ -321,7 +329,11 @@ pub fn discover_android_sdk() -> AndroidSdkStatusDto {
     let installed_images_count = installed_images.len();
     let has_compatible_image = installed_images.iter().any(|image| image.host_compatible);
     let can_create_avd = emulator_path.is_some() && has_compatible_image;
-    let can_download_images = sdkmanager_path.is_some() && java_available;
+    let host = super::avd::host_arch();
+    let can_download_images = super::avd::abi_rank(host, "arm64-v8a") > 0
+        || super::avd::abi_rank(host, "x86_64") > 0
+        || super::avd::abi_rank(host, "x86") > 0;
+    let can_setup_env = super::repo::host_supports_env_setup();
 
     let mut warnings = Vec::new();
     if adb_path.is_none() {
@@ -334,9 +346,6 @@ pub fn discover_android_sdk() -> AndroidSdkStatusDto {
         warnings.push("No installed Android system images found across SDK roots.".to_string());
     } else if !has_compatible_image {
         warnings.push("No installed Android system image matches the host CPU.".to_string());
-    }
-    if !java_available && sdkmanager_path.is_some() {
-        warnings.push("Java Runtime not found; remote image download via sdkmanager is unavailable (local AVD creation from installed images still works).".to_string());
     }
     if available_ebpf_agents.is_empty() {
         warnings.push(format!(
@@ -366,6 +375,7 @@ pub fn discover_android_sdk() -> AndroidSdkStatusDto {
         java_available,
         can_create_avd,
         can_download_images,
+        can_setup_env,
         installed_images_count,
         ready,
         warnings,

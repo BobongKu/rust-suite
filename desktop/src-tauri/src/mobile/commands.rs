@@ -10,6 +10,7 @@ use super::types::{
     RuntimeProbeEventDto,
 };
 use crate::AppState;
+use super::android::env::{self, EnvInstallResult, EnvProgress, EnvSetupPlan};
 use super::android::images::{self, Catalog, Progress};
 use std::sync::Arc;
 use tauri::State;
@@ -334,6 +335,41 @@ pub fn mobile_image_install_action(
     license: Option<String>,
 ) -> Result<(), String> {
     state.mobile.image_installer.action(&request_id, license)
+}
+
+#[tauri::command]
+pub async fn mobile_inspect_env_plan() -> Result<EnvSetupPlan, String> {
+    tauri::async_runtime::spawn_blocking(env::inspect_plan)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn mobile_install_android_env(
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+    sdk_root: String,
+    progress: tauri::ipc::Channel<EnvProgress>,
+) -> Result<Option<EnvInstallResult>, String> {
+    let st = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        st.mobile
+            .env_installer
+            .install(request_id, &sdk_root, |update| {
+                progress.send(update).map_err(|e| e.to_string())
+            })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn mobile_env_install_action(
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+    license: Option<String>,
+) -> Result<(), String> {
+    state.mobile.env_installer.action(&request_id, license)
 }
 
 #[tauri::command]

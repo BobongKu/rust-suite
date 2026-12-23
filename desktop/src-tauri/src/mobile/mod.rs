@@ -40,6 +40,7 @@ struct TrackedEmulator {
 }
 
 pub struct MobileManager {
+    env_installer: android::env::EnvInstaller,
     image_installer: android::images::Installer,
     tracked_emulators: Mutex<HashMap<String, TrackedEmulator>>,
     last_launch_errors: Mutex<HashMap<String, String>>,
@@ -69,6 +70,7 @@ impl MobileManager {
     pub fn new() -> Self {
         Self {
             tracked_emulators: Mutex::new(HashMap::new()),
+            env_installer: Default::default(),
             image_installer: Default::default(),
             last_launch_errors: Mutex::new(HashMap::new()),
             active_probes: Mutex::new(HashMap::new()),

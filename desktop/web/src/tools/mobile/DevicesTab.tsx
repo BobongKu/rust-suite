@@ -53,6 +53,7 @@ interface DevicesTabProps {
   selectedDeviceId: string;
   onSelectDevice: (id: string) => void;
   onAddDevice: () => void;
+  onSetupEnv?: () => void;
   proxyPort: number | null;
   onQuickCaptureStart: (dev: MobileDeviceDto) => Promise<string>;
   onQuickCaptureStop: (dev: MobileDeviceDto) => Promise<string>;
@@ -98,6 +99,7 @@ export function DevicesTab({
   selectedDeviceId,
   onSelectDevice,
   onAddDevice,
+  onSetupEnv,
   onQuickCaptureStart,
   onQuickCaptureStop,
   onOpenProxyHistory,
@@ -156,6 +158,7 @@ export function DevicesTab({
   const isSelectedBooting = selected?.state === "booting";
   const isSelectedEmulator = Boolean(selected?.isEmulator);
   const missingEmulator = Boolean(status && !status.sdk.emulatorPath);
+  const envIncomplete = Boolean(status && (!status.sdk.adbPath || !status.sdk.emulatorPath));
   const canUseSoftwareCpu = (device: MobileDeviceDto) =>
     !missingEmulator && status?.sdk.linuxKvmMissing && device.state === "stopped" &&
     (device.capabilities.abi === "x86_64" || device.capabilities.abi === "x86");
@@ -469,10 +472,17 @@ export function DevicesTab({
           <div className="text-xs text-muted-foreground">{t("mobile.noDevicesDesc")}</div>
           {sdkNotice && <div role="status" className="text-xs text-[var(--warn-fg)]">{sdkNotice}</div>}
         </div>
-        <Button type="button" variant="default" size="sm" onClick={onAddDevice} className="gap-1.5">
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t("mobile.addDevice")}</span>
-        </Button>
+        <div className="flex flex-wrap items-center justify-center gap-2">
+          {envIncomplete && onSetupEnv && (
+            <Button type="button" variant="outline" size="sm" onClick={onSetupEnv} className="gap-1.5">
+              <span>{t("mobile.envSetupBtn")}</span>
+            </Button>
+          )}
+          <Button type="button" variant="default" size="sm" onClick={onAddDevice} className="gap-1.5">
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t("mobile.addDevice")}</span>
+          </Button>
+        </div>
       </div>
     );
   }
@@ -836,7 +846,16 @@ export function DevicesTab({
           {actionNote && (
             <div className="mt-1.5 text-xs text-muted-foreground">{actionNote}</div>
           )}
-          {sdkNotice && <div role="status" className="pt-1 text-xs text-[var(--warn-fg)]">{sdkNotice}</div>}
+          {sdkNotice && (
+            <div role="status" className="flex flex-wrap items-center gap-2 pt-1 text-xs text-[var(--warn-fg)]">
+              <span>{sdkNotice}</span>
+              {envIncomplete && onSetupEnv && (
+                <Button type="button" size="xs" variant="outline" onClick={onSetupEnv}>
+                  {t("mobile.envSetupBtn")}
+                </Button>
+              )}
+            </div>
+          )}
           {canUseSoftwareCpu(selected) && (
             <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-xs text-[var(--warn-fg)]">
               <input

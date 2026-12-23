@@ -101,6 +101,8 @@ pub struct AndroidSdkStatusDto {
     #[serde(default)]
     pub can_download_images: bool,
     #[serde(default)]
+    pub can_setup_env: bool,
+    #[serde(default)]
     pub installed_images_count: usize,
     pub ready: bool,
     pub warnings: Vec<String>,

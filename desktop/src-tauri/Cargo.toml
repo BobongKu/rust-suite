@@ -26,6 +26,7 @@ hmac = "0.12"
 lz4_flex = "0.11"
 md-5 = "0.10"
 rand = { version = "0.8", features = ["getrandom"] }
+quick-xml = "0.42"
 redb = "2"
 regex = "1"
 rhai = { version = "1", features = ["sync"] }
@@ -37,6 +38,8 @@ sha2 = "0.10"
 sysinfo = "0.40"
 tauri = { version = "2", features = [] }
 tempfile = { version = "3.27", default-features = false }
+ureq = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 socket2 = { version = "0.6", features = ["all"] }
 smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-udp"] }
 
@@ -48,8 +51,6 @@ gtk = "0.19"
 
 [target.'cfg(windows)'.dependencies]
 dunce = "1"
-ureq = "2"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",

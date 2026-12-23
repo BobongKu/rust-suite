@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ChevronDown, Plus, RefreshCw, Smartphone, Usb } from "lucide-react";
+import { ChevronDown, Download, Plus, RefreshCw, Smartphone, Usb } from "lucide-react";
 import { backend } from "@/bridge/client";
 import type {
   ActiveProbeDto,
@@ -79,7 +79,7 @@ export function MobileView({
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string>("");
   const [addMenuOpen, setAddMenuOpen] = React.useState(false);
-  const [addDialogMode, setAddDialogMode] = React.useState<"avd" | "connect" | null>(null);
+  const [addDialogMode, setAddDialogMode] = React.useState<"avd" | "connect" | "setup" | null>(null);
 
   const selectedDeviceId = controlledDeviceId ?? localDeviceId;
   const setSelectedDeviceId = React.useCallback(
@@ -399,6 +399,18 @@ export function MobileView({
                 </button>
                 <button
                   type="button"
+                  data-testid="menu-setup-env"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    setAddDialogMode("setup");
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2.5 py-2 text-left text-xs text-foreground hover:bg-accent"
+                >
+                  <Download className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  <span>{t("mobile.envSetupMenu")}</span>
+                </button>
+                <button
+                  type="button"
                   data-testid="menu-connect-device"
                   onClick={() => {
                     setAddMenuOpen(false);
@@ -440,6 +452,7 @@ export function MobileView({
           selectedDeviceId={selectedDeviceId}
           onSelectDevice={setSelectedDeviceId}
           onAddDevice={() => setAddDialogMode("avd")}
+          onSetupEnv={() => setAddDialogMode("setup")}
           proxyPort={proxyPort}
           onQuickCaptureStart={handleQuickCaptureStart}
           onQuickCaptureStop={handleQuickCaptureStop}

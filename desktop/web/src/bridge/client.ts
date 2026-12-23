@@ -47,6 +47,9 @@ import type {
   MobileSystemImageDto,
   MobileImageCatalog,
   MobileImageProgress,
+  MobileEnvSetupPlan,
+  MobileEnvProgress,
+  MobileEnvInstallResult,
   MobileHardwareProfileDto,
   MobileCreateAvdRequest,
   MobileCreateAvdResultDto,
@@ -4661,6 +4664,36 @@ export const backend = {
 
   async mobileImageInstallAction(requestId: string, license: string | null): Promise<void> {
     return tauriInvoke("mobile_image_install_action", { requestId, license });
+  },
+
+  async mobileInspectEnvPlan(): Promise<MobileEnvSetupPlan> {
+    if (isTauri()) return tauriInvoke("mobile_inspect_env_plan");
+    return {
+      sdkRoot: "~/.rustsuite/mobile/android-sdk",
+      ready: true,
+      canInstall: false,
+      linuxKvmMissing: false,
+      installedImagesCount: 1,
+      components: [
+        { id: "platform-tools", name: "Platform-Tools (ADB)", installed: true, installedPath: "/opt/homebrew/bin/adb", version: null, downloadBytes: null, supported: true },
+        { id: "emulator", name: "Android Emulator", installed: true, installedPath: "/opt/homebrew/share/android-commandlinetools/emulator/emulator", version: null, downloadBytes: null, supported: true },
+      ],
+    };
+  },
+
+  async mobileInstallAndroidEnv(
+    requestId: string,
+    sdkRoot: string,
+    onProgress: (update: MobileEnvProgress) => void,
+  ): Promise<MobileEnvInstallResult | null> {
+    const { Channel } = await import("@tauri-apps/api/core");
+    const progress = new Channel<MobileEnvProgress>();
+    progress.onmessage = onProgress;
+    return tauriInvoke("mobile_install_android_env", { requestId, sdkRoot, progress });
+  },
+
+  async mobileEnvInstallAction(requestId: string, license: string | null): Promise<void> {
+    return tauriInvoke("mobile_env_install_action", { requestId, license });
   },
 
   async mobileListHardwareProfiles(): Promise<MobileHardwareProfileDto[]> {

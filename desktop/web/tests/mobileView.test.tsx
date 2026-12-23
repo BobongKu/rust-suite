@@ -24,6 +24,9 @@ vi.mock("@/bridge/client", () => ({
     mobileListDownloadableImages: vi.fn(),
     mobileInstallSystemImage: vi.fn(),
     mobileImageInstallAction: vi.fn(),
+    mobileInspectEnvPlan: vi.fn(),
+    mobileInstallAndroidEnv: vi.fn(),
+    mobileEnvInstallAction: vi.fn(),
     mobileListHardwareProfiles: vi.fn(),
     mobileCreateAvd: vi.fn(),
     mobileDeleteAvd: vi.fn(),
@@ -225,6 +228,17 @@ beforeEach(() => {
       api: "36", tag: "google_apis", abi: "x86_64", description: "Google APIs x86_64",
     }],
   });
+  vi.mocked(backend.mobileInspectEnvPlan).mockResolvedValue({
+    sdkRoot: "/home/test/.rustsuite/mobile/android-sdk",
+    ready: false,
+    canInstall: true,
+    linuxKvmMissing: false,
+    installedImagesCount: 0,
+    components: [
+      { id: "platform-tools", name: "Platform-Tools (ADB)", installed: true, installedPath: "/usr/bin/adb", version: null, downloadBytes: null, supported: true },
+      { id: "emulator", name: "Android Emulator", installed: false, installedPath: null, version: "36.1.0", downloadBytes: 350 * 1024 * 1024, supported: true },
+    ],
+  });
   vi.mocked(backend.mobileListHardwareProfiles).mockResolvedValue([
     { id: "pixel_8", name: "Pixel 8", manufacturer: "Google", width: 1080, height: 2400, density: 420, ramMb: 4096, dataPartitionGb: 8 },
   ]);
@@ -390,7 +404,91 @@ it.each(["incompatible ABI", "missing emulator", "missing KVM"])("keeps offline 
   }
 });
 
-it("does not offer to launch a stopped AVD without an emulator executable", async () => {
+const envButton = (key: "mobile.envSetupBtn" | "mobile.envInstallBtn" | "mobile.acceptImageLicense" | "common.cancel") =>
+  [...document.querySelectorAll("button")].find((button) =>
+    [en[key], ko[key]].includes(button.textContent?.trim() ?? ""))!;
+
+it("installs missing Android environment after license review and transitions to image download", async () => {
+  let finish!: () => void;
+  vi.mocked(backend.mobileInstallAndroidEnv).mockImplementation((_id, _root, update) =>
+    new Promise((resolve) => {
+      update({ kind: "license", text: "License android-sdk-license:\n\nTerms" });
+      finish = () => {
+        update({
+          kind: "progress",
+          componentId: "emulator",
+          componentName: "Android Emulator",
+          phase: "downloading",
+          percent: 65,
+          downloadedBytes: 65 * 1024 * 1024,
+          totalBytes: 100 * 1024 * 1024,
+        });
+        resolve({
+          sdkRoot: "/home/test/.rustsuite/mobile/android-sdk",
+          installedComponents: ["emulator"],
+          sdk: { ...baseStatus.sdk, installedImagesCount: 0 },
+        });
+      };
+    }));
+  vi.mocked(backend.mobileEnvInstallAction).mockImplementation(async () => finish());
+  const refresh = vi.fn();
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(
+      <AddDeviceDialog mode="setup" existingAvdNames={[]} sdkStatus={{ ...baseStatus.sdk, emulatorPath: null }}
+        onOpenChange={vi.fn()} onRefreshDevices={refresh} onCreated={vi.fn()} />,
+    ));
+    expect(backend.mobileInspectEnvPlan).toHaveBeenCalledOnce();
+    expect(document.body.textContent).toContain("350 MB");
+    await act(async () => envButton("mobile.envInstallBtn").click());
+    expect(backend.mobileInstallAndroidEnv).toHaveBeenCalledWith(
+      expect.any(String), "/home/test/.rustsuite/mobile/android-sdk", expect.any(Function),
+    );
+    expect(document.body.textContent).toContain("License android-sdk-license");
+    await act(async () => envButton("mobile.acceptImageLicense").click());
+    expect(backend.mobileEnvInstallAction).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String), "License android-sdk-license:\n\nTerms",
+    );
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(imageButton("mobile.downloadImages")).toBeTruthy();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("cancels an Android environment installation cleanly", async () => {
+  let cancel!: () => void;
+  vi.mocked(backend.mobileInstallAndroidEnv).mockImplementation((_id, _root, update) =>
+    new Promise((resolve) => {
+      update({
+        kind: "progress",
+        componentId: "emulator",
+        componentName: "Android Emulator",
+        phase: "downloading",
+        percent: 33,
+        downloadedBytes: 33 * 1024 * 1024,
+        totalBytes: 100 * 1024 * 1024,
+      });
+      cancel = () => resolve(null);
+    }));
+  vi.mocked(backend.mobileEnvInstallAction).mockImplementation(async () => cancel());
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  try {
+    await act(async () => root.render(
+      <AddDeviceDialog mode="setup" existingAvdNames={[]} sdkStatus={{ ...baseStatus.sdk, emulatorPath: null }}
+        onOpenChange={vi.fn()} onRefreshDevices={vi.fn()} onCreated={vi.fn()} />,
+    ));
+    await act(async () => envButton("mobile.envInstallBtn").click());
+    expect(document.querySelector("progress")?.value).toBe(33);
+    await act(async () => envButton("common.cancel").click());
+    expect(backend.mobileEnvInstallAction).toHaveBeenCalledExactlyOnceWith(expect.any(String), null);
+    expect(envButton("mobile.envInstallBtn")).toBeTruthy();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("does not offer to launch a stopped AVD without an emulator executable and offers setup", async () => {
   vi.mocked(backend.mobileGetSnapshot).mockResolvedValue({
     status: { ...baseStatus, sdk: { ...baseStatus.sdk, emulatorPath: null }, runningEmulators: 0 },
     devices: [{ ...runningDevice, id: "avd:Pixel", avdName: "Pixel", state: "stopped", serial: null }],
@@ -401,7 +499,7 @@ it("does not offer to launch a stopped AVD without an emulator executable", asyn
     await act(async () => root.render(<MobileView proxyPort={8080} />));
     const launch = document.querySelector<HTMLButtonElement>('[data-testid="btn-hero-launch-selected"]');
     expect(launch?.disabled).toBe(true);
-    expect(document.body.textContent).toContain("SDK Manager");
+    expect(envButton("mobile.envSetupBtn")).toBeTruthy();
   } finally {
     await act(async () => root.unmount());
   }

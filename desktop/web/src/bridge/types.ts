@@ -1517,6 +1517,7 @@ export interface AndroidSdkStatusDto {
   javaAvailable?: boolean;
   canCreateAvd?: boolean;
   canDownloadImages?: boolean;
+  canSetupEnv?: boolean;
   installedImagesCount?: number;
   ready: boolean;
   warnings: string[];
@@ -1606,6 +1607,43 @@ export interface MobileImageCatalog {
 export type MobileImageProgress =
   | { kind: "installing"; percent: number | null }
   | { kind: "license"; text: string };
+
+export interface MobileEnvComponentPlan {
+  id: string;
+  name: string;
+  installed: boolean;
+  installedPath: string | null;
+  version: string | null;
+  downloadBytes: number | null;
+  supported: boolean;
+}
+
+export interface MobileEnvSetupPlan {
+  sdkRoot: string;
+  ready: boolean;
+  canInstall: boolean;
+  linuxKvmMissing: boolean;
+  installedImagesCount: number;
+  components: MobileEnvComponentPlan[];
+}
+
+export type MobileEnvProgress =
+  | { kind: "license"; text: string }
+  | {
+      kind: "progress";
+      componentId: string;
+      componentName: string;
+      phase: "downloading" | "verifying" | "extracting" | string;
+      percent: number | null;
+      downloadedBytes: number;
+      totalBytes: number;
+    };
+
+export interface MobileEnvInstallResult {
+  sdkRoot: string;
+  installedComponents: string[];
+  sdk: AndroidSdkStatusDto;
+}
 
 export interface MobileSystemImageDto {
   id: string;

@@ -495,6 +495,15 @@ pub(in crate::mobile) fn launch_avd(
     let avd_home = Path::new(&sdk_info.avd_home);
     let roots: Vec<_> = sdk_info.sdk_roots.iter().map(PathBuf::from).collect();
     cmd.env("ANDROID_AVD_HOME", sdk::tool_path(avd_home));
+    if let Some(adb_dir) = adb_path.and_then(|p| Path::new(p).parent()) {
+        let mut paths = vec![adb_dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+    }
     let config = avd_config(avd_home, &avd_name);
     if req.software_cpu {
         if !sdk_info.linux_kvm_missing

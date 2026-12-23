@@ -1,7 +1,9 @@
 pub mod adb;
 pub mod avd;
+pub mod env;
 pub mod images;
 pub mod network;
+pub mod repo;
 pub mod sdk;
 pub mod socket_map;
 

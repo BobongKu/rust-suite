@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import { useI18n } from "@/lib/i18n";
 import { ImageDownloadPanel } from "./ImageDownloadPanel";
+import { EnvSetupPanel } from "./EnvSetupPanel";
 
 function suggestedName(profile: string, api: number, names: string[]) {
   const base = `${profile.replace(/\s+/g, "_")}_API_${api}`;
@@ -29,7 +30,7 @@ function suggestedName(profile: string, api: number, names: string[]) {
 }
 
 export interface AddDeviceDialogProps {
-  mode: "avd" | "connect" | null;
+  mode: "avd" | "connect" | "setup" | null;
   onOpenChange: (open: boolean) => void;
   existingAvdNames: string[];
   sdkStatus?: AndroidSdkStatusDto | null;
@@ -50,7 +51,7 @@ export function AddDeviceDialog({
   const [profiles, setProfiles] = React.useState<MobileHardwareProfileDto[]>([]);
   const [loading, setLoading] = React.useState(false);
   const [creating, setCreating] = React.useState(false);
-  const [downloading, setDownloading] = React.useState(false);
+  const [panel, setPanel] = React.useState<"form" | "download" | "setup">("form");
   const suggested = React.useRef("");
   const [error, setError] = React.useState<string | null>(null);
 
@@ -67,7 +68,7 @@ export function AddDeviceDialog({
   namesRef.current = existingAvdNames;
 
   React.useEffect(() => {
-    setDownloading(false);
+    setPanel(mode === "setup" ? "setup" : "form");
     if (mode !== "avd") return;
     let cancelled = false;
     setLoading(true);
@@ -110,6 +111,7 @@ export function AddDeviceDialog({
     };
   }, [mode]);
 
+  const envIncomplete = Boolean(sdkStatus && (!sdkStatus.adbPath || !sdkStatus.emulatorPath));
   const selectedImg = images.find((i) => i.id === imageId);
   const launchWarning = !selectedImg?.hostCompatible
     ? t("mobile.imageCpuMismatch")
@@ -182,14 +184,21 @@ export function AddDeviceDialog({
       setName(suggested.current);
     }
     setError(null);
-    setDownloading(false);
+    setPanel("form");
     void onRefreshDevices();
   };
   const downloadButton = (
     <Button type="button" variant="outline" size="sm" disabled={creating}
-      className="h-6 gap-1.5 px-2 text-[11px]" onClick={() => setDownloading(true)}>
+      className="h-6 gap-1.5 px-2 text-[11px]" onClick={() => setPanel("download")}>
       <Download className="size-3" aria-hidden="true" />
       {t("mobile.downloadImages")}
+    </Button>
+  );
+  const setupButton = (
+    <Button type="button" variant="outline" size="sm" disabled={creating}
+      className="h-6 gap-1.5 px-2 text-[11px]" onClick={() => setPanel("setup")}>
+      <Download className="size-3" aria-hidden="true" />
+      {t("mobile.envSetupBtn")}
     </Button>
   );
 
@@ -201,7 +210,8 @@ export function AddDeviceDialog({
             <Smartphone className="h-4 w-4 text-primary" aria-hidden="true" />
             <span>
               {mode === "connect" ? t("mobile.connectDeviceTitle")
-                : downloading ? t("mobile.downloadImages") : t("mobile.createAvdTitle")}
+                : panel === "setup" ? t("mobile.envSetupTitle")
+                  : panel === "download" ? t("mobile.downloadImages") : t("mobile.createAvdTitle")}
             </span>
           </DialogTitle>
           <DialogDescription className="sr-only">{t("mobile.noDevicesDesc")}</DialogDescription>
@@ -239,8 +249,17 @@ export function AddDeviceDialog({
               </Button>
             </div>
           </div>
-        ) : downloading ? (
-          <ImageDownloadPanel onBack={() => setDownloading(false)} onInstalled={onInstalled} />
+        ) : panel === "setup" ? (
+          <EnvSetupPanel
+            onBack={mode === "avd" ? () => setPanel("form") : undefined}
+            onClose={() => onOpenChange(false)}
+            onCompleted={() => {
+              void onRefreshDevices();
+            }}
+            onOpenDownloadImages={() => setPanel("download")}
+          />
+        ) : panel === "download" ? (
+          <ImageDownloadPanel onBack={() => setPanel("form")} onInstalled={onInstalled} />
         ) : (
           <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 px-5 pt-4 text-xs">
             {loading ? (
@@ -254,10 +273,21 @@ export function AddDeviceDialog({
                 <div className="text-[11px] opacity-90">
                   {t(sdkStatus?.canDownloadImages === false ? "mobile.imageToolsRequired" : "mobile.installImages")}
                 </div>
-                {downloadButton}
+                <div className="flex flex-wrap items-center gap-2">
+                  {downloadButton}
+                  {envIncomplete && setupButton}
+                </div>
               </div>
             ) : (
               <>
+                {envIncomplete && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--warn-fg)]/40 bg-[var(--warn-bg)] px-3 py-2 text-[var(--warn-fg)]">
+                    <span className="text-[11px]">
+                      {t(!sdkStatus?.adbPath ? "mobile.adbMissing" : "mobile.emulatorMissing")}
+                    </span>
+                    {setupButton}
+                  </div>
+                )}
                 <div className="space-y-1">
                   <label htmlFor="avd-name-input" className="font-medium text-foreground">
                     {t("mobile.avdNameLabel")}

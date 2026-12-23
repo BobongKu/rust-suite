@@ -1,14 +1,14 @@
-//! Android SDK Manager catalog and interactive system image installation.
-use super::{avd, sdk};
+//! Pure-Rust Android system image catalog and interactive installation via Google's
+//! official SDK Repository v2-3 manifests (zero Java or sdkmanager required).
+
+use super::{avd, repo, sdk};
 use crate::mobile::types::MobileSystemImageDto;
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{mpsc, Mutex};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -17,7 +17,7 @@ pub struct Catalog {
     images: Vec<Package>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Package {
     package_id: String,
@@ -60,25 +60,7 @@ fn package(id: &str, host: &str) -> Option<Package> {
     })
 }
 
-fn parse_catalog(output: &str, host: &str, installed: &[MobileSystemImageDto]) -> Vec<Package> {
-    let mut seen: HashSet<String> = installed
-        .iter()
-        .map(|i| i.rel_path.replace('/', ";"))
-        .collect();
-    let mut images = Vec::new();
-    for line in output.lines() {
-        let mut cols = line.split('|').map(str::trim);
-        let Some(mut image) = cols.next().and_then(|id| package(id, host)) else {
-            continue;
-        };
-        let (Some(_), Some(description), None) = (cols.next(), cols.next(), cols.next()) else {
-            continue; // installed packages also have a location column
-        };
-        if seen.insert(image.package_id.clone()) {
-            image.description = description.to_owned();
-            images.push(image);
-        }
-    }
+fn sort_packages(images: &mut [Package], host: &str) {
     images.sort_by_cached_key(|i| {
         let version: Vec<_> = i
             .api
@@ -92,80 +74,120 @@ fn parse_catalog(output: &str, host: &str, installed: &[MobileSystemImageDto]) -
             i.tag.clone(),
         )
     });
+}
+
+fn collect_catalog_from_manifests(
+    manifests: &[repo::RepoManifest],
+    host: &str,
+    os: &str,
+    arch: &str,
+    installed: &[MobileSystemImageDto],
+) -> Vec<Package> {
+    let installed_ids: HashSet<String> = installed
+        .iter()
+        .map(|i| i.rel_path.replace('/', ";"))
+        .collect();
+    let mut by_id: HashMap<String, (repo::Revision, Package)> = HashMap::new();
+    for manifest in manifests {
+        for pkg in &manifest.packages {
+            if pkg.channel != "channel-0" || installed_ids.contains(&pkg.path) {
+                continue;
+            }
+            if repo::select_archive(pkg, os, arch).is_none() {
+                continue;
+            }
+            let Some(mut item) = package(&pkg.path, host) else {
+                continue;
+            };
+            item.description = pkg.display_name.clone();
+            match by_id.get(&pkg.path) {
+                Some((rev, _)) if *rev >= pkg.revision => {}
+                _ => {
+                    by_id.insert(pkg.path.clone(), (pkg.revision.clone(), item));
+                }
+            }
+        }
+    }
+    let mut images: Vec<Package> = by_id.into_values().map(|(_, item)| item).collect();
+    sort_packages(&mut images, host);
     images
 }
 
-struct Tools {
-    root: PathBuf,
-    command: Command,
-}
-
-fn tools() -> Result<Tools, String> {
-    let roots = sdk::list_candidate_sdk_roots();
-    let manager = sdk::find_cmdline_tool(&roots, "sdkmanager")
-        .ok_or("Install Android SDK Command-line Tools (sdkmanager) and refresh.")?;
-    let java =
-        sdk::java_binary().ok_or("Java not found. Set JAVA_HOME or install Android Studio.")?;
-    // A distribution SDK such as /usr/lib/android-sdk is often read-only.
-    let root = roots
-        .into_iter()
-        .find(|root| tempfile::tempfile_in(root).is_ok())
-        .unwrap_or_else(sdk::user_sdk_dir);
-    let manager = fs::canonicalize(&manager).unwrap_or(manager);
-    let dir = sdk::tool_path(&manager)
-        .parent()
-        .and_then(Path::parent)
-        .ok_or("Invalid sdkmanager location.")?;
-    let jar = dir.join("lib/sdkmanager-classpath.jar");
-    // Run the same CLI as the official launchers directly. This handles spaces in
-    // Windows SDK paths and makes cancellation terminate Java, not a shell wrapper.
-    let mut command = if jar.is_file() {
-        let mut cmd = super::sdk_command(&java);
-        cmd.arg(format!("-Dcom.android.sdklib.toolsdir={}", dir.display()))
-            .arg("-Dfile.encoding=UTF-8")
-            .arg("-classpath")
-            .arg(jar)
-            .arg("com.android.sdklib.tool.sdkmanager.SdkManagerCli");
-        cmd
-    } else {
-        let mut cmd = super::sdk_command(sdk::tool_path(&manager));
-        if let Some(home) = java.parent().and_then(Path::parent) {
-            cmd.env("JAVA_HOME", home);
-        }
-        cmd
-    };
-    command.arg("--channel=0");
-    Ok(Tools { root, command })
-}
-
 pub fn catalog() -> Result<Catalog, String> {
-    let Tools { root, mut command } = tools()?;
-    // Listing packages shouldn't create an empty SDK that shadows the distribution SDK.
-    let list_root = if root.is_dir() {
-        root.clone()
-    } else {
-        sdk::detect_sdk_root().unwrap_or_else(|| root.clone())
-    };
-    command
-        .arg(format!("--sdk_root={}", list_root.display()))
-        .arg("--list");
-    let log = run(&mut command, Duration::from_secs(90), None, |_| Ok(()))?
-        .ok_or("Image lookup cancelled.")?;
-    if !log.contains("Available Packages:") || !log.contains("system-images;android-") {
-        return Err(format!(
-            "No system image catalog from sdkmanager. {}",
-            diagnostic(&log)
-        ));
+    let root = sdk::preferred_writable_sdk_root();
+    let results: Vec<Result<repo::RepoManifest, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = repo::SYS_IMG_FEEDS
+            .iter()
+            .map(|(_, url)| scope.spawn(move || repo::fetch_sys_img_manifest(url)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().unwrap_or_else(|_| Err("Catalog worker panicked.".to_owned())))
+            .collect()
+    });
+    let mut manifests = Vec::new();
+    let mut first_err = None;
+    for res in results {
+        match res {
+            Ok(m) => manifests.push(m),
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
     }
+    if manifests.is_empty() {
+        return Err(first_err.unwrap_or_else(|| "Failed loading Android system image catalog.".to_owned()));
+    }
+    let images = collect_catalog_from_manifests(
+        &manifests,
+        avd::host_arch(),
+        repo::host_repo_os(),
+        repo::host_repo_arch(),
+        &avd::list_installed_system_images(),
+    );
     Ok(Catalog {
         sdk_root: root.to_string_lossy().into_owned(),
-        images: parse_catalog(&log, avd::host_arch(), &avd::list_installed_system_images()),
+        images,
     })
+}
+
+fn find_package_manifest(
+    package_id: &str,
+    tag: &str,
+    os: &str,
+    arch: &str,
+) -> Result<repo::RepoManifest, String> {
+    let primary = repo::SYS_IMG_FEEDS
+        .iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, url)| *url);
+    if let Some(url) = primary {
+        let manifest = repo::fetch_sys_img_manifest(url)?;
+        if repo::select_latest_stable(&manifest, package_id, os, arch).is_some() {
+            return Ok(manifest);
+        }
+    }
+    for (_, url) in repo::SYS_IMG_FEEDS {
+        if Some(*url) == primary {
+            continue;
+        }
+        if let Ok(manifest) = repo::fetch_sys_img_manifest(url) {
+            if repo::select_latest_stable(&manifest, package_id, os, arch).is_some() {
+                return Ok(manifest);
+            }
+        }
+    }
+    Err(format!(
+        "System image '{package_id}' was not found in the official Android SDK repository."
+    ))
 }
 
 struct Active {
     id: String,
     actions: mpsc::Sender<Option<String>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -174,11 +196,14 @@ pub struct Installer(Mutex<Option<Active>>);
 impl Installer {
     pub fn action(&self, id: &str, license: Option<String>) -> Result<(), String> {
         let active = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        active
+        let job = active
             .as_ref()
             .filter(|job| job.id == id)
-            .ok_or("No matching image installation.")?
-            .actions
+            .ok_or("No matching image installation.")?;
+        if license.is_none() {
+            job.cancelled.store(true, Ordering::SeqCst);
+        }
+        job.actions
             .send(license)
             .map_err(|_| "Image installation ended.".to_owned())
     }
@@ -188,20 +213,25 @@ impl Installer {
         id: String,
         package_id: &str,
         expected_root: &str,
-        progress: impl FnMut(Progress) -> Result<(), String>,
+        mut progress: impl FnMut(Progress) -> Result<(), String>,
     ) -> Result<Option<MobileSystemImageDto>, String> {
         let image =
             package(package_id, avd::host_arch()).ok_or("Invalid or incompatible system image.")?;
         let (actions, input) = mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
         {
             let mut active = self.0.lock().unwrap_or_else(|e| e.into_inner());
             if active.is_some() {
                 return Err("Another system image installation is running.".into());
             }
-            *active = Some(Active { id, actions });
+            *active = Some(Active {
+                id,
+                actions,
+                cancelled: Arc::clone(&cancelled),
+            });
         }
         let result = (|| {
-            let Tools { root, mut command } = tools()?;
+            let root = sdk::preferred_writable_sdk_root();
             if root != Path::new(expected_root) {
                 return Err("Android SDK location changed. Refresh the image list.".into());
             }
@@ -209,25 +239,103 @@ impl Installer {
             if let Some(installed) = installed_image(&root, &rel) {
                 return Ok(Some(installed));
             }
-            fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-            command
-                .arg(format!("--sdk_root={}", root.display()))
-                .args(["--install", package_id]);
-            let Some(log) = run(
-                &mut command,
-                Duration::from_secs(3600),
-                Some(input),
-                progress,
-            )?
-            else {
+            let os = repo::host_repo_os();
+            let arch = repo::host_repo_arch();
+            let manifest = find_package_manifest(package_id, &image.tag, os, arch)?;
+            if cancelled.load(Ordering::SeqCst) {
                 return Ok(None);
-            };
-            installed_image(&root, &rel).map(Some).ok_or_else(|| {
-                format!(
-                    "sdkmanager did not install {package_id}. {}",
-                    diagnostic(&log)
-                )
-            })
+            }
+            let (pkg, ar) = repo::select_latest_stable(&manifest, package_id, os, arch)
+                .ok_or_else(|| format!("No compatible archive found for {package_id}."))?;
+
+            if let Some(ref license_id) = pkg.license_id {
+                let raw = manifest
+                    .licenses
+                    .get(license_id)
+                    .ok_or_else(|| format!("License '{license_id}' missing from SDK manifest."))?;
+                let hash = repo::aosp_license_hash(raw);
+                if !repo::is_license_accepted(&root, license_id, &hash) {
+                    let prompt_text = repo::format_license_prompt(license_id, raw);
+                    progress(Progress::License {
+                        text: prompt_text.clone(),
+                    })?;
+                    let reply = input
+                        .recv()
+                        .map_err(|_| "License prompt channel closed.".to_owned())?;
+                    let Some(accepted) = reply else {
+                        return Ok(None);
+                    };
+                    if accepted != prompt_text {
+                        return Err("The Android SDK license prompt changed. Please retry.".into());
+                    }
+                    repo::record_license_acceptance(&root, license_id, &hash)?;
+                }
+            }
+
+            if cancelled.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            let temp_dir = repo::ensure_sdk_layout(&root)?;
+            let zip_path = temp_dir.join(format!(
+                "sysimg-{}-{}.zip",
+                image.abi,
+                std::process::id()
+            ));
+            let is_cancelled = || cancelled.load(Ordering::SeqCst);
+            let mut last_pct: Option<u8> = None;
+            let mut stream_err: Option<String> = None;
+            progress(Progress::Installing { percent: Some(0) })?;
+
+            let downloaded = repo::download_verified_zip(
+                &ar.url,
+                &ar.sha1,
+                ar.size,
+                &zip_path,
+                &is_cancelled,
+                |done, total| {
+                    if stream_err.is_some() || total == 0 {
+                        return;
+                    }
+                    let pct = ((done.saturating_mul(80)) / total).min(80) as u8;
+                    if last_pct != Some(pct) {
+                        last_pct = Some(pct);
+                        if let Err(e) = progress(Progress::Installing { percent: Some(pct) }) {
+                            stream_err = Some(e);
+                            cancelled.store(true, Ordering::SeqCst);
+                        }
+                    }
+                },
+            );
+            if let Some(e) = stream_err {
+                let _ = fs::remove_file(&zip_path);
+                return Err(e);
+            }
+            if !downloaded? {
+                return Ok(None);
+            }
+
+            let target_dir = root.join(&rel);
+            let extract_res = repo::extract_zip_atomically(
+                &zip_path,
+                &target_dir,
+                &temp_dir,
+                &is_cancelled,
+                |epct| {
+                    let pct = (80u8.saturating_add(((epct as u16 * 20) / 100) as u8)).min(100);
+                    if last_pct != Some(pct) {
+                        last_pct = Some(pct);
+                        let _ = progress(Progress::Installing { percent: Some(pct) });
+                    }
+                },
+            );
+            let _ = fs::remove_file(&zip_path);
+            if !extract_res? {
+                return Ok(None);
+            }
+
+            installed_image(&root, &rel)
+                .map(Some)
+                .ok_or_else(|| format!("Installed {package_id}, but system.img was missing."))
         })();
         self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
         result
@@ -247,160 +355,65 @@ fn installed_image(root: &Path, rel: &str) -> Option<MobileSystemImageDto> {
         .find(|i| i.rel_path == rel)
 }
 
-fn diagnostic(log: &str) -> String {
-    log.lines()
-        .rev()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .take(4)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(800)
-        .collect()
-}
-
-fn license_prompt(log: &str) -> Option<String> {
-    let (before, _) = log.rsplit_once("Accept? (y/N)")?;
-    let header = before
-        .split(['\r', '\n'])
-        .find(|line| line.starts_with("License ") && line.ends_with(':'))?;
-    let start = before.find(header)?;
-    Some(before[start..].trim().to_owned())
-}
-
-fn percentage(log: &str) -> Option<u8> {
-    let (before, _) = log.rsplit_once('%')?;
-    before
-        .rsplit(|c: char| !c.is_ascii_digit())
-        .next()?
-        .parse()
-        .ok()
-        .filter(|p| *p <= 100)
-}
-
-// Keep the process alive while a license is displayed. An affirmative reply must
-// match the exact prompt shown for this job. Closing the dialog sends cancellation.
-fn run(
-    command: &mut Command,
-    timeout: Duration,
-    actions: Option<mpsc::Receiver<Option<String>>>,
-    mut progress: impl FnMut(Progress) -> Result<(), String>,
-) -> Result<Option<String>, String> {
-    let (mut reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
-    let mut child = command
-        .stdin(if actions.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(writer.try_clone().map_err(|e| e.to_string())?)
-        .stderr(writer)
-        .spawn()
-        .map_err(|e| format!("Could not start sdkmanager: {e}"))?;
-    command.stdout(Stdio::null()).stderr(Stdio::null());
-    let (send, output) = mpsc::sync_channel(16);
-    std::thread::spawn(move || {
-        let mut buf = [0; 8192];
-        while let Ok(n) = reader.read(&mut buf) {
-            if n == 0 || send.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
-        }
-    });
-    let result = (|| {
-        let start = Instant::now();
-        let mut log = Vec::new();
-        let mut prompt = None;
-        let mut last = None;
-        loop {
-            if start.elapsed() > timeout {
-                return Err("sdkmanager timed out. Check your network and try again.".into());
-            }
-            if let Some(input) = &actions {
-                if let Ok(reply) = input.try_recv() {
-                    let Some(text) = reply else { return Ok(None) };
-                    if prompt.as_ref() != Some(&text) {
-                        return Err("The Android SDK license prompt changed. Please retry.".into());
-                    }
-                    child
-                        .stdin
-                        .as_mut()
-                        .ok_or("sdkmanager input closed.")?
-                        .write_all(b"y\n")
-                        .map_err(|e| e.to_string())?;
-                    prompt = None;
-                    log.clear();
-                    progress(Progress::Installing { percent: None })?;
-                }
-            }
-            match output.recv_timeout(Duration::from_millis(120)) {
-                Ok(chunk) => {
-                    log.extend_from_slice(&chunk);
-                    if actions.is_some() && log.len() > 256 * 1024 {
-                        log.drain(..128 * 1024);
-                    } else if log.len() > 8 * 1024 * 1024 {
-                        return Err("sdkmanager output exceeded the size limit.".into());
-                    }
-                    if actions.is_some() && prompt.is_none() {
-                        let text = String::from_utf8_lossy(&log[log.len().saturating_sub(1024)..]);
-                        if text.contains("Accept? (y/N)") {
-                            let license = license_prompt(&String::from_utf8_lossy(&log))
-                                .ok_or("Could not read the full Android SDK license.")?;
-                            progress(Progress::License {
-                                text: license.clone(),
-                            })?;
-                            prompt = Some(license);
-                        } else if let Some(percent) = percentage(&text) {
-                            if last != Some(percent) {
-                                last = Some(percent);
-                                progress(Progress::Installing { percent: last })?;
-                            }
-                        }
-                    }
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                        let log = String::from_utf8_lossy(&log).into_owned();
-                        return if status.success() {
-                            Ok(Some(log))
-                        } else {
-                            Err(format!("sdkmanager ({status}): {}", diagnostic(&log)))
-                        };
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            }
-        }
-    })();
-    if !matches!(result, Ok(Some(_))) {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn stable_catalog_filters_installed_and_incompatible_packages() {
-        let log = "system-images;android-35;google_apis;x86_64 | 9 | Google APIs\r\n\
-                   system-images;android-36.1;default;x86_64 | 2 | Android\r\n\
-                   system-images;android-36.1;default;x86_64 | 2 | Android\r\n\
-                   system-images;android-36;google_apis;arm64-v8a | 1 | ARM\r\n\
-                   system-images;android-34;default;x86 | 1 | Installed | path\r\n\
-                   system-images;android-38.0-beta1;default;x86_64 | 1 | Beta\r\n";
-        let list = parse_catalog(log, "x86_64", &[]);
+        let xml = r#"<sdk-repository>
+          <remotePackage path="system-images;android-35;google_apis;x86_64">
+            <revision><major>9</major></revision>
+            <display-name>Google APIs</display-name>
+            <channelRef ref="channel-0"/>
+            <archives><archive><complete><size>1</size><checksum type="sha1">1111111111111111111111111111111111111111</checksum><url>a.zip</url></complete></archive></archives>
+          </remotePackage>
+          <remotePackage path="system-images;android-36.1;default;x86_64">
+            <revision><major>2</major></revision>
+            <display-name>Android</display-name>
+            <channelRef ref="channel-0"/>
+            <archives><archive><complete><size>1</size><checksum type="sha1">2222222222222222222222222222222222222222</checksum><url>b.zip</url></complete></archive></archives>
+          </remotePackage>
+          <remotePackage path="system-images;android-36;google_apis;arm64-v8a">
+            <revision><major>1</major></revision>
+            <display-name>ARM</display-name>
+            <channelRef ref="channel-0"/>
+            <archives><archive><complete><size>1</size><checksum type="sha1">3333333333333333333333333333333333333333</checksum><url>c.zip</url></complete></archive></archives>
+          </remotePackage>
+          <remotePackage path="system-images;android-34;default;x86">
+            <revision><major>1</major></revision>
+            <display-name>Installed</display-name>
+            <channelRef ref="channel-0"/>
+            <archives><archive><complete><size>1</size><checksum type="sha1">4444444444444444444444444444444444444444</checksum><url>d.zip</url></complete></archive></archives>
+          </remotePackage>
+          <remotePackage path="system-images;android-38.0-beta1;default;x86_64">
+            <revision><major>1</major></revision>
+            <display-name>Beta</display-name>
+            <channelRef ref="channel-0"/>
+            <archives><archive><complete><size>1</size><checksum type="sha1">5555555555555555555555555555555555555555</checksum><url>e.zip</url></complete></archive></archives>
+          </remotePackage>
+        </sdk-repository>"#;
+        let manifest = repo::parse_manifest(xml, repo::REPO_BASE_URL).unwrap();
+        let installed = vec![MobileSystemImageDto {
+            id: "x".into(),
+            api_level: 34,
+            tag: "default".into(),
+            tag_display: "Default".into(),
+            abi: "x86".into(),
+            revision: Some("1".into()),
+            sdk_root: "/sdk".into(),
+            rel_path: "system-images/android-34/default/x86".into(),
+            host_compatible: true,
+            recommended_for_capture: true,
+        }];
+        let list = collect_catalog_from_manifests(&[manifest.clone()], "x86_64", "linux", "x64", &installed);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].api, "36.1");
         assert_eq!(list[1].tag, "google_apis");
-        assert_eq!(parse_catalog(log, "aarch64", &[]).len(), 1);
+        assert_eq!(
+            collect_catalog_from_manifests(&[manifest], "aarch64", "macosx", "aarch64", &installed).len(),
+            1
+        );
         for id in [
             "platform-tools",
             "system-images;android-35;../bad;x86_64",
@@ -412,36 +425,8 @@ mod tests {
     }
 
     #[test]
-    fn prompts_for_whole_license_and_parses_carriage_return_progress() {
-        let text = "License android-sdk-license:\r\n----\r\nLicense Agreement\r\n----";
-        assert_eq!(
-            license_prompt(&format!(
-                "10% Computing updates...\r{text}\r\nAccept? (y/N): "
-            ))
-            .as_deref(),
-            Some(text)
-        );
-        assert_eq!(
-            percentage("[ ] 8% Downloading\r[==] 42% Unzipping"),
-            Some(42)
-        );
-        assert_eq!(percentage("progress unknown"), None);
-    }
-
-    #[test]
-    fn handles_interactive_install_and_checks_files_before_reporting_success() {
-        // Run only this test as a stand-in CLI, with a private empty working directory.
+    fn installed_image_requires_non_empty_system_img() {
         const REL: &str = "system-images/android-35/google_apis/x86_64";
-        if std::env::var_os("RUSTSUITE_TEST_IMAGE_CLI").is_some() {
-            print!("\rLicense fixture:\nExample terms\nAccept? (y/N): ");
-            std::io::stdout().flush().unwrap();
-            let mut answer = String::new();
-            std::io::stdin().read_line(&mut answer).unwrap();
-            assert_eq!(answer.trim(), "y");
-            print!("\r[==] 90% Installing\r");
-            fs::write(Path::new(REL).join("system.img"), b"fixture").unwrap();
-            return;
-        }
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join(REL);
         fs::create_dir_all(&dir).unwrap();
@@ -452,62 +437,15 @@ mod tests {
         .unwrap();
         fs::write(dir.join("system.img"), b"").unwrap();
         assert!(installed_image(tmp.path(), REL).is_none());
-        let mut command = super::super::sdk_command(std::env::current_exe().unwrap());
-        command
-            .current_dir(tmp.path())
-            .env("RUSTSUITE_TEST_IMAGE_CLI", "1")
-            .args([
-                "handles_interactive_install_and_checks_files_before_reporting_success",
-                "--nocapture",
-            ]);
-        let (tx, rx) = mpsc::channel();
-        let mut reported = false;
-        let result = run(&mut command, Duration::from_secs(10), Some(rx), |event| {
-            match event {
-                Progress::License { text } => {
-                    assert_eq!(text, "License fixture:\nExample terms");
-                    tx.send(Some(text)).unwrap();
-                }
-                Progress::Installing { percent: Some(90) } => reported = true,
-                _ => {}
-            }
-            Ok(())
-        })
-        .unwrap();
-        assert!(result.is_some() && reported);
+        fs::write(dir.join("system.img"), b"fixture").unwrap();
         assert_eq!(installed_image(tmp.path(), REL).unwrap().api_level, 35);
     }
 
     #[test]
-    #[ignore = "Uses the local sdkmanager and online repository, declines any license"]
-    fn live_catalog_and_license_cancel() {
-        let catalog = catalog().unwrap();
-        let image = catalog
-            .images
-            .iter()
-            .find(|i| i.tag == "google_apis")
-            .unwrap();
-        eprintln!(
-            "{} compatible packages, testing {}",
-            catalog.images.len(),
-            image.package_id
-        );
-        let tmp = tempfile::tempdir().unwrap();
-        let mut isolated = tools().unwrap().command;
-        isolated
-            .arg(format!("--sdk_root={}", tmp.path().display()))
-            .args(["--install", &image.package_id]);
-        let (send, receive) = mpsc::channel();
-        let mut prompted = false;
-        let result = run(&mut isolated, Duration::from_secs(60), Some(receive), |p| {
-            if let Progress::License { text } = p {
-                prompted = text.starts_with("License ") && text.len() > 500;
-                send.send(None).unwrap();
-            }
-            Ok(())
-        })
-        .unwrap();
-        assert!(prompted && result.is_none());
-        assert!(!tmp.path().join("licenses/android-sdk-license").exists());
+    #[ignore = "Hits live dl.google.com sys-img2-3.xml feeds"]
+    fn live_catalog_returns_compatible_images_without_java() {
+        let cat = catalog().unwrap();
+        assert!(!cat.images.is_empty());
+        eprintln!("sdk_root={} images={}", cat.sdk_root, cat.images.len());
     }
 }
