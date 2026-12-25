@@ -24,7 +24,7 @@ encoding_rs = "0.8"
 flate2 = "1"
 hmac = "0.12"
 lz4_flex = "0.11"
-md-5 = "0.10"
+md-5 = "0.11"
 rand = { version = "0.8", features = ["getrandom"] }
 quick-xml = "0.42"
 redb = "2"
