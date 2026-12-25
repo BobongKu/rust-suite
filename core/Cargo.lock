@@ -1666,7 +1666,7 @@ dependencies = [
  "rand 0.10.5",
  "rc2",
  "sha1 0.11.0",
- "sha2 0.11.3",
+ "sha2",
  "thiserror",
  "x509-parser",
 ]
@@ -1770,7 +1770,7 @@ dependencies = [
  "pbkdf2 0.13.0",
  "scrypt",
  "sha1 0.11.0",
- "sha2 0.11.3",
+ "sha2",
  "spki 0.8.1",
 ]
 
@@ -2275,7 +2275,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha1 0.10.7",
- "sha2 0.10.9",
+ "sha2",
  "socket2",
  "sysinfo",
  "tungstenite",
@@ -2334,7 +2334,7 @@ dependencies = [
  "cfg-if",
  "pbkdf2 0.13.0",
  "salsa20",
- "sha2 0.11.3",
+ "sha2",
 ]
 
 [[package]]
@@ -2429,17 +2429,6 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.2",
  "digest 0.11.3",
-]
-
-[[package]]
-name = "sha2"
-version = "0.10.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
 ]
 
 [[package]]
